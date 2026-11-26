@@ -1031,7 +1031,7 @@ test('projects: a folder per project — create, drop materials in, what is insi
 
   const pr = projectPrompts(info);
   assert.ok(pr.analyze.includes(made.path) && pr.analyze.includes('plc-project') && pr.analyze.includes('style.md'));
-  assert.ok(pr.build.includes(made.path) && pr.build.includes('plc_hmi_tags') && pr.build.includes('«ОПО»') && pr.build.endsWith('Стиль: '));
+  assert.ok(pr.build.includes(made.path) && pr.build.includes('plc_hmi_tags') && pr.build.includes('«ОПО»') && pr.build.includes('спроси меня карточкой'));
   assert.deepEqual(['a.EXPORT', 'b.emtp', 'c.dwg', 'd.xlsx', 'e.png', 'f.bin'].map(groupOf), ['plc', 'hmi', 'scheme', 'doc', 'image', 'other']);
   assert.equal(cleanName(' Линия  1. '), 'Линия 1');
 
@@ -2377,4 +2377,51 @@ test('a failure of the environment plan is shown, not swallowed', () => {
     assert.ok(body.indexOf('plan.error) return') < useAt,
       `${block}: проверка ошибки стоит раньше, чем блок строится по окружению`);
   }
+});
+
+// Плашки задач: кнопки окна («Проект ПЛК с нуля», этапы, нерешённые решения) клали в поле ввода простыню поручения —
+// её видно и в поле, и в чате. Теперь — плашка: агенту уходит поручение в метках, а чат показывает подпись плашки, и сразу,
+// и когда разговор поднят из истории Hermes. На старом коде модуля нет.
+test('плашка задачи: агенту — поручение, в чате — подпись', async () => {
+  const { add, wrap, split } = await import('../renderer/js/chips.mjs');
+  const long = 'Создай проект «Т» полностью, с нуля, по навыку plc-project.\nВ materials — всё, что есть.';
+  let chips = add([], { label: 'Т · создать с нуля', text: long });
+  chips = add(chips, { label: 'Т · создать с нуля', text: long }); // нажали дважды — одна плашка
+  assert.equal(chips.length, 1);
+  const sent = wrap(chips, 'стиль — как в прошлом году');
+  assert.ok(sent.includes(long) && sent.endsWith('стиль — как в прошлом году'));
+  const shown = split(sent);
+  assert.deepEqual(shown.labels, ['Т · создать с нуля']);
+  assert.equal(shown.text, 'стиль — как в прошлом году');
+  assert.ok(!shown.text.includes('plc-project'));
+  // только плашка, без текста от человека; и обычное сообщение — как было
+  assert.deepEqual(split(wrap(chips, '')), { labels: ['Т · создать с нуля'], text: '' });
+  assert.deepEqual(split('просто вопрос'), { labels: [], text: 'просто вопрос' });
+  // подпись не ломает метки
+  assert.deepEqual(split(wrap([{ label: 'a]]\nb', text: 'x' }])).labels, ['a b']);
+});
+
+test('кнопки проекта кладут плашку, а не простыню в поле ввода', () => {
+  const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'app.js'), 'utf8');
+  assert.ok(!/composer\.fill\(text\)/.test(app), 'askInProject не заливает поручение в поле');
+  assert.ok(app.includes('composer.chip(title, prompt)'), 'карточки на пустом экране — плашки');
+  const proj = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'projects.js'), 'utf8');
+  assert.ok(proj.includes("label: `этап «${s.title}»`") && proj.includes('ASK_LABEL[what]'));
+});
+
+// «Проект собран — скомпилируйте»: плашка компиляции была только на странице проекта; теперь она и в диалоге, под вызовом
+// сборки. Какие вызовы её ставят — чистая функция; ошибка инструмента и незаконченный вызов плашку не ставят.
+test('плашка компиляции в диалоге — после сборки проекта, не после ошибки', async () => {
+  const { builtProject } = await import('../renderer/js/toolname.mjs');
+  assert.equal(builtProject({ status: 'completed', title: 'mcp__plc_kit__plc_project_build: Элеватор' }), 'plc');
+  assert.equal(builtProject({ status: 'completed', title: 'mcp_machine_expert_me_create' }), 'plc');
+  assert.equal(builtProject({ status: 'completed', title: 'mcp__oni_project__oni_new_project' }), 'hmi');
+  assert.equal(builtProject({ status: 'completed', title: 'tool_call: mcp__plc_kit__plc_project_build x',
+    rawInput: { name: 'mcp__plc_kit__plc_project_build' } }), 'plc');
+  assert.equal(builtProject({ status: 'in_progress', title: 'mcp__plc_kit__plc_project_build' }), '');
+  assert.equal(builtProject({ status: 'completed', title: 'mcp__plc_kit__plc_check' }), '');
+  assert.equal(builtProject({ status: 'completed', title: 'mcp__plc_kit__plc_project_build',
+    content: [{ type: 'content', content: { type: 'text', text: 'ОШИБКА (plc-kit/plc_project_build): нет шаблона' } }] }), '');
+  const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'app.js'), 'utf8');
+  assert.ok(app.includes('compileCard: (kind) => compileInChat(conv, kind)') && app.includes("say('compiled'"));
 });

@@ -4,7 +4,8 @@
 import { h, icon, clear, basename } from './dom.js';
 import { render as renderMd } from './md.js';
 
-import { describeTool, answeredError } from './toolname.mjs';
+import { describeTool, answeredError, builtProject } from './toolname.mjs';
+import { split } from './chips.mjs';
 
 export { describeTool, answeredError };
 
@@ -210,14 +211,16 @@ export class Conversation {
   _drawUser(b) {
     // what the window adds to the prompt for the agent (paths of attachments) is not shown twice
     if (b.rec) { b.rec.text = b.text; b.rec.files = b.files.map((f) => ({ name: f.name, path: f.path || '' })); }
-    b.bubble.textContent = b.text.replace(/\n*(\[Вложения: [^\]]*\]\s*)?(\[Большие файлы[^\]]*\]\s*)?$/, '').trim();
+    const shown = split(b.text); // плашки задач (chips.mjs): поручение агенту в чате не разворачивается
+    b.bubble.textContent = shown.text.replace(/\n*(\[Вложения: [^\]]*\]\s*)?(\[Большие файлы[^\]]*\]\s*)?$/, '').trim();
     b.bubble.hidden = !b.bubble.textContent;
     clear(b.filesEl);
+    for (const label of shown.labels) b.filesEl.append(h('span', { class: 'file-chip task-chip', title: 'Поручение агенту' }, icon('spark', 'sm'), h('span', { text: label })));
     for (const f of b.files) {
       b.filesEl.append(h('button', { class: 'file-chip', title: f.path || f.name, onclick: () => f.path && this.hooks.openPath(f.path) },
         icon(f.name === 'картинка' ? 'image' : 'paperclip', 'sm'), h('span', { text: f.name })));
     }
-    b.filesEl.hidden = !b.files.length;
+    b.filesEl.hidden = !b.files.length && !shown.labels.length;
     this._grow();
   }
 
@@ -321,6 +324,13 @@ export class Conversation {
     }
     this._drawTool(t);
     if (t.open) this._drawToolBody(t);
+    // проект собран: под вызовом — плашка компиляции в среде (лого, «Открыть в …», «Скомпилировалось», «Есть ошибки»)
+    const built = !t.compileCard && this.hooks.compileCard && builtProject(t.data);
+    if (built) {
+      t.compileCard = true;
+      const card = this.hooks.compileCard(built);
+      if (card) t.el.after(card);
+    }
     this._grow();
   }
 

@@ -39,3 +39,36 @@
     draw();
   });
 })();
+
+/* «на связи» без перезагрузки страницы: компьютер подключился или отключился — точка и счётчик меняются сами */
+(function () {
+  "use strict";
+  var dots = document.querySelectorAll("[data-agent][data-live]");
+  if (!dots.length || !window.fetch) return;
+  function paint(live) {
+    var n = 0;
+    dots.forEach(function (a) {
+      var on = !!live[a.dataset.agent];
+      n += on ? 1 : 0;
+      a.dataset.live = on ? "1" : "0";
+      var dot = a.querySelector(".live-dot");
+      if (dot) dot.classList.toggle("away", !on);
+      a.title = a.title.replace(/компьютер (не )?на связи/, on ? "компьютер на связи" : "компьютер не на связи");
+    });
+    var sum = document.querySelector("[data-live-sum]");
+    if (sum) { sum.querySelector("b").textContent = String(n); sum.querySelector(".live-dot").classList.toggle("away", !n); }
+    var pick = document.querySelector("[data-live-agent]");
+    if (pick) {
+      var on = !!live[pick.dataset.liveAgent];
+      pick.querySelector(".live-dot").classList.toggle("away", !on);
+      pick.lastChild.textContent = on ? "Компьютер на связи — получит сразу" : "Компьютер не на связи — получит при следующем пульсе";
+    }
+  }
+  function tick() {
+    fetch("/agents/swarm/live", {credentials: "same-origin", cache: "no-store"})
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { if (d && d.live) paint(d.live); })
+      .catch(function () {});
+  }
+  setInterval(tick, 8000);
+})();

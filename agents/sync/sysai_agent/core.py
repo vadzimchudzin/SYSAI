@@ -152,6 +152,32 @@ def _filter_unready_hub_mcp(harness: dict, manifest: dict, state: dict, home: Pa
     return safe, sorted(missing)
 
 
+def _follow_server(home: Path, cfg: dict, doc: dict, token: str, transport=None) -> str:
+    """SYSAI moved to another host and names the new address in the signed document: move to it once the new address
+    answers with this agent's rules signed by the same key — another server never gets the computer. Returns the new
+    address, or "" when the computer stays."""
+    new = str(doc.get("server") or "").strip().rstrip("/")
+    old = str(cfg.get("server") or "").rstrip("/")
+    if not new or new == old or not new.startswith(("https://", "http://")):
+        return ""
+    if old.startswith("https://") and not new.startswith("https://"):
+        return ""
+    try:
+        signed = Client(new, token, transport).json("GET", "/agents/api/config")
+    except ApiError as exc:
+        log.warning("SYSAI переехал на %s, но новый адрес не ответил (%s): остаюсь на %s", new, exc, old)
+        return ""
+    there = signed.get("doc") if isinstance(signed, dict) else None
+    if not signing.verify(signed, cfg["public_key"], cfg.get("key_id", "")) or not isinstance(there, dict) \
+            or there.get("agent") != cfg["agent"]:
+        log.warning("SYSAI переехал на %s, но там не тот SYSAI (подпись не сходится): остаюсь на %s", new, old)
+        return ""
+    cfg["server"] = new
+    fsutil.write_json(Path(home) / "agent.json", cfg)
+    log.info("SYSAI переехал: теперь %s (был %s)", new, old)
+    return new
+
+
 def sync_once(home: Path | None = None, transport=None, restart: bool = True) -> dict:
     """Everything once: signed rules → Hub install/verification → Hermes profile → proposals → pulse."""
     home = Path(home or paths.home())
@@ -169,6 +195,10 @@ def sync_once(home: Path | None = None, transport=None, restart: bool = True) ->
     doc = signed["doc"]
     if doc.get("agent") != cfg["agent"]:
         raise SyncError(f"Настройки для другого агента ({doc.get('agent')}): ничего не применено")
+    moved = _follow_server(home, cfg, doc, token, transport)
+    if moved:
+        client = Client(moved, token, transport)
+        report["server"] = moved
     fsutil.write_json(home / "access.json", signed)  # the MCP servers and the hook check the calls by it
     state["access_sha"] = hashlib.sha256((home / "access.json").read_bytes()).hexdigest()  # verified: the hook trusts it
     state["offer"] = update.offer(doc)

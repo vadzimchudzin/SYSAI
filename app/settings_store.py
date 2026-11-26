@@ -8,6 +8,9 @@ POSITIONS = ["Директор", "Заместитель директора", "�
              "Офис-менеджер", "Помощник руководителя"]
 
 DEFAULTS = {
+    # The address the agents are given (signed document, installer). Set after a move to another host: every
+    # computer checks the new address answers with the same SYSAI key and moves to it on its next pulse.
+    "agents_server": "",
     # AI employee: writes from a Telegram account instead of a bot
     "ai_employee": False,
     "director_chat_ids": [],         # the director: the AI employee answers to them directly. Once somebody is listed, only

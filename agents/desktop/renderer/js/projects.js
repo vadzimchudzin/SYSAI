@@ -24,6 +24,10 @@ function message(title, text) {
   return h('div', { class: 'ex-msg' }, h('b', { text: title }), text ? h('span', { text }) : null);
 }
 
+// what the chip above the message box says for each button of a project (the instruction itself goes to the agent)
+const ASK_LABEL = { create: 'создать с нуля', analyze: 'разобрать готовый проект', build: 'собрать проект', docs: 'документация',
+  compiled: 'скомпилировано без ошибок', compileErrors: 'ошибки компиляции' };
+
 export class ProjectsView {
   constructor(hooks = {}) {
     // open(path), ask(text, {name, path}) — put a request for the agent into the message box of a conversation
@@ -329,7 +333,7 @@ export class ProjectsView {
       return h('button', {
         class: `pj-step ${s.state}${current && current.stage === s.stage ? ' cur' : ''}`,
         title: `${s.title}: ${STATE_TEXT[s.state]}. ${s.goal}.${s.note ? `\n${s.note}` : ''}\nНажмите — поручить этот этап агенту.`,
-        onclick: () => this.hooks.ask && this.hooks.ask(info.prompts.stages[s.stage], { name: info.name, path: info.path }),
+        onclick: () => this.hooks.ask && this.hooks.ask(info.prompts.stages[s.stage], { name: info.name, path: info.path, label: `этап «${s.title}»` }),
       }, h('span', { class: 'n' }, s.state === 'done' ? icon('check', 'sm') : s.state === 'problem' ? icon('alert', 'sm') : h('i', { text: String(n) })),
       h('span', { class: 't', text: s.title }));
     }));
@@ -356,7 +360,7 @@ export class ProjectsView {
           r.why ? h('span', { class: 'why', text: r.why }) : null];
         const line = r.missing && r.ask && decide[r.ask]
           ? h('button', { class: 'pj-tree-row ask', type: 'button', title: 'Не решено. Нажмите — агент спросит карточкой',
-            onclick: () => this.hooks.ask && this.hooks.ask(decide[r.ask], { name: info.name, path: info.path }) }, ...head)
+            onclick: () => this.hooks.ask && this.hooks.ask(decide[r.ask], { name: info.name, path: info.path, label: `решить: ${r.label.toLowerCase()}` }) }, ...head)
           : h('div', { class: `pj-tree-row${r.missing ? ' none' : ''}` }, ...head);
         return h('li', {}, line, r.children.length ? h('ul', {}, ...r.children.map(draw)) : null);
       };
@@ -498,7 +502,7 @@ export class ProjectsView {
 
   ask(what) {
     if (!this.info || !this.hooks.ask) return;
-    this.hooks.ask(this.info.prompts[what], { name: this.info.name, path: this.info.path });
+    this.hooks.ask(this.info.prompts[what], { name: this.info.name, path: this.info.path, label: ASK_LABEL[what] || what });
   }
 
   async pick() {

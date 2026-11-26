@@ -244,3 +244,44 @@ def test_a_new_build_is_announced_in_the_running_window(tmp_path, monkeypatch):
            "electron": {"version": "44.10.2", "sha256": "b" * 64}}
     D.install(tmp_path, None, got, say=lambda *a: None)
     assert heard and heard[0][1] == "update" and "0.7.0" in heard[0][0]
+
+
+def test_the_update_helper_stops_what_holds_the_files_before_installing(tmp_path):
+    """На ПК обновление синхронизатора не ставилось никогда: Hermes держит запущенными инструменты хаба
+    (`sysai-agent mcp …`) и хуки — это тот же sysai-agent.exe, и `uv tool install --force` не мог заменить занятые
+    файлы. Помощник ждал только цикл, падал и повторял через 6 часов, по кругу; ставил только установщик (он их
+    останавливает). Теперь помощник останавливает их перед каждой попыткой, как установщик."""
+    text = update.script(tmp_path, tmp_path / "w.whl", "9.9.9", 4242)
+    stop = text.index("taskkill /F /T /IM sysai-agent.exe")
+    install = text.index("tool install --force")
+    loop = text.index("for ($i = 0;")
+    assert loop < text.index("if ($i -gt 0) { Stop-Held }", loop) < install, "первая попытка мягкая, дальше — останавливает"
+    assert stop < install and "taskkill /F /T /IM sysai-agentw.exe" in text
+
+
+def test_the_new_version_restarts_hermes_after_the_helper(tmp_path, monkeypatch):
+    """Помощник останавливает инструменты хаба, которые держит Hermes — новая версия перезапускает шлюз Hermes,
+    иначе инструменты не поднимутся до его следующего перезапуска."""
+    monkeypatch.setattr(update.paths, "WINDOWS", True)
+    started = []
+    state = {}
+    ok = update.start(tmp_path, tmp_path / "w.whl", "9.9.9", state, popen=lambda *a, **k: started.append(a))
+    assert ok and started
+    assert state["restart_pending"] is True
+    import json
+    assert json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))["restart_pending"] is True
+
+
+def test_the_agent_card_names_the_window_sysai_gives_out(client, net_agent):
+    """Карточка агента писала «окно агента 0.12.1, SYSAI отдаёт : поставится само» и у актуального окна: версию
+    окна, что отдаёт SYSAI, в неё не передавали."""
+    from app.net import desktop as W
+    client.post("/agents/api/heartbeat", headers=net_agent["headers"],
+                json={"versions": {"sysai-agent": installer.version(), "desktop": W.version()}})
+    page = client.get(f"/agents/{net_agent['id']}").text
+    assert "SYSAI отдаёт :" not in page
+    assert "поставится само" not in page
+    client.post("/agents/api/heartbeat", headers=net_agent["headers"],
+                json={"versions": {"sysai-agent": installer.version(), "desktop": "0.0.1"}})
+    page = client.get(f"/agents/{net_agent['id']}").text
+    assert f"окно агента 0.0.1, SYSAI отдаёт {W.version()}" in page

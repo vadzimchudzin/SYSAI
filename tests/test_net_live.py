@@ -31,7 +31,7 @@ def test_a_saved_swarm_reaches_a_connected_agent_at_once(client, net_agent):
     with _open(client, net_agent) as ws:
         assert live.connected(net_agent["id"]) and live.count() == 1
         page = client.get("/agents/swarm").text
-        assert "на связи 1" in page and 'data-live="1"' in page, "сота показывает, что компьютер на связи"
+        assert "на связи <b>1</b>" in page and 'data-live="1"' in page, "сота показывает, что компьютер на связи"
         r = client.post(f"/agents/swarm/{net_agent['id']}", data={"on": "1", "cells": "12", "at": "6"})
         assert ws.receive_json() == {"type": "poke", "why": "swarm"}
         assert "Компьютер на связи — получил сразу" in r.text
@@ -260,3 +260,20 @@ def test_without_websockets_the_channel_says_why_and_the_pulse_stays(monkeypatch
     assert ch.wait(0) is False, "no push — the loop waits its pulse"
     assert client_live.url_of("ftp://x") == "" and client_live.Channel("ftp://x", "t").start().error
 
+
+
+def test_the_swarm_page_repaints_who_is_on_line_without_a_reload(client, net_agent):
+    """Страница роя показывала «не на связи», пока её не перезагрузят: компьютер подключился позже — точка не менялась.
+    Теперь страница спрашивает /agents/swarm/live и перекрашивает точки и счётчик сама."""
+    assert client.get("/agents/swarm/live").json()["live"][str(net_agent["id"])] is False
+    with _open(client, net_agent):
+        assert client.get("/agents/swarm/live").json()["live"][str(net_agent["id"])] is True
+        page = client.get("/agents/swarm").text
+        assert "data-live-sum" in page and f'data-live-agent="{net_agent["id"]}"' in page
+    assert "/agents/swarm/live" in client.get("/static/swarm.js").text
+
+
+def test_the_swarm_page_is_compact_cells_beside_the_settings(client, net_agent):
+    page = client.get("/agents/swarm").text
+    assert 'class="hive-layout with-pick"' in page
+    assert page.index('class="hive-layout') < page.index('id="pick"'), "настройка — рядом с сотами, внутри раскладки"

@@ -6,6 +6,7 @@
 import { h, icon, clear, basename } from './dom.js';
 import { openMenu, menuOpenFor, closeMenu, toast } from './ui.js';
 import { agentSwarmCap } from './combs.mjs';
+import { add as addChip, wrap } from './chips.mjs';
 
 const api = window.sysai;
 const PLAN_HIDDEN = 'sysai.planHidden';
@@ -36,6 +37,7 @@ export class Composer {
     this.hooks = hooks;
     this.conv = null;
     this.files = [];
+    this.chips = []; // плашки задач от кнопок (chips.mjs): поручение уходит агенту, в поле — только плашка
     this.drafts = new Map();
     // what was typed and not sent survives a restart of the window: by the conversation, and for a conversation
     // not started yet — by its folder
@@ -169,6 +171,14 @@ export class Composer {
     this.input.focus();
   }
 
+  // a button of the window («Проект ПЛК с нуля», a stage, an open decision): a chip above the box, not a page of text
+  chip(label, text) {
+    this.chips = addChip(this.chips, { label, text });
+    this._drawFiles();
+    this.update();
+    this.focus();
+  }
+
   fill(text) {
     this.input.value = text;
     this._size();
@@ -198,11 +208,12 @@ export class Composer {
 
   setConversation(conv) {
     if (this.conv === conv) { this.update(); this.drawPlan(); return; }
-    if (this.conv) this.drafts.set(this.conv.id, { text: this.input.value, files: this.files });
+    if (this.conv) this.drafts.set(this.conv.id, { text: this.input.value, files: this.files, chips: this.chips });
     this.conv = conv;
-    const d = (conv && this.drafts.get(conv.id)) || { text: (conv && this.kept[this._key(conv)]) || '', files: [] };
+    const d = (conv && this.drafts.get(conv.id)) || { text: (conv && this.kept[this._key(conv)]) || '', files: [], chips: [] };
     this.input.value = d.text;
     this.files = [...d.files];
+    this.chips = [...(d.chips || [])];
     this._size();
     this._drawFiles();
     this.update();
@@ -223,12 +234,17 @@ export class Composer {
 
   _drawFiles() {
     clear(this.list);
+    this.chips.forEach((c, i) => {
+      const x = h('span', { class: 'x', title: 'Убрать' }, icon('x', 'sm'));
+      x.addEventListener('click', (e) => { e.stopPropagation(); this.chips.splice(i, 1); this._drawFiles(); this.update(); });
+      this.list.append(h('span', { class: 'file-chip task-chip', title: c.text.slice(0, 600) }, icon('spark', 'sm'), h('span', { text: c.label }), x));
+    });
     this.files.forEach((p, i) => {
       const x = h('span', { class: 'x', title: 'Убрать' }, icon('x', 'sm'));
       x.addEventListener('click', (e) => { e.stopPropagation(); this.files.splice(i, 1); this._drawFiles(); this.update(); });
       this.list.append(h('span', { class: 'file-chip', title: p }, icon('paperclip', 'sm'), h('span', { text: basename(p) }), x));
     });
-    this.list.hidden = !this.files.length;
+    this.list.hidden = !this.files.length && !this.chips.length;
   }
 
   _size() {
@@ -238,14 +254,17 @@ export class Composer {
   }
 
   async submit() {
-    const text = this.input.value.trim();
-    if ((!text && !this.files.length) || !this.hooks.ready()) return;
+    const typed = this.input.value.trim();
+    if ((!typed && !this.files.length && !this.chips.length) || !this.hooks.ready()) return;
+    const chips = this.chips;
+    const text = wrap(chips, typed);
     if (this.conv && this.conv.running) { // агент работает: сообщение ждёт конца хода, ход не прерывается
       if (!this.hooks.enqueue || !this.hooks.enqueue({ text, files: [...this.files] })) return;
       this.input.value = '';
       delete this.kept[this._key(this.conv)];
       this._keep();
       this.files = [];
+      this.chips = [];
       this._size();
       this._drawFiles();
       this._closeSlash();
@@ -253,12 +272,13 @@ export class Composer {
       return;
     }
     const files = [...this.files];
-    const sent = { text: this.input.value, files };
+    const sent = { text: this.input.value, files, chips };
     const key = this._key(this.conv);
     this.input.value = '';
     delete this.kept[key];
     this._keep();
     this.files = [];
+    this.chips = [];
     this._size();
     this._drawFiles();
     this._closeSlash();
@@ -267,6 +287,7 @@ export class Composer {
     if (ok === false && !this.input.value) { // not sent: the text comes back
       this.input.value = sent.text;
       this.files = sent.files;
+      this.chips = sent.chips;
       this._size();
       this._drawFiles();
       this.update();
@@ -353,7 +374,7 @@ export class Composer {
     this.sendBtn.classList.toggle('stop', running);
     this.sendBtn.replaceChildren(icon(running ? 'stop' : 'up'));
     this.sendBtn.title = running ? 'Остановить (Esc)' : 'Отправить (Enter)';
-    const typed = Boolean(this.input.value.trim() || this.files.length);
+    const typed = Boolean(this.input.value.trim() || this.files.length || this.chips.length);
     this.sendBtn.disabled = running ? false : !ready || !typed;
     this.queueBtn.hidden = !(running && typed);
     this.input.placeholder = !ready ? (this.hooks.idle ? this.hooks.idle() : 'Агент запускается…') : running ? 'Агент работает — напишите, сообщение встанет в очередь' : 'Напишите агенту…';

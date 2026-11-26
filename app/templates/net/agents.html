@@ -21,7 +21,12 @@
   </ol>
   <p class="inst-foot">{{ icon('shield') }} Коду подключения — 10 минут и он одноразовый. Нужен доступ к серверу и интернет для зависимостей.</p>
 </section>
-<section class="card"><h2>{{ 'Все агенты' if boss else 'Мои агенты' }} ({{ agents|length }})</h2>
+{% if boss %}<section class="card"><h2>Адрес SYSAI для агентов</h2>
+  <form method="post" action="/agents/server" class="net-form">
+    <p class="small muted">Сейчас агенты получают <code>{{ agents_server_now }}</code>. После переезда на другой хостинг впишите новый адрес: каждый компьютер проверит, что там тот же SYSAI (та же подпись), и перейдёт на него при следующем пульсе. Пусто — адрес, по которому открыт SYSAI.</p>
+    <div class="row"><input name="server" value="{{ agents_server }}" placeholder="https://sysai.example.ru" style="flex:1"><button class="btn primary">Сохранить</button></div>
+  </form></section>
+{% endif %}<section class="card"><h2>{{ 'Все агенты' if boss else 'Мои агенты' }} ({{ agents|length }})</h2>
   {% if not agents %}<p class="muted">Агентов пока нет. Создайте агента и подключите компьютер одноразовым кодом.</p>{% else %}
   <form method="post" action="/agents/update" id="agents-update">
   <div class="ag-toolbar">

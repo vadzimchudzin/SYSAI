@@ -13,9 +13,10 @@
 {% else %}
 <div class="hive-sum" aria-label="Сводка роя">
   <span class="chip-hx"><i class="hx-mark on"></i>рой включён у {{ on_n }} из {{ cells|length }}</span>
-  <span class="chip-hx"><i class="live-dot{{ '' if live_n else ' away' }}"></i>на связи {{ live_n }}</span>
+  <span class="chip-hx" data-live-sum><i class="live-dot{{ '' if live_n else ' away' }}"></i>на связи <b>{{ live_n }}</b></span>
   <span class="chip-hx"><i class="hx-mark"></i>выключен</span>
 </div>
+<div class="hive-layout{{ ' with-pick' if chosen }}">
 <div class="hive" role="list" aria-label="Люди с агентами">
   {% for row in cells|batch(3) %}
   <div class="hive-row{{ ' odd' if loop.index is even }}">
@@ -52,11 +53,12 @@
       <div class="comb-legend"><span><i class="hx-mark run"></i>работают разом</span><span><i class="hx-mark on"></i>ждут очереди</span><span><i class="hx-mark"></i>запас</span></div>
       <p class="ac-hint">{% if not chosen.swarm_own %}Сейчас — как в профиле «{{ chosen.profile }}»; сохранение сделает эту настройку личной.{% else %}Личная настройка: профиль «{{ chosen.profile }}» её не меняет.{% endif %}</p>
       <div class="ac-save"><button class="btn primary">Сохранить</button>
-        <span class="comb-live small"><i class="live-dot{{ '' if chosen.live else ' away' }}"></i>{{ 'Компьютер на связи — получит сразу' if chosen.live else 'Компьютер не на связи — получит при следующем пульсе' }}</span></div>
+        <span class="comb-live small" data-live-agent="{{ chosen.id }}"><i class="live-dot{{ '' if chosen.live else ' away' }}"></i>{{ 'Компьютер на связи — получит сразу' if chosen.live else 'Компьютер не на связи — получит при следующем пульсе' }}</span></div>
     </div>
   </form>
 </section>
 {% endif %}
+</div>
 {% endif %}
 <script src="{{ asset('swarm.js') }}" defer></script>
 {% endblock %}

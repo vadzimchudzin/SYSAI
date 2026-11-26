@@ -12,6 +12,7 @@ import { openMenu, toast } from './ui.js';
 import { SwarmPanel } from './swarm.js';
 import { ensureLoaded } from './session-load.mjs';
 import { reserveSend, releaseSend } from './send-lock.mjs';
+import { split as splitChips, wrap } from './chips.mjs';
 import { enqueue, dequeue, next as nextQueued, release as releaseQueue, hold, restore, heldReport, forget, messagesWaiting } from './queue.mjs';
 import { applyAllowed, liveLine } from './combs.mjs';
 
@@ -92,6 +93,7 @@ function makeConv(id) {
     },
     copy: (text) => api.clipboard.write(text).then(() => toast('Скопировано', 'ok', 1500)),
     onRecord: () => saveConv(conv),
+    compileCard: (kind) => compileInChat(conv, kind),
   });
   // очередь, застигнутая падением агента: вернулась в тот же разговор и ждёт человека, а не уходит сама
   const held = restore(id);
@@ -235,7 +237,44 @@ async function askInProject(text, project) {
       toast(`Разговор в проекте не начался: ${err.message}`, 'err');
     }
   }
-  composer.fill(text);
+  // кнопка — плашка над полем, а не простыня текста: поручение уходит агенту при отправке (chips.mjs)
+  composer.chip(project && project.label ? `${project.name} · ${project.label}` : (project && project.name) || 'Задача', text);
+}
+
+// Агент собрал файл проекта — в диалоге, под вызовом, плашка компиляции: лого среды из решений проекта, «Открыть в …»
+// (pane.projects.openIn — как на странице проекта), «Скомпилировалось» / «Есть ошибки» уходят агенту плашкой сразу.
+// Этап «Компиляция» уже закрыт (разговор поднят из истории) — плашки нет.
+const COMPILE_LOGO = { me: 'Machine Expert', hawell: 'Haiwell Happy', easybuilder: 'EasyBuilder Pro', oni: 'ONI Visual Studio' };
+function compileInChat(conv, kind) {
+  const project = projectOf(conv.cwd || '');
+  if (!project) return null;
+  const box = h('div', { class: 'pj-compile-q chat-compile', hidden: true });
+  (async () => {
+    const info = await api.projects.info(project.name);
+    const pl = info.pipeline || {};
+    const stage = (pl.stages || []).find((x) => x.stage === (kind === 'hmi' ? 'hmi' : 'build'));
+    if (!stage || stage.skipped || stage.state === 'done') { box.remove(); return; }
+    const plan = await api.apps.plan(info.path, pl.facts || {}).catch(() => null);
+    const side = ((plan && plan.environment) || {})[kind === 'hmi' ? 'hmi' : 'plc'] || {};
+    const open = side.ready && side.id ? { id: side.id, title: side.program, file: side.file } : null;
+    const program = side.program || COMPILE_LOGO[side.id] || (kind === 'hmi' ? 'среде панели' : 'среде контроллера');
+    const say = (what, label) => {
+      for (const b of box.querySelectorAll('button')) b.disabled = true;
+      send({ text: wrap([{ label: `${info.name} · ${label}`, text: info.prompts[what] }], ''), files: [] }, conv);
+    };
+    box.append(open ? h('img', { class: 'logo', src: `img/format-${open.id}.svg`, alt: '' }) : icon('code', 'sm'),
+      h('div', {}, h('b', { text: `Проект собран — скомпилируйте в ${program}` }),
+        h('span', { text: open ? 'Откройте, скомпилируйте и скажите, что вышло. Подключиться к контроллеру можно прямо из среды.'
+          : 'Среда на этом компьютере не найдена: откройте файл проекта вручную и скажите, что вышло.' })),
+      h('div', { class: 'pj-compile-acts' },
+        open ? h('button', { class: 'open-app', onclick: () => pane.projects.openIn(open) },
+          h('img', { src: `img/format-${open.id}.svg`, alt: '' }), h('span', { text: `Открыть в ${open.title}` })) : null,
+        h('button', { class: 'btn sm ok', onclick: () => say('compiled', 'скомпилировано без ошибок') }, icon('check', 'sm'), h('span', { text: 'Скомпилировалось' })),
+        h('button', { class: 'btn sm warn', onclick: () => say('compileErrors', 'ошибки компиляции') }, icon('alert', 'sm'), h('span', { text: 'Есть ошибки' }))));
+    box.hidden = false;
+    if (conv.id === S.current) stick();
+  })().catch(() => box.remove());
+  return box;
 }
 
 async function newChat() {
@@ -344,6 +383,18 @@ async function loadConv(conv) {
 }
 
 // `target` — разговор, куда отправлять: сообщение из очереди уходит туда, где его написали, даже если открыт другой.
+// «Рой: вкл» под полем: каждый ход напоминает агенту, что рой можно подключить к задаче (swarm_start). Плашкой — человек
+// видит в чате, что рой был предложен; соты только читают и сверяют, пишет файлы сам агент.
+function withSwarm(text) {
+  const p = composer && composer.swarmPrefs;
+  if (!composer || !composer.swarmCap || !p || !p.on) return text;
+  const n = composer._swarmCells();
+  return wrap([{ label: `Рой · до ${n} сот`, text: `Рой включён: до ${n} сот. Если в этой задаче есть независимые части — `
+    + 'прочитать и сверить ТЗ и схемы, проверить сигналы, механизмы, программу или экраны по частям, много файлов — подключи '
+    + 'рой: swarm_start (части — в items), ход — swarm_status, отчёт рой кладёт в папку проекта. Соты только читают и '
+    + 'сверяют; пишешь и правишь файлы ты сам по их отчёту. Мелкую задачу делай без роя.' }], text);
+}
+
 async function send({ text, files }, target = null) {
   let conv = target || current();
   try {
@@ -380,7 +431,10 @@ async function send({ text, files }, target = null) {
     const attached = files.length ? await api.fs.attachments(files) : { items: [], text: '' };
     const linked = attached.items.filter((x) => x.link).map((x) => x.path);
     const urls = await Promise.all(linked.map((p) => api.fs.url(p)));
-    const said = attached.text ? `${text}${text ? '\\n\\n' : ''}${attached.text}` : text;
+    const said0 = attached.text ? `${text}${text ? '\\n\\n' : ''}${attached.text}` : text;
+    const said = withSwarm(said0);
+    const shown = splitChips(text); // для названия разговора — плашка, а не начало поручения
+    const titleOf = (shown.text || shown.labels.join(' · ')).slice(0, 80);
     const prompt = [{ type: 'text', text: said }, ...linked.map((p, i) => ({ type: 'resource_link', uri: urls[i], name: basename(p) }))];
     conv.addUser(text, files.map((p) => ({ name: basename(p), path: p })));
     conv.start();
@@ -390,14 +444,14 @@ async function send({ text, files }, target = null) {
 
     if (wasDraft) {
       S.draft = '';
-      S.sessions.unshift({ sessionId: conv.id, title: text.slice(0, 80) || basename(files[0] || ''), updatedAt: new Date().toISOString(), local: true,
+      S.sessions.unshift({ sessionId: conv.id, title: titleOf || basename(files[0] || ''), updatedAt: new Date().toISOString(), local: true,
         cwd: conv.cwd || '' });
       if (!conv.title) conv.title = '';
       localStorage.setItem('sysai.session.last', conv.id);
     }
     touch(conv.id);
     const inProject = projectOf(conv.cwd);
-    if (inProject) api.projects.dialog(inProject.name, { id: conv.id, title: text.slice(0, 80) || basename(files[0] || '') }).catch(() => {});
+    if (inProject) api.projects.dialog(inProject.name, { id: conv.id, title: titleOf || basename(files[0] || '') }).catch(() => {});
     S.stuck = true;
     drawThread();
     drawTop();
@@ -1085,7 +1139,7 @@ function emptyState() {
     h('p', { class: 'hero-lead', text: `${name ? `${name}, чем` : 'Чем'} помочь? Работаю на этом компьютере: файлы, программы, Хранилище SYSAI.` }),
     who ? h('div', { class: 'hero-who' }, h('span', { class: 'dot ready' }), h('span', { text: who })) : null,
     h('div', { class: 'suggest' }, SUGGEST.map(([ico, title, sub, prompt]) =>
-      h('button', { class: 'sug', onclick: () => composer.fill(prompt) },
+      h('button', { class: 'sug', onclick: () => composer.chip(title, prompt) },
         h('span', { class: 'sug-ico' }, icon(ico, 'sm')),
         h('span', { class: 'sug-txt' }, h('b', { text: title }), h('small', { text: sub }))))));
 }

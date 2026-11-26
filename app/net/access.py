@@ -21,7 +21,7 @@ from sqlalchemy.exc import IntegrityError
 
 from pathlib import Path
 
-from .. import config
+from .. import config, settings_store
 from ..db import Department, SessionLocal, User, now
 from . import journal
 from .models import NetAccessProfile, NetAgent, NetAgentAccess
@@ -843,13 +843,13 @@ def document(agent_id: int, server: str = "", session=None) -> dict:
         from . import desktop
         window = desktop.offer(offer["auto_update"])
         person = (user.display_name or user.username) if user else ""
+        server = (agents_server() or server or config.PUBLIC_URL or "").rstrip("/")
         rev = hashlib.sha256(_canonical({"agent": agent.name, "harness": agent.harness, "rules": rules,
                                          "tools": [(t["name"], t["version"]) for t in tools], "cache": cache,
                                          "soul": soul.digest(character),
                                          "sync": [offer["version"], offer["build"], offer["auto_update"]],
                                          "desktop": [window["sha256"], window["electron"]["sha256"]],
-                                         "person": person})).hexdigest()[:12]
-        server = (server or config.PUBLIC_URL or "").rstrip("/")
+                                         "person": person, "server": agents_server()})).hexdigest()[:12]
         doc = {"agent": agent.name, "agent_id": agent.id, "user": user.username if user else "", "person": person,
                "role": user.role if user else "",
                "department": dept.name if dept else "", "harness": agent.harness, "rev": rev, "server": server,
@@ -880,6 +880,12 @@ def synchronizer_offer() -> dict:
 def rules_for(agent_id: int) -> dict:
     return document(agent_id)["rules"]
 
+
+
+def agents_server() -> str:
+    """The address set for the agents in SYSAI (after a move to another host), empty when none is set."""
+    value = str(settings_store.get("agents_server") or "").strip().rstrip("/")
+    return value if value.startswith(("https://", "http://")) else ""
 
 def signed_document(agent_id: int, server: str = "") -> dict:
     return sign(document(agent_id, server)["doc"])

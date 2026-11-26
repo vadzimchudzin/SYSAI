@@ -2,10 +2,11 @@
 gives out and the sha256 of its wheel (`synchronizer`, app/net/access.py), and the setting «обновлять сами» of the
 network. A newer version is downloaded, checked against that sha256 and installed from the checked file by a helper
 that outlives the loop: on Windows a running program holds its files, so the loop leaves, the helper waits for it,
-installs the wheel with uv (as the installer did) and starts the loop again. Nothing is stopped by force: files held
-by a running hub MCP server or a hook make the install fail — it is tried again after RETRY, the old version keeps
-working. Hermes need not restart: it calls the same launcher, and what the new version writes to the profile restarts
-it as any change of the settings does."""
+installs the wheel with uv (as the installer did) and starts the loop again. The first try stops nothing; when the
+files are held — Hermes keeps the hub MCP servers (`sysai-agent mcp …`) running all the time, so in practice they always
+are — the helper stops the synchronizer's processes the way the installer does and tries again, and the new version
+restarts Hermes (`restart_pending`) so the hub tools come back from the new build. Failed — tried again after RETRY,
+the old version keeps working."""
 import hashlib
 import os
 import re
@@ -120,6 +121,13 @@ $log = {_ps(home / 'logs' / 'update.log')}
 function Log([string]$t) {{ Add-Content -Path $log -Value ((Get-Date -Format 's') + ' ' + $t) -Encoding UTF8 }}
 Log {_ps(f'обновление синхронизатора {__version__} -> {version}')}
 try {{ Wait-Process -Id {int(pid)} -Timeout 120 -ErrorAction SilentlyContinue }} catch {{}}
+# Hermes keeps the hub tools (sysai-agent mcp ...) and hooks running: they hold the files uv replaces. The installer
+# stops them the same way; Hermes is restarted by the new version (restart_pending), which starts them again.
+function Stop-Held {{
+  & taskkill /F /T /IM sysai-agent.exe *> $null
+  & taskkill /F /T /IM sysai-agentw.exe *> $null
+  Start-Sleep -Seconds 2
+}}
 $env:Path = @([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'),
               (Join-Path $env:USERPROFILE '.local\\bin')) -join ';'
 $uv = (Get-Command uv -ErrorAction SilentlyContinue).Source
@@ -127,12 +135,13 @@ if (-not $uv) {{ Log 'нет uv: обновление отложено' }}
 else {{
   $ok = $false
   for ($i = 0; ($i -lt 3) -and (-not $ok); $i++) {{
+    if ($i -gt 0) {{ Stop-Held }}
     & $uv tool install --force --python 3.12 {_ps(wheel)} *>> $log
     $ok = ($LASTEXITCODE -eq 0)
     if (-not $ok) {{ Start-Sleep -Seconds 20 }}
   }}
   if ($ok) {{ Log {_ps('установлен ' + version)} }}
-  else {{ Log 'не установился (файлы заняты: идёт задача Hermes с инструментом хаба?) - повторю позже, работает прежняя версия' }}
+  else {{ Log 'не установился (файлы заняты другой программой?) - повторю позже, работает прежняя версия' }}
 }}
 $runner = Get-Command 'sysai-agentw' -ErrorAction SilentlyContinue
 if (-not $runner) {{ $runner = Get-Command 'sysai-agent' -ErrorAction SilentlyContinue }}
@@ -151,6 +160,7 @@ def start(home: Path, wheel: Path, version: str, state: dict, popen=None, build:
     fsutil.atomic_write(path, "\ufeff" + script(home, wheel, version, os.getpid()))  # BOM: PowerShell 5.1 reads UTF-8
     state.update(update_to=key_of({"version": version, "build": build}), update_at=time.time())  # not again before RETRY
     state.pop("update_force", None)  # «обновить сейчас» is spent: the next try is the usual one
+    state["restart_pending"] = True  # the helper stops the hub tools Hermes runs: the new version restarts Hermes
     fsutil.write_json(home / "state.json", state)
     try:
         popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", str(path)],

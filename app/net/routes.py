@@ -57,6 +57,9 @@ def _server(request: Request) -> str:
     that prefix, so the agent got `https://host/v1` and every model call ended in the platform's 404 «Resource not
     found» instead of the gateway. `X-Forwarded-Prefix` and the ASGI `root_path` carry the mount point; put it back.
     """
+    canonical = access.agents_server()
+    if canonical:
+        return canonical
     if config.PUBLIC_URL:
         return config.PUBLIC_URL.rstrip("/")
     base = str(request.base_url).rstrip("/")
@@ -166,7 +169,7 @@ def agents_page(request: Request, msg: str = "", error: str = ""):
                  can_create=boss or len(agents.listing(me)) < MAX_OWN_AGENTS,
                  sync_version=installer.version(), desktop_version=desktop.version(),
                  sync_build=installer.build()[:12], server_commit=(os.getenv("RENDER_GIT_COMMIT") or "")[:7],
-                 **_choices())
+                 agents_server=access.agents_server(), agents_server_now=_server(request), **_choices())
 
 
 # ============================================================================= pages: spend
@@ -244,7 +247,8 @@ def _agent_view(request: Request, me: dict, agent_id: int, msg: str = "", error:
                  overrides=json.dumps(doc["overrides"] or {}, ensure_ascii=False, indent=2),
                  sections=access.SECTION_RU, tier_ru=access.TIER_RU, scope_ru=access.SCOPE_RU, level_ru=access.LEVEL_RU,
                  internet_ru=access.INTERNET_RU, harnesses=agents.HARNESSES, ttl=int(agents.CODE_TTL.total_seconds() // 60),
-                 sync_version=installer.version(), sync_build=installer.build()[:12], **_choices())
+                 sync_version=installer.version(), sync_build=installer.build()[:12],
+                 desktop_version=desktop.version(), **_choices())
 
 
 @router.get("/agents/{agent_id:int}", response_class=HTMLResponse)
@@ -290,6 +294,22 @@ def agent_trace_text(request: Request, agent_id: int, text_id: int):
     return _page(request, "net/trace_text.html", agent=agent, item=item,
                  request_text=json.dumps(item["request"], ensure_ascii=False, indent=2, default=str),
                  response_text=json.dumps(item["response"], ensure_ascii=False, indent=2, default=str))
+
+
+@router.post("/agents/server")
+async def agents_server(request: Request):
+    """The address the agents are given; after a move every computer checks it and moves on its next pulse."""
+    me = _person(request)
+    if me["role"] != "superuser":
+        raise HTTPException(403, "Адрес SYSAI для агентов меняет суперпользователь")
+    form = await request.form()
+    value = str(form.get("server") or "").strip().rstrip("/")
+    if value and not value.startswith(("https://", "http://")):
+        return _back("/agents", error="Адрес SYSAI — вида https://sysai.example.ru")
+    settings_store.set_many({"agents_server": value})
+    told = live.poke(None, "sync")
+    return _back("/agents", msg=("Адрес для агентов: " + value if value else "Адрес для агентов — тот, по которому открыт SYSAI")
+                 + f". {_reach(told)}")
 
 
 @router.post("/agents/update")
@@ -394,6 +414,15 @@ def swarm_page(request: Request, msg: str = "", error: str = "", pick: str = "")
     chosen = next((c for c in cells if str(c["id"]) == pick), cells[0] if cells else None)
     return _page(request, "net/swarm.html", cells=cells, chosen=chosen, msg=msg, error=error, live_n=live_n, on_n=on_n,
                  limits=access.SWARM_CELLS, section=access.SECTION_RU["swarm"])
+
+
+@router.get("/agents/swarm/live")
+def swarm_live(request: Request):
+    """Which computers hold the live channel now: the swarm page repaints «на связи» without a reload."""
+    _person(request, admin=True)
+    with SessionLocal() as s:
+        ids = [a for (a,) in s.query(NetAgent.id).all()]
+    return JSONResponse({"live": {str(i): live.connected(i) for i in ids}}, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/agents/swarm/{agent_id:int}")

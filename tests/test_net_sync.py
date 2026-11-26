@@ -785,7 +785,7 @@ def test_the_synchronizer_updates_itself_only_to_the_wheel_sysai_signed(pc, monk
     helper = (home / update.SCRIPT).read_text(encoding="utf-8")
     assert helper.startswith("\ufeff") and f"Wait-Process -Id {os.getpid()}" in helper
     assert f"uv tool install --force --python 3.12 '{wheel}'" in helper and "-ArgumentList 'run'" in helper
-    assert "taskkill" not in helper and "Stop-Process" not in helper  # nothing is stopped by force
+    assert "Stop-Process" not in helper and "if ($i -gt 0) { Stop-Held }" in helper  # the first try stops nothing
     state = json.loads((home / "state.json").read_text(encoding="utf-8"))
     assert state["offer"]["version"] == "9.9.9"
     assert state["update_to"] == update.key_of(state["offer"]) and not (home / "run.lock").exists()
@@ -1026,3 +1026,50 @@ def test_a_new_build_comes_with_the_pulse_not_only_with_the_hourly_sync(pc, monk
     assert pulses, "цикл без изменений обязан пульсовать"
     assert asked, "новая сборка не дошла пульсом — компьютер ждал бы полной синхронизации до часа"
     assert asked[0]["version"] == "9.9.9"
+
+
+def test_the_computer_follows_sysai_to_a_new_host(pc, client):
+    """После переезда SYSAI на другой хостинг компьютеры оставались на старом адресе навсегда (адрес брался один раз
+    при подключении): живой канал висел на старом сервере, страница роя писала «нет соединения с ПК», обновления не
+    доходили. Теперь суперпользователь вписывает адрес, и компьютер переходит на него при следующей синхронизации —
+    проверив, что там тот же SYSAI."""
+    r = client.post("/agents/server", data={"server": "https://sysai.new-host.example"}, follow_redirects=False)
+    assert r.status_code == 303
+    report = core.sync_once(pc["home"], transport=pc["send"], restart=False)
+    assert report.get("server") == "https://sysai.new-host.example"
+    cfg = json.loads((pc["home"] / "agent.json").read_text(encoding="utf-8"))
+    assert cfg["server"] == "https://sysai.new-host.example"
+    assert "https://sysai.new-host.example" in client.get("/agents").text
+    # the next synchronization stays put
+    assert not core.sync_once(pc["home"], transport=pc["send"], restart=False).get("server")
+
+
+def test_the_address_moves_the_revision_so_the_pulse_brings_it(pc):
+    before = access.document(pc["agent_id"], "http://testserver")["rev"]
+    assert access.document(pc["agent_id"])["rev"] == before  # the pulse and the full sync agree on the revision
+    settings_store.set_many({"agents_server": "https://sysai.new-host.example"})
+    after = access.document(pc["agent_id"], "http://testserver")
+    assert after["doc"]["server"] == "https://sysai.new-host.example" and after["rev"] != before
+
+
+def test_the_computer_never_follows_to_a_server_with_another_key(pc, monkeypatch):
+    settings_store.set_many({"agents_server": "https://evil.example"})
+    real = pc["send"]
+
+    def send(method, url, headers, body, timeout):
+        status, hdrs, data = real(method, url, headers, body, timeout)
+        if url.startswith("https://evil.example") and status == 200:
+            signed = json.loads(data)
+            signed["doc"]["agent"] = "someone-else"  # what a stranger signs cannot match the pinned key
+            data = json.dumps(signed).encode()
+        return status, hdrs, data
+
+    report = core.sync_once(pc["home"], transport=send, restart=False)
+    assert not report.get("server")
+    assert json.loads((pc["home"] / "agent.json").read_text(encoding="utf-8"))["server"] == "http://testserver"
+
+
+def test_only_a_superuser_sets_the_address_for_agents(client, net_on):
+    r = client.post("/agents/server", data={"server": "ftp://x"}, follow_redirects=False)
+    assert r.status_code == 303 and "error=" in r.headers["location"]
+    assert settings_store.get("agents_server") == ""

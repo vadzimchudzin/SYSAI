@@ -133,3 +133,17 @@ export function answeredError(d) {
   else if (d && d.rawOutput && typeof d.rawOutput === 'object') texts.push(String(d.rawOutput.result || ''));
   return texts.some((x) => /^[\s{"]*(result"\s*:\s*")?ОШИБКА \(/.test(String(x).slice(0, 200)));
 }
+
+// the tools after which a project file exists and is compiled in the vendor's program: the chat puts the compile card
+// under the call (app.js → compileInChat). Pure: the tests import it.
+const BUILT = { plc_project_build: 'plc', plc_build: 'plc', me_create: 'plc', me_update: 'plc', hawell_export: 'plc',
+  oni_new_project: 'hmi' };
+export function builtProject(data) {
+  if (!data || data.status !== 'completed' || answeredError(data)) return '';
+  const title = String(data.title || '').trim();
+  let name = (/^([A-Za-z_][\w.-]*)/.exec(title) || [])[1] || '';
+  const input = data.rawInput && typeof data.rawInput === 'object' ? data.rawInput : null;
+  if (name === 'tool_call' && input) name = String(input.name || input.tool_name || input.tool || '');
+  const mcp = splitMcp(name);
+  return BUILT[mcp ? mcp.tool : name] || '';
+}
