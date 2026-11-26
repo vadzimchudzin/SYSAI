@@ -39,6 +39,8 @@ DEFAULT_MODELS = {"cheap": "google/gemini-2.5-flash-lite", "mid": "google/gemini
                   "strong": "google/gemini-3.8-flash", "vision": ""}
 VISION_DEFAULT = "google/gemini-3.5-flash-lite"
 # the spare model of each tier: another provider, about the same price and strength, pictures too
+EMBED_DEFAULT = "openai/text-embedding-3-small"  # the memory (Hindsight) turns facts into vectors with it
+EMBED_INPUTS = 256                               # texts in one request at most
 DEFAULT_FALLBACK = {"cheap": "openai/gpt-6-luna", "mid": "anthropic/claude-haiku-5.5", "strong": "openai/gpt-6.1-terra",
                     "vision": "openai/gpt-6-luna"}
 RETRY_ON = (404, 408, 429, 500, 502, 503, 504)  # OpenRouter failed the model: the spare one may answer
@@ -365,6 +367,27 @@ def draft(body, project: str = "", skill: str = "", task: str = "", stream: bool
                 stream=stream, anatomy=anatomy)
 
 
+def _check_budgets(ctx: AgentCtx, rules: dict, project: str) -> None:
+    """The key, the agent's day, its project and the company's day: GatewayError with the reason, or nothing."""
+    if not config.openrouter_key():
+        raise GatewayError(503, "no_key", "В SYSAI не задан ключ OpenRouter")
+    limit = rules["models"]["budget_day_usd"]
+    if limit > 0:
+        spent = spent_agent(ctx.agent_id)
+        if spent >= limit:
+            raise GatewayError(429, "budget_exceeded", f"Дневной бюджет агента исчерпан: ${spent:.2f} из ${limit:.2f}. "
+                                                       "Скажи своему человеку: бюджет меняют в SYSAI → Агенты → Доступы")
+    project_limit = rules["models"]["budget_project_usd"]
+    if project and project_limit > 0:
+        spent = spent_project(project)
+        if spent >= project_limit:
+            raise GatewayError(429, "budget_exceeded", f"Бюджет проекта {project} исчерпан: ${spent:.2f} из ${project_limit:.2f}")
+    try:
+        llm.check_budget(everything=True)  # the agents stop at the whole spend of the day; the AI employee — at its own
+    except llm.LLMError as exc:
+        raise GatewayError(429, "budget_exceeded", str(exc)) from exc
+
+
 def prepare(ctx: AgentCtx, body, plan: Plan) -> Plan:
     """The checks and the body for OpenRouter, or GatewayError with a clear reason the agent can tell its person."""
     if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
@@ -376,23 +399,7 @@ def prepare(ctx: AgentCtx, body, plan: Plan) -> Plan:
     rules = access.rules_for(ctx.agent_id)
     if tier not in rules["models"]["tiers"]:
         raise GatewayError(403, "model_not_allowed", f"Доступы агента не разрешают уровень sysai/{tier}")
-    if not config.openrouter_key():
-        raise GatewayError(503, "no_key", "В SYSAI не задан ключ OpenRouter")
-    limit = rules["models"]["budget_day_usd"]
-    if limit > 0:
-        spent = spent_agent(ctx.agent_id)
-        if spent >= limit:
-            raise GatewayError(429, "budget_exceeded", f"Дневной бюджет агента исчерпан: ${spent:.2f} из ${limit:.2f}. "
-                                                       "Скажи своему человеку: бюджет меняют в SYSAI → Агенты → Доступы")
-    project_limit = rules["models"]["budget_project_usd"]
-    if plan.project and project_limit > 0:
-        spent = spent_project(plan.project)
-        if spent >= project_limit:
-            raise GatewayError(429, "budget_exceeded", f"Бюджет проекта {plan.project} исчерпан: ${spent:.2f} из ${project_limit:.2f}")
-    try:
-        llm.check_budget(everything=True)  # the agents stop at the whole spend of the day; the AI employee — at its own
-    except llm.LLMError as exc:
-        raise GatewayError(429, "budget_exceeded", str(exc)) from exc
+    _check_budgets(ctx, rules, plan.project)
     out = {k: v for k, v in body.items() if k not in DROP}
     if rules["internet"]["mode"] != "all":
         out.pop("plugins", None)  # web search of OpenRouter is the internet too
@@ -756,3 +763,44 @@ def summary(agent_id: int | None = None, days: int = 7) -> dict:
                 out[key][value] = round(out[key].get(value, 0.0) + cost, 4)
     out["today"], out["period"] = round(out["today"], 4), round(out["period"], 4)
     return out
+
+
+def embed_model() -> str:
+    return str(settings_store.get("agents_embed_model") or EMBED_DEFAULT).strip()
+
+
+def embed(ctx: AgentCtx, body, project: str = "") -> dict:
+    """OpenAI-compatible /v1/embeddings for the shared memory: the model is SYSAI's (sysai/embed), the agent needs the
+    cheap tier, its budgets apply, and the spend is counted under the role «memory»."""
+    body = body if isinstance(body, dict) else {}
+    texts = body.get("input")
+    texts = [texts] if isinstance(texts, str) else texts
+    if not isinstance(texts, list) or not texts or len(texts) > EMBED_INPUTS or not all(isinstance(t, str) for t in texts):
+        raise GatewayError(400, "invalid_request", f"input: строка или список до {EMBED_INPUTS} строк")
+    plan = Plan(tier="embed", model=embed_model(), out={}, project=_clip(project), role="memory")
+    started = time.monotonic()
+    try:
+        rules = access.rules_for(ctx.agent_id)
+        if "cheap" not in rules["models"]["tiers"]:
+            raise GatewayError(403, "model_not_allowed", "Доступы агента не разрешают уровень sysai/cheap — он нужен памяти")
+        _check_budgets(ctx, rules, plan.project)
+        out = {"model": plan.model, "input": texts, "user": ctx.name}
+        if isinstance(body.get("dimensions"), int):
+            out["dimensions"] = body["dimensions"]
+        try:
+            r = _post(f"{config.OPENROUTER_BASE_URL}/embeddings", out, _headers())
+        except httpx.HTTPError as exc:
+            raise GatewayError(502, "upstream_error", f"OpenRouter недоступен: {exc}") from exc
+        if r.status_code != 200:
+            raise _upstream_error(r.status_code, r.text)
+        try:
+            data = r.json()
+        except ValueError as exc:
+            raise GatewayError(502, "upstream_error", "OpenRouter ответил не JSON") from exc
+        if not isinstance(data, dict) or data.get("error") or not isinstance(data.get("data"), list):
+            raise _upstream_error(502, json.dumps(data, ensure_ascii=False)[:1000])
+    except GatewayError as exc:
+        record(ctx, plan, ms=_ms(started), error=exc)
+        raise
+    record(ctx, plan, data.get("usage"), served=str(data.get("model") or plan.model), ms=_ms(started))
+    return data

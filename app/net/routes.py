@@ -1293,3 +1293,18 @@ async def v1_chat(request: Request):
         return JSONResponse(await _in_thread(gateway.complete, ctx, body, project, skill, task))
     except gateway.GatewayError as exc:
         return JSONResponse(exc.body(), exc.status)
+
+
+@router.post("/v1/embeddings")
+async def v1_embeddings(request: Request):
+    ctx, problem = await _in_thread(_agent_ctx, request)
+    if problem:
+        return problem
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse(gateway.GatewayError(400, "invalid_request", "Нужен JSON").body(), 400)
+    try:
+        return JSONResponse(await _in_thread(gateway.embed, ctx, body, request.headers.get("x-sysai-project") or ""))
+    except gateway.GatewayError as exc:
+        return JSONResponse(exc.body(), exc.status)

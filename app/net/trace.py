@@ -18,8 +18,9 @@ DEBUG_HOURS = 24
 DEBUG_KEEP_DAYS = 7
 GAP = dt.timedelta(minutes=15)
 TEXT = 24_000          # characters of one text kept in the debug mode
-ROLES = ("workers", "compression", "vision")
-ROLE_RU = {"": "главная", "workers": "исполнитель", "compression": "сжатие", "vision": "зрение"}
+ROLES = ("workers", "compression", "vision", "swarm", "lead", "memory")
+ROLE_RU = {"": "главная", "workers": "исполнитель", "compression": "сжатие", "vision": "зрение", "swarm": "пчела", "lead": "дирижёр",
+           "memory": "память"}
 EVENT_RU = {"agent.connect": "подключился", "access.applied": "применил доступы", "hub.take": "взял из хаба",
             "hub.drop": "отдал хабу", "hub.propose": "предложил в хаб", "files.put": "записал файл",
             "files.mkdir": "создал папку", "files.delete": "удалил в корзину", "files.restore": "вернул из корзины",

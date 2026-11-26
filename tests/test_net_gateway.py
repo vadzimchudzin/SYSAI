@@ -600,3 +600,34 @@ def test_an_error_of_jev_as_the_first_event_of_a_stream_never_reaches_the_agent(
         row = s.query(NetSpend).order_by(NetSpend.id.desc()).first()
         assert row.ok and row.model == gateway.DEFAULT_MODELS["mid"] and row.route.startswith("jev→mid: поток")
     gateway._state.update(jev_rest_until=0.0, jev_why="")
+
+
+def test_embeddings_for_the_memory_are_counted_under_its_role(client, net_agent, monkeypatch):
+    up = Upstream(data={"model": "openai/text-embedding-3-small", "data": [{"embedding": [0.1, 0.2], "index": 0}],
+                        "usage": {"prompt_tokens": 12, "total_tokens": 12, "cost": 0.000001}})
+    monkeypatch.setattr(gateway, "_post", up.post)
+    r = client.post("/v1/embeddings", headers=net_agent["headers"], json={"model": "anything", "input": "шкаф ШУ-3"})
+    assert r.status_code == 200, r.text
+    assert r.json()["data"][0]["embedding"] == [0.1, 0.2]
+    assert up.bodies[0] == {"model": gateway.EMBED_DEFAULT, "input": ["шкаф ШУ-3"], "user": "opo-sysai"}
+    with SessionLocal() as s:
+        spend = s.query(NetSpend).one()
+        assert (spend.tier, spend.role, spend.prompt_tokens, spend.ok) == ("embed", "memory", 12, True)
+    settings_store.set_many({"agents_embed_model": "qwen/qwen3-embedding-8b"})
+    client.post("/v1/embeddings", headers=net_agent["headers"], json={"input": ["a", "b"]})
+    assert up.bodies[-1]["model"] == "qwen/qwen3-embedding-8b"
+    assert client.post("/v1/embeddings", headers=net_agent["headers"], json={"input": [1]}).status_code == 400
+    assert client.post("/v1/embeddings", json={"input": "x"}).status_code == 401
+    access.set_agent_access(net_agent["id"], overrides={"models": {"tiers": ["mid"]}})
+    r = client.post("/v1/embeddings", headers=net_agent["headers"], json={"input": "x"})
+    assert r.status_code == 403 and "sysai/cheap" in r.json()["error"]["message"]
+
+
+def test_the_memory_bees_and_the_lead_are_roles_of_the_trace(client, net_agent, monkeypatch):
+    up = Upstream()
+    monkeypatch.setattr(gateway, "_post", up.post)
+    for role in ("memory", "swarm", "lead"):
+        assert _ask(client, net_agent, sysai={"role": role}).status_code == 200
+    assert "sysai" not in up.bodies[0]
+    with SessionLocal() as s:
+        assert sorted(r.role for r in s.query(NetSpend)) == ["lead", "memory", "swarm"]
