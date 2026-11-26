@@ -224,6 +224,7 @@ def pc(client, net_on, tmp_path, monkeypatch):
         return subprocess.CompletedProcess(args, 0)
     monkeypatch.setattr(D.subprocess, "run", run)
     monkeypatch.setattr(paths, "WINDOWS", True)
+    monkeypatch.setattr(core.keeper_mod, "ensure", lambda *a, **k: "")  # the watchdog task: test_net_agent_update
     return {"home": home, "profile": profile, "send": send, "ran": ran, "agent_id": agent.id, "user_id": admin_id,
             "client": core.Client("http://testserver", (home / "token").read_text(encoding="utf-8"), send)}
 

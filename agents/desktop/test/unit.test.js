@@ -1690,12 +1690,31 @@ test('обновление: окно знает, держится ли живо�
   assert.deepEqual([updates.status({ home }).liveUp, updates.status({ home }).liveError], [true, '']);
 });
 
-test('обновление: «установить» только просит синхронизатор', () => {
+test('обновление: «установить» только просит синхронизатор', async () => {
   const home = tmp();
-  assert.equal(updates.wake(home).asking, false, 'цикла нет — будить некого');
+  const fast = { wait: 1000, sleep: async () => {} };
+  assert.equal((await updates.wake(home, undefined, fast)).asking, false, 'цикла нет и запустить нечем');
   fs.writeFileSync(path.join(home, 'run.lock'), '1');
-  assert.equal(updates.wake(home).asking, true);
+  assert.equal((await updates.wake(home)).asking, true);
   assert.equal(fs.readFileSync(path.join(home, 'wake'), 'utf8'), 'wake');
+});
+
+test('синхронизатор остановился: окно поднимает его само, не отправляя человека в PowerShell', async () => {
+  // SYSAT-16: цикл ушёл на обновление, помощник не запустился — окно писало «Синхронизатор не запущен», и компьютер
+  // часами был не на связи
+  const home = tmp();
+  const started = [];
+  const start = (args) => { started.push(args); fs.writeFileSync(path.join(home, 'run.lock'), '1'); };
+  const got = await updates.wake(home, start, { wait: 1000, sleep: async () => {} });
+  assert.equal(got.asking, true);
+  assert.deepEqual(started, [['run']], 'по нажатию — обычный запуск: он снимает паузу');
+  assert.equal(updates.revive(home, start), false, 'цикл уже идёт — второго нет');
+  fs.unlinkSync(path.join(home, 'run.lock'));
+  assert.equal(updates.revive(home, (args) => started.push(args)), true);
+  assert.deepEqual(started[1], ['run', '--watchdog'], 'сам по себе — тихий запуск, «sysai-agent stop» уважается');
+  const dead = await updates.wake(tmp(), () => {}, { wait: 1000, sleep: async () => {} });
+  assert.equal(dead.asking, false);
+  assert.match(dead.note, /не поднялся/);
 });
 
 // ---------------------------------------------------------------- разговоры окна на этом компьютере (lib/chats.js)

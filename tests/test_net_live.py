@@ -250,6 +250,31 @@ def test_a_push_that_lands_as_the_wait_times_out_is_kept_for_the_next_wait():
     assert ch._woken.is_set(), "the push that came after the timeout is still there for the next wait"
 
 
+def test_a_socks_system_proxy_does_not_keep_the_channel_down():
+    """SYSAT-16: «InvalidProxy: socks://127.0.0.1:51906 isn't a valid proxy: scheme socks isn't supported» — websockets
+    берёт системный прокси VPN-клиента и не может им пользоваться, канал не открывался никогда, компьютер всегда был
+    «не на связи», хотя пульс (urllib идёт мимо socks) работал. Теперь канал идёт напрямую, как пульс."""
+    class InvalidProxy(Exception):
+        pass
+    conn = _Conn([])
+    calls = []
+
+    def connect(url, additional_headers=None, **kw):
+        calls.append(kw)
+        if "proxy" not in kw:
+            raise InvalidProxy("socks://127.0.0.1:51906 isn't a valid proxy: scheme socks isn't supported")
+        return conn
+    ch = client_live.Channel("https://sysai.example", "sysai_tok", connect=connect).start()
+    try:
+        assert ch.wait(5), "канал открыт сразу, без паузы RETRY"
+        assert ch.up and ch.error == ""
+        assert calls[0].get("proxy", "unset") == "unset" and calls[1]["proxy"] is None
+    finally:
+        ch.stop()
+        conn.closed.set()
+    assert not client_live._proxy_refused(OSError("connection refused"))
+
+
 def test_without_websockets_the_channel_says_why_and_the_pulse_stays(monkeypatch):
     def no_package():
         raise ImportError("No module named 'websockets'")

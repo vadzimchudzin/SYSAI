@@ -44,6 +44,7 @@ class Channel:
         self._stop = threading.Event()
         self.error = ""  # why the channel is not held now ("" — it is)
         self.up = False
+        self._direct = False  # past the system proxy (see _proxy_refused)
         self._thread = None
 
     # ------------------------------------------------------------------ for the loop
@@ -75,9 +76,10 @@ class Channel:
             except ImportError as exc:
                 self._fail(f"нет пакета websockets ({exc}): живой канал выключен, работаем по пульсу")
                 return  # nothing to retry: the next update of the synchronizer brings the package
+            extra = {"proxy": None} if self._direct else {}
             try:
                 with connect(self.url, additional_headers={"Authorization": f"Bearer {self.token}"},
-                             open_timeout=15, close_timeout=5) as conn:
+                             open_timeout=15, close_timeout=5, **extra) as conn:
                     self.up, self.error, tries = True, "", 0
                     log.info("Живой канал SYSAI открыт: изменения приходят сразу")
                     self._woken.set()  # whatever changed while we were away: look once now
@@ -85,6 +87,12 @@ class Channel:
             except Exception as exc:  # noqa: BLE001 — any failure of the channel only means «по пульсу»
                 if self._stop.is_set():
                     break
+                if not self._direct and _proxy_refused(exc):
+                    # Windows names a proxy websockets cannot use (socks:// of a VPN client): the pulse goes past it
+                    # (urllib takes only http/https proxies), so the channel goes past it too — at once, not after RETRY
+                    self._direct = True
+                    log.info("Живой канал SYSAI: системный прокси не подходит (%s) — подключаюсь напрямую", exc)
+                    continue
                 self._fail(_reason(exc))
             self.up = False
             if self._stop.wait(RETRY[min(tries, len(RETRY) - 1)]):
@@ -112,6 +120,14 @@ class Channel:
         if why != self.error:
             log.warning("Живой канал SYSAI: %s", why)
         self.error, self.up = why, False
+
+
+def _proxy_refused(exc: Exception) -> bool:
+    """websockets ≥ 15 takes the system proxy itself; a socks one needs python-socks, which is not installed:
+    «InvalidProxy: socks://127.0.0.1:51906 isn't a valid proxy: scheme socks isn't supported»."""
+    text = f"{type(exc).__name__}: {exc}".lower()
+    return type(exc).__name__ == "InvalidProxy" or "python-socks" in text or "python_socks" in text \
+        or ("proxy" in text and "socks" in text)
 
 
 def _reason(exc: Exception) -> str:

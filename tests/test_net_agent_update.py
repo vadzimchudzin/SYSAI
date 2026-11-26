@@ -1,6 +1,7 @@
 """«Обновить сейчас» и установщик в один клик (TASKBAR T7–T8): the .exe SYSAI gives out with the server and the
 one-time code inside, the button «Обновить всех / выбранных», the revision in the pulse and the synchronizer
 updating at once instead of waiting for its retry."""
+import os
 import sys
 from pathlib import Path
 
@@ -252,11 +253,37 @@ def test_the_update_helper_stops_what_holds_the_files_before_installing(tmp_path
     файлы. Помощник ждал только цикл, падал и повторял через 6 часов, по кругу; ставил только установщик (он их
     останавливает). Теперь помощник останавливает их перед каждой попыткой, как установщик."""
     text = update.script(tmp_path, tmp_path / "w.whl", "9.9.9", 4242)
-    stop = text.index("taskkill /F /T /IM sysai-agent.exe")
-    install = text.index("tool install --force")
-    loop = text.index("for ($i = 0;")
-    assert loop < text.index("if ($i -gt 0) { Stop-Held }", loop) < install, "первая попытка мягкая, дальше — останавливает"
-    assert stop < install and "taskkill /F /T /IM sysai-agentw.exe" in text
+    compile(text, "update_helper.py", "exec")
+    stop = text.index('for exe in ("sysai-agent.exe", "sysai-agentw.exe")')
+    install = text.index('"tool", "install", "--force"')
+    loop = text.index("for i in range(3):")
+    assert loop < text.index("if i:\n                stop_held()", loop) < install, "первая попытка мягкая, дальше — останавливает"
+    assert stop < install and '"taskkill", "/F", "/T", "/IM", exe' in text
+
+
+def test_the_update_helper_is_python_on_the_base_interpreter_not_powershell(tmp_path, monkeypatch):
+    """SYSAT-16: цикл ушёл на обновление («Обновляюсь до 0.4.16»), а update.log так и не появился — помощник на
+    PowerShell с «-ExecutionPolicy Bypass -WindowStyle Hidden» не запустился (политика домена или антивирус режут именно
+    это), и компьютер был не на связи до следующего входа в Windows. Теперь помощник — Python из базового
+    интерпретатора uv (не из папки инструмента, которую uv заменяет), отдельно от job-объекта лаунчера."""
+    monkeypatch.setattr(update.paths, "WINDOWS", True)
+    calls = []
+
+    def popen(args, **kw):
+        calls.append((args, kw))
+        if kw["creationflags"] & update.BREAKAWAY:
+            raise PermissionError("job does not allow breakaway")
+    state = {}
+    assert update.start(tmp_path, tmp_path / "w.whl", "9.9.9", state, popen=popen)
+    assert len(calls) == 2, "без breakaway — вторая попытка, обычный запуск"
+    args, kw = calls[-1]
+    assert args[1:] == ["-I", "-X", "utf8", str(tmp_path / update.SCRIPT)] and "powershell" not in " ".join(args).lower()
+    assert kw["creationflags"] == update.DETACHED
+    helper = (tmp_path / update.SCRIPT).read_text(encoding="utf-8")
+    assert "ExecutionPolicy" not in helper and "'pid': %d" % os.getpid() in helper
+    assert "поднимет сторож" in helper, "не смог запустить цикл — говорит, кто поднимет"
+    assert update.start(tmp_path, tmp_path / "w.whl", "9.9.9", {}, popen=lambda *a, **k: (_ for _ in ()).throw(OSError())) \
+        is False
 
 
 def test_the_new_version_restarts_hermes_after_the_helper(tmp_path, monkeypatch):
@@ -285,3 +312,75 @@ def test_the_agent_card_names_the_window_sysai_gives_out(client, net_agent):
                 json={"versions": {"sysai-agent": installer.version(), "desktop": "0.0.1"}})
     page = client.get(f"/agents/{net_agent['id']}").text
     assert f"окно агента 0.0.1, SYSAI отдаёт {W.version()}" in page
+
+
+def test_the_watchdog_task_brings_a_stopped_loop_back(tmp_path, monkeypatch):
+    """SYSAT-16: цикл ушёл на обновление в 09:58, помощник не запустился — и до следующего входа в Windows никто его не
+    поднял (Run-ключ срабатывает только при входе). Теперь цикл сам ставит задачу планировщика «SYSAI Agent»: при входе
+    и каждые 5 минут `sysai-agentw run --watchdog`, без лимита в 3 дня, одна копия."""
+    from xml.etree import ElementTree as ET
+    from sysai_agent import watchdog
+    monkeypatch.setattr(watchdog.paths, "WINDOWS", True)
+    monkeypatch.setenv("USERDOMAIN", "SYSAT-16")
+    monkeypatch.setenv("USERNAME", "user")
+    seen = []
+
+    class Done:
+        def __init__(self, code):
+            self.returncode, self.stdout, self.stderr = code, b"", b""
+
+    def run(args, **kw):
+        seen.append(args)
+        if args[1] == "/Create":
+            text = Path(args[args.index("/XML") + 1]).read_text(encoding="utf-16")
+            seen.append(text)
+        return Done(1 if args[1] == "/Query" and len(seen) == 1 else 0)
+    state = {}
+    exe = r"C:\Users\user\.local\bin\sysai-agentw.exe"
+    assert watchdog.ensure(tmp_path, exe, state, run=run) == ""
+    text = next(s for s in seen if isinstance(s, str))
+    ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+    task = ET.fromstring(text.split("\n", 1)[1])
+    assert task.find(".//t:Exec/t:Command", ns).text == exe
+    assert task.find(".//t:Exec/t:Arguments", ns).text == "run --watchdog"
+    assert task.find(".//t:Repetition/t:Interval", ns).text == "PT5M"
+    assert task.find(".//t:LogonTrigger", ns) is not None
+    assert task.find(".//t:ExecutionTimeLimit", ns).text == "PT0S", "по умолчанию задачу снимают через 3 дня"
+    assert task.find(".//t:MultipleInstancesPolicy", ns).text == "IgnoreNew"
+    assert task.find(".//t:StopIfGoingOnBatteries", ns).text == "false"
+    assert task.find(".//t:Principal/t:UserId", ns).text == "SYSAT-16\\user"
+    assert state["watchdog"]["sha"] and not list(tmp_path.glob("*.xml")), "временный XML убран"
+    creates = [a for a in seen if isinstance(a, list) and a[1] == "/Create"]
+    assert len(creates) == 1
+    assert watchdog.ensure(tmp_path, exe, state, run=run) == "" and \
+        len([a for a in seen if isinstance(a, list) and a[1] == "/Create"]) == 1, "задача на месте — не трогаем"
+    assert watchdog.ensure(tmp_path, exe.replace("user", "other"), state, run=run) == ""
+    assert len([a for a in seen if isinstance(a, list) and a[1] == "/Create"]) == 2, "другая программа — перерегистрация"
+
+
+def test_the_watchdog_start_is_quiet_and_respects_stop(tmp_path, monkeypatch):
+    """Сторож запускает `run --watchdog` каждые 5 минут: пока цикл идёт — молча выходит; после «sysai-agent stop»
+    (и пока установщик работает) — не поднимает; обычный `run` (установщик, помощник обновления, вход) снимает паузу."""
+    monkeypatch.setattr(core.paths, "WINDOWS", False)
+    (tmp_path / "run.lock").write_text(str(os.getppid()), encoding="utf-8")  # a live loop, not this process
+    assert core.run(tmp_path, watchdog=True, cycles=1) == 0
+    assert (tmp_path / "run.lock").exists(), "чужой цикл не тронут"
+    (tmp_path / "run.lock").unlink()
+    assert core.stop(tmp_path) is True and (tmp_path / "paused").exists()
+    started = []
+    monkeypatch.setattr(core, "_lock", lambda home: started.append(home))
+    assert core.run(tmp_path, watchdog=True, cycles=1) == 0 and started == [], "на паузе сторож ничего не запускает"
+    assert core.run(tmp_path, cycles=1) == 0 and started == [tmp_path] and not (tmp_path / "paused").exists()
+
+
+def test_the_loop_registers_its_watchdog_and_survives_when_it_cannot(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(core.paths, "WINDOWS", True)
+    asked = []
+    core._keep_alive(tmp_path, lambda home, command, state: asked.append(command) or "")
+    assert asked, "цикл ставит сторожа при каждом запуске (ensure сам решает, нужно ли)"
+
+    def broken(*a):
+        raise RuntimeError("Отказано в доступе")
+    core._keep_alive(tmp_path, broken)  # never raises: the loop works without the watchdog
+    core._keep_alive(tmp_path, lambda *a: "ERROR: Access is denied.")
+    assert "Сторож синхронизатора не поставлен" in caplog.text

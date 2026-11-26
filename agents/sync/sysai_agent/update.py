@@ -11,15 +11,17 @@ import hashlib
 import os
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 from . import __version__, fsutil, paths
 
 RETRY = 6 * 3600
-SCRIPT = "update.ps1"
+SCRIPT = "update_helper.py"
 FOLDER = "updates"
 DETACHED = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+BREAKAWAY = 0x01000000  # CREATE_BREAKAWAY_FROM_JOB
 
 
 class UpdateError(Exception):
@@ -108,45 +110,130 @@ def fetch(home: Path, client, got: dict) -> Path:
     return path
 
 
-def _ps(text) -> str:
-    return "'" + str(text).replace("'", "''") + "'"
+HELPER = r'''"""SYSAI: the synchronizer's update helper. Runs on the base Python (not the tool's folder uv replaces), waits
+for the loop, installs the checked wheel with uv, starts the loop again. Standard library only."""
+import ctypes
+import os
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+
+ARGS = __ARGS__
+NO_WINDOW = 0x08000000
+DETACHED = 0x00000008 | 0x00000200 | NO_WINDOW
+BREAKAWAY = 0x01000000
+QUIET = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def log(text):
+    with open(ARGS["log"], "a", encoding="utf-8") as out:
+        out.write(time.strftime("%Y-%m-%dT%H:%M:%S") + " " + text + "\n")
+
+
+def wait(pid, seconds):
+    try:
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x00100000, False, int(pid))  # SYNCHRONIZE
+        if h:
+            k.WaitForSingleObject(h, int(seconds * 1000))
+            k.CloseHandle(h)
+    except Exception:  # noqa: BLE001
+        time.sleep(5)
+
+
+def path():
+    """PATH as a new logon would see it (the installer put uv and sysai-agent there), plus ~/.local/bin."""
+    parts = []
+    try:
+        import winreg
+        for root, key in ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+                          (winreg.HKEY_CURRENT_USER, "Environment")):
+            try:
+                with winreg.OpenKey(root, key) as k:
+                    parts.append(os.path.expandvars(winreg.QueryValueEx(k, "Path")[0]))
+            except OSError:
+                pass
+    except ImportError:
+        pass
+    parts += [os.path.join(os.path.expanduser("~"), ".local", "bin"), os.environ.get("PATH", "")]
+    return os.pathsep.join(p for p in parts if p)
+
+
+def spawn(args):
+    """Out of any job object of the parent when Windows allows it, so nothing takes the new loop down with it."""
+    for flags in (DETACHED | BREAKAWAY, DETACHED):
+        try:
+            subprocess.Popen(args, creationflags=flags, close_fds=True, **QUIET)
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def stop_held():
+    """Hermes keeps the hub tools (sysai-agent mcp ...) and hooks running: they hold the files uv replaces. The
+    installer stops them the same way; the new version restarts Hermes (restart_pending), which starts them again."""
+    for exe in ("sysai-agent.exe", "sysai-agentw.exe"):
+        subprocess.run(["taskkill", "/F", "/T", "/IM", exe], creationflags=NO_WINDOW, **QUIET)
+    time.sleep(2)
+
+
+def main():
+    log("обновление синхронизатора %s -> %s" % (ARGS["from"], ARGS["to"]))
+    wait(ARGS["pid"], 120)
+    os.environ["PATH"] = path()
+    uv = shutil.which("uv")
+    if not uv:
+        log("нет uv: обновление отложено")
+    else:
+        ok = False
+        for i in range(3):
+            if i:
+                stop_held()
+            with open(ARGS["log"], "a", encoding="utf-8") as out:
+                done = subprocess.run([uv, "tool", "install", "--force", "--python", "3.12", ARGS["wheel"]],
+                                      stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                      creationflags=NO_WINDOW)
+            ok = done.returncode == 0
+            if ok:
+                break
+            time.sleep(20)
+        log("установлен " + ARGS["to"] if ok else
+            "не установился (файлы заняты другой программой?) - повторю позже, работает прежняя версия")
+    runner = shutil.which("sysai-agentw") or shutil.which("sysai-agent")
+    if runner and spawn([runner, "run"]):
+        log("синхронизатор запущен")
+    else:
+        log("синхронизатор не запущен отсюда: его поднимет сторож (задача «SYSAI Agent») в течение 5 минут")
+
+
+try:
+    main()
+except Exception:  # noqa: BLE001 — whatever happens, the reason is in update.log and the watchdog brings the loop back
+    try:
+        log("помощник обновления упал: " + traceback.format_exc().replace("\n", " | "))
+    except Exception:  # noqa: BLE001
+        pass
+'''
 
 
 def script(home: Path, wheel: Path, version: str, pid: int) -> str:
-    """The helper in PowerShell 5.1: wait for the loop, install the checked wheel, start the loop again."""
-    home = Path(home)
-    return f"""$ErrorActionPreference = 'Continue'
-$ProgressPreference = 'SilentlyContinue'
-$log = {_ps(home / 'logs' / 'update.log')}
-function Log([string]$t) {{ Add-Content -Path $log -Value ((Get-Date -Format 's') + ' ' + $t) -Encoding UTF8 }}
-Log {_ps(f'обновление синхронизатора {__version__} -> {version}')}
-try {{ Wait-Process -Id {int(pid)} -Timeout 120 -ErrorAction SilentlyContinue }} catch {{}}
-# Hermes keeps the hub tools (sysai-agent mcp ...) and hooks running: they hold the files uv replaces. The installer
-# stops them the same way; Hermes is restarted by the new version (restart_pending), which starts them again.
-function Stop-Held {{
-  & taskkill /F /T /IM sysai-agent.exe *> $null
-  & taskkill /F /T /IM sysai-agentw.exe *> $null
-  Start-Sleep -Seconds 2
-}}
-$env:Path = @([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'),
-              (Join-Path $env:USERPROFILE '.local\\bin')) -join ';'
-$uv = (Get-Command uv -ErrorAction SilentlyContinue).Source
-if (-not $uv) {{ Log 'нет uv: обновление отложено' }}
-else {{
-  $ok = $false
-  for ($i = 0; ($i -lt 3) -and (-not $ok); $i++) {{
-    if ($i -gt 0) {{ Stop-Held }}
-    & $uv tool install --force --python 3.12 {_ps(wheel)} *>> $log
-    $ok = ($LASTEXITCODE -eq 0)
-    if (-not $ok) {{ Start-Sleep -Seconds 20 }}
-  }}
-  if ($ok) {{ Log {_ps('установлен ' + version)} }}
-  else {{ Log 'не установился (файлы заняты другой программой?) - повторю позже, работает прежняя версия' }}
-}}
-$runner = Get-Command 'sysai-agentw' -ErrorAction SilentlyContinue
-if (-not $runner) {{ $runner = Get-Command 'sysai-agent' -ErrorAction SilentlyContinue }}
-if ($runner) {{ Start-Process -FilePath $runner.Source -ArgumentList 'run' -WindowStyle Hidden; Log 'синхронизатор запущен' }}
-"""
+    """The helper in Python: wait for the loop, install the checked wheel, start the loop again. Before it was a
+    PowerShell script started with «-ExecutionPolicy Bypass -WindowStyle Hidden»: a policy set by the domain or an
+    antivirus stops exactly that, the helper never ran (no update.log at all) and the loop that left for it was gone."""
+    args = {"log": str(Path(home) / "logs" / "update.log"), "wheel": str(wheel), "from": __version__, "to": str(version),
+            "pid": int(pid)}
+    return HELPER.replace("__ARGS__", repr(args))
+
+
+def interpreter() -> str:
+    """The base Python (uv's managed one), not the tool's folder: `uv tool install --force` replaces that folder, and
+    a helper running from it would hold the very files it replaces. pythonw — no console."""
+    base = Path(getattr(sys, "_base_executable", "") or sys.executable)
+    quiet = base.with_name("pythonw.exe")
+    return str(quiet if quiet.exists() else base)
 
 
 def start(home: Path, wheel: Path, version: str, state: dict, popen=None, build: str = "") -> bool:
@@ -157,15 +244,17 @@ def start(home: Path, wheel: Path, version: str, state: dict, popen=None, build:
     home = Path(home)
     (home / "logs").mkdir(parents=True, exist_ok=True)
     path = home / SCRIPT
-    fsutil.atomic_write(path, "\ufeff" + script(home, wheel, version, os.getpid()))  # BOM: PowerShell 5.1 reads UTF-8
+    fsutil.atomic_write(path, script(home, wheel, version, os.getpid()))
     state.update(update_to=key_of({"version": version, "build": build}), update_at=time.time())  # not again before RETRY
     state.pop("update_force", None)  # «обновить сейчас» is spent: the next try is the usual one
     state["restart_pending"] = True  # the helper stops the hub tools Hermes runs: the new version restarts Hermes
     fsutil.write_json(home / "state.json", state)
-    try:
-        popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", str(path)],
-              creationflags=DETACHED, close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-              stderr=subprocess.DEVNULL, cwd=str(home))
-    except OSError:
-        return False
-    return True
+    args = [interpreter(), "-I", "-X", "utf8", str(path)]
+    for flags in (DETACHED | BREAKAWAY, DETACHED):  # out of the launcher's job object when Windows allows it
+        try:
+            popen(args, creationflags=flags, close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL, cwd=str(home))
+            return True
+        except OSError:
+            continue
+    return False

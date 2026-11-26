@@ -111,9 +111,30 @@ async function check({ home, server, token, state, request, window = '' }) {
 
 // «Установить»: the window asks the running loop to do it now (a «wake» file beside «stop», which core._wait watches).
 // Nothing is installed from here — a second installer would fight the first one for the same files.
-function wake(home) {
+// The loop is gone (run.lock missing): the window starts it itself — «sysai-agentw run» — and does not tell the person
+// to open PowerShell. `start(args)` spawns the launcher detached; `watchdog` — the quiet start that respects
+// «sysai-agent stop» (the pause), the plain one (a click) lifts it. True — a start was made.
+function revive(home, start, { watchdog = true } = {}) {
+  if (fs.existsSync(path.join(home, 'run.lock')) || typeof start !== 'function') return false;
+  try {
+    start(watchdog ? ['run', '--watchdog'] : ['run']);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// «Установить» / «Повторить»: a loop that is not running is started first, then asked.
+async function wake(home, start, { wait = 15000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   if (!fs.existsSync(path.join(home, 'run.lock'))) {
-    return { asking: false, note: 'Синхронизатор на этом компьютере не запущен: обновите установщиком со страницы агента' };
+    if (!revive(home, start, { watchdog: false })) {
+      return { asking: false, note: 'Синхронизатор на этом компьютере не запущен, и окно не смогло его запустить: '
+        + 'переустановите со страницы агента' };
+    }
+    for (let t = 0; t < wait && !fs.existsSync(path.join(home, 'run.lock')); t += 500) await sleep(500);
+    if (!fs.existsSync(path.join(home, 'run.lock'))) {
+      return { asking: false, note: 'Окно запустило синхронизатор, но он не поднялся: журнал — logs\\sync.log' };
+    }
   }
   fs.writeFileSync(path.join(home, 'wake'), 'wake');
   return { asking: true };
@@ -184,4 +205,4 @@ function watch({ home, changed, key = offerKey, every = 3000, timer = { set: set
   return () => timer.clear(id);
 }
 
-module.exports = { cmp, compare, offerOf, desktopOf, tail, check, wake, status, readJson, offerKey, accessKey, watch };
+module.exports = { cmp, compare, offerOf, desktopOf, tail, check, wake, revive, status, readJson, offerKey, accessKey, watch };

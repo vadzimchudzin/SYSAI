@@ -32,6 +32,8 @@ function Update-PathNow {
 function Stop-Sync {
     # the running synchronizer holds its files: asked to stop, then (if it did not) stopped by force
     $lock = Join-Path $SysaiHome 'run.lock'
+    # the watchdog task would start the loop again in the middle of the installation: paused until the last step
+    if (Test-Path $SysaiHome) { Set-Content -Path (Join-Path $SysaiHome 'paused') -Value 'paused' -ErrorAction SilentlyContinue }
     if (Test-Path $lock) {
         Set-Content -Path (Join-Path $SysaiHome 'stop') -Value 'stop' -ErrorAction SilentlyContinue
         for ($i = 0; ($i -lt 60) -and (Test-Path $lock); $i++) { Start-Sleep -Seconds 1 }

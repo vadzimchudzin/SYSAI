@@ -1121,7 +1121,7 @@ function ipc() {
     // the window counts too: a newer window on offer with the synchronizer current is still «есть обновление»
     return updates.check({ home: HOME, server: cfg.server, token: cfg.token, request: netJson, window: VERSION });
   });
-  handle('update:now', () => updates.wake(HOME));
+  handle('update:now', () => updates.wake(HOME, startLoop));
   // «Что с обновлением сейчас»: окно спрашивает каждые пару секунд после «Установить» — ставит синхронизатор в
   // фоне, и человек должен видеть, что дело идёт (и где встало, если не идёт).
   handle('update:status', () => updates.status({ home: HOME }));
@@ -1204,4 +1204,20 @@ function ipc() {
   // Новый документ доступов (администратор включил соты или поменял профиль): окно переспрашивает разрешение на рой
   // сразу. Раньше оно спрашивало один раз при запуске — включённые соты не появлялись без перезапуска окна.
   updates.watch({ home: HOME, key: updates.accessKey, changed: () => sendOrQueue('swarm:changed', {}) });
+  // Синхронизатор должен идти всегда: пока окно открыто, оно само поднимает остановившийся цикл (сторож-задача Windows
+  // делает то же, но окно замечает раньше и работает и там, где задачу поставить не дали).
+  setTimeout(() => updates.revive(HOME, startLoop), 20000);
+  setInterval(() => updates.revive(HOME, startLoop), 120000).unref();
+}
+
+// «sysai-agentw run» без консоли, отдельно от окна: закрытое окно цикл не уносит.
+function startLoop(args) {
+  const cfg = config.load(HOME);
+  if (!cfg.launcher || !fs.existsSync(cfg.launcher)) throw new Error('не найден sysai-agentw');
+  const env = { ...process.env, SYSAI_HOME: HOME };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const child = spawn(cfg.launcher, args, { detached: true, stdio: 'ignore', windowsHide: true, env, cwd: HOME });
+  child.on('error', (e) => log(`синхронизатор не запустился: ${e.message || e}`));
+  child.unref();
+  log(`синхронизатор не шёл — окно запустило его (${args.join(' ')})`);
 }

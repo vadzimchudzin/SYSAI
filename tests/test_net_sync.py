@@ -781,11 +781,12 @@ def test_the_synchronizer_updates_itself_only_to_the_wheel_sysai_signed(pc, monk
     [(args, kw)] = started
     wheel = home / "updates" / "sysai_agent-9.9.9-py3-none-any.whl"
     assert hashlib.sha256(wheel.read_bytes()).hexdigest() == installer.wheel()[2]
-    assert args[0] == "powershell" and args[-2:] == ["-File", str(home / update.SCRIPT)] and kw["creationflags"] == update.DETACHED
+    assert args[-1] == str(home / update.SCRIPT) and args[1:4] == ["-I", "-X", "utf8"]
+    assert kw["creationflags"] == update.DETACHED | update.BREAKAWAY
     helper = (home / update.SCRIPT).read_text(encoding="utf-8")
-    assert helper.startswith("\ufeff") and f"Wait-Process -Id {os.getpid()}" in helper
-    assert f"uv tool install --force --python 3.12 '{wheel}'" in helper and "-ArgumentList 'run'" in helper
-    assert "Stop-Process" not in helper and "if ($i -gt 0) { Stop-Held }" in helper  # the first try stops nothing
+    assert f"'pid': {os.getpid()}" in helper and repr(str(wheel)) in helper
+    assert '"tool", "install", "--force", "--python", "3.12", ARGS["wheel"]' in helper and 'spawn([runner, "run"])' in helper
+    assert "if i:\n                stop_held()" in helper  # the first try stops nothing
     state = json.loads((home / "state.json").read_text(encoding="utf-8"))
     assert state["offer"]["version"] == "9.9.9"
     assert state["update_to"] == update.key_of(state["offer"]) and not (home / "run.lock").exists()

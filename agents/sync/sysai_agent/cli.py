@@ -23,6 +23,7 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--no-restart", action="store_true", help="не перезапускать шлюз Hermes")
     r = sub.add_parser("run", help="работать в фоне: пульс каждые 5 минут, синхронизация при изменениях")
     r.add_argument("--every", type=int, default=core.EVERY, help="секунд между пульсами (по умолчанию 300)")
+    r.add_argument("--watchdog", action="store_true", help="так запускает сторож (задача Windows): молча, если цикл уже идёт")
     st = sub.add_parser("status", help="что на этом компьютере")
     st.add_argument("--json", action="store_true", help="в JSON (для установщика)")
     m = sub.add_parser("mcp", help="запустить MCP-сервер из хаба под охраной доступов (так его зовёт Hermes)")
@@ -106,7 +107,7 @@ def main(argv=None) -> int:
                 core.log.warning("Ошибка: %s", e)
             return 1 if report["errors"] else 0
         if args.cmd == "run":
-            return core.run(home, every=max(30, args.every))
+            return core.run(home, every=max(30, args.every), watchdog=args.watchdog)
         if args.cmd == "desktop":
             from . import desktop
             try:

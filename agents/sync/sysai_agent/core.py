@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from . import __version__, desktop, fsutil, hermes, hermes_patch, hubsync, live as livechan, paths, secret, signing, update
+from . import watchdog as keeper_mod
 from .client import ApiError, Client
 
 log = logging.getLogger("sysai_agent")
@@ -324,6 +325,20 @@ def _lock(home: Path):
     return None
 
 
+def _keep_alive(home: Path, keeper=None) -> None:
+    """The watchdog task in place (Windows): a loop that leaves for any reason is back within five minutes."""
+    if not paths.WINDOWS:
+        return
+    try:
+        state = fsutil.read_json(home / "state.json", {}) or {}
+        why = (keeper or keeper_mod.ensure)(home, desktop._launcher(launcher()), state)
+    except Exception as exc:  # noqa: BLE001 — without the watchdog the loop works as it always did
+        why = str(exc)
+    if why:
+        log.warning("Сторож синхронизатора не поставлен (%s): если цикл остановится, он поднимется только при входе "
+                    "в Windows", why)
+
+
 def _open_live(cfg: dict, token: str):
     return livechan.Channel(cfg["server"], token).start()
 
@@ -339,21 +354,32 @@ def _note_live(home: Path, channel) -> None:
 
 
 def run(home: Path | None = None, every: int = EVERY, transport=None, cycles: int = 0, sleep=time.sleep,
-        live=None) -> int:
+        live=None, watchdog: bool = False, keeper=None) -> int:
     """The loop: a full synchronization at the start, then a pulse every `every` seconds; a full one again when the
     server's revisions differ from the applied ones, after an error, or once an hour. `cycles` > 0 — for tests.
 
     `live(cfg, token)` opens the live channel (live.py): a push from SYSAI ends the wait at once, so the pulse — and
     the synchronization it decides on — comes now. Without one (tests with their own transport, or the channel is
-    down) the loop is exactly the pulse every `every` seconds it always was."""
+    down) the loop is exactly the pulse every `every` seconds it always was.
+
+    `watchdog` — started by the watchdog task (watchdog.py) every five minutes: silent when the loop already runs, and
+    nothing while «sysai-agent stop» or the installer paused it. A plain start lifts the pause."""
     if live is None and transport is None:
         live = _open_live
     home = Path(home or paths.home())
+    if watchdog and keeper_mod.paused(home):
+        return 0
+    if not watchdog:
+        keeper_mod.resume(home)
     (home / "stop").unlink(missing_ok=True)
     lock = _lock(home)
     if lock is None:
-        log.info("Синхронизатор уже работает на этом компьютере")
+        if not watchdog:
+            log.info("Синхронизатор уже работает на этом компьютере")
         return 0
+    if watchdog:
+        log.info("Синхронизатор поднят сторожем: прежний цикл остановился")
+    _keep_alive(home, keeper)
     channel, opened_for = None, None
     try:
         last_full, failed, n = 0.0, True, 0
@@ -488,6 +514,7 @@ def _wait(home: Path, seconds: int, sleep, channel=None) -> str:
 def stop(home: Path | None = None, wait: int = 60, sleep=time.sleep) -> bool:
     """Asks the running loop to stop; True once it has (or none ran)."""
     home = Path(home or paths.home())
+    keeper_mod.pause(home)  # the watchdog must not start it again: paused until a plain «run»
     lock = home / "run.lock"
     if not lock.exists():
         return True
