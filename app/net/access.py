@@ -33,6 +33,7 @@ SECTION_RU = {"commands": "Команды на ПК", "folders": "Папки", "
               "chat": "Кто может писать агенту", "skills": "Хаб: навыки и инструменты", "files": "Хранилище",
               "plc": "Сеть контроллеров", "edits": "Правки без вопросов",
               "swarm": "Рой агентов"}
+MEMORY_BANK = "sysai"  # the one bank of the company: every agent and every bee remembers into it
 TIERS = ("cheap", "mid", "strong", "vision", "auto")
 MODEL_TIERS = ("cheap", "mid", "strong", "vision")  # a real model behind each, chosen in the settings
 TEXT_TIERS = ("cheap", "mid", "strong")
@@ -755,6 +756,8 @@ def render_hermes(agent: str, rules: dict, server: str, tools=None, cache=()) ->
                                              "SYSAI_TOOL_DIR": "${SYSAI_HOME}/tools/" + tool["name"]}}
             if spec.get("timeout"):  # a long job (compilation, a program driven by the mouse) is not cut at 300 s
                 mcp[tool["name"]]["timeout"] = int(spec["timeout"])
+    from . import memory
+    shared = memory.configured()
     cfg = {
         "model": {"provider": "custom", "base_url": f"{server}/v1", "default": f"sysai/{main}",
                   "api_key": "${SYSAI_AGENT_TOKEN}"},
@@ -783,14 +786,17 @@ def render_hermes(agent: str, rules: dict, server: str, tools=None, cache=()) ->
         # the rules reach Hermes's own tools too: files, the internet, commands (fail closed — no answer, no action)
         "hooks": {"pre_tool_call": [{"command": HOOK_COMMAND, "matcher": "|".join(hook_tools(rules)),
                                      "timeout": HOOK_TIMEOUT, "fail_closed": True}]},
-        "memory": {"memory_enabled": True, "user_profile_enabled": True, "provider": ""},
+        # the shared memory (Hindsight behind SYSAI) when it is connected; Hermes installs its plugin by itself and
+        # keeps its own MEMORY.md / USER.md on as well
+        "memory": {"memory_enabled": True, "user_profile_enabled": True, "provider": "hindsight" if shared else ""},
         "security": {"redact_secrets": True},
         "mcp_servers": mcp,
         "skills": {"external_dirs": ["${SYSAI_HOME}/hub"],
                    **({"create_dir": "${SYSAI_HOME}/proposals"} if rules["skills"]["propose"] else {})},
         "sysai": {"agent": agent, "terminal": rules["commands"]["run"], "folders": rules["folders"],
                   "programs": rules["programs"], "internet": rules["internet"], "schedule": rules["schedule"],
-                  "chat": rules["chat"], "hub_tools": hub_tools, "files": rules["files"]},
+                  "chat": rules["chat"], "hub_tools": hub_tools, "files": rules["files"],
+                  **({"memory": {"url": f"{server}/v1/memory", "bank": MEMORY_BANK}} if shared else {})},
     }
     marked = [t for t in TIERS if t in cache and t in tiers]
     if marked:

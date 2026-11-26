@@ -40,6 +40,8 @@ OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
 OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
 TICNOTE_APPKEY = os.getenv("TICNOTE_APPKEY", "").strip()
 VOICE_SERVICE_URL = os.getenv("SYSAI_VOICE_SERVICE_URL", "").strip().rstrip("/")
+MEMORY_URL = os.getenv("SYSAI_MEMORY_URL", "").strip().rstrip("/")   # Hindsight, the shared memory of the agents
+MEMORY_KEY = os.getenv("SYSAI_MEMORY_KEY", "").strip()
 VOICE_SERVICE_TOKEN = os.getenv("SYSAI_VOICE_SERVICE_TOKEN", "").strip()
 try:
     VOICE_MATCH_THRESHOLD = float(os.getenv("SYSAI_VOICE_MATCH_THRESHOLD", "0.55"))

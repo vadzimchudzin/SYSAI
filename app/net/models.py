@@ -243,3 +243,21 @@ class NetDebug(Base):
     ref_id = Column(Integer, nullable=False)
     request = Column(JSON, nullable=True)
     response = Column(JSON, nullable=True)
+
+
+class NetMemory(Base):
+    """The journal of the shared memory (Hindsight): every «remember» an agent sends goes here first, then to Hindsight.
+    Nothing is lost when Hindsight is down, and recall answers from here until it is back."""
+    __tablename__ = "net_memory"
+    __table_args__ = (UniqueConstraint("bank", "digest", name="uq_net_memory_bank_digest"),
+                      Index("ix_net_memory_bank_at", "bank", "at"))
+    id = Column(Integer, primary_key=True)
+    at = Column(DateTime(timezone=True), default=now)
+    agent_id = Column(Integer, ForeignKey("net_agents.id", ondelete="SET NULL"), nullable=True)
+    bank = Column(String(64), nullable=False)
+    document_id = Column(String(200), default="")
+    context = Column(String(300), default="")
+    text = Column(Text, nullable=False)
+    digest = Column(String(64), nullable=False)                        # sha256 of the text: a resent item is one row
+    delivered = Column(Boolean, default=False)                         # Hindsight took it (2xx)
+    delivered_at = Column(DateTime(timezone=True), nullable=True)

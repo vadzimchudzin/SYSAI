@@ -33,6 +33,8 @@ CONFIG_BACKUP = "config.before-sysai.yaml"
 ALLOWLIST = "shell-hooks-allowlist.json"
 HOOK_EVENT = "pre_tool_call"
 SOUL_BACKUP = "SOUL.before-sysai.md"
+MEMORY_CONFIG = "hindsight/config.json"   # the Hindsight plugin of Hermes reads it first
+MEMORY_ENV = ("HINDSIGHT_API_URL", "HINDSIGHT_API_KEY")
 NO_WINDOW = 0x08000000 if paths.WINDOWS else 0  # CREATE_NO_WINDOW: no console flashing from the background
 
 
@@ -85,18 +87,46 @@ def _env_value(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def env_text(current: str, values: dict) -> str:
+def env_text(current: str, values: dict, drop=()) -> str:
+    """Our lines after the mark; the person's lines stay. `drop` — our keys that go away when not in `values`."""
     keep = []
     for line in current.splitlines():
         key = line.split("=", 1)[0].strip()
         key = key[len("export "):].strip() if key.startswith("export ") else key
-        if line.strip() == ENV_MARK or ("=" in line and key in values):
+        if line.strip() == ENV_MARK or ("=" in line and (key in values or key in drop)):
             continue
         keep.append(line)
     while keep and not keep[-1].strip():
         keep.pop()
     lines = keep + ([""] if keep else []) + [ENV_MARK] + [f"{k}={_env_value(str(v))}" for k, v in values.items()]
     return "\n".join(lines) + "\n"
+
+
+def memory_config(profile_dir: Path, shared) -> bool:
+    """The Hindsight plugin of the profile goes to SYSAI (/v1/memory) — the address and the key come from .env.
+    Without the shared memory our config.json goes away (one the person wrote stays). True when the file changed."""
+    path = Path(profile_dir) / MEMORY_CONFIG
+    text = fsutil.read_text(path)
+    try:
+        current = json.loads(text) if text.strip() else None
+    except ValueError:
+        current = None
+    ours = isinstance(current, dict) and current.get("sysai") is True
+    if not (isinstance(shared, dict) and shared.get("url")):
+        if ours:
+            path.unlink(missing_ok=True)
+            return True
+        return False
+    if current is not None and not ours:  # the person's own setup: kept aside once, then ours
+        backup = path.with_name("config.before-sysai.json")
+        if not backup.exists():
+            fsutil.atomic_write(backup, text)
+    want = {"sysai": True, "mode": "local_external", "bank_id": str(shared.get("bank") or "sysai"), "timeout": 30}
+    if current == want:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fsutil.atomic_write(path, json.dumps(want, ensure_ascii=False, indent=2) + "\n")
+    return True
 
 
 def apply(profile_dir: Path, harness_config: dict, soul: str, home: Path, token: str, server: str,
@@ -123,9 +153,15 @@ def apply(profile_dir: Path, harness_config: dict, soul: str, home: Path, token:
         changed.append("config.yaml")
     if allow_hooks(profile_dir, merged):
         changed.append(ALLOWLIST)
+    shared = (harness_config.get("sysai") or {}).get("memory") if isinstance(harness_config.get("sysai"), dict) else None
+    if memory_config(profile_dir, shared):
+        changed.append(MEMORY_CONFIG)
+    values = {"SYSAI_AGENT_TOKEN": token, "SYSAI_HOME": str(home), "SYSAI_URL": server}
+    if isinstance(shared, dict) and shared.get("url"):
+        values.update(HINDSIGHT_API_URL=str(shared["url"]), HINDSIGHT_API_KEY=token)
     env_path = profile_dir / ".env"
     env_now = fsutil.read_text(env_path)
-    env_new = env_text(env_now, {"SYSAI_AGENT_TOKEN": token, "SYSAI_HOME": str(home), "SYSAI_URL": server})
+    env_new = env_text(env_now, values, drop=MEMORY_ENV)
     if env_new != env_now:
         fsutil.atomic_write(env_path, env_new, private=True)
         changed.append(".env")

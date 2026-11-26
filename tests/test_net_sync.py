@@ -1074,3 +1074,37 @@ def test_only_a_superuser_sets_the_address_for_agents(client, net_on):
     r = client.post("/agents/server", data={"server": "ftp://x"}, follow_redirects=False)
     assert r.status_code == 303 and "error=" in r.headers["location"]
     assert settings_store.get("agents_server") == ""
+
+
+def test_the_shared_memory_goes_to_hermes_through_sysai_and_leaves_with_it(pc, monkeypatch):
+    from app import config
+    profile = pc["profile"]
+    report = core.sync_once(pc["home"], transport=pc["send"])
+    assert report["errors"] == [] and not (profile / hermes.MEMORY_CONFIG).exists()
+    assert "HINDSIGHT_API" not in (profile / ".env").read_text(encoding="utf-8")
+    assert yaml.safe_load((profile / "config.yaml").read_text(encoding="utf-8"))["memory"]["provider"] == ""
+    monkeypatch.setattr(config, "MEMORY_URL", "http://hindsight:8888")
+    monkeypatch.setattr(config, "MEMORY_KEY", "hs-secret")
+    report = core.sync_once(pc["home"], transport=pc["send"])
+    assert report["errors"] == [] and hermes.MEMORY_CONFIG in report["changed"]
+    cfg = yaml.safe_load((profile / "config.yaml").read_text(encoding="utf-8"))
+    assert cfg["memory"] == {"memory_enabled": True, "user_profile_enabled": True, "provider": "hindsight"}
+    plugin = json.loads((profile / hermes.MEMORY_CONFIG).read_text(encoding="utf-8"))
+    assert plugin == {"sysai": True, "mode": "local_external", "bank_id": "sysai", "timeout": 30}
+    env = (profile / ".env").read_text(encoding="utf-8")
+    assert "HINDSIGHT_API_URL=http://testserver/v1/memory" in env and f"HINDSIGHT_API_KEY={pc['token']}" in env
+    assert "hs-secret" not in env  # the key of Hindsight stays on the server
+    assert core.sync_once(pc["home"], transport=pc["send"])["changed"] == []
+    monkeypatch.setattr(config, "MEMORY_URL", "")
+    report = core.sync_once(pc["home"], transport=pc["send"])
+    assert hermes.MEMORY_CONFIG in report["changed"] and not (profile / hermes.MEMORY_CONFIG).exists()
+    assert "HINDSIGHT_API" not in (profile / ".env").read_text(encoding="utf-8")
+
+
+def test_a_hindsight_setup_of_the_person_is_kept_aside(tmp_path):
+    own = tmp_path / hermes.MEMORY_CONFIG
+    own.parent.mkdir(parents=True)
+    own.write_text('{"mode": "cloud", "api_key": "mine"}', encoding="utf-8")
+    assert hermes.memory_config(tmp_path, None) is False and own.exists()  # no shared memory: the person's stays
+    assert hermes.memory_config(tmp_path, {"url": "https://s/v1/memory", "bank": "sysai"}) is True
+    assert json.loads((tmp_path / "hindsight" / "config.before-sysai.json").read_text(encoding="utf-8"))["api_key"] == "mine"

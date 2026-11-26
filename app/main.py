@@ -300,6 +300,11 @@ async def health(request: Request):
         out["build"] = installer.build()[:12]
     except Exception:  # noqa: BLE001 — health check answers even when the synchronizer sources are unreadable
         out["sync"] = ""
+    try:  # the shared memory: what the last request to Hindsight showed (no request from here)
+        from .net import memory
+        out["memory"] = memory.status(probe=False)
+    except Exception:  # noqa: BLE001
+        out["memory"] = None
     # The address the agents are given in their signed document. Behind a platform that mounts the app under a
     # prefix (Hostless: /apps/sysai) a mismatch here is the difference between the gateway and a platform 404:
     # compare `public` with what the browser shows, and `public`+/v1/models must answer with the gateway's JSON.

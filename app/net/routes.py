@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 
 from .. import config, settings_store, storage
 from ..db import Department, Employee, SessionLocal, User
-from . import access, agents, desktop, enabled, files, gateway, hub, hub_bundles, installer, journal, live, mcp, pictures, soul, spend, trace
+from . import access, agents, desktop, memory, enabled, files, gateway, hub, hub_bundles, installer, journal, live, mcp, pictures, soul, spend, trace
 from .models import NetAgent, NetAgentToken, NetSkill
 
 router = APIRouter()
@@ -1308,3 +1308,25 @@ async def v1_embeddings(request: Request):
         return JSONResponse(await _in_thread(gateway.embed, ctx, body, request.headers.get("x-sysai-project") or ""))
     except gateway.GatewayError as exc:
         return JSONResponse(exc.body(), exc.status)
+
+
+# ============================================================================= the shared memory (Hindsight)
+@router.api_route("/v1/memory/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+async def v1_memory(path: str, request: Request):
+    ctx, problem = await _in_thread(_agent_ctx, request)
+    if problem:
+        return problem
+    body = await request.body()
+    parsed = None
+    if body and "json" in (request.headers.get("content-type") or ""):
+        try:
+            parsed = json.loads(body)
+        except ValueError:
+            return _api_error(400, "Нужен JSON", "invalid_request")
+    try:
+        status, headers, content = await _in_thread(memory.forward, ctx.agent_id, request.method, path,
+                                                    request.url.query.encode(), body,
+                                                    request.headers.get("content-type") or "", parsed)
+    except memory.MemoryRefused as exc:
+        return _api_error(exc.status, exc.message, "memory")
+    return Response(content, status, headers=headers)
