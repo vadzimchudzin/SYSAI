@@ -4,7 +4,7 @@
 import { h, icon, clear, basename } from './dom.js';
 import { render as renderMd } from './md.js';
 
-import { describeTool, answeredError, builtProject } from './toolname.mjs';
+import { describeTool, answeredError, builtProject, logoFor } from './toolname.mjs';
 import { split } from './chips.mjs';
 
 export { describeTool, answeredError };
@@ -405,7 +405,9 @@ export class Conversation {
     const sorted = [...(params.options || [])];
     for (const o of sorted) {
       const primary = o.kind === 'allow_once' || (isQuestion && !/^skip$/i.test(o.name || ''));
-      const b = h('button', { class: `btn sm ${primary ? 'primary' : o.kind && o.kind.startsWith('reject') ? '' : 'outline'}`, text: optionLabel(o) });
+      const logo = isQuestion ? logoFor(optionLabel(o)) : '';
+      const b = h('button', { class: `btn sm ${primary ? 'primary' : o.kind && o.kind.startsWith('reject') ? '' : 'outline'}` },
+        ...(logo ? [h('img', { class: 'opt-ico', src: logo, alt: '' })] : []), h('span', { text: optionLabel(o) }));
       b.addEventListener('click', () => this._answer(reqId, { outcome: { outcome: 'selected', optionId: o.optionId } },
         `${isQuestion ? 'Ответ' : 'Решение'}: ${optionLabel(o)}`));
       opts.append(b);
@@ -429,7 +431,8 @@ export class Conversation {
       const inputs = choices.map((c, i) => {
         const input = h('input', { type: multi ? 'checkbox' : 'radio', name, value: c, checked: !multi && i === 0 });
         const label = h('label', {}, input);
-        if (icons[c]) label.append(h('img', { class: 'opt-ico', src: icons[c], alt: '' }));
+        const logo = icons[c] || logoFor(c);
+        if (logo) label.append(h('img', { class: 'opt-ico', src: logo, alt: '' }));
         label.append(h('span', { text: c }));
         form.append(label);
         return input;

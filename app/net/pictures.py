@@ -1,6 +1,6 @@
 """Пак картинок оборудования в хранилище: индекс строится при первом подключении и живёт рядом с паком.
 
-Пак — папка хранилища (по умолчанию «Общее/Картинки»). Индекс — файл `_index.json` в той же папке: что где лежит,
+Пак — папка хранилища «ОПО/Картинки» (раздел отдела ОПО — там же его ищет агент на ПК: pic-index, plc-project). Индекс — файл `_index.json` в той же папке: что где лежит,
 что это за механизм (нория, муз, шнек, триер…), какие у него состояния и сколько их (3, 4, 5 — сколько есть на
 самом деле), чем состояния отличаются. Агент сначала ищет картинку здесь и только потом рисует свою.
 
@@ -15,13 +15,24 @@ import sys
 from .. import config
 from . import files
 
-PACK = "Общее/Картинки"
+PACK = "ОПО/Картинки"
+FALLBACK = "Общее/Картинки"  # where there is no department ОПО (and where the pack lay before)
 INDEX_NAME = "_index.json"
 MAX_PICTURES = 20000
 
 
 class PicturesError(Exception):
     pass
+
+
+def pack(rights) -> str:
+    """The pack folder: «ОПО/Картинки» when the section ОПО exists (as the engineer and the agent look for it), else
+    «Общее/Картинки»."""
+    try:
+        files.listing(rights, PACK.split("/")[0], limit=1)
+        return PACK
+    except files.FilesError:
+        return FALLBACK
 
 
 def _picindex():
@@ -51,8 +62,9 @@ def _walk(rights, folder: str, depth: int = 0) -> list:
     return out
 
 
-def build(rights, folder: str = PACK) -> dict:
+def build(rights, folder: str = "") -> dict:
     """Read the pack and write its index next to it. -> {index, stats}"""
+    folder = folder or pack(rights)
     pic = _picindex()
     rows, skipped = [], []
     for one in _walk(rights, folder):
@@ -86,8 +98,9 @@ def build(rights, folder: str = PACK) -> dict:
     return {"index": index, "stats": stats}
 
 
-def load(rights, folder: str = PACK, rebuild: bool = False) -> dict:
+def load(rights, folder: str = "", rebuild: bool = False) -> dict:
     """The index of the pack; built on the first call (that is the «first connection»), then read as is."""
+    folder = folder or pack(rights)
     if not rebuild:
         try:
             got = files.read_text(rights, f"{folder}/{INDEX_NAME}")
@@ -99,8 +112,9 @@ def load(rights, folder: str = PACK, rebuild: bool = False) -> dict:
     return build(rights, folder)["index"]
 
 
-def find(rights, query: str, state: str = "", limit: int = 10, folder: str = PACK) -> dict:
+def find(rights, query: str, state: str = "", limit: int = 10, folder: str = "") -> dict:
     """Sets by meaning, best first — over the pack in the storage."""
+    folder = folder or pack(rights)
     pic = _picindex()
     index = load(rights, folder)
     try:
@@ -109,11 +123,12 @@ def find(rights, query: str, state: str = "", limit: int = 10, folder: str = PAC
         raise PicturesError(str(exc)) from None
 
 
-def missing(rights, equipment: str, states: list, folder: str = PACK) -> dict:
+def missing(rights, equipment: str, states: list, folder: str = "") -> dict:
     """Чего в паке не хватает для механизма: каких состояний нет ни у одного набора.
 
     По этому списку агент рисует недостающее (на прозрачном фоне) и кладёт в пак — второй раз не рисует.
     """
+    folder = folder or pack(rights)
     pic = _picindex()
     index = load(rights, folder)
     want = [str(s).strip().lower() for s in (states or []) if str(s).strip()]
@@ -139,12 +154,13 @@ def placeholder(state: str = "unknown", size: int = 0) -> bytes:
     return pic.placeholder(state, size or pic.PLACEHOLDER_SIZE)
 
 
-def ensure(rights, equipment: str, states: list, folder: str = PACK) -> dict:
+def ensure(rights, equipment: str, states: list, folder: str = "") -> dict:
     """Дорисовать в пак то, чего в нём нет: по нулю на каждое недостающее состояние.
 
     Кладёт `{папка}/{механизм}/{механизм}_{состояние}.png` и пересобирает индекс. Второй раз то же самое не
     рисуется: после пересборки состояние уже есть в паке.
     """
+    folder = folder or pack(rights)
     equipment = str(equipment or "").strip()
     if not equipment:
         raise PicturesError("Не сказано, для какого механизма рисовать")
@@ -166,8 +182,9 @@ def ensure(rights, equipment: str, states: list, folder: str = PACK) -> dict:
             "have": after["have"], "missing": after["missing"], "complete": after["complete"]}
 
 
-def overview(rights, equipment: str = "", folder: str = PACK) -> dict:
+def overview(rights, equipment: str = "", folder: str = "") -> dict:
     """What the pack holds: kinds of equipment, how many sets and pictures, and the states each set has."""
+    folder = folder or pack(rights)
     pic = _picindex()
     index = load(rights, folder)
     sets = pic.sets_of(index["pictures"])

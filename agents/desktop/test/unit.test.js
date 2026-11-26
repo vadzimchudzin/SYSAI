@@ -2434,7 +2434,9 @@ test('плашка компиляции в диалоге — после сбо�
   const { builtProject } = await import('../renderer/js/toolname.mjs');
   assert.equal(builtProject({ status: 'completed', title: 'mcp__plc_kit__plc_project_build: Элеватор' }), 'plc');
   assert.equal(builtProject({ status: 'completed', title: 'mcp_machine_expert_me_create' }), 'plc');
-  assert.equal(builtProject({ status: 'completed', title: 'mcp__oni_project__oni_new_project' }), 'hmi');
+  assert.equal(builtProject({ status: 'completed', title: 'mcp__oni_project__oni_new_project' }), '', 'пустой проект — ещё не экраны');
+  assert.equal(builtProject({ status: 'completed', title: 'mcp__oni_project__oni_screens' }), 'hmi');
+  assert.equal(builtProject({ status: 'completed', title: 'mcp__ebpro_cmtp__cmtp_check' }), 'hmi', 'EasyBuilder тоже');
   assert.equal(builtProject({ status: 'completed', title: 'tool_call: mcp__plc_kit__plc_project_build x',
     rawInput: { name: 'mcp__plc_kit__plc_project_build' } }), 'plc');
   assert.equal(builtProject({ status: 'in_progress', title: 'mcp__plc_kit__plc_project_build' }), '');
@@ -2442,5 +2444,20 @@ test('плашка компиляции в диалоге — после сбо�
   assert.equal(builtProject({ status: 'completed', title: 'mcp__plc_kit__plc_project_build',
     content: [{ type: 'content', content: { type: 'text', text: 'ОШИБКА (plc-kit/plc_project_build): нет шаблона' } }] }), '');
   const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'app.js'), 'utf8');
-  assert.ok(app.includes('compileCard: (kind) => compileInChat(conv, kind)') && app.includes("say('compiled'"));
+  assert.ok(app.includes('compileCard: (kind) => compileInChat(conv, kind)') && app.includes("'hmiCompiled' : 'compiled'"));
+  const lib = require('../lib/projects');
+  assert.ok(typeof lib === 'object');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'projects.js'), 'utf8');
+  assert.ok(src.includes('hmiCompiled:') && src.includes('hmi_compiled'), 'экраны: свой ответ, этап «Экраны», а не «Компиляция» ПЛК');
+});
+
+test('вопрос агента с вариантами-программами — с маленьким лого программы', async () => {
+  const { logoFor } = await import('../renderer/js/toolname.mjs');
+  assert.equal(logoFor('Machine Expert (ST)'), 'img/format-me.svg');
+  assert.equal(logoFor('EasyBuilder Pro — Weintek cMT3092X'), 'img/format-easybuilder.svg');
+  assert.equal(logoFor('ONI Visual Studio'), 'img/format-oni.svg');
+  assert.equal(logoFor('Haiwell Happy (LD)'), 'img/format-hawell.svg');
+  assert.equal(logoFor('Свой стиль'), '');
+  const chat = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'chat.js'), 'utf8');
+  assert.ok(chat.includes('logoFor(optionLabel(o))') && chat.includes('icons[c] || logoFor(c)'));
 });

@@ -839,10 +839,10 @@ def pictures_page(request: Request, q: str = "", state: str = "", equipment: str
     try:
         over = pictures.overview(rights, equipment=equipment)
     except (pictures.PicturesError, files.FilesError) as exc:
-        over = {"folder": pictures.PACK, "pictures": 0, "sets": 0, "kinds": [], "updated": ""}
+        over = {"folder": pictures.pack(rights), "pictures": 0, "sets": 0, "kinds": [], "updated": ""}
         error = error or str(exc)
     return _page(request, "net/pictures.html", over=over, found=found, q=q, state=state, equipment=equipment,
-                 pack=pictures.PACK, msg=msg, error=error, boss=me["role"] == "superuser")
+                 pack=pictures.pack(rights), msg=msg, error=error, boss=me["role"] == "superuser")
 
 
 @router.post("/pictures/index")

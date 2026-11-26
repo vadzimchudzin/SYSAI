@@ -252,8 +252,11 @@ function compileInChat(conv, kind) {
   (async () => {
     const info = await api.projects.info(project.name);
     const pl = info.pipeline || {};
-    const stage = (pl.stages || []).find((x) => x.stage === (kind === 'hmi' ? 'hmi' : 'build'));
-    if (!stage || stage.skipped || stage.state === 'done') { box.remove(); return; }
+    const hmi = kind === 'hmi';
+    const stage = (pl.stages || []).find((x) => x.stage === (hmi ? 'hmi' : 'build'));
+    // экраны агент сам отмечает готовыми до компиляции инженером — для них карточка уходит по ответу (hmi_compiled)
+    const settled = hmi ? Boolean((pl.facts || {}).hmi_compiled) : stage && stage.state === 'done';
+    if (!stage || stage.skipped || settled) { box.remove(); return; }
     const plan = await api.apps.plan(info.path, pl.facts || {}).catch(() => null);
     const side = ((plan && plan.environment) || {})[kind === 'hmi' ? 'hmi' : 'plc'] || {};
     const open = side.ready && side.id ? { id: side.id, title: side.program, file: side.file } : null;
@@ -263,14 +266,15 @@ function compileInChat(conv, kind) {
       send({ text: wrap([{ label: `${info.name} · ${label}`, text: info.prompts[what] }], ''), files: [] }, conv);
     };
     box.append(open ? h('img', { class: 'logo', src: `img/format-${open.id}.svg`, alt: '' }) : icon('code', 'sm'),
-      h('div', {}, h('b', { text: `Проект собран — скомпилируйте в ${program}` }),
-        h('span', { text: open ? 'Откройте, скомпилируйте и скажите, что вышло. Подключиться к контроллеру можно прямо из среды.'
-          : 'Среда на этом компьютере не найдена: откройте файл проекта вручную и скажите, что вышло.' })),
+      h('div', {}, h('b', { text: hmi ? `Экраны собраны — скомпилируйте в ${program}` : `Проект собран — скомпилируйте в ${program}` }),
+        h('span', { text: !open ? 'Файл для среды не найден в проекте: откройте его вручную и скажите, что вышло.'
+          : hmi ? 'Откройте, скомпилируйте и скажите, что вышло. Загрузить на панель можно прямо из среды.'
+            : 'Откройте, скомпилируйте и скажите, что вышло. Подключиться к контроллеру можно прямо из среды.' })),
       h('div', { class: 'pj-compile-acts' },
         open ? h('button', { class: 'open-app', onclick: () => pane.projects.openIn(open) },
           h('img', { src: `img/format-${open.id}.svg`, alt: '' }), h('span', { text: `Открыть в ${open.title}` })) : null,
-        h('button', { class: 'btn sm ok', onclick: () => say('compiled', 'скомпилировано без ошибок') }, icon('check', 'sm'), h('span', { text: 'Скомпилировалось' })),
-        h('button', { class: 'btn sm warn', onclick: () => say('compileErrors', 'ошибки компиляции') }, icon('alert', 'sm'), h('span', { text: 'Есть ошибки' }))));
+        h('button', { class: 'btn sm ok', onclick: () => say(hmi ? 'hmiCompiled' : 'compiled', hmi ? 'экраны скомпилированы' : 'скомпилировано без ошибок') }, icon('check', 'sm'), h('span', { text: 'Скомпилировалось' })),
+        h('button', { class: 'btn sm warn', onclick: () => say(hmi ? 'hmiCompileErrors' : 'compileErrors', 'ошибки компиляции') }, icon('alert', 'sm'), h('span', { text: 'Есть ошибки' }))));
     box.hidden = false;
     if (conv.id === S.current) stick();
   })().catch(() => box.remove());

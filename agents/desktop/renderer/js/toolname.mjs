@@ -136,8 +136,10 @@ export function answeredError(d) {
 
 // the tools after which a project file exists and is compiled in the vendor's program: the chat puts the compile card
 // under the call (app.js → compileInChat). Pure: the tests import it.
+// Экраны «собраны», когда агент их проверил или нарисовал целиком — не на создании пустого проекта (oni_new_project):
+// карточка компиляции экранов до самих экранов только путает.
 const BUILT = { plc_project_build: 'plc', plc_build: 'plc', me_create: 'plc', me_update: 'plc', hawell_export: 'plc',
-  oni_new_project: 'hmi' };
+  oni_screens: 'hmi', oni_check: 'hmi', cmtp_check: 'hmi' };
 export function builtProject(data) {
   if (!data || data.status !== 'completed' || answeredError(data)) return '';
   const title = String(data.title || '').trim();
@@ -146,4 +148,18 @@ export function builtProject(data) {
   if (name === 'tool_call' && input) name = String(input.name || input.tool_name || input.tool || '');
   const mcp = splitMcp(name);
   return BUILT[mcp ? mcp.tool : name] || '';
+}
+
+// Вариант ответа — программа: маленькое лого рядом (Hermes спрашивает через clarify, лого он передать не умеет —
+// окно узнаёт программу по названию). Нет совпадения — ''.
+const LOGOS = [
+  [/machine\s*expert|ecostruxure|schneider|\bm2[0-9]{2}\b|\btm2[0-9]{2}/i, 'img/format-me.svg'],
+  [/easy\s*builder|weintek|\bc?mt[0-9]|\bemt[0-9]|\.cmtp|\.emtp/i, 'img/format-easybuilder.svg'],
+  [/\boni\b|flexem/i, 'img/format-oni.svg'],
+  [/haiwell|hawell|\bhappy\b/i, 'img/format-hawell.svg'],
+];
+export function logoFor(text) {
+  const s = String(text || '');
+  for (const [re, src] of LOGOS) if (re.test(s)) return src;
+  return '';
 }

@@ -27,10 +27,10 @@ def _pack(rights) -> None:
     """Нория с тремя состояниями и шнек с четырьмя — как в настоящем паке."""
     for name, color in (("нория off.png", (128, 128, 128)), ("нория работа.png", (40, 160, 40)),
                         ("нория авария.png", (200, 40, 40))):
-        files.put(rights, f"{pictures.PACK}/Нория/{name}", data=_png(color))
+        files.put(rights, f"{pictures.pack(rights)}/Нория/{name}", data=_png(color))
     for name, color in (("shnekOff.png", (128, 128, 128)), ("shnekOn1.png", (40, 160, 40)),
                         ("shnekOn2.png", (40, 160, 40)), ("shnekAlarm.png", (200, 40, 40))):
-        files.put(rights, f"{pictures.PACK}/Шнек/{name}", data=_png(color))
+        files.put(rights, f"{pictures.pack(rights)}/Шнек/{name}", data=_png(color))
 
 
 def test_the_pack_is_indexed_on_the_first_call_and_understood_by_equipment(client):
@@ -72,7 +72,7 @@ def test_the_index_is_written_next_to_the_pack_and_not_rebuilt_every_time(client
     first = pictures.build(rights)["index"]
     again = pictures.load(rights)
     assert again["updated"] == first["updated"] and len(again["pictures"]) == 7
-    assert files.info(rights, f"{pictures.PACK}/{pictures.INDEX_NAME}")["size"] > 0
+    assert files.info(rights, f"{pictures.pack(rights)}/{pictures.INDEX_NAME}")["size"] > 0
 
 
 def test_an_empty_pack_says_so_instead_of_failing(client):
@@ -121,3 +121,19 @@ def test_the_picture_pack_is_a_view_of_the_storage_not_a_menu_item_of_its_own(cl
     files_page = client.get('/files').text
     assert '<a class="nx-tab on" href="/files"' in files_page
     assert '<a class="nx-tab" href="/pictures">' in files_page, "с хранилища видно, что есть пак картинок"
+
+
+def test_the_pack_is_in_the_opo_section_where_the_agent_looks_for_it(client):
+    """Агент на ПК (pic-index, plc-project) берёт картинки из «ОПО/Картинки», а кабинет индексировал «Общее/Картинки» —
+    пак, загруженный в раздел ОПО, кабинет не видел. Есть отдел ОПО — пак там; нет — прежнее место."""
+    from app.db import Department, SessionLocal
+    rights = files.for_person(BOSS)
+    assert pictures.pack(rights) == pictures.FALLBACK
+    with SessionLocal() as s:
+        s.add(Department(name="ОПО"))
+        s.commit()
+    rights = files.for_person(BOSS)
+    assert pictures.pack(rights) == "ОПО/Картинки"
+    _pack(rights)
+    assert pictures.build(rights)["stats"]["folder"] == "ОПО/Картинки"
+    assert pictures.find(rights, "нория авария")["sets"]

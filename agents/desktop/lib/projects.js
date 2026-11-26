@@ -589,6 +589,12 @@ function prompts(info) {
     compileErrors: `Проект «${info.name}», навык plc-project. ${where}\nКомпиляция в среде не прошла — есть ошибки. `
       + 'Отметь этап «Компиляция» как problem, спроси меня текст ошибок (или прочитай их me_build, если Machine Expert на этом '
       + 'ПК есть), разбери каждую, исправь программу и собери проект заново; потом я скомпилирую ещё раз.',
+    // «Компиляция экранов»: the same card after the screens — EasyBuilder Pro or ONI compiles the panel project
+    hmiCompiled: `Проект «${info.name}», навык plc-project. ${where}\nДа, окей: я скомпилировал экраны панели в среде — ошибок нет. `
+      + 'Запиши это (plc_stage_update hmi done, facts {hmi_compiled: "да"}) и переходи дальше: предложи мне документацию.',
+    hmiCompileErrors: `Проект «${info.name}», навык plc-project. ${where}\nКомпиляция экранов в среде панели не прошла — есть ошибки. `
+      + 'Отметь этап «Экраны» как problem, спроси меня текст ошибок, разбери каждую (cmtp_check / oni_check, теги — '
+      + 'plc_tag_check), исправь экраны и собери заново; потом я скомпилирую ещё раз.',
     decide: {
       scope: ask('объём проекта', 'полностью / только ПЛК / только экраны'),
       controller: ask('контроллер (марка и серия)', 'по ТЗ; не нашёл — спроси'),
