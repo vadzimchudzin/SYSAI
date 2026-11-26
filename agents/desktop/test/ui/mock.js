@@ -175,9 +175,9 @@
         { id: 'oni', title: 'ONI Visual Studio', kind: 'hmi', open: 'file', file: PROJECT + '/hmi', vendor: 'ONI (Flexem)', serves: 'панели ONI/Flexem — экраны и мнемосхемы' },
         { id: 'easybuilder', title: 'EasyBuilder Pro', kind: 'hmi', open: 'file', file: PROJECT + '/hmi/Line.cmtp', vendor: 'Weintek', serves: 'панели cMT/eMT — экраны и мнемосхемы' },
         { id: 'me', title: 'EcoStruxure Machine Expert', kind: 'plc', open: 'file', file: PROJECT + '/plc/Elevator.project', vendor: 'Schneider Electric', serves: 'контроллеры M2xx/M5xx (TM241, TM251, TM262…)' },
-        { id: 'hawell', title: 'Haiwell Happy', kind: 'plc', open: 'paste', file: PROJECT + '/hawell/program.il', vendor: 'Haiwell', serves: 'контроллеры Haiwell — программа списком инструкций' },
+        { id: 'hawell', title: 'Haiwell Happy', kind: 'plc', open: 'file', file: PROJECT + '/hawell/Line.gpc', vendor: 'Haiwell', serves: 'контроллеры Haiwell — проект .gpc, программа LD' },
       ],
-      open: async (id) => ({ id, exe: '', file: '', clipboard: id === 'hawell', auto: false, len: 900 }),
+      open: async (id) => ({ id, exe: '', file: '', clipboard: false, auto: true }),
 
       // «где и что будет»: в стенде железо проекта — M241 и панель cMT3072X
       plan: async () => {

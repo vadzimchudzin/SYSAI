@@ -19,10 +19,11 @@ FORMATS = (
      "note": "настоящий .project: plc_project_build собирает его из папки ST и шаблона с тем же контроллером; "
              "языки — LD и ST"},
     {"id": "hawell", "bundle": "haiwell-happy", "title": "Haiwell Happy", "kind": "plc", "icon": "img/format-hawell.svg", "ext": ".gpc",
-     "read": False, "write": False,
-     "note": "язык у Haiwell только LD. Сам .gpc — закрытое сжатие вендора (не zlib/lzma/bz2/zstd, не XOR с ключом; энтропия 7,06), пишется "
-             "только в Haiwell Happy. Программа для Haiwell делается из спецификации: hawell_export → program.il "
-             "(STL — штатный язык среды, LD ↔ STL по F7), program.ld.txt, io.csv"},
+     "read": True, "write": True,
+     "note": "язык у Haiwell только LD. .gpc разобран (docs/opo/HAIWELL_GPC_FORMAT.md) и пишется инструментом "
+             "haiwell-happy: hawell_export собирает из спецификации готовый проект <проект>.gpc (программа, подписи "
+             "адресов, заголовки сетей), hawell_write — из списка сетей, hawell_info читает. Записанное открывает "
+             "Haiwell Happy V2.2.13"},
     {"id": "oni", "bundle": "oni-project", "title": "ONI", "kind": "hmi", "icon": "img/format-oni.svg", "ext": ".fsprj",
      "read": True, "write": True,
      "note": "экраны: проект — папка с <имя>.fsprj и HMI/Frame/**/*.wcfg, окна и объекты это открытый XML "

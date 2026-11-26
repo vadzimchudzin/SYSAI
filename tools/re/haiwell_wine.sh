@@ -3,7 +3,10 @@
 # Usage:
 #   tools/re/haiwell_wine.sh setup  "<path to HaiwellHappy ... Setup.exe>"
 #   tools/re/haiwell_wine.sh grab        # in a separate shell: keeps copies of the temp section files
+#   tools/re/haiwell_wine.sh patch       # stand only: SendKeys calls -> no-ops (wine raises run-time error 70 on them)
 #   tools/re/haiwell_wine.sh run         # starts Happy on DISPLAY=:99 (start Xvfb :99 first)
+# UI under wine: xdotool keys do not reach Happy's text boxes; drive them with tools/re/haiwell_wctl.py
+# (Windows python in the prefix: wine python.exe haiwell_wctl.py tops | kids "<title>" | settext <hwnd> <text> | btn ...).
 # See docs/opo/HAIWELL_GPC_FORMAT.md.
 set -euo pipefail
 export WINEPREFIX=${WINEPREFIX:-/root/.wine32} WINEARCH=win32 DISPLAY=${DISPLAY:-:99} XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/tmp}
@@ -42,7 +45,22 @@ grab)
   O="$WINEPREFIX/grab"; mkdir -p "$O"
   inotifywait -m -q -e create --format '%f' "$APP" | while read -r f; do
     n=$(date +%s%N); ln "$APP/$f" "$O/$n-$f" 2>/dev/null && echo "grab $n-$f"; done ;;
+patch)
+  # every rtcSendKeys call is `ff 15 1c 11 40 00` (call [IAT 0x40111c], stdcall, 2 args) -> `add esp,8; nop x3`
+  [ -f "$APP/HaiwellHappy.exe.orig" ] || cp "$APP/HaiwellHappy.exe" "$APP/HaiwellHappy.exe.orig"
+  python3 - "$APP/HaiwellHappy.exe.orig" "$APP/HaiwellHappy.exe" <<'PY'
+import sys
+src, dst = sys.argv[1:3]
+data = open(src, "rb").read()
+old, new = bytes.fromhex("ff151c114000"), bytes.fromhex("83c408909090")
+n = data.count(old)
+if n != 25:
+    sys.exit(f"expected 25 SendKeys calls in V2.2.13, found {n}: another build, check the IAT slot first")
+open(dst, "wb").write(data.replace(old, new))
+print(f"patched {n} SendKeys calls")
+PY
+  ;;
 run)
   cd "$APP"; exec env WINEDEBUG=${WINEDEBUG:--all} wine HaiwellHappy.exe ;;
-*) sed -n '2,7p' "$0"; exit 1 ;;
+*) sed -n '2,11p' "$0"; exit 1 ;;
 esac

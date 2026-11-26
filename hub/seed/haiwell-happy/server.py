@@ -1,7 +1,8 @@
 """MCP-сервер haiwell-happy: проект контроллера Haiwell Happy (`.gpc`, язык только LD).
 
-Отдельный инструмент, а не часть `plc-kit`: Haiwell — своя среда со своим закрытым форматом, и путать её с
-Schneider Machine Expert нельзя. Пока разобрано только то, что видно в заголовке; инструмент так и говорит.
+Отдельный инструмент, а не часть `plc-kit`: Haiwell — своя среда со своим форматом, и путать её с Schneider Machine
+Expert нельзя. Формат .gpc разобран (docs/opo/HAIWELL_GPC_FORMAT.md): файл читается и пишется, записанное открывает
+Haiwell Happy.
 
 Запускается синхронизатором на ПК (sysai-agent mcp haiwell-happy) и говорит по stdio построчным JSON-RPC 2.0.
 """
@@ -13,18 +14,19 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hawell  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 PATH = {"type": "string", "description": r"Файл проекта Haiwell Happy (.gpc), например C:\Projects\line\plc\Line.gpc"}
 SPEC = {"type": "string", "description": r"Файл спецификации проекта (_work\spec\project.spec.json) — его делает plc_spec"}
 OUT = {"type": "string", "description": r"Папка проекта, куда положить hawell/, например C:\Projects\line"}
 INSTRUCTIONS = (
-    "Программа контроллера Haiwell Happy. Язык LD, и у среды есть язык инструкций (STL): LD ↔ STL по F7, "
-    "в руководстве Haiwell у каждой инструкции стоит поддержка IL — поэтому программа отдаётся списком "
-    "инструкций, это штатный язык среды, а не обходной путь. hawell_program показывает программу из "
-    "спецификации, hawell_export пишет папку hawell/ (program.il, program.ld.txt, io.csv, comments.txt, README.txt), "
-    "hawell_read читает её обратно. Сам .gpc не пишется и не читается: тело — закрытое сжатие вендора, его "
-    "сохраняет только Haiwell Happy; hawell_info и hawell_check говорят об этом прямо. Программу Machine "
-    "Expert / CODESYS делает plc-kit, экраны панели — oni-project и ebpro-cmtp."
+    "Программа контроллера Haiwell Happy (.gpc, язык LD). hawell_info читает .gpc: проект, блоки, программу по "
+    "сетям списком инструкций, подписи адресов. hawell_check — находки по файлу. hawell_program показывает "
+    "программу из спецификации, hawell_export пишет папку hawell/ с готовым проектом <проект>.gpc (открывается в "
+    "Haiwell Happy) и файлами для чтения (program.il, program.ld.txt, io.csv, comments.txt, README.txt), "
+    "hawell_read читает её обратно и сверяет .gpc с program.il. hawell_write пишет .gpc из списка сетей. "
+    "Писатель знает: LD/LDI/LDU/LDD, AND/ANDI/ANDU/ANDD, OR/ORI/ORU/ORD, ANB/ORB, MPS/MRD/MPP, OUT/SET/RST, "
+    "TON/TOF/TP (база 1s/100ms/10ms), CTU/CTD/CTUD, MOV/ADD/SUB; один блок MAIN. Программу Machine Expert / "
+    "CODESYS делает plc-kit, экраны панели — oni-project и ebpro-cmtp."
 )
 
 
@@ -41,31 +43,47 @@ def _rw(name, title, description, props, required):
     return t
 
 
+NETWORKS = {"type": "array", "description": (
+    "Сети программы, по порядку. Сеть — массив строк IL: первая начинается с LD/LDI/LDU/LDD, дальше контакты и "
+    "выходы, например [\"LD X0\", \"OR M0\", \"ANDI X1\", \"OUT M0\"], [\"LD M0\", \"TON T0, K50, 100ms\"], "
+    "[\"LD X3\", \"LDI X4\", \"AND X5\", \"ORB\", \"SET M1\"], [\"LD SM0\", \"MOV K123, V10\"]."),
+    "items": {"type": "array", "items": {"type": "string"}}}
+
 TOOLS = [
-    _ro("hawell_info", "Сведения о файле Haiwell Happy",
-        "Что за файл .gpc: заголовок Haiwell, размер, энтропия тела, есть ли zlib-потоки. `decoded: false` "
-        "значит, что схему LD из файла прочитать нельзя — это состояние формата (закрытое сжатие вендора), "
-        "а не ошибка вызова. Программа для Haiwell делается из спецификации: hawell_export.",
+    _ro("hawell_info", "Прочитать проект Haiwell Happy",
+        "Читает .gpc: версия формата, имя проекта, блоки программы и в каждом — сети списком инструкций, "
+        "подписи адресов и заголовки сетей. `complete: false` — в программе есть инструкции, которые разборщик "
+        "пока не знает (такие сети помечены строкой «// opcode …»); контейнер и подписи при этом прочитаны.",
         {"path": PATH}),
     _ro("hawell_check", "Проверка файла Haiwell Happy",
-        "Подтверждает формат и говорит, чего в нём не хватает: заголовок, размер, состояние разбора. "
-        "По строке на находку, без догадок о содержимом схемы.",
+        "Подтверждает формат (заголовок, CRC блоков) и говорит, что не так: неразобранные сети, сети без "
+        "выхода. По строке на находку.",
         {"path": PATH}),
     _ro("hawell_program", "Программа для Haiwell из спецификации (без записи)",
         "Собирает программу контроллера из спецификации проекта и показывает её, ничего не записывая: схемы "
-        "списком инструкций (STL), таблицу сигналов и адресов X/Y/M/T/D, замечания. Годится, чтобы посмотреть "
+        "списком инструкций, таблицу сигналов и адресов X/Y/M/T/V, замечания. Годится, чтобы посмотреть "
         "до записи и согласовать с инженером.",
         {"spec_file": SPEC}, ("spec_file",)),
-    _rw("hawell_export", "Записать программу для Haiwell Happy",
-        "Пишет папку hawell/ рядом с проектом: program.il (список инструкций — штатный язык Haiwell Happy, "
-        "LD ↔ STL по F7), program.ld.txt (та же схема лестницей), io.csv (сигналы и адреса), comments.txt "
-        "(подписи для File → Import → Component comment table) и README.txt "
-        "(что сделать в программе, по шагам). Сам .gpc не пишется: формат закрытый, его сохраняет Haiwell Happy.",
+    _rw("hawell_export", "Записать проект Haiwell Happy из спецификации",
+        "Пишет папку hawell/ рядом с проектом: <проект>.gpc — готовый проект Haiwell Happy (программа, подписи "
+        "адресов, заголовки сетей; открывается File → Open), program.il (та же программа списком инструкций), "
+        "program.ld.txt (лестница текстом), io.csv (сигналы и адреса), comments.txt и README.txt.",
         {"spec_file": SPEC, "out_dir": OUT}, ("spec_file", "out_dir")),
     _ro("hawell_read", "Прочитать записанный экспорт",
-        "Обратное чтение hawell/: адреса из io.csv, проверка, что адрес один на сигнал и что в program.il только "
-        "инструкции Haiwell. Так видно, что записанное читается, а не только пишется.",
+        "Обратное чтение hawell/: адреса из io.csv (адрес один на сигнал), инструкции program.il, и .gpc — "
+        "прочитанный обратно и сверенный с program.il (`gpc.matches_il`).",
         {"out_dir": OUT}, ("out_dir",)),
+    _rw("hawell_write", "Записать .gpc из списка сетей",
+        "Пишет проект Haiwell Happy (.gpc) из сетей IL: один блок MAIN, подписи адресов (comments: {\"X0\": "
+        "\"Пуск\"}), заголовки сетей (network_comments: {\"1\": \"Самоподхват\"}). Сразу читает файл обратно и "
+        "возвращает, совпало ли. Существующий файл не перезаписывает без overwrite: true.",
+        {"path": PATH, "networks": NETWORKS, "project": {"type": "string", "description": "Имя проекта в Haiwell"},
+         "comments": {"type": "object", "additionalProperties": {"type": "string"},
+                      "description": "Подписи адресов: {\"X0\": \"Пуск\", \"Y0\": \"Мотор\"}"},
+         "network_comments": {"type": "object", "additionalProperties": {"type": "string"},
+                              "description": "Заголовки сетей по номеру с 1: {\"1\": \"Пуск/стоп\"}"},
+         "overwrite": {"type": "boolean", "description": "Перезаписать существующий файл"}},
+        ("path", "networks")),
 ]
 
 
@@ -133,6 +151,10 @@ def _call(name, args):
             return _both(hawell.export(args["spec_file"], args["out_dir"]))
         if name == "hawell_read":
             return _both(hawell.read_export(args["out_dir"]))
+        if name == "hawell_write":
+            return _both(hawell.write(args["path"], args["networks"], project=args.get("project"),
+                                      comments=args.get("comments"), network_comments=args.get("network_comments"),
+                                      overwrite=bool(args.get("overwrite"))))
         return _text(f"неизвестный инструмент: {name}", True)
     except hawell.HawellError as exc:
         return _text(str(exc), True)

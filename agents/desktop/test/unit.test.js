@@ -1474,6 +1474,7 @@ test('apps: в папке проекта видно, что чем открыв�
   const dir = tmp();
   fs.mkdirSync(path.join(dir, 'hawell'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'hawell', 'program.il'), 'LD X0\n');
+  fs.writeFileSync(path.join(dir, 'hawell', 'Line.gpc'), '');
   fs.writeFileSync(path.join(dir, 'Line.cmtp'), '');
   fs.mkdirSync(path.join(dir, 'plc'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'plc', 'Line.project'), '');
@@ -1486,9 +1487,9 @@ test('apps: в папке проекта видно, что чем открыв�
   const got = apps.detect(dir);
   const byId = Object.fromEntries(got.map((a) => [a.id, a]));
   assert.deepEqual(got.map((a) => a.id), ['oni', 'easybuilder', 'me', 'hawell']);
-  // Haiwell: файла проекта нет, поэтому открывается среда, а программа едет буфером
-  assert.equal(byId.hawell.open, 'paste');
-  assert.equal(byId.hawell.file, path.join(dir, 'hawell', 'program.il'));
+  // Haiwell: проект .gpc, который пишет hawell_export, открывается файлом, как у остальных
+  assert.equal(byId.hawell.open, 'file');
+  assert.equal(byId.hawell.file, path.join(dir, 'hawell', 'Line.gpc'));
   assert.equal(byId.easybuilder.file, path.join(dir, 'Line.cmtp'));
   assert.equal(byId.me.file, path.join(dir, 'plc', 'Line.project'));
   // ONI открывает проект, а .wcfg лежит внутри HMI/Frame — отдаём папку, в которой есть HMI
@@ -1507,10 +1508,10 @@ test('apps: где искать программу — сначала папки
   assert.ok(eb.includes(path.join('D:\\Apps', 'EBpro', 'EasyBuilderPro.exe')));
 });
 
-test('apps: Haiwell без файла — программа едет буфером, остальные форматы открываются файлом', () => {
-  const hh = apps.plan('hawell', 'C:\\p\\hawell\\program.il');
-  assert.equal(hh.kind, 'paste');
-  assert.deepEqual(hh.keys, ['F7', 'Ctrl+V', 'F9']);
+test('apps: все форматы открываются файлом проекта, Haiwell — своим .gpc', () => {
+  const hh = apps.plan('hawell', 'C:\\p\\hawell\\Line.gpc');
+  assert.equal(hh.kind, 'file');
+  assert.deepEqual(hh.keys, []);
   assert.equal(apps.plan('easybuilder', 'C:\\p\\Line.cmtp').kind, 'file');
   assert.deepEqual(apps.plan('oni', 'C:\\p\\hmi').keys, []);
   assert.throws(() => apps.plan('me', ''), /нет файла/);
@@ -1977,7 +1978,7 @@ test('the window says what will open where: controller to program, panel to prog
   // Haiwell открывается не файлом: программа уходит в буфер обмена — это тоже видно заранее
   const hw = apps.environment({ controller: 'Haiwell S16' }, [{ id: 'hawell', title: 'Haiwell Happy', kind: 'plc', file: 'hawell/program.il' }]);
   assert.equal(hw.plc.vendor, 'Haiwell');
-  assert.match(hw.plc.serves, /списком инструкций/);
+  assert.match(hw.plc.serves, /\.gpc/);
 });
 
 test('a project file names the program and the hardware it serves', async () => {

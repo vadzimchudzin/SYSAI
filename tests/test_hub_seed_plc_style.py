@@ -142,7 +142,7 @@ def test_the_formats_separate_the_plc_from_the_panel():
     assert {k for k, f in fmts.items() if f["kind"] == "hmi"} == {"oni", "easybuilder"}
     assert fmts["me"]["read"] and fmts["me"]["write"] and fmts["me"]["icon"].endswith("format-me.svg")
     assert fmts["oni"]["read"] is True and fmts["oni"]["write"] is True    # окно перезаписывается без потерь
-    assert fmts["hawell"]["read"] is False and fmts["hawell"]["write"] is False
+    assert fmts["hawell"]["read"] is True and fmts["hawell"]["write"] is True
     assert "LD и ST" in fmts["me"]["note"] and "только LD" in fmts["hawell"]["note"]
 
 
@@ -171,9 +171,10 @@ def test_a_panel_format_is_not_a_plc_program(tmp_path):
     assert not out.exists()
 
 
-def test_a_format_we_cannot_write_writes_nothing_and_says_why(tmp_path):
+def test_a_format_of_another_tool_is_sent_to_that_tool(tmp_path):
+    """Haiwell пишет haiwell-happy: plc_export не собирает .gpc сборщиком Machine Expert, а называет инструмент."""
     out = tmp_path / "x.gpc"
     got = _server([("plc_export", {"format": "hawell", "src_dir": str(tmp_path), "out_file": str(out)})])[0]
     assert got.get("isError") is True
-    assert "не разобран" in got["content"][0]["text"]
+    assert "haiwell-happy" in got["content"][0]["text"] and "hawell_export" in got["content"][0]["text"]
     assert not out.exists()

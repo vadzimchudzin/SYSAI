@@ -1,7 +1,7 @@
 // «Открыть в программе»: кнопка формата открывает среду вендора на этом компьютере и сразу кладёт в неё наш
-// результат. Файл проекта (ONI, EasyBuilder, Machine Expert) открывается как файл — среда сама его подхватит.
-// У Haiwell Happy файла нет (закрытый .gpc), поэтому открываем среду и кладём программу в буфер обмена:
-// вставка — F7 (окно STL) → Ctrl+V → F9, и это делает человек или, если включено, сценарий SendKeys.
+// результат. Файл проекта (ONI, EasyBuilder, Machine Expert, Haiwell Happy) открывается как файл — среда сама его
+// подхватит. Для Haiwell это hawell/<проект>.gpc, который пишет hawell_export (формат разобран, Happy его открывает).
+// Режим 'paste' (среда + буфер обмена + SendKeys) остался для форматов без файла проекта.
 const path = require('node:path');
 
 const FORMATS = {
@@ -24,8 +24,8 @@ const FORMATS = {
     dirs: [['Schneider Electric', 'EcoStruxure Machine Expert']],
   },
   hawell: {
-    id: 'hawell', title: 'Haiwell Happy', kind: 'plc', open: 'paste',
-    exts: ['.il'], names: ['program.il'],
+    id: 'hawell', title: 'Haiwell Happy', kind: 'plc', open: 'file',
+    exts: ['.gpc'],
     exe: ['HaiwellHappy.exe'],
     dirs: [['Haiwell', 'HaiwellHappy'], ['Haiwell']],
   },
@@ -34,17 +34,17 @@ const FORMATS = {
 // Кто кого обслуживает: чтобы и окно, и подсказка агенту называли одну и ту же программу для того же железа.
 const VENDORS = {
   me: { vendor: 'Schneider Electric', serves: 'контроллеры M2xx/M5xx (TM241, TM251, TM262…)' },
-  hawell: { vendor: 'Haiwell', serves: 'контроллеры Haiwell — программа списком инструкций (LD ↔ STL по F7)' },
+  hawell: { vendor: 'Haiwell', serves: 'контроллеры Haiwell — проект .gpc, программа LD' },
   easybuilder: { vendor: 'Weintek', serves: 'панели cMT/eMT — экраны и мнемосхемы' },
   oni: { vendor: 'ONI (Flexem)', serves: 'панели ONI/Flexem — экраны и мнемосхемы' },
 };
 
 // Языки программы ПЛК: какие понимает среда (`languages`) и какие наш генератор умеет писать (`writes`) — то же, что
-// plc_formats в plc-kit. Machine Expert умеет LD и ST, но генератор пишет только ST; Haiwell — только LD, собирается он в Happy из
-// списка инструкций (STL → LD по F7).
+// plc_formats в plc-kit. Machine Expert умеет LD и ST, но генератор пишет только ST; Haiwell — только LD, проект .gpc пишет
+// hawell_export.
 const LANGUAGES = {
   me: { languages: ['st', 'ld'], writes: ['st'], note: 'LD для Machine Expert пока не генерируется — программа идёт на ST' },
-  hawell: { languages: ['ld'], writes: ['ld'], note: 'список инструкций STL, лестницу LD собирает Haiwell Happy (F7)' },
+  hawell: { languages: ['ld'], writes: ['ld'], note: 'проект .gpc с программой LD — открывается в Haiwell Happy' },
 };
 // Что значит связь — одной строкой для дерева решений (решает её plc_link по моделям, а не окно).
 const LINK_WHY = {
@@ -76,7 +76,7 @@ function candidates(id, env = process.env, join = path.join) {
   return [...new Set(out)];
 }
 
-// Что в проекте можно открыть: по одному файлу на формат. `hawell/program.il` — первым, он наш собственный.
+// Что в проекте можно открыть: по одному файлу на формат.
 function detect(dir, { readdir = require('node:fs').readdirSync, stat = require('node:fs').statSync } = {}) {
   const found = {};
   const walk = (base, depth) => {

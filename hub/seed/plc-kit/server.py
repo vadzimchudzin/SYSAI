@@ -468,6 +468,9 @@ def _call(name, args):
                 return _text(f"«{fmt['title']}» — это экраны панели, а не программа ПЛК. Программу пишут в me или "
                              f"hawell; экраны — отдельный инструмент oni-project (oni_screens, oni_write_window).", True,
                              {"format": fmt["id"], "kind": "hmi", "written": False})
+            if fmt["bundle"] != "plc-kit":
+                return _text(f"«{fmt['title']}» пишет свой инструмент — {fmt['bundle']}: {fmt['note']}. Здесь файл не "
+                             "записан.", True, {"format": fmt["id"], "bundle": fmt["bundle"], "written": False})
             if not fmt["write"]:
                 return _text(f"Формат «{fmt['title']}» ещё не разобран: {fmt['note']}. Файл не записан — "
                              "сначала нужен настоящий файл этого формата, чтобы снять структуру.",
