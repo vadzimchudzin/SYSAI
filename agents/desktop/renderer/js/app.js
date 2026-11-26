@@ -945,7 +945,7 @@ function drawJob() {
       h('span', { text: j.stage === 'asked' || j.stage === 'installing' ? `${sub} · ${secs} с` : j.note || sub })),
     h('div', { class: 'upd-act' }, ...act,
       h('button', { class: 'icon-btn sm', title: 'Скрыть', onclick: () => { S.job = null; if (jobTimer) { clearInterval(jobTimer); jobTimer = null; } drawJob(); drawStatus(); } }, icon('x', 'sm'))),
-    running ? h('div', { class: 'upd-line' }) : null);
+    ...(running ? [h('div', { class: 'upd-line' })] : []));
   drawStatus();
 }
 
