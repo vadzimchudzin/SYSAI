@@ -33,6 +33,34 @@ except ImportError:  # loaded as a plain module (MCP server, tests): take the si
         sys.modules["haiwell_happy_gpc"] = gpc
         _spec.loader.exec_module(gpc)
 
+try:
+    from . import gpchw  # type: ignore
+except ImportError:
+    import importlib.util
+    import sys
+
+    gpchw = sys.modules.get("haiwell_happy_gpchw")
+    if gpchw is None:
+        _spec = importlib.util.spec_from_file_location("haiwell_happy_gpchw",
+                                                       pathlib.Path(__file__).with_name("gpchw.py"))
+        gpchw = importlib.util.module_from_spec(_spec)
+        sys.modules["haiwell_happy_gpchw"] = gpchw
+        _spec.loader.exec_module(gpchw)
+
+try:
+    from . import gpcops  # type: ignore
+except ImportError:
+    import importlib.util
+    import sys
+
+    gpcops = sys.modules.get("haiwell_happy_gpcops")
+    if gpcops is None:
+        _spec = importlib.util.spec_from_file_location("haiwell_happy_gpcops",
+                                                       pathlib.Path(__file__).with_name("gpcops.py"))
+        gpcops = importlib.util.module_from_spec(_spec)
+        sys.modules["haiwell_happy_gpcops"] = gpcops
+        _spec.loader.exec_module(gpcops)
+
 TEMPLATE = pathlib.Path(__file__).with_name("templates") / "empty_ac10s0r.gpc"
 
 # area: (base, count). Bit and word areas share one 16-bit address space.
@@ -122,6 +150,47 @@ def _parse_line(line) -> tuple:
     return op, args
 
 
+COMPARE_RE = re.compile(r"(LD|AND|OR)(D|F|\.LB|\.HB)?(<>|>=|<=|=|>|<)")
+COMPARE_TYPES = {"": 1, ".LB": 2, ".HB": 3, "D": 4, "F": 5}
+COMPARE_MODES = {"=": 0, "<>": 1, ">": 2, ">=": 3, "<": 4, "<=": 5}
+
+
+def _compare(op: str):
+    """«LD=», «ANDD>=», «OR.LB<>», «LDF<» -> (logic, type, mode) or None."""
+    m = COMPARE_RE.fullmatch(op)
+    return (m.group(1), COMPARE_TYPES[m.group(2) or ""], COMPARE_MODES[m.group(3)]) if m else None
+
+
+def _compare_contact(op: str, args, inside: bool) -> bytes:
+    """0a, 0x20 * type + 4 * mode + position (0 LD, 1 LD of a branch, 2 AND, 3 OR), flags, two operands.
+    Constants: 16 bits when they fit (Happy stores D constants that fit the same way), else 4 bytes; F always 4."""
+    logic, t, mode = _compare(op)
+    if len(args) != 2:
+        raise ProgramError(f"{op} compares two operands: {op} V0, K10")
+    pos = {"LD": 1 if inside else 0, "AND": 2, "OR": 3}[logic]
+    flags, body = 0, b""
+    for k, a in enumerate(args):
+        text = str(a).strip()
+        if t == 5 and re.fullmatch(r"[Kk]?-?\d+(\.\d*)?([eE]-?\d+)?", text):
+            flags |= 3 << (2 * k)
+            body += struct.pack("<f", float(text.lstrip("Kk")))
+            continue
+        m = re.fullmatch(r"[Kk]?(-?\d+)", text)
+        if m:
+            v = int(m.group(1))
+            if -32768 <= v <= 65535 and t != 4 or -32768 <= v <= 32767:
+                flags |= 2 << (2 * k)
+                body += _u16(v)
+            elif t == 4 and -2 ** 31 <= v < 2 ** 32:
+                flags |= 3 << (2 * k)
+                body += struct.pack("<I", v & 0xFFFFFFFF)
+            else:
+                raise ProgramError(f"{op}: constant {text} does not fit")
+            continue
+        body += _u16(encode_address(text))
+    return bytes([gpcops.COMPARE_CONTACT, 0x20 * t + 4 * mode + pos, flags]) + body
+
+
 def compile_network(lines, eno_next: int) -> tuple:
     """One network -> (bytecode, layout entry, eno_next). Raises ProgramError on anything unsupported."""
     code, kinds = bytearray(), []
@@ -135,20 +204,26 @@ def compile_network(lines, eno_next: int) -> tuple:
         kind = 1
     elif first_op in NETWORK_KIND:
         kind = NETWORK_KIND[first_op]
+    elif _compare(first_op) and _compare(first_op)[0] == "LD":
+        kind = 2   # what Happy writes for a network opened by a compare contact
     else:
-        raise ProgramError(f"a network starts with LD/LDI/LDU/LDD, not {first_op}")
+        raise ProgramError(f"a network starts with LD/LDI/LDU/LDD or a compare LD=, LD>…, not {first_op}")
     branches = 0   # LD inside a network opens a branch; ORB/ANB closes it. An output with one open is not a network
     for n, (op, args) in enumerate(ins):
-        if op in NETWORK_KIND and n > 0:
+        cmp = _compare(op)
+        if (op in NETWORK_KIND or cmp and cmp[0] == "LD") and n > 0:
             branches += 1
         elif op in ("ORB", "ANB", "ANDB"):
             if branches == 0:
                 raise ProgramError(f"{op} without a branch: open one with LD/LDI before it")
             branches -= 1
-        elif branches and op not in CONTACTS and op not in STACK and op != "END":
+        elif branches and op not in CONTACTS and op not in STACK and not cmp and op != "END":
             raise ProgramError(f"{op}: {branches} branch(es) opened by LD are not closed with ORB/ANB — "
                                "a second rung goes into its own network")
-        if op in CONTACTS:
+        if cmp:
+            code += _compare_contact(op, args, inside=n > 0)
+            kinds.append("i")
+        elif op in CONTACTS:
             if len(args) != 1:
                 raise ProgramError(f"{op} takes one address")
             opcode = CONTACTS[op] + (BRANCH if op in NETWORK_KIND and n > 0 else 0)
@@ -305,28 +380,101 @@ def build(networks, *, project="SYSAI project", block="MAIN", comments=None, net
 
 
 # ------------------------------------------------------------------------------------------------ read back
-def _entry_len(b: bytes, i: int) -> int:
+BLOCK_KINDS = {0: "main", 1: "subroutine", 2: "interrupt"}
+TERMINATORS = {0xF9, 0xFB, 0xFD}
+BLOCK_STARTS = {0xF8: "main", 0xFA: "subroutine", 0xFC: "interrupt"}
+
+
+def _layout_entry(b: bytes, i: int, wide_entries: bool) -> tuple:
+    """One network layout -> ((kind, W, H), next index). Every instruction has a 2-byte head in files from format
+    02 02 01 40 on (none before); an output adds 7 bytes, and as many more as bits are set in its last byte."""
+    kind = b[i]
     w, h = struct.unpack_from("<HH", b, i + 1)
-    return 5 + (w + 7) // 8 + 2 * w + 9 * h - 2 * h
+    mask = int.from_bytes(b[i + 5:i + 5 + (w + 7) // 8], "little")
+    j = i + 5 + (w + 7) // 8
+    for n in range(w):
+        j += 2 if wide_entries else 0
+        if mask >> n & 1:
+            if j + 7 > len(b):
+                raise ProgramError("network layout runs past the project info")
+            j += 7 + bin(b[j + 6]).count("1")
+    return (kind, w, h), j
 
 
-def _parse_blocks(info: bytes) -> list:
-    i = _blocks_offset(info) + 6
+def _layout_blocks(info: bytes, i: int, count: int, wide_entries: bool) -> tuple:
     out = []
-    while i < len(info) - 4:
+    for _ in range(count):
         idx = struct.unpack_from("<H", info, i)[0]
+        if not 0 < idx < 256:
+            raise ProgramError(f"block number {idx}")
         name, i = _read_vb_str(info, i + 2)
-        i += 5
+        kind, one = struct.unpack_from("<HH", info, i)
+        i += 4
+        if kind not in BLOCK_KINDS or one > 1:
+            raise ProgramError(f"block {name!r}: kind {kind}")
+        params = []
+        if kind == 0:
+            i += 1
+        else:
+            nin, nout = info[i], info[i + 1]
+            i += 3
+            for n in range(nin + nout):
+                ptype = info[i + 1]
+                pname, i = _read_vb_str(info, i + 2)
+                params.append({"name": pname, "dir": "in" if n < nin else "out", "type": ptype})
+            if params:
+                _locals, i = _read_vb_str(info, i)
         nn = struct.unpack_from("<H", info, i)[0]
         i += 2
-        ents = []
+        nets = []
         for _ in range(nn):
-            L = _entry_len(info, i)
-            t, w, h = info[i], *struct.unpack_from("<HH", info, i + 1)
-            ents.append((t, w, h))
-            i += L
-        out.append({"index": idx, "name": name, "networks": ents})
-    return out
+            e, i = _layout_entry(info, i, wide_entries)
+            nets.append(e)
+        out.append({"index": idx, "name": name, "kind": BLOCK_KINDS[kind], "params": params, "networks": nets})
+    return out, i
+
+
+def _parse_blocks(info: bytes, version: str = "02 02 04 40") -> list:
+    """The block list at the end of the project info: header (?, 80, subroutines, interrupts, main blocks, data
+    tables), the data tables, then every block with its network layouts. Must end exactly at the end of S3."""
+    k = info.find(_TABLE_END)
+    if k < 0:
+        raise ProgramError("project info has no block list")
+    while info[k:k + len(_TABLE_END)] == _TABLE_END:
+        k += len(_TABLE_END)
+    if info[k + 1] != 0x80:
+        raise ProgramError(f"block list header {info[k:k + 6].hex(' ')}")
+    count = info[k + 2] + info[k + 3] + info[k + 4]
+    tables = info[k + 5]
+    minor = int(version.split()[2], 16)
+    starts = [k + 6] if not tables else range(k + 6, len(info))   # data tables are skipped by finding the blocks
+    for wide_entries in ((True, False) if minor >= 1 else (False, True)):
+        for start in starts:
+            try:
+                blocks, end = _layout_blocks(info, start, count, wide_entries)
+            except (ProgramError, IndexError, struct.error):
+                continue
+            if end == len(info):
+                return blocks
+    raise ProgramError("the block list does not add up to the end of the project info")
+
+
+def _const(v: int) -> str:
+    return f"K{v if v < 0x8000 else v - 0x10000}"
+
+
+def _fmt(value, kind: str) -> str:
+    if kind == "addr":
+        return "-" if value == 0xFFFF else decode_address(value)
+    if kind == "ip":
+        return value
+    if kind == "en":
+        return f"EN={decode_address(value)}"
+    if kind == "float":
+        return f"{value:g}"
+    if kind == "const" and isinstance(value, int) and -0x8000 <= value < 0x10000:
+        return _const(value)
+    return f"K{value}"
 
 
 def _disassemble(code: bytes, i: int) -> tuple:
@@ -338,88 +486,116 @@ def _disassemble(code: bytes, i: int) -> tuple:
         return f"{NAMES[op]} {decode_address(struct.unpack_from('<H', code, i + 1)[0])}", i + 3, False
     if op in NAMES and NAMES[op] in STACK:
         return NAMES[op], i + 1, False
-    if op in COILS.values():
+    if code[i] == 0xEB:
+        return "CRO", i + 1, False
+    if op == gpcops.COMPARE_CONTACT:
+        name, args, j, _branch = gpcops.compare_contact(code, i, _fmt)
+        return f"{name} {', '.join(args)}", j, False
+    # the hand-written forms below need the rung's power flow; a box fed from another box goes to gpcops
+    at = 3 if op in COUNTERS.values() or op == CTUD else 2
+    standard = code[i + at:i + at + 2] == b"\x06\x42"
+    if op in COILS.values() and standard:
         a = struct.unpack_from("<H", code, i + 4)[0]
         return f"{NAMES[op]} {decode_address(a)}", i + 6, True
-    if op == CTUD:
+    if op == CTUD and standard:
         fl = code[i + 2]
         d, pv, a = struct.unpack_from("<HHH", code, i + 5)
-        preset = f"K{pv if pv < 0x8000 else pv - 0x10000}" if fl & 0x30 == 0x20 else decode_address(pv)
+        preset = _const(pv) if fl & 0x30 == 0x20 else decode_address(pv)
         return f"CTUD {decode_address(a)}, {preset}, {decode_address(d)}", i + 11, True
-    if op in TIMERS.values() or op in COUNTERS.values():
+    if (op in TIMERS.values() or op in COUNTERS.values()) and standard:
         k = 1 if op in COUNTERS.values() else 0
         fl = code[i + 1 + k]
         pv, a = struct.unpack_from("<HH", code, i + 4 + k)
-        preset = f"K{pv if pv < 0x8000 else pv - 0x10000}" if fl & 0x0C == 0x08 else decode_address(pv)
+        preset = _const(pv) if fl & 0x0C == 0x08 else decode_address(pv)
         extra = ""
         if op in TIMERS.values():
             extra = ", " + {v: n for n, v in TIMEBASE.items()}.get(fl & 0xC0, f"base{fl >> 6}")
         return f"{NAMES[op]} {decode_address(a)}, {preset}{extra}", i + 8 + k, True
     for name, (opc, nin) in BOXES.items():
-        if op == opc:
+        if op == opc and code[i + 3:i + 5] == b"\x06\x42" and code[i + 1] == 0:
             fl = code[i + 2]
             vals = struct.unpack_from("<" + "H" * (nin + 1), code, i + 5)
             args = []
             for k, v in enumerate(vals[:nin]):
-                args.append(f"K{v if v < 0x8000 else v - 0x10000}" if (fl >> (2 * (k + 1))) & 3 == 2 else decode_address(v))
+                args.append(_const(v) if (fl >> (2 * (k + 1))) & 3 == 2 else decode_address(v))
             j = i + 5 + 2 * (nin + 1)
             if j < len(code) and code[j] == 0xF3:
                 j += 3
             return f"{name} {', '.join(args + [decode_address(vals[-1])])}", j, True
-    raise ProgramError(f"opcode 0x{op:02x} at {i} is not decoded yet")
+    try:
+        name, args, j, _eno = gpcops.decode(code, i, _fmt)
+    except (gpcops.DecodeError, IndexError, struct.error) as exc:
+        raise ProgramError(f"opcode 0x{code[i]:02x} at {i} is not decoded yet ({exc})") from None
+    return (f"{name} {', '.join(args)}" if args else name), j, gpcops.OPS[code[i]][3]
+
+
+def _program_blocks(code: bytes) -> tuple:
+    """S2 -> ({block number: (kind, start)}, error). Subroutines (fa..fb) and interrupts (fc..fd) come first, fe opens
+    the main blocks (f8..f9), ff ends the program. Walking needs every instruction's length, so an unknown opcode
+    stops the walk; the blocks found before it are still returned."""
+    starts, i = {}, 0
+    try:
+        while i < len(code) and code[i] != 0xFF:
+            if code[i] == 0xFE:
+                i += 1
+                continue
+            if code[i] not in BLOCK_STARTS:
+                return starts, f"unexpected byte 0x{code[i]:02x} at {i} between blocks"
+            starts[code[i + 1]] = (BLOCK_STARTS[code[i]], i + 2)
+            i += 2
+            while code[i] not in TERMINATORS:
+                _, i, _ = _disassemble(code, i)
+            i += 1
+    except (ProgramError, IndexError, struct.error) as exc:
+        return starts, str(exc)
+    return starts, ""
 
 
 def read(data) -> dict:
-    """.gpc bytes or path -> {project, blocks: [{name, networks: [[IL...]]}], comments, raw_tail}."""
+    """.gpc bytes or path -> {project, modules, blocks: [{name, kind, params, networks: [[IL...]]}], comments,
+    network_comments, complete, problem}. Blocks are listed in the order of the project tree."""
     g = gpc.loads(data) if isinstance(data, (bytes, bytearray)) else gpc.load(data)
     info = g.decoded("project_info")
     # project files before format 02 02 03 40 store every length (names, comments) in one byte, later ones in two
     wide = int(g.version.split()[2], 16) >= 3
     project, _ = (_read_str16 if wide else _read_vb_str)(info, 0)
+    result = {"project": project, "version": g.version, "blocks": [], "comments": {}, "complete": True,
+              "modules": gpchw.modules(g.section("hardware"))}
     try:
-        blocks = _parse_blocks(info)
-    except Exception:
+        blocks = _parse_blocks(info, g.version)
+    except (ProgramError, IndexError, struct.error) as exc:
         blocks = []
+        result["complete"] = False
+        result["problem"] = f"список блоков не разобран: {exc}"
     code = g.section("program")
-    result = {"project": project, "version": g.version, "blocks": [], "comments": {}, "complete": True}
-    i = 0
-    by_id = {}
-    while i < len(code):
-        op = code[i]
-        if op in (0xF8, 0xFA, 0xFC):
-            bid, i = code[i + 1], i + 2
-            by_id[bid] = i
-            depth = 0
-            while i < len(code) and code[i] not in (0xF9, 0xFB, 0xFD):
-                try:
-                    _, i, _ = _disassemble(code, i)
-                except ProgramError:
-                    break
-            i += 1
-        else:
-            i += 1
+    starts, problem = _program_blocks(code)
+    if problem:
+        result["complete"] = False
+        result.setdefault("problem", problem)
     for b in blocks:
-        start = by_id.get(b["index"])
+        kind, j = starts.get(b["index"], (b["kind"], None))
         nets = []
-        j = start
         for (t, w, h) in b["networks"]:
             if j is None:
+                result["complete"] = False
                 break
             lines, count = [], 0
             try:
-                if t == 1:
+                if t == 1 and w:   # «LD SM0» of a rail is in the stream but not in W; an empty network has none
                     text, j, _ = _disassemble(code, j)
                     lines.append(text)
                 while count < w:
                     text, j, _ = _disassemble(code, j)
                     lines.append(text)
                     count += 1
-            except ProgramError as exc:
+            except (ProgramError, IndexError, struct.error) as exc:
                 lines.append(f"// {exc}")
                 result["complete"] = False
                 j = None
             nets.append(lines)
-        result["blocks"].append({"name": b["name"], "networks": nets})
+        result["blocks"].append({"name": b["name"], "kind": b["kind"], "params": b["params"], "networks": nets})
+    if not blocks:
+        result["complete"] = False
     try:
         s4 = g.decoded("symbols")
         if len(s4) >= 2:

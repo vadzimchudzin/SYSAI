@@ -14,18 +14,21 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hawell  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 PATH = {"type": "string", "description": r"Файл проекта Haiwell Happy (.gpc), например C:\Projects\line\plc\Line.gpc"}
 SPEC = {"type": "string", "description": r"Файл спецификации проекта (_work\spec\project.spec.json) — его делает plc_spec"}
 OUT = {"type": "string", "description": r"Папка проекта, куда положить hawell/, например C:\Projects\line"}
 INSTRUCTIONS = (
-    "Программа контроллера Haiwell Happy (.gpc, язык LD). hawell_info читает .gpc: проект, блоки, программу по "
-    "сетям списком инструкций, подписи адресов. hawell_check — находки по файлу. hawell_program показывает "
+    "Программа контроллера Haiwell Happy (.gpc, язык LD). hawell_info читает .gpc: проект, контроллер и модули "
+    "(DI/DO/AI/AQ с первыми адресами X/Y), блоки (основные, подпрограммы, прерывания), программу по сетям списком "
+    "инструкций (все инструкции из таблицы Happy, сравнения LD=/ANDD>=/ORF< …), подписи адресов. hawell_check — "
+    "находки по файлу. hawell_program показывает "
     "программу из спецификации, hawell_export пишет папку hawell/ с готовым проектом <проект>.gpc (открывается в "
     "Haiwell Happy) и файлами для чтения (program.il, program.ld.txt, io.csv, comments.txt, README.txt), "
     "hawell_read читает её обратно и сверяет .gpc с program.il. hawell_write пишет .gpc из списка сетей. "
     "Писатель знает: LD/LDI/LDU/LDD, AND/ANDI/ANDU/ANDD, OR/ORI/ORU/ORD, ANB/ORB, MPS/MRD/MPP, OUT/SET/RST, "
-    "TON/TOF/TP (база 1s/100ms/10ms), CTU/CTD/CTUD, MOV/ADD/SUB; один блок MAIN. Программу Machine Expert / "
+    "TON/TOF/TP (база 1s/100ms/10ms), CTU/CTD/CTUD, MOV/ADD/SUB, сравнения (LD|AND|OR)[D|F|.LB|.HB](=|<>|>|>=|<|<=) "
+    "(LD= V0, K10; ANDD>= V2, K100000; ORF< V4, 1.5); один блок MAIN. Программу Machine Expert / "
     "CODESYS делает plc-kit, экраны панели — oni-project и ebpro-cmtp."
 )
 

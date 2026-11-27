@@ -1,0 +1,342 @@
+"""Haiwell Happy instruction set: how every instruction of the program section (S2) is laid out, and a generic
+decoder built on it.
+
+The table is Instruction_EN.lst of HaiwellHappy V2.2.13 (zlib -> CSV): opcode, name, the f6 field, the number of
+inputs and every pin (name, type). The layout rules below were inferred from it and checked on 434 project files
+(help examples in five languages + object projects): a decoded block has exactly the instruction count of its
+network layout in S3. See docs/opo/HAIWELL_GPC_FORMAT.md, section "Instructions".
+
+    box (first pin is the power flow "En"/"In", mask 12351):
+        opcode, [variant byte], flags (1 byte for <= 4 inputs, 2 bytes for more), 06 42 (power flow),
+        one operand per input after the power flow, then the encoded outputs, then optional f3 + u16 ENO
+    En: 06 42 is the power flow of the rung; a box chained to another box's output has that bit address here
+    variant byte: when f6 == 0 (CMP: which output, > = <) and for CTU/CTD/CTUD/GHLB
+    flags: 2 bits per input pin from the power flow on: 00 address (u16), 10 16-bit constant (u16),
+        11 32-bit constant / float (4 bytes; the IP of TCP instructions, last octet first)
+    an output address ff ff is an output left unconnected
+    compare contact (not in the table): 0a, sub = 0x20 * type + 4 * mode + position, flags (2 bits per
+        operand), two operands. type 1 word, 2/3 low/high byte, 4 double word, 5 float; mode = <> > >= < <=;
+        position 0 LD (starts a network), 1 LD of a branch, 2 AND, 3 OR
+    encoded outputs: Eno is never an operand (it is the f3 tail); a compare writes the one output it drives;
+        a timer/counter writes only its own number; positioning (PLSY, MPTO, SYNP, DVIT, ECAM, JOGP) do not
+        write Pn/Pos/SPos (they live with the axis)
+    no power flow (STL, LBL, NEXT, MCR...): opcode + u16 per pin
+"""
+from __future__ import annotations
+
+import struct
+
+# opcode: (name, f6, number of inputs, has power flow, ((pin name, pin type), ...))
+# pin types: 1 bit, 2 word, 3 float, 4 constant N, 8 axis, 9 port, 10 slave, 11 function code, 13 protocol,
+# 18/19 interrupt, 20 subroutine, others: special tables
+OPS = {
+    0x01: ('AND', 2, 15, True, (('In1', 1), ('In2', 1), ('In3', 1), ('In4', 1), ('In5', 1), ('In6', 1), ('In7', 1), ('In8', 1), ('In9', 1), ('In10', 1), ('In11', 1), ('In12', 1), ('In13', 1), ('In14', 1), ('In15', 1), ('Out', 1))),
+    0x02: ('OR', 2, 15, True, (('In1', 1), ('In2', 1), ('In3', 1), ('In4', 1), ('In5', 1), ('In6', 1), ('In7', 1), ('In8', 1), ('In9', 1), ('In10', 1), ('In11', 1), ('In12', 1), ('In13', 1), ('In14', 1), ('In15', 1), ('Out', 1))),
+    0x03: ('XOR', 2, 15, True, (('In1', 1), ('In2', 1), ('In3', 1), ('In4', 1), ('In5', 1), ('In6', 1), ('In7', 1), ('In8', 1), ('In9', 1), ('In10', 1), ('In11', 1), ('In12', 1), ('In13', 1), ('In14', 1), ('In15', 1), ('Out', 1))),
+    0x04: ('STL', 2, 1, False, (('S', 1),)),
+    0x05: ('SFROM', 2, 1, False, (('S', 1),)),
+    0x06: ('OUT', 2, 1, True, (('In', 1), ('Out', 1))),
+    0x07: ('SET', 2, 1, True, (('In', 1), ('Out', 1))),
+    0x08: ('RST', 2, 1, True, (('In', 1), ('Out', 1))),
+    0x09: ('ALT', 2, 1, True, (('In', 1), ('Out', 1))),
+    0x0b: ('TON', 2, 2, True, (('In', 1), ('Pt', 2), ('Out', 1), ('TV', 2))),
+    0x0c: ('TOF', 2, 2, True, (('In', 1), ('Pt', 2), ('Out', 1), ('TV', 2))),
+    0x0d: ('TP', 2, 2, True, (('In', 1), ('Pt', 2), ('Out', 1), ('TV', 2))),
+    0x0f: ('SHC', 2, 5, True, (('En', 1), ('PV', 2), ('Dir', 1), ('Reset', 1), ('X', 1), ('Out', 1), ('HVal', 2))),
+    0x10: ('CTU', 2, 2, True, (('Cu', 1), ('PV', 2), ('Out', 1), ('CV', 2))),
+    0x11: ('CTD', 2, 2, True, (('Cd', 1), ('PV', 2), ('Out', 1), ('CV', 2))),
+    0x12: ('CTUD', 2, 3, True, (('Cu', 1), ('Cd', 1), ('PV', 2), ('Out', 1), ('CV', 2))),
+    0x13: ('STO', 2, 1, True, (('In', 1), ('Out', 1))),
+    0x14: ('STEND', 2, 0, False, ()),
+    0x15: ('RESH', 2, 3, True, (('En', 1), ('IO', 2), ('N', 4), ('Eno', 1))),
+    0x16: ('HHSC', 2, 5, True, (('En', 1), ('PV', 2), ('N', 4), ('Mod', 5), ('HSCx', 7), ('Out', 1), ('HVal', 2), ('HFre', 2))),
+    0x17: ('HCWR', 2, 4, True, (('En', 1), ('Val', 2), ('Kind', 6), ('HSCx', 7), ('Eno', 1))),
+    0x18: ('SPD', 2, 3, True, (('En', 1), ('TnP', 2), ('X', 1), ('Eno', 1), ('HFre', 2))),
+    0x19: ('PWM', 2, 3, True, (('En', 1), ('PulR', 2), ('PulF', 2), ('Out', 1))),
+    0x1a: ('PLSY', 0, 4, True, (('En', 1), ('PulF', 2), ('PulN', 2), ('PLSx', 8), ('Eno', 1), ('Pn', 2), ('Pos', 2))),
+    0x1b: ('PLSR', 0, 5, True, (('En', 1), ('MaxF', 2), ('PulN', 2), ('Tms', 2), ('PLSx', 8), ('Eno', 1), ('Pn', 2), ('Pos', 2))),
+    0x1c: ('ZRN', 2, 6, True, (('En', 1), ('DOG', 2), ('PulF', 2), ('DPulF', 2), ('Tms', 2), ('PLSx', 8), ('Eno', 1), ('End', 1), ('Pos', 2))),
+    0x1d: ('SETZ', 2, 2, True, (('En', 1), ('PLSx', 8), ('Eno', 1))),
+    0x1e: ('PPMR', 2, 8, True, (('En', 1), ('XTpos', 2), ('YTpos', 2), ('PulF', 2), ('ATms', 2), ('DTms', 2), ('XPLSx', 8), ('YPLSx', 8), ('Eno', 1), ('End', 1))),
+    0x1f: ('CIMR', 2, 10, True, (('En', 1), ('XTpos', 2), ('YTpos', 2), ('CR', 2), ('PulF', 2), ('ATms', 2), ('DTms', 2), ('Dir', 14), ('XPLSx', 8), ('YPLSx', 8), ('Eno', 1), ('End', 1))),
+    0x20: ('LBST', 2, 2, True, (('En', 1), ('In', 2), ('Eno', 1), ('Out', 2))),
+    0x21: ('HBST', 2, 2, True, (('En', 1), ('In', 2), ('Eno', 1), ('Out', 2))),
+    0x22: ('SPLS', 2, 4, True, (('En', 1), ('MaxF', 2), ('PulN', 2), ('Tms', 2), ('Out', 1), ('End', 1), ('Pn', 2))),
+    0x23: ('CMP', 0, 3, True, (('En', 1), ('In1', 2), ('In2', 2), ('>', 1), ('=', 1), ('<', 1))),
+    0x24: ('ZCP', 0, 4, True, (('En', 1), ('In', 2), ('Up', 2), ('Down', 2), ('>', 1), ('( )', 1), ('<', 1))),
+    0x25: ('TCMP', 2, 2, True, (('En', 1), ('Clock', 2), ('>', 1), ('=', 1), ('<', 1))),
+    0x26: ('FCMP', 2, 3, True, (('En', 1), ('In1', 3), ('In2', 3), ('>', 1), ('=', 1), ('<', 1))),
+    0x27: ('FZCP', 2, 4, True, (('En', 1), ('In', 3), ('Up', 3), ('Down', 3), ('>', 1), ('( )', 1), ('<', 1))),
+    0x28: ('MPTO', 2, 5, True, (('En', 1), ('Tbl', 2), ('N', 4), ('Tms', 2), ('PLSx', 8), ('Eno', 1), ('Pn', 2), ('Pos', 2))),
+    0x29: ('SYNP', 2, 6, True, (('En', 1), ('Rmul', 2), ('Rdiv', 2), ('PulN', 2), ('Maxis', 1), ('SPLSx', 8), ('Eno', 1), ('SPos', 2))),
+    0x2a: ('PSTOP', 2, 2, True, (('En', 1), ('PLSx', 8), ('Eno', 1))),
+    0x2b: ('MATC', 0, 4, True, (('En', 1), ('In', 2), ('Par', 2), ('N', 4), ('Out', 1))),
+    0x2c: ('ABSC', 0, 4, True, (('En', 1), ('In', 2), ('Par', 2), ('N', 4), ('Out', 1))),
+    0x2d: ('BON', 2, 3, True, (('En', 1), ('In', 2), ('N', 4), ('Out', 1))),
+    0x2e: ('MOV', 0, 2, True, (('En', 1), ('In', 2), ('Eno', 1), ('Out', 2))),
+    0x2f: ('BMOV', 2, 3, True, (('En', 1), ('Sou', 2), ('N', 4), ('Eno', 1), ('Des', 2))),
+    0x30: ('FILL', 2, 3, True, (('En', 1), ('In', 2), ('N', 4), ('Eno', 1), ('Des', 2))),
+    0x31: ('XCH', 0, 3, True, (('En', 1), ('Sou', 2), ('N', 4), ('Eno', 1))),
+    0x32: ('BXCH', 2, 4, True, (('En', 1), ('Sou1', 2), ('Sou2', 2), ('N', 4), ('Eno', 1))),
+    0x33: ('SHL', 2, 5, True, (('En', 1), ('In', 2), ('Sou', 2), ('N', 4), ('Num', 4), ('Eno', 1), ('Out', 1))),
+    0x34: ('SHR', 2, 5, True, (('En', 1), ('In', 2), ('Sou', 2), ('N', 4), ('Num', 4), ('Eno', 1), ('Out', 1))),
+    0x35: ('WSHL', 2, 5, True, (('En', 1), ('In', 2), ('Sou', 2), ('N', 4), ('Num', 4), ('Eno', 1), ('Out', 2))),
+    0x36: ('WSHR', 2, 5, True, (('En', 1), ('In', 2), ('Sou', 2), ('N', 4), ('Num', 4), ('Eno', 1), ('Out', 2))),
+    0x37: ('ROL', 2, 4, True, (('En', 1), ('Sou', 2), ('N', 4), ('Num', 4), ('Eno', 1), ('Out', 1))),
+    0x38: ('ROR', 2, 4, True, (('En', 1), ('Sou', 2), ('N', 4), ('Num', 4), ('Eno', 1), ('Out', 1))),
+    0x39: ('WROL', 2, 4, True, (('En', 1), ('Sou', 2), ('N', 4), ('Num', 4), ('Eno', 1), ('Out', 2))),
+    0x3a: ('WROR', 2, 4, True, (('En', 1), ('Sou', 2), ('N', 4), ('Num', 4), ('Eno', 1), ('Out', 2))),
+    0x3b: ('BSHL', 2, 5, True, (('En', 1), ('In', 2), ('Sou', 2), ('N', 4), ('Num', 4), ('Eno', 1), ('Out', 2))),
+    0x3c: ('BSHR', 2, 5, True, (('En', 1), ('In', 2), ('Sou', 2), ('N', 4), ('Num', 4), ('Eno', 1), ('Out', 2))),
+    0x3d: ('ENCO', 2, 3, True, (('En', 1), ('Sou', 2), ('N', 4), ('Eno', 1), ('Out', 2))),
+    0x3e: ('DECO', 2, 3, True, (('En', 1), ('In', 2), ('N', 4), ('Eno', 1), ('Out', 2))),
+    0x3f: ('BTOW', 2, 3, True, (('En', 1), ('Sou', 2), ('N', 4), ('Eno', 1), ('Out', 2))),
+    0x40: ('WTOB', 2, 3, True, (('En', 1), ('In', 2), ('N', 4), ('Eno', 1), ('Out', 1))),
+    0x41: ('HEX', 0, 3, True, (('En', 1), ('Sou', 2), ('N', 4), ('Eno', 1), ('Out', 2))),
+    0x42: ('ASCI', 0, 3, True, (('En', 1), ('Sou', 2), ('N', 4), ('Eno', 1), ('Out', 2))),
+    0x43: ('BUNB', 2, 2, True, (('En', 1), ('Table', 23), ('Eno', 1), ('Des', 2))),
+    0x44: ('BUNW', 2, 2, True, (('En', 1), ('Table', 23), ('Eno', 1), ('Des', 2))),
+    0x45: ('WUNW', 2, 2, True, (('En', 1), ('Table', 24), ('Eno', 1), ('Des', 2))),
+    0x46: ('BDIB', 2, 3, True, (('En', 1), ('Sou', 2), ('Table', 23), ('Eno', 1))),
+    0x47: ('WDIB', 2, 3, True, (('En', 1), ('Sou', 2), ('Table', 23), ('Eno', 1))),
+    0x48: ('WDIW', 2, 3, True, (('En', 1), ('Sou', 2), ('Table', 24), ('Eno', 1))),
+    0x49: ('BCD', 0, 2, True, (('En', 1), ('In', 2), ('Eno', 1), ('Out', 2))),
+    0x4a: ('BIN', 0, 2, True, (('En', 1), ('In', 2), ('Eno', 1), ('Out', 2))),
+    0x4b: ('GHLB', 2, 3, True, (('En', 1), ('In', 2), ('N', 4), ('Eno', 1), ('Out', 2))),
+    0x4c: ('ITOL', 2, 2, True, (('En', 1), ('In', 2), ('Eno', 1), ('Out', 2))),
+    0x4d: ('ATBL', 2, 4, True, (('En', 1), ('In', 2), ('Tbl', 2), ('N', 4), ('Eno', 1))),
+    0x4e: ('FIFO', 2, 2, True, (('En', 1), ('Tbl', 2), ('Eno', 1), ('Out', 2))),
+    0x4f: ('LIFO', 2, 2, True, (('En', 1), ('Tbl', 2), ('Eno', 1), ('Out', 2))),
+    0x50: ('BONC', 0, 2, True, (('En', 1), ('In', 2), ('Eno', 1), ('Out', 2))),
+    0x51: ('WNOT', 0, 2, True, (('En', 1), ('In', 2), ('Eno', 1), ('Out', 2))),
+    0x52: ('WAND', 0, 3, True, (('En', 1), ('In1', 2), ('In2', 2), ('Eno', 1), ('Out', 2))),
+    0x53: ('WOR', 0, 3, True, (('En', 1), ('In1', 2), ('In2', 2), ('Eno', 1), ('Out', 2))),
+    0x54: ('WXOR', 0, 3, True, (('En', 1), ('In1', 2), ('In2', 2), ('Eno', 1), ('Out', 2))),
+    0x55: ('MAX', 0, 3, True, (('En', 1), ('Par', 2), ('N', 4), ('Eno', 1), ('Out', 2))),
+    0x56: ('MIN', 0, 3, True, (('En', 1), ('Par', 2), ('N', 4), ('Eno', 1), ('Out', 2))),
+    0x57: ('SEL', 0, 4, True, (('En', 1), ('G', 1), ('In1', 2), ('In2', 2), ('Eno', 1), ('Out', 2))),
+    0x58: ('MUX', 0, 4, True, (('En', 1), ('K', 2), ('Par', 2), ('N', 4), ('Eno', 1), ('Out', 2))),
+    0x59: ('GRAY', 2, 3, True, (('En', 1), ('In', 2), ('N', 4), ('Eno', 1), ('Out', 2))),
+    0x5a: ('GBIN', 2, 3, True, (('En', 1), ('In', 2), ('N', 4), ('Eno', 1), ('Out', 2))),
+    0x5b: ('ADD', 0, 3, True, (('En', 1), ('In1', 2), ('In2', 2), ('Eno', 1), ('Out', 2))),
+    0x5c: ('SUB', 0, 3, True, (('En', 1), ('In1', 2), ('In2', 2), ('Eno', 1), ('Out', 2))),
+    0x5d: ('INC', 0, 2, True, (('En', 1), ('In', 2), ('Eno', 1))),
+    0x5e: ('DEC', 0, 2, True, (('En', 1), ('In', 2), ('Eno', 1))),
+    0x5f: ('MUL', 0, 3, True, (('En', 1), ('In1', 2), ('In2', 2), ('Eno', 1), ('Out', 2))),
+    0x60: ('DIV', 0, 3, True, (('En', 1), ('In1', 2), ('In2', 2), ('Eno', 1), ('Out', 2))),
+    0x61: ('ACCU', 0, 3, True, (('En', 1), ('Sou', 2), ('N', 4), ('Eno', 1), ('Out', 2))),
+    0x62: ('AVG', 0, 3, True, (('En', 1), ('Sou', 2), ('N', 4), ('Eno', 1), ('Out', 2))),
+    0x63: ('ABS', 0, 2, True, (('En', 1), ('In', 2), ('Eno', 1))),
+    0x64: ('NEG', 0, 2, True, (('En', 1), ('In', 2), ('Eno', 1), ('Out', 2))),
+    0x65: ('GETB', 2, 4, True, (('En', 1), ('Sou', 2), ('Start', 4), ('N', 4), ('Eno', 1), ('Out', 2))),
+    0x66: ('BCMP', 0, 4, True, (('En', 1), ('In1', 2), ('In2', 2), ('N', 4), ('Out', 1))),
+    0x67: ('SORT', 2, 6, True, (('En', 1), ('UpDown', 1), ('Sou', 2), ('Row', 4), ('Col', 4), ('Index', 4), ('Eno', 1), ('Out', 2))),
+    0x68: ('FMOV', 2, 2, True, (('En', 1), ('In', 3), ('Eno', 1), ('Out', 3))),
+    0x69: ('FADD', 2, 3, True, (('En', 1), ('In1', 3), ('In2', 3), ('Eno', 1), ('Out', 3))),
+    0x6a: ('FSUB', 2, 3, True, (('En', 1), ('In1', 3), ('In2', 3), ('Eno', 1), ('Out', 3))),
+    0x6b: ('FMUL', 2, 3, True, (('En', 1), ('In1', 3), ('In2', 3), ('Eno', 1), ('Out', 3))),
+    0x6c: ('FDIV', 2, 3, True, (('En', 1), ('In1', 3), ('In2', 3), ('Eno', 1), ('Out', 3))),
+    0x6d: ('FTOI', 2, 2, True, (('En', 1), ('In', 3), ('Eno', 1), ('Out', 2))),
+    0x6e: ('ITOF', 0, 2, True, (('En', 1), ('In', 2), ('Eno', 1), ('Out', 3))),
+    0x6f: ('FABS', 2, 2, True, (('En', 1), ('In', 3), ('Eno', 1))),
+    0x70: ('FSQR', 2, 2, True, (('En', 1), ('In', 3), ('Eno', 1), ('Out', 3))),
+    0x71: ('FSIN', 2, 2, True, (('En', 1), ('Angle', 3), ('Eno', 1), ('Out', 3))),
+    0x72: ('FCOS', 2, 2, True, (('En', 1), ('Angle', 3), ('Eno', 1), ('Out', 3))),
+    0x73: ('FTAN', 2, 2, True, (('En', 1), ('Angle', 3), ('Eno', 1), ('Out', 3))),
+    0x74: ('FASIN', 2, 2, True, (('En', 1), ('In', 3), ('Eno', 1), ('Out', 3))),
+    0x75: ('FACOS', 2, 2, True, (('En', 1), ('In', 3), ('Eno', 1), ('Out', 3))),
+    0x76: ('FATAN', 2, 2, True, (('En', 1), ('In', 3), ('Eno', 1), ('Out', 3))),
+    0x77: ('FLN', 2, 2, True, (('En', 1), ('In', 3), ('Eno', 1), ('Out', 3))),
+    0x78: ('FLOG', 2, 2, True, (('En', 1), ('In', 3), ('Eno', 1), ('Out', 3))),
+    0x79: ('FEXP', 2, 2, True, (('En', 1), ('In', 3), ('Eno', 1), ('Out', 3))),
+    0x7a: ('FRAD', 2, 2, True, (('En', 1), ('Angle', 3), ('Eno', 1), ('Out', 3))),
+    0x7b: ('FDEG', 2, 2, True, (('En', 1), ('In', 3), ('Eno', 1), ('Angle', 3))),
+    0x7c: ('FXY', 2, 3, True, (('En', 1), ('X', 3), ('Y', 3), ('Eno', 1), ('Out', 3))),
+    0x7d: ('ITOC', 0, 2, True, (('En', 1), ('In', 2), ('Eno', 1), ('Out', 2))),
+    0x7e: ('CTOI', 2, 3, True, (('En', 1), ('Sou', 2), ('N', 4), ('Eno', 1), ('Out', 2))),
+    0x7f: ('FTOC', 2, 2, True, (('En', 1), ('In', 3), ('Eno', 1), ('Out', 2))),
+    0x80: ('CTOF', 2, 3, True, (('En', 1), ('Sou', 2), ('N', 4), ('Eno', 1), ('Out', 3))),
+    0x81: ('ZRST', 2, 2, True, (('En', 1), ('N', 4), ('Eno', 1), ('Des', 1))),
+    0x82: ('TACCU', 2, 2, True, (('En', 1), ('Rst', 1), ('Eno', 1), ('CT', 2))),
+    0x83: ('SCLK', 2, 2, True, (('En', 1), ('Clock', 2), ('Eno', 1))),
+    0x84: ('TIME', 2, 4, True, (('En', 1), ('OnTime', 2), ('OffTime', 2), ('Act', 2), ('Out', 1))),
+    0x85: ('DATE', 2, 3, True, (('En', 1), ('OnDate', 2), ('OffDate', 2), ('Out', 1))),
+    0x86: ('INVT', 2, 2, True, (('En', 1), ('Clock', 2), ('Out', 1), ('RT', 2))),
+    0x87: ('BCC', 0, 3, True, (('En', 1), ('Sou', 2), ('N', 4), ('Eno', 1), ('Out', 2))),
+    0x88: ('CRC', 0, 3, True, (('En', 1), ('Sou', 2), ('N', 4), ('Eno', 1), ('Out', 2))),
+    0x89: ('LRC', 0, 3, True, (('En', 1), ('Sou', 2), ('N', 4), ('Eno', 1), ('Out', 2))),
+    0x8a: ('COMM', 0, 7, True, (('En', 1), ('Txd', 2), ('Tn', 4), ('Rn', 4), ('Protocol/IP', 12), ('Port', 9), ('Mod', 16), ('Out', 1), ('Err', 1), ('Rxd', 2))),
+    0x8b: ('MODR', 2, 7, True, (('En', 1), ('Slave', 10), ('Code', 11), ('Read', 2), ('N', 4), ('Protocol', 13), ('Port', 9), ('Out', 1), ('Rxd', 2))),
+    0x8c: ('MODW', 2, 8, True, (('En', 1), ('Slave', 10), ('Code', 11), ('Write', 2), ('Val', 2), ('N', 4), ('Protocol', 13), ('Port', 9), ('Out', 1))),
+    0x8d: ('HWRD', 2, 4, True, (('En', 1), ('Slave', 10), ('Table', 21), ('Port', 9), ('Out', 1))),
+    0x8e: ('HWWR', 2, 4, True, (('En', 1), ('Slave', 10), ('Table', 22), ('Port', 9), ('Out', 1))),
+    0x8f: ('RCV', 2, 6, True, (('En', 1), ('Schr', 2), ('Echr', 2), ('Rn', 4), ('Protocol', 12), ('Port', 9), ('Out', 1), ('Rxd', 2))),
+    0x90: ('XMT', 0, 5, True, (('En', 1), ('Txd', 2), ('Tn', 4), ('Protocol', 12), ('Port', 9), ('Out', 1))),
+    0x91: ('MC', 2, 2, True, (('En', 1), ('N', 4), ('Eno', 1))),
+    0x92: ('MCR', 2, 1, False, (('N', 4),)),
+    0x93: ('FROM', 2, 4, True, (('En', 1), ('Slot', 2), ('CR', 2), ('N', 4), ('Eno', 1), ('Out', 2))),
+    0x94: ('TO', 2, 5, True, (('En', 1), ('Slot', 2), ('CR', 2), ('Val', 2), ('N', 4), ('Eno', 1))),
+    0x95: ('FOR', 2, 4, True, (('En', 1), ('Index', 2), ('Init', 2), ('Final', 2), ('Eno', 1))),
+    0x96: ('NEXT', 2, 0, False, ()),
+    0x97: ('ATCH', 2, 3, True, (('En', 1), ('Int', 18), ('IntP', 19), ('Eno', 1))),
+    0x98: ('DTCH', 2, 2, True, (('En', 1), ('Int', 18), ('Eno', 1))),
+    0x99: ('ENI', 2, 1, True, (('En', 1),)),
+    0x9a: ('DISI', 2, 1, True, (('En', 1),)),
+    0x9b: ('WAIT', 2, 2, True, (('En', 1), ('Tms', 2), ('Eno', 1))),
+    0x9c: ('CALL', 2, 12, True, (('En', 1), ('SubP', 20), ('', 2), ('', 2), ('', 2), ('', 2), ('', 2), ('', 2), ('', 2), ('', 2), ('', 2), ('', 2), ('Eno', 1), ('', 2), ('', 2), ('', 2))),
+    0x9d: ('JMPC', 2, 2, True, (('En', 1), ('N', 4), ('Eno', 1))),
+    0x9e: ('REWD', 2, 1, True, (('En', 1),)),
+    0x9f: ('GPWM', 2, 3, True, (('En', 1), ('PulR', 2), ('PulT', 2), ('Out', 1))),
+    0xa0: ('FTC', 2, 4, True, (('En', 1), ('PV', 2), ('SV', 2), ('Act', 1), ('Out', 1), ('MV', 2))),
+    0xa1: ('SUM', 0, 3, True, (('En', 1), ('Sou', 2), ('N', 4), ('Eno', 1), ('Out', 2))),
+    0xa2: ('PID', 2, 13, True, (('En', 1), ('Act', 1), ('PV', 2), ('SV', 2), ('P', 2), ('I', 2), ('D', 2), ('T', 2), ('Span', 2), ('PVH', 2), ('PVL', 2), ('MVH', 2), ('MVL', 2), ('Eno', 1), ('MV', 2))),
+    0xa3: ('HAL', 0, 4, True, (('En', 1), ('In', 2), ('Up', 2), ('Span', 2), ('Out', 1))),
+    0xa4: ('LAL', 0, 4, True, (('En', 1), ('In', 2), ('Down', 2), ('Span', 2), ('Out', 1))),
+    0xa5: ('LIM', 0, 4, True, (('En', 1), ('In', 2), ('Up', 2), ('Down', 2), ('Eno', 1), ('Out', 2))),
+    0xa6: ('SC', 0, 6, True, (('En', 1), ('In', 2), ('InUp', 2), ('InDown', 2), ('OutUp', 2), ('OutDown', 2), ('Eno', 1), ('Out', 2))),
+    0xa7: ('VC', 2, 8, True, (('En', 1), ('OLim', 1), ('CLim', 1), ('JOG', 1), ('PV', 2), ('SV', 2), ('Span', 2), ('Ts', 2), ('Open', 1), ('Close', 1))),
+    0xa8: ('TTC', 2, 5, True, (('En', 1), ('Begin', 2), ('End', 2), ('Ts', 2), ('Act', 2), ('Eno', 1), ('Out', 1), ('Val', 2), ('Ct', 2))),
+    0xa9: ('FACCU', 2, 3, True, (('En', 1), ('Sou', 3), ('N', 4), ('Eno', 1), ('Out', 3))),
+    0xaa: ('FAVG', 2, 3, True, (('En', 1), ('Sou', 3), ('N', 4), ('Eno', 1), ('Out', 3))),
+    0xab: ('TCPMDR', 2, 6, True, (('En', 1), ('IP', 2), ('Code', 11), ('Read', 2), ('N', 4), ('Slave', 10), ('Out', 1), ('Rxd', 2))),
+    0xac: ('TCPMDW', 2, 7, True, (('En', 1), ('IP', 2), ('Code', 11), ('Write', 2), ('Val', 2), ('N', 4), ('Slave', 10), ('Out', 1))),
+    0xad: ('TCPHWR', 2, 4, True, (('En', 1), ('IP', 2), ('Table', 21), ('Slave', 10), ('Out', 1))),
+    0xae: ('TCPHWW', 2, 4, True, (('En', 1), ('IP', 2), ('Table', 22), ('Slave', 10), ('Out', 1))),
+    0xaf: ('FMAX', 2, 3, True, (('En', 1), ('Sou', 3), ('N', 4), ('Eno', 1), ('Out', 3))),
+    0xb0: ('FMIN', 2, 3, True, (('En', 1), ('Sou', 3), ('N', 4), ('Eno', 1), ('Out', 3))),
+    0xb1: ('APID', 2, 8, True, (('En', 1), ('Act', 1), ('Start', 1), ('PV', 2), ('SV', 2), ('P', 2), ('I', 2), ('D', 2), ('Eno', 1), ('MV', 2))),
+    0xb2: ('DVIT', 2, 8, True, (('En', 1), ('MaxF', 2), ('PulN', 2), ('Tms', 2), ('X', 1), ('OutF', 2), ('OutN', 2), ('PLSx', 8), ('Eno', 1), ('Pn', 2), ('Pos', 2))),
+    0xb3: ('ECAM', 2, 8, True, (('En', 1), ('Pval', 2), ('Step', 4), ('MMaxF', 2), ('Tms', 2), ('Mod', 15), ('Maxis', 1), ('SPLSx', 8), ('Eno', 1), ('StepN', 2), ('SPos', 2))),
+    0xb4: ('JOGP', 2, 5, True, (('En', 1), ('FWD', 1), ('REV', 1), ('PulF', 2), ('PLSx', 8), ('Eno', 1), ('Pos', 2))),
+    0xd9: ('LD', 2, 1, True, (('', 1),)),
+    0xda: ('LDI', 2, 1, True, (('', 1),)),
+    0xdb: ('LDU', 2, 1, True, (('', 1),)),
+    0xdc: ('LDD', 2, 1, True, (('', 1),)),
+    0xdd: ('LD', 2, 1, True, (('', 1),)),
+    0xde: ('LDI', 2, 1, True, (('', 1),)),
+    0xdf: ('LDU', 2, 1, True, (('', 1),)),
+    0xe0: ('LDD', 2, 1, True, (('', 1),)),
+    0xe1: ('AND', 2, 1, True, (('', 1),)),
+    0xe2: ('ANDI', 2, 1, True, (('', 1),)),
+    0xe3: ('ANDU', 2, 1, True, (('', 1),)),
+    0xe4: ('ANDD', 2, 1, True, (('', 1),)),
+    0xe5: ('OR', 2, 1, True, (('', 1),)),
+    0xe6: ('ORI', 2, 1, True, (('', 1),)),
+    0xe7: ('ORU', 2, 1, True, (('', 1),)),
+    0xe8: ('ORD', 2, 1, True, (('', 1),)),
+    0xe9: ('ANDB', 2, 0, False, ()),
+    0xea: ('ORB', 2, 0, False, ()),
+    0xeb: ('CRO', 2, 0, False, ()),
+    0xec: ('MPS', 2, 0, False, ()),
+    0xed: ('MRD', 2, 0, False, ()),
+    0xee: ('MPP', 2, 0, False, ()),
+    0xf2: ('EXIT', 2, 1, True, (('En', 1),)),
+    0xf3: ('ENO', 2, 0, False, (('Out', 1),)),
+    0xf4: ('LBL', 2, 1, False, (('N', 4),)),
+}
+
+COMPARE = {"CMP", "ZCP", "TCMP", "FCMP", "FZCP"}
+TIMERS = {"TON", "TOF", "TP"}
+COUNTERS = {"CTU", "CTD", "CTUD"}
+VARIANT = COUNTERS | {"GHLB"}
+AXIS_OUTPUTS = {"PLSY": {"Pn", "Pos"}, "MPTO": {"Pn", "Pos"}, "SYNP": {"SPos"}, "DVIT": {"Pn", "Pos"},
+                "ECAM": {"SPos"}, "JOGP": {"Pos"}}
+POWER = 0x4206
+ENO = 0xF3
+COMPARE_CONTACT = 0x0A
+CMP_TYPES = {1: "", 2: ".LB", 3: ".HB", 4: "D", 5: "F"}      # 2/3 and 4 are inferred, 5 (float) is certain
+CMP_MODES = ("=", "<>", ">", ">=", "<", "<=")
+CMP_POSITIONS = ("LD", "LD", "AND", "OR")
+
+
+class DecodeError(ValueError):
+    pass
+
+
+def outputs(op: int) -> list:
+    """Names of the output pins written as operands."""
+    name, _f6, nin, _power, pins = OPS[op]
+    outs = [p for p, _t in pins[nin:] if p.lower() != "eno"]
+    if name in COMPARE:
+        return outs[:1]
+    if name in TIMERS or name in COUNTERS:
+        return outs[:1]
+    skip = AXIS_OUTPUTS.get(name, set())
+    return [p for p in outs if p not in skip]
+
+
+def layout(op: int) -> tuple:
+    """(variant byte?, flag bytes) of a box instruction."""
+    name, f6, nin, _power, _pins = OPS[op]
+    return (f6 == 0 or name in VARIANT), (2 * nin + 7) // 8
+
+
+def compare_contact(code: bytes, i: int, fmt_operand) -> tuple:
+    """0a sub flags a b -> (name like "AND>=", [a, b], next index, opens a branch)."""
+    sub, flags = code[i + 1], code[i + 2]
+    t, mode, pos = sub >> 5, (sub >> 2) & 7, sub & 3
+    if t not in CMP_TYPES or mode >= len(CMP_MODES):
+        raise DecodeError(f"compare contact 0x{sub:02x} at {i}: unknown type/mode")
+    j, args = i + 3, []
+    for k in range(2):
+        bits = (flags >> (2 * k)) & 3
+        if bits == 3:
+            raw = code[j:j + 4]
+            args.append(fmt_operand(struct.unpack("<f" if t == 5 else "<i", raw)[0], "float" if t == 5 else "const"))
+            j += 4
+        else:
+            args.append(fmt_operand(struct.unpack_from("<H", code, j)[0], "const" if bits == 2 else "addr"))
+            j += 2
+    prefix = CMP_TYPES[t]
+    return f"{CMP_POSITIONS[pos]}{prefix}{CMP_MODES[mode]}", args, j, pos == 1
+
+
+def decode(code: bytes, i: int, fmt_operand) -> tuple:
+    """One instruction at i -> (name, [operand text], next index, has ENO). fmt_operand(value, kind) gives text."""
+    op = code[i]
+    if op not in OPS:
+        raise DecodeError(f"opcode 0x{op:02x} at {i} is not in the instruction table")
+    name, f6, nin, power, pins = OPS[op]
+    if not power:
+        args, j = [], i + 1
+        for pname, ptype in pins:
+            v = struct.unpack_from("<H", code, j)[0]
+            args.append(fmt_operand(v, "const" if ptype == 4 else "addr"))
+            j += 2
+        return name, args, j, False
+    variant, nflags = layout(op)
+    j = i + 1
+    var = None
+    if variant:
+        var = code[j]
+        j += 1
+    flags = int.from_bytes(code[j:j + nflags], "little")
+    j += nflags
+    en = struct.unpack_from("<H", code, j)[0]
+    j += 2
+    args = [] if en == POWER else [fmt_operand(en, "en")]
+    for k in range(1, nin):
+        bits = (flags >> (2 * k)) & 3
+        if bits == 3:
+            raw = code[j:j + 4]
+            if pins[k][1] == 3:
+                args.append(fmt_operand(struct.unpack("<f", raw)[0], "float"))
+            elif pins[k][0] == "IP":
+                args.append(fmt_operand(".".join(str(x) for x in reversed(raw)), "ip"))
+            else:
+                args.append(fmt_operand(struct.unpack("<i", raw)[0], "const"))
+            j += 4
+        else:
+            v = struct.unpack_from("<H", code, j)[0]
+            args.append(fmt_operand(v, "const" if bits == 2 else "addr"))
+            j += 2
+    for _ in outputs(op):
+        v = struct.unpack_from("<H", code, j)[0]
+        args.append(fmt_operand(v, "addr"))
+        j += 2
+    if name in COMPARE and var is not None:
+        name = f"{name}{['>', '=', '<'][var] if var < 3 else var}"
+    eno = j < len(code) and code[j] == ENO
+    if eno:
+        j += 3
+    return name, args, j, eno

@@ -88,14 +88,19 @@ def info(path) -> dict:
         prog = gpcprog.read(data)
     except (gpc.GpcError, gpcprog.ProgramError) as exc:
         return {**base, "decoded": False, "note": f"файл Haiwell не разобран: {exc}"}
-    blocks = [{"name": b["name"], "networks": len(b["networks"]), "program": b["networks"]} for b in prog["blocks"]]
+    blocks = [{"name": b["name"], "kind": b.get("kind", "main"), "params": b.get("params", []),
+               "networks": len(b["networks"]), "program": b["networks"]} for b in prog["blocks"]]
+    modules = prog.get("modules", [])
     return {**base, "decoded": True, "version": g.version, "project": prog["project"],
+            "controller": modules[0]["name"] if modules else "",
+            "modules": [{k: m[k] for k in ("name", "description", "di", "first_x", "do", "first_y", "ai", "aq")}
+                        for m in modules],
             "blocks": blocks, "networks": sum(b["networks"] for b in blocks),
             "comments": prog["comments"], "network_comments": prog.get("network_comments", {}),
             "complete": prog["complete"],
             "note": ("программа прочитана целиком" if prog["complete"] and blocks else
-                     "контейнер и подписи прочитаны; в программе есть инструкции, которые разборщик пока не знает "
-                     "(связь, строки, плавающая точка …) — такие сети помечены строкой «// opcode …»")}
+                     "контейнер и подписи прочитаны, программа — не вся: "
+                     + (prog.get("problem") or "сети, которые не разобраны, помечены строкой «// opcode …»"))}
 
 
 def check(path) -> dict:
