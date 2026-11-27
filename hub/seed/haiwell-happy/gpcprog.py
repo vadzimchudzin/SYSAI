@@ -408,6 +408,8 @@ def _layout_blocks(info: bytes, i: int, count: int, wide_entries: bool) -> tuple
         if not 0 < idx < 256:
             raise ProgramError(f"block number {idx}")
         name, i = _read_vb_str(info, i + 2)
+        if not name or not name.isprintable():
+            raise ProgramError("block name is not text")
         kind, one = struct.unpack_from("<HH", info, i)
         i += 4
         if kind not in BLOCK_KINDS or one > 1:
@@ -434,9 +436,32 @@ def _layout_blocks(info: bytes, i: int, count: int, wide_entries: bool) -> tuple
     return out, i
 
 
-def _parse_blocks(info: bytes, version: str = "02 02 04 40") -> list:
+def _walk(code: bytes, start: int, networks) -> int:
+    """Decode the instructions the layout gives a block from start; the index after them."""
+    j = start
+    for (t, w, _h) in networks:
+        for _ in range(w + (1 if t == 1 and w else 0)):
+            _, j, _ = _disassemble(code, j)
+    return j
+
+
+def _fits(blocks: list, code: bytes) -> bool:
+    """Every block of the layout is in the program with its kind, and its instructions end at its terminator."""
+    starts, _ = _program_blocks(code)
+    try:
+        for b in blocks:
+            kind, j = starts[b["index"]]
+            if kind != b["kind"] or code[_walk(code, j, b["networks"])] not in TERMINATORS:
+                return False
+    except (KeyError, ProgramError, IndexError, struct.error):
+        return False
+    return True
+
+
+def _parse_blocks(info: bytes, version: str = "02 02 04 40", code: bytes | None = None) -> list:
     """The block list at the end of the project info: header (?, 80, subroutines, interrupts, main blocks, data
-    tables), the data tables, then every block with its network layouts. Must end exactly at the end of S3."""
+    tables), the data tables, then every block with its network layouts. Must end exactly at the end of S3; when data
+    tables stand before the blocks, the start is searched, and with the program given the layout must also fit it."""
     k = info.find(_TABLE_END)
     if k < 0:
         raise ProgramError("project info has no block list")
@@ -454,7 +479,7 @@ def _parse_blocks(info: bytes, version: str = "02 02 04 40") -> list:
                 blocks, end = _layout_blocks(info, start, count, wide_entries)
             except (ProgramError, IndexError, struct.error):
                 continue
-            if end == len(info):
+            if end == len(info) and (not tables or code is None or _fits(blocks, code)):
                 return blocks
     raise ProgramError("the block list does not add up to the end of the project info")
 
@@ -561,19 +586,22 @@ def read(data) -> dict:
     project, _ = (_read_str16 if wide else _read_vb_str)(info, 0)
     result = {"project": project, "version": g.version, "blocks": [], "comments": {}, "complete": True,
               "modules": gpchw.modules(g.section("hardware"))}
+    code = g.section("program")
     try:
-        blocks = _parse_blocks(info, g.version)
+        blocks = _parse_blocks(info, g.version, code)
     except (ProgramError, IndexError, struct.error) as exc:
         blocks = []
         result["complete"] = False
         result["problem"] = f"список блоков не разобран: {exc}"
-    code = g.section("program")
     starts, problem = _program_blocks(code)
     if problem:
         result["complete"] = False
         result.setdefault("problem", problem)
     for b in blocks:
         kind, j = starts.get(b["index"], (b["kind"], None))
+        if kind != b["kind"]:
+            result["complete"] = False
+            result.setdefault("problem", f"блок {b['name']!r}: в раскладке {b['kind']}, в программе {kind}")
         nets = []
         for (t, w, h) in b["networks"]:
             if j is None:
@@ -593,6 +621,9 @@ def read(data) -> dict:
                 result["complete"] = False
                 j = None
             nets.append(lines)
+        if j is not None and (j >= len(code) or code[j] not in TERMINATORS):
+            result["complete"] = False
+            result.setdefault("problem", f"блок {b['name']!r}: инструкций в программе больше, чем в раскладке")
         result["blocks"].append({"name": b["name"], "kind": b["kind"], "params": b["params"], "networks": nets})
     if not blocks:
         result["complete"] = False

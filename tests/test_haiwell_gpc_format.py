@@ -3,6 +3,7 @@
 The fixture is an official Haiwell example ("Calculate the time gap of X1", haiwell.com, programming cases).
 """
 import importlib.util
+import os
 import struct
 import sys
 import zlib
@@ -139,7 +140,10 @@ def test_old_format_strings_have_one_byte_lengths():
 
 
 # ------------------------------------------------------------------------------------------------ reading projects
-VNII = ROOT / "tests" / "fixtures" / "haiwell" / "vnii_soi_648_03.gpc"     # object project ЕФБШ-648.03, Happy V2.2.13
+# customer projects stay out of the repository: the object-project test runs on the owner's materials when
+# SYSAI_HAIWELL_CORPUS points to them (a folder with 648_03_PLC_VNII_SOI_PROT.gpc), and is skipped otherwise
+CORPUS = Path(os.environ.get("SYSAI_HAIWELL_CORPUS", ROOT / ".tmp" / "corpus"))
+VNII = next(iter(sorted(CORPUS.glob("*648_03_PLC_VNII_SOI*.gpc"))), None) if CORPUS.is_dir() else None
 SWITCH = ROOT / "tests" / "fixtures" / "haiwell" / "switch.gpc"            # help example «Compare switch»
 ops = sys.modules["haiwell_happy_gpcops"]
 hw = sys.modules["haiwell_happy_gpchw"]
@@ -149,6 +153,7 @@ def _fmt(value, kind):
     return gpcprog._fmt(value, kind)
 
 
+@pytest.mark.skipif(VNII is None, reason="object project ЕФБШ-648.03 is not in the repository (SYSAI_HAIWELL_CORPUS)")
 def test_object_project_is_read_whole_with_subroutines_and_modules():
     back = gpcprog.read(VNII.read_bytes())
     assert back["complete"], back.get("problem")
