@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import yaml
@@ -286,6 +287,42 @@ def restart(profile: str, profile_dir: Path) -> tuple[bool, str]:
         return False, f"перезапуск Hermes не удался: {exc}"
     said = (r.stdout + "\n" + r.stderr).strip()[-400:]
     return r.returncode == 0, said or ("перезапущен" if r.returncode == 0 else f"код {r.returncode}")
+
+
+MEMORY_PLUGIN = "hindsight"
+MEMORY_PLUGIN_RETRY = 3600
+
+
+def memory_plugin_installed(profile_dir: Path) -> bool:
+    """Hermes keeps catalog plugins in the profile (and older builds in the root), each as a folder of its own."""
+    return any((d / "plugins" / MEMORY_PLUGIN).is_dir() for d in (Path(profile_dir), paths.hermes_root()))
+
+
+def ensure_memory_plugin(profile: str, profile_dir: Path, wanted: bool, state: dict) -> str:
+    """Since Hermes moved memory providers out of its core, `memory.provider: hindsight` alone does nothing until the
+    plugin is installed from the catalog, and the install asks «yes» twice. Installed here without questions; a
+    failure is retried once an hour. Returns what happened ("" — nothing to do)."""
+    if not wanted or memory_plugin_installed(profile_dir):
+        state.pop("memory_plugin_tried", None)
+        return ""
+    if time.time() - float(state.get("memory_plugin_tried") or 0) < MEMORY_PLUGIN_RETRY:
+        return ""
+    exe = shutil.which("hermes")
+    if not exe:  # no Hermes on this PC: there is nothing to put the plugin into
+        return ""
+    state["memory_plugin_tried"] = time.time()
+    args = [exe] + (["-p", profile] if profile and profile != "default" else [])
+    try:
+        r = subprocess.run(args + ["plugins", "install", MEMORY_PLUGIN, "--enable", "--yes-deps"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900,
+                           stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"память: плагин Hindsight не установлен: {exc}"
+    said = (r.stdout + "\n" + r.stderr).strip()
+    if r.returncode == 0 or "already exists" in said:
+        state.pop("memory_plugin_tried", None)
+        return "installed"
+    return f"память: плагин Hindsight не установлен (код {r.returncode}): {said[-300:]}"
 
 
 def version() -> str:

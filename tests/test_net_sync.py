@@ -1108,3 +1108,36 @@ def test_a_hindsight_setup_of_the_person_is_kept_aside(tmp_path):
     assert hermes.memory_config(tmp_path, None) is False and own.exists()  # no shared memory: the person's stays
     assert hermes.memory_config(tmp_path, {"url": "https://s/v1/memory", "bank": "sysai"}) is True
     assert json.loads((tmp_path / "hindsight" / "config.before-sysai.json").read_text(encoding="utf-8"))["api_key"] == "mine"
+
+
+def test_the_hindsight_plugin_is_installed_without_questions_and_retried_hourly(tmp_path, monkeypatch):
+    profile_dir = tmp_path / "profiles" / "opo-1"
+    monkeypatch.setattr(paths, "hermes_root", lambda: tmp_path)
+    monkeypatch.setattr(hermes.shutil, "which", lambda name: "C:/hermes.exe")
+    calls = []
+
+    def run(args, **kw):
+        calls.append((args, kw.get("stdin")))
+        return subprocess.CompletedProcess(args, 1, "", "catalog is unreachable")
+
+    monkeypatch.setattr(hermes.subprocess, "run", run)
+    state = {}
+    assert hermes.ensure_memory_plugin("opo-1", profile_dir, False, state) == ""
+    assert calls == []
+
+    said = hermes.ensure_memory_plugin("opo-1", profile_dir, True, state)
+    assert "не установлен" in said and "catalog is unreachable" in said
+    assert calls == [(["C:/hermes.exe", "-p", "opo-1", "plugins", "install", "hindsight", "--enable", "--yes-deps"],
+                      subprocess.DEVNULL)]
+    assert hermes.ensure_memory_plugin("opo-1", profile_dir, True, state) == ""  # not again within the hour
+    assert len(calls) == 1
+
+    state["memory_plugin_tried"] = time.time() - hermes.MEMORY_PLUGIN_RETRY - 1
+    monkeypatch.setattr(hermes.subprocess, "run",
+                        lambda args, **kw: (calls.append((args, None)),
+                                            (profile_dir / "plugins" / "hindsight").mkdir(parents=True),
+                                            subprocess.CompletedProcess(args, 0, "installed", ""))[-1])
+    assert hermes.ensure_memory_plugin("opo-1", profile_dir, True, state) == "installed"
+    assert "memory_plugin_tried" not in state
+    assert hermes.ensure_memory_plugin("opo-1", profile_dir, True, state) == ""  # there already
+    assert len(calls) == 2

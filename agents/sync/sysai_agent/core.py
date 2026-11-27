@@ -247,6 +247,14 @@ def sync_once(home: Path | None = None, transport=None, restart: bool = True) ->
         except (OSError, ValueError) as exc:
             applied = False
             report["errors"].append(f"Профиль Hermes ({profile_dir}): {exc}")
+        sysai_part = harness.get("sysai") if isinstance(harness.get("sysai"), dict) else {}
+        shared = sysai_part.get("memory") if isinstance(sysai_part.get("memory"), dict) else {}
+        plugin = hermes.ensure_memory_plugin(cfg.get("profile") or cfg["agent"], profile_dir,
+                                             bool(shared.get("url")), state)
+        if plugin == "installed":
+            report["changed"] = list(report.get("changed") or []) + ["plugins/hindsight"]
+        elif plugin:
+            report["errors"].append(plugin)
     try:
         report["proposals"] = hubsync.propose(home, client, state, doc.get("rules") or {})
     except ApiError as exc:
