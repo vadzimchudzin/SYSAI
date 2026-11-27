@@ -136,3 +136,100 @@ def test_full_program_round_trips():
 def test_old_format_strings_have_one_byte_lengths():
     back = gpcprog.read(SAMPLE.read_bytes())
     assert back["project"].startswith("Haiwell PLC")
+
+
+# ------------------------------------------------------------------------------------------------ reading projects
+VNII = ROOT / "tests" / "fixtures" / "haiwell" / "vnii_soi_648_03.gpc"     # object project ЕФБШ-648.03, Happy V2.2.13
+SWITCH = ROOT / "tests" / "fixtures" / "haiwell" / "switch.gpc"            # help example «Compare switch»
+ops = sys.modules["haiwell_happy_gpcops"]
+hw = sys.modules["haiwell_happy_gpchw"]
+
+
+def _fmt(value, kind):
+    return gpcprog._fmt(value, kind)
+
+
+def test_object_project_is_read_whole_with_subroutines_and_modules():
+    back = gpcprog.read(VNII.read_bytes())
+    assert back["complete"], back.get("problem")
+    assert [(b["name"], b["kind"], len(b["networks"])) for b in back["blocks"]] == [
+        ("In_PLC", "subroutine", 8), ("IN_A16_1", "subroutine", 17), ("IN_A16_2", "subroutine", 13),
+        ("Out_PLC", "subroutine", 6), ("Нория 2", "main", 17), ("Нория 8", "main", 16),
+        ("Аспирация АС-7", "main", 11), ("Аварии", "main", 10)]
+    assert back["blocks"][1]["networks"][0] == ["LDI X8", "TON T272, K25, 100ms"]
+    assert back["blocks"][4]["networks"][0][:9] == ["LD SM0", "MPS", "ANDU SM5", "AND M321", "AND M1020",
+                                                    "ADD V1258, K1, V1258", "ADD V1252, K1, V1252", "MRD",
+                                                    "AND>= V1252, V2219"]
+    assert [(m["name"], m["di"], m["first_x"], m["do"], m["first_y"]) for m in back["modules"]] == [
+        ("AT16S0T", 8, 0, 8, 0), ("A16DI", 16, 8, 0, 8), ("A16DI", 16, 24, 0, 8), ("A16XDT", 8, 40, 8, 8),
+        ("A16DI", 16, 48, 0, 16)]
+
+
+def test_compare_contacts_of_every_type_are_read():
+    back = gpcprog.read(SWITCH.read_bytes())
+    assert back["complete"]
+    nets = back["blocks"][0]["networks"]
+    assert nets[0] == ["LD= V1000, K1000", "AND X0", "AND> V1001, K-2000", "ANDI M2", "AND<= V1002, K234", "OUT Y0"]
+    assert nets[1][0] == "LDD> V1002, K-2000" and "ANDD= K254, V1010" in nets[1]
+    assert nets[4][0] == "LDF= V1100, 1000" and "ORF> V1102, -23.098" in nets[4]
+
+
+def test_compare_contact_layout():
+    # sub = 0x20 * type + 4 * mode + position: 0x2a = word, >, AND; 0xab = float, >, OR (4-byte constant)
+    assert ops.compare_contact(bytes.fromhex("0a 2a 08 e9 85 30 f8"), 0, _fmt)[:3] == ("AND>", ["V1001", "K-2000"], 7)
+    name, args, end, _ = ops.compare_contact(bytes.fromhex("0a ab 0c 4e 86 b4 c8 b8 c1"), 0, _fmt)
+    assert (name, args[0], end) == ("ORF>", "V1102", 9) and args[1].startswith("-23.09")
+
+
+def test_generic_boxes_from_the_instruction_table():
+    # SEL: variant byte, flags, power flow, G and two inputs, the output, ENO
+    code = bytes.fromhex("57 00 00 06 42 00 0c 00 80 01 80 00 82 f3 34 45")
+    assert ops.decode(code, 0, _fmt) == ("SEL", ["M0", "AI0", "AI1", "V0"], len(code), True)
+    # FMOV with a float constant: flags 11 -> four bytes
+    name, args, end, _ = ops.decode(bytes.fromhex("68 0c 06 42 66 66 0e 42 00 82 f3 34 45"), 0, _fmt)
+    assert (name, args[1], end) == ("FMOV", "V0", 13) and args[0].startswith("35.6")
+    # a box fed from another box's output: En is that bit instead of the power flow 06 42
+    assert ops.decode(bytes.fromhex("5b 00 20 00 0c 0a 82 c8 00 00 81"), 0, _fmt)[:2] == \
+        ("ADD", ["EN=M0", "V10", "K200", "AQ0"])
+    # Modbus TCP: the IP is a 4-byte constant, last octet first; ff ff is an output left unconnected
+    code = bytes.fromhex("ab ac 0a 06 42 70 01 a8 c0 02 00 10 00 28 00 01 00 ff ff 40 2b")   # ЕФБШ-600.01
+    assert ops.decode(code, 0, _fmt)[:2] == ("TCPMDR", ["192.168.1.112", "K2", "K16", "K40", "K1", "-", "M8000"])
+
+
+def test_an_empty_network_takes_no_instruction_of_the_next():
+    """Layout kind 1 is a rail network («LD SM0» not counted in W); with W = 0 it is an empty network."""
+    data = bytearray(gpcprog.build([["LD X0", "OUT Y0"], ["LD X1", "OUT Y1"]]))
+    g = gpc.loads(bytes(data))
+    info = g.decoded("project_info")
+    one = bytes.fromhex("02 02 00 01 00 02") + b"\0" * 2 + bytes.fromhex("00 00 00 00 00 00 00 00 00")
+    assert info.count(one) == 2
+    k = info.index(one)
+    nets_at = k - 2
+    assert struct.unpack_from("<H", info, nets_at)[0] == 2
+    patched = info[:nets_at] + struct.pack("<H", 3) + info[k:k + len(one)] + bytes.fromhex("01 00 00 00 00") \
+        + info[k + len(one):]
+    g.set_section("project_info", patched, compress=True)
+    back = gpcprog.read(gpc.dumps(g))
+    assert back["complete"], back.get("problem")
+    assert back["blocks"][0]["networks"] == [["LD X0", "OUT Y0"], [], ["LD X1", "OUT Y1"]]
+
+
+def test_the_controller_of_the_template():
+    mods = hw.modules(gpc.load(gpcprog.TEMPLATE).section("hardware"))
+    assert [(m["name"], m["di"], m["do"]) for m in mods] == [("AC10S0R", 6, 4)]
+
+
+def test_compare_contacts_are_written_byte_for_byte_as_happy_saves_them():
+    """The five networks of the help example «Compare switch» (every type, branch LD=, float constants)."""
+    nets = gpcprog.read(SWITCH.read_bytes())["blocks"][0]["networks"]
+    g = gpc.loads(gpcprog.build(nets, project="x", block="SWITCH Example"))
+    want = gpc.load(SWITCH)
+    assert g.section("program") == want.section("program")
+    tail = bytes.fromhex("01 00 1b") + "SWITCH Example".encode("utf-16-le")
+    mine, theirs = g.decoded("project_info"), want.decoded("project_info")
+    assert mine[mine.rindex(tail):] == theirs[theirs.rindex(tail):]
+
+
+def test_a_compare_needs_two_operands():
+    with pytest.raises(gpcprog.ProgramError, match="two operands"):
+        gpcprog.compile_network(["LD= V0", "OUT Y0"], 0)
