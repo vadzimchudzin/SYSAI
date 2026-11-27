@@ -50,6 +50,7 @@ LIMIT_SHORT = {"": "как задумано", "leaders": "руководител
 MODE_SHORT = {"auto": "сразу", "approve": "с одобрением", "suggest": "только предложить"}
 # How the Skills page groups the built-in skills; a skill missing here is shown under «Другое».
 GROUPS = (("Задачи и поручения", ("set_deadline", "task_status", "assign_task", "order")),
+          ("Потребности", ("need",)),
           ("Напоминания и заметки", ("remind", "cancel_reminder", "meeting_alert_switch", "meeting_alert_edit",
                                      "silence_choice", "note")),
           ("Вопросы и решения руководителя", ("ask_reviewer", "relay_answer", "approve_case", "cancel_case")),
@@ -188,6 +189,16 @@ SKILLS = {s.name: s for s in (
            "question": _str("суть вопроса коротко"),
            "message": _str("точный текст проверяющему: кто спрашивает, по какой задаче, что нужно")},
           ("question", "message"), who="employee"),
+    Skill("need", "Заявка на потребность",
+          "Человеку что-то нужно извне: подписка, доступ, закупка, обучение — уточнить, запомнить и спросить знающих",
+          "человек говорит, что ему что-то нужно (подписка, доступ, закупка, оборудование, обучение), а задачи из "
+          "совещания тут нет: сначала уточни у него одним вопросом, что именно, зачем и к какому сроку, и только "
+          "потом предлагай need. Ничего не покупай и не обещай",
+          '{"type":"need","what":"что нужно, коротко","details":"зачем, для кого, к какому сроку","person_id":ID или null}',
+          {"what": _str("что именно нужно: «подписка на …», «доступ к …», «закупка …»"),
+           "details": _str("зачем, кому и к какому сроку — из слов человека, не выдумывай"),
+           "person_id": _int("ID сотрудника из team, который знает про такое; не указывай, если неясно")},
+          ("what", "details"), who="anyone"),
     Skill("relay_answer", "Передать ответ сотруднику", "Проверяющий ответил на вопрос сотрудника",
           "проверяющий ответил на вопрос сотрудника",
           '{"type":"relay_answer","question_id":ID,"message":"точный текст сотруднику"}',
@@ -559,8 +570,9 @@ IMPORTANT_COMMANDER = ("Важное (напоминание или сообще
                        "не спрашивай «делаю?» сама — пересказ напишет код.")
 IMPORTANT_REVIEWER = ("Твою собственную работу проверяющего (одобрить или отклонить протокол и дело, передать ответ, назначить "
                       "исполнителя) и напоминание одному-двум людям код перескажет и сделает после «да». Другое важное "
-                      "(рассылка многим, файлы, отчёт о людях, настройки SYSAI) по просьбе проверяющего решает директор "
-                      "или админ: код передаст им сам. В reply не пиши, что уже сделала.")
+                      "(рассылка многим, файлы, отчёт о людях, настройки SYSAI) по просьбе проверяющего решает админ: "
+                      "код передаст ему сам. Директора не беспокоим — он напишет сам, если ему это нужно. В reply не "
+                      "пиши, что уже сделала.")
 IMPORTANT_OTHERS = ("Ты свободно разговариваешь с этим человеком и сразу делаешь только его собственные мелочи (свои задачи, "
                     "сроки, заметки, напоминание себе, вопрос проверяющему). Всё, что касается других людей или важно "
                     "(напомнить или написать другим, файлы, отчёты, настройки SYSAI, чужие личные данные), код передаст "
@@ -769,6 +781,15 @@ def check(action: dict, ctx: dict, person: Person, approvers=None) -> str:
         if action.get("task_id") is not None and action.get("task_id") not in task_ids:
             return "ask_reviewer: задача не найдена среди задач сотрудника"
         return "" if task_ids else "ask_reviewer: у сотрудника нет задач, вопрос не к чему привязать"
+    if kind == "need":
+        if not str(action.get("what") or "").strip():
+            return "need: нужен what — что именно нужно (подписка, доступ, закупка)"
+        if len(str(action.get("details") or "").strip()) < 8:
+            return ("need: сначала уточни у человека, что именно нужно, зачем и к какому сроку, и запиши его слова в "
+                    "details; не выдумывай за него")
+        if action.get("person_id") is not None and action["person_id"] not in {p["id"] for p in ctx.get("team", [])}:
+            return "need: сотрудник не найден в команде"
+        return ""
     if kind == "relay_answer":
         if not reviewer:
             return "relay_answer доступно только проверяющему"
@@ -1179,6 +1200,13 @@ def execute(action: dict, chat: str, employee_id, author: str, sender: dict | No
                     log.warning("question for reviewer %s not delivered: %s", ref, exc)
             if not delivered:
                 raise SkillError("вопрос не дошёл ни до одного проверяющего")
+        elif kind == "need":
+            from . import needs
+            result = needs.ask(s, action, employee_id, author)
+            _remember(s, needs.note_text(action, author), employee_id=None, kind="company", source="conversation",
+                      author=author)
+            s.commit()
+            action["_recap"] = needs.done_text(result, action)
         elif kind == "relay_answer":
             question = s.get(ConversationEscalation, action["question_id"])
             if question is None:
@@ -1383,6 +1411,10 @@ def describe(action: dict) -> str:
         if kind == "assign_task":
             to = "ассистенту" if action.get("to") == "assistant" else name(action.get("to"))
             return f"назначить задачу {task(action.get('task_id'))} — {to}"
+        if kind == "need":
+            what = str(action.get("what") or "").strip()[:150]
+            details = str(action.get("details") or "").strip()
+            return "уточнить потребность: " + what + (f" — {details[:150]}" if details else "")
         if kind == "relay_answer":
             return f"передать сотруднику ответ: {str(action.get('message') or '')[:150]}"
         if kind in ("approve_case", "cancel_case"):
@@ -1462,4 +1494,7 @@ def run(action: dict, chat: str, person: Person, author: str, sender: dict | Non
         skill_stats.record(action["type"], "error", str(exc), chat)
         raise
     skill_stats.record(action["type"], "done", chat=chat)
-    return {"done": True}
+    outcome = {"done": True}
+    if action.get("_recap"):  # written by the code itself (a need: what was written down and whom it asked)
+        outcome["recap"] = action["_recap"]
+    return outcome

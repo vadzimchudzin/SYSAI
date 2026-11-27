@@ -199,20 +199,34 @@ def test_an_employees_own_small_things_are_done_at_once(tgacc, model):
         assert s.query(PendingAction).count() == 0 and s.query(Case).filter_by(kind="skill").count() == 0
 
 
-def test_a_reviewer_asks_for_a_mass_message_and_the_director_decides(tgacc, model):
+def test_a_reviewer_asks_for_a_mass_message_and_the_admin_decides(tgacc, model):
     make_meeting()
-    settings_store.set_many({"director_chat_ids": ["@ceo"], "approver_chat_ids": ["@boss"]})
+    settings_store.set_many({"director_chat_ids": ["@ceo"], "approver_chat_ids": ["@boss"],
+                             "admin_chat_ids": ["@adm"]})
     with SessionLocal() as s:  # with a director, a reviewer is served by the card (agent._process)
         s.add(Employee(name="Борис Проверяющий", telegram_chat_id="@boss", telegram_user_id="7", order_scope="all"))
         s.commit()
     agent.invalidate_roster()
     say(model, "прямо сейчас напомни всем", lambda f: remind_all(now=True))
-    assert reminder_rows() == [] and told(tgacc, "7")[-1].startswith("Это важное, сама не делаю: передала директору")
-    assert any(ref == "@ceo" for ref, _ in tgacc.sent) and not any(ref == "@boss" for ref, _ in tgacc.sent)
+    assert reminder_rows() == [] and told(tgacc, "7")[-1].startswith("Это важное, сама не делаю: передала админу")
+    assert any(ref == "@adm" for ref, _ in tgacc.sent) and not any(ref == "@ceo" for ref, _ in tgacc.sent)
     with SessionLocal() as s:
         case_id = s.query(Case).filter_by(kind="skill").one().id
     assert cases.decisions_view(commander=False) == []                    # the reviewer cannot approve it himself
     assert [c["id"] for c in cases.decisions_view(commander=True)] == [case_id]
+
+
+def test_the_director_is_never_written_to_about_cases():
+    """The owner: «директору ничего не пишем, он сам напишет» — approvals go to the reviewer or the admin."""
+    settings_store.set_many({"director_chat_ids": ["@ceo"], "approver_chat_ids": ["@boss"], "admin_chat_ids": []})
+    assert cases._leaders() == ["@boss"] and cases._leaders("commanders") == ["@boss"]
+    settings_store.set_many({"director_chat_ids": ["@ceo"], "approver_chat_ids": ["@boss"], "admin_chat_ids": ["@adm"]})
+    assert cases._leaders() == ["@boss"] and cases._leaders("commanders") == ["@adm"]
+    settings_store.set_many({"director_chat_ids": ["@ceo"], "approver_chat_ids": [], "admin_chat_ids": ["@adm"]})
+    assert cases._leaders() == ["@adm"] and cases._leaders("commanders") == ["@adm"]
+    settings_store.set_many({"director_chat_ids": ["@ceo"], "approver_chat_ids": [], "admin_chat_ids": []})
+    assert cases._leaders() == ["@ceo"]          # nobody else exists: only then does he hear about a case
+    settings_store.set_many({"director_chat_ids": [], "approver_chat_ids": [], "admin_chat_ids": []})
 
 
 # ----------------------------------------------------------------------------- the admin

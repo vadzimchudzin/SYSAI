@@ -154,12 +154,17 @@ def recap(action: dict, chat: str, sender: dict | None = None) -> str:
             people = len({t.assignee_id for t in meeting.tasks if t.assignee_id}) if meeting else 0
         return (f"Проверю перед отправкой: разослать протокол и задачи совещания «{title}» — {people} чел., сразу. "
                 "Отправляю? " + ASK)
+    if kind == "need":
+        what = str(action.get("what") or "").strip()
+        details = str(action.get("details") or "").strip()
+        return (f"Запишу в память компании и спрошу знающих: {what}." + (f" {details}" if details else "")
+                + " Покупать и обещать ничего не буду. Делаю? " + ASK)
     return f"Проверю перед тем, как сделать: {agent_skills.describe(action)}. Делаю? " + ASK
 
 
 def routed_text(action: dict, to: str) -> str:
-    """What the person hears when their request went to the reviewer (or to the director and the admins)."""
-    whom = "директору" if to == "commanders" else "проверяющему"
+    """What the person hears when their request went to the reviewer (or to the admins, never to the director)."""
+    whom = "админу" if to == "commanders" else "проверяющему"
     return f"Это важное, сама не делаю: передала {whom} — {agent_skills.describe(action)}. Напишу, когда он решит."
 
 

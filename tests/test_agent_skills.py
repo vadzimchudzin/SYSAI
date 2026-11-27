@@ -10,7 +10,8 @@ from app import agent, agent_checks, agent_skills, cases, config, llm, settings_
 from app.db import Case, Note, Reminder, SessionLocal, Task
 from test_ai_mode import FakeBackend, FakeModel, incoming, make_meeting, tgacc  # noqa: F401  (fixtures)
 
-ANYONE = {"task_status", "note", "remind", "cancel_reminder", "silence_choice", "make_document", "confirm_document"}
+ANYONE = {"task_status", "note", "remind", "cancel_reminder", "silence_choice", "make_document", "confirm_document",
+          "need"}
 MAIL = {"mail_reply", "confirm_mail_reply", "mail_pass"}
 
 
@@ -55,7 +56,8 @@ def skill_cases():
 # ----------------------------------------------------------------------------- the registry
 def test_every_action_is_a_skill_with_a_form_and_a_rule():
     assert set(agent_skills.SKILLS) == {
-        "set_deadline", "task_status", "note", "ask_reviewer", "relay_answer", "approve_meeting", "reject_meeting",
+        "set_deadline", "task_status", "note", "ask_reviewer", "need", "relay_answer", "approve_meeting",
+        "reject_meeting",
         "assign_task", "deliver_files", "team_report", "remind", "cancel_reminder", "approve_case", "cancel_case",
         "order", "confirm_order", "silence_choice", "make_document", "confirm_document", "mail_reply",
         "confirm_mail_reply", "mail_pass", "meeting_alert_switch", "meeting_alert_edit"}
