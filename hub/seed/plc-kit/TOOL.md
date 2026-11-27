@@ -1,14 +1,14 @@
 ---
 name: plc-kit
 kind: mcp
-description: Читает, проверяет и собирает программу ПЛК Schneider Machine Expert / CODESYS на языке ST без Machine Expert — в том числе сам файл .project (читает любой и пишет настоящий из папки ST и шаблона), программы, блоки, переменные, адреса Modbus, каналы ввода-вывода, теги для панели (Modbus и OPC UA), стиль проекта, PLCopen XML; спецификация объекта и программа по ней; решает связь панели и контроллера по моделям из ТЗ и ведёт этапы проекта «под ключ». Экраны панели — не здесь: ONI это oni-project, EasyBuilder это ebpro-cmtp, Haiwell Happy это haiwell-happy.
-version: 2.1.0
+description: Читает, проверяет и собирает программу ПЛК Schneider Machine Expert / CODESYS на языках ST и LD без Machine Expert — в том числе сам файл .project (читает любой и пишет настоящий из папки ST и шаблона), программы, блоки, переменные, адреса Modbus, каналы ввода-вывода, теги для панели (Modbus и OPC UA), стиль проекта, PLCopen XML; спецификация объекта и программа по ней; решает связь панели и контроллера по моделям из ТЗ и ведёт этапы проекта «под ключ». Экраны панели — не здесь: ONI это oni-project, EasyBuilder это ebpro-cmtp, Haiwell Happy это haiwell-happy.
+version: 2.2.0
 run: python server.py
 platform: any
 tools: plc_info, plc_pous, plc_pou, plc_variables, plc_addresses, plc_hmi_tags, plc_tag_check, plc_check, plc_style, plc_style_save, plc_style_list, plc_style_show, plc_link, plc_stage_update, plc_spec_new, plc_spec_check, plc_generate, plc_export_st, plc_build, plc_formats, plc_export, plc_project_build, plc_project_template, plc_io, plc_io_map
 requires: python>=3.11
 ---
-# ПЛК: Machine Expert / CODESYS, язык ST
+# ПЛК: Machine Expert / CODESYS, языки ST и LD
 
 Читает:
 
@@ -272,6 +272,12 @@ Motor.st          TYPE Motor : STRUCT … END_STRUCT END_TYPE — тип дан�
 Файл узнаётся по первому слову; у POU код — всё после объявления (заголовок и блоки `VAR … END_VAR` подряд). Имя
 объекта — имя файла (латиница, цифры, `_`). Кодировка UTF-8.
 
+POU на лестнице пишется в том же `.st`: объявление, ниже блок `{LD} … {/LD}`, строка — цепь
+(`<условие> -> (S) КАТУШКА`), синтаксис — в навыке `plc-project` и `docs/opo/MACHINE_EXPERT.md` (раздел 10).
+`plc_project_build` кладёт такой POU в проект рисованным телом LD, как его пишет сам Machine Expert. Схему CFC
+текстом не выразить: от CFC-блока в папке остаётся объявление и примечание со списком имён из элементов, тело
+берётся из шаблона, если блок с тем же именем там есть.
+
 Порядок: `plc_export_st` на готовом проекте того же стиля (пример перед глазами) → написать файлы → `plc_check` →
 исправить → `plc_build` → отдать XML инженеру. `plc_build` не пишет файл, пока `plc_check` находит ошибки
 (`force` — записать черновик XML); `plc_project_build` с ошибками проверки файл `.project` не пишет никогда.
@@ -322,12 +328,14 @@ plc/Line.project        новый проект — единственный ф�
 
 ## Ограничения
 
-- Графические языки (LD, FBD, CFC): читаются объявления и имена, которые встречаются в схеме; код не читается, в
-  XML и в `.project` не пишется (графические POU шаблона при `keep_program` остаются как есть).
+- Графические языки: LD читается и пишется (блок `{LD}` в `.st`), CFC читается и сохраняется, его тело переносится
+  из шаблона; FBD / SFC / IL читаются только как объявление и имена из элементов схемы. В PLCopen XML графические
+  POU не попадают: там только текст (ST).
 - `plc_check` — не компилятор: типы выражений, вызовы библиотек и конфигурацию модулей проверяет Machine Expert.
 - Конфигурация устройств (модули, Modbus-ведомый, сеть) не создаётся: она приходит из шаблона.
 - Методы и действия блоков читаются из `.project` и `.export` и пишутся в `.project`, когда есть в модели; в папку
-  ST и XML пока не раскладываются. Свойства блоков не пишутся.
+  ST и XML пока не раскладываются. Свойства блоков и интерфейсы пишутся (`add_property` — объявление и `Get`/`Set`,
+  `add_interface`); при сборке из папки свойство обновляется на месте, а не дублируется.
 - `.project` с паролем или ключом (шифрование проекта, а не проверка целостности) не читается — такой файл открывает
   только Machine Expert.
 - Кэши компиляции в файле (`*.precompileinfo`) после правки убираются: Machine Expert строит их заново при открытии.
