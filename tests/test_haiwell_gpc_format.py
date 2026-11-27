@@ -163,7 +163,7 @@ def test_object_project_is_read_whole_with_subroutines_and_modules():
         ("Аспирация АС-7", "main", 11), ("Аварии", "main", 10)]
     assert back["blocks"][1]["networks"][0] == ["LDI X8", "TON T272, K25, 100ms"]
     assert back["blocks"][4]["networks"][0][:9] == ["LD SM0", "MPS", "ANDU SM5", "AND M321", "AND M1020",
-                                                    "ADD V1258, K1, V1258", "ADD V1252, K1, V1252", "MRD",
+                                                    "D.ADD V1258, K1, V1258", "D.ADD V1252, K1, V1252", "MRD",
                                                     "AND>= V1252, V2219"]
     assert [(m["name"], m["di"], m["first_x"], m["do"], m["first_y"]) for m in back["modules"]] == [
         ("AT16S0T", 8, 0, 8, 0), ("A16DI", 16, 8, 0, 8), ("A16DI", 16, 24, 0, 8), ("A16XDT", 8, 40, 8, 8),
@@ -263,3 +263,40 @@ def test_two_blocks_with_one_name_are_refused():
     with pytest.raises(gpcprog.ProgramError, match="two blocks named"):
         gpcprog.build_project([{"name": "A", "networks": [["LD X0", "OUT Y0"]]},
                                {"name": "A", "networks": [["LD X1", "OUT Y1"]]}])
+
+
+def test_the_32_bit_form_of_a_box_is_named_d():
+    """The byte after the opcode of MOV, ADD, CMP … is 01 for the 32-bit form — D.MOV, D.ADD in Happy (ЕФБШ-600.01
+    has 277 D.MOV and 368 D.ADD; the reader used to show them as MOV / ADD)."""
+    code = bytes.fromhex("5b 01 20 06 42 4c 86 01 00 4c 86 f3 ae 45")
+    assert ops.decode(code, 0, _fmt)[:2] == ("D.ADD", ["V1100", "K1", "V1100"])
+    assert ops.encode("D.ADD", ["V1100", "K1", "V1100"], gpcprog.encode_address, 0x45AE) == code
+    with pytest.raises(ops.DecodeError):
+        ops.encode("D.TCPMDR", ["192.168.1.1", "K2", "K0", "K1", "K1", "-", "M0"], gpcprog.encode_address)
+
+
+@pytest.mark.parametrize("line, hexcode", [
+    # Modbus TCP read of an ОВЕН module (ЕФБШ-600.01): IP last octet first, ff ff — Out left unconnected, no ENO pin
+    ("TCPMDR 192.168.1.112, K2, K16, K40, K1, -, M8000",
+     "ab ac 0a 06 42 70 01 a8 c0 02 00 10 00 28 00 01 00 ff ff 40 2b"),
+    ("BON V0, K4, M0", "2d 20 06 42 00 82 04 00 00 0c"),                       # no Eno pin -> no f3 tail
+    ("D.CMP V10, V0, M20", "23 01 00 06 42 0a 82 00 82 14 0c"),
+    ("FZCP V0, 9876.05, -23.12, M10", "27 f0 06 42 00 82 33 50 1a 46 c3 f5 b8 c1 0a 0c"),
+])
+def test_instructions_of_the_table_are_written_as_happy_writes_them(line, hexcode):
+    code, entry, _ = gpcprog.compile_network(["LD SM0", line], 0)
+    assert code == bytes.fromhex("d9 00 42 " + hexcode)
+    assert gpcprog.read(gpcprog.build([["LD SM0", line]]))["blocks"][0]["networks"][0][1].startswith(line.split()[0])
+
+
+def test_a_box_with_an_eno_pin_gets_its_eno_and_a_coil_after_mpp_carries_01():
+    code, _, eno = gpcprog.compile_network(["LD M0", "SEL M1, AI0, AI1, V0"], 0)
+    assert code.endswith(bytes.fromhex("f3 34 45")) and eno == 1
+    code, _, _ = gpcprog.compile_network(["LDI M601", "MPS", "ANDI M802", "OUT M1000", "MPP", "OUT M1500"], 0)
+    assert code.endswith(bytes.fromhex("ee 06 01 06 42 dc 11"))          # 119 of 119 coils after MPP in ЕФБШ-600.01
+    assert bytes.fromhex("06 00 06 42 e8 0f") in code                     # the first OUT, not after MPP
+
+
+def test_an_empty_network_is_written_and_read_back_empty():
+    data = gpcprog.build_project([{"name": "A", "networks": [["LD X0", "OUT Y0"], [], ["LD X1", "OUT Y1"]]}])
+    assert gpcprog.read(data)["blocks"][0]["networks"] == [["LD X0", "OUT Y0"], [], ["LD X1", "OUT Y1"]]

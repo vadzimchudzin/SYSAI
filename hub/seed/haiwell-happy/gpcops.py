@@ -10,14 +10,16 @@ network layout in S3. See docs/opo/HAIWELL_GPC_FORMAT.md, section "Instructions"
         opcode, [variant byte], flags (1 byte for <= 4 inputs, 2 bytes for more), 06 42 (power flow),
         one operand per input after the power flow, then the encoded outputs, then optional f3 + u16 ENO
     En: 06 42 is the power flow of the rung; a box chained to another box's output has that bit address here
-    variant byte: when f6 == 0 (CMP: which output, > = <) and for CTU/CTD/CTUD/GHLB
+    variant byte: when f6 == 0 and for CTU/CTD/CTUD/GHLB: 00 the 16-bit form, 01 the 32-bit one — «D.ADD»,
+        «D.MOV», «D.CMP» in Happy (ЕФБШ-600.01: 368 D.ADD, 277 D.MOV)
     flags: 2 bits per input pin from the power flow on: 00 address (u16), 10 16-bit constant (u16),
         11 32-bit constant / float (4 bytes; the IP of TCP instructions, last octet first)
     an output address ff ff is an output left unconnected
     compare contact (not in the table): 0a, sub = 0x20 * type + 4 * mode + position, flags (2 bits per
         operand), two operands. type 1 word, 2/3 low/high byte, 4 double word, 5 float; mode = <> > >= < <=;
         position 0 LD (starts a network), 1 LD of a branch, 2 AND, 3 OR
-    encoded outputs: Eno is never an operand (it is the f3 tail); a compare writes the one output it drives;
+    timers: the last two bits of the flags are the time base (00 1s, 01 100ms, 10 10ms)
+    encoded outputs: Eno is never an operand (it is the f3 tail); a compare writes the first of its three bits;
         a timer/counter writes only its own number; positioning (PLSY, MPTO, SYNP, DVIT, ECAM, JOGP) do not
         write Pn/Pos/SPos (they live with the axis)
     no power flow (STL, LBL, NEXT, MCR...): opcode + u16 per pin
@@ -334,9 +336,96 @@ def decode(code: bytes, i: int, fmt_operand) -> tuple:
         v = struct.unpack_from("<H", code, j)[0]
         args.append(fmt_operand(v, "addr"))
         j += 2
-    if name in COMPARE and var is not None:
-        name = f"{name}{['>', '=', '<'][var] if var < 3 else var}"
+    if var:
+        name = f"D.{name}" if var == 1 else f"{name}#{var}"
+    if name in TIMERS:
+        args.append(("1s", "100ms", "10ms", "base3")[flags >> 6 & 3])
     eno = j < len(code) and code[j] == ENO
     if eno:
         j += 3
     return name, args, j, eno
+
+
+BY_NAME = {}
+for _op, (_name, *_rest) in sorted(OPS.items()):
+    BY_NAME.setdefault(_name.upper(), _op)
+_CMP_SUFFIX = {">": 0, "=": 1, "<": 2}
+_NUM = __import__("re").compile(r"[Kk]?(-?\d+)$")
+_FLOAT = __import__("re").compile(r"[Kk]?-?\d+(\.\d*)?([eE][-+]?\d+)?$")
+_IP = __import__("re").compile(r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$")
+
+
+def has_eno(op: int) -> bool:
+    """The f3 + ENO tail is there exactly when the table gives the instruction an Eno pin (no exception on the
+    corpus: CMP, BON, TCPMDR, MODR have none)."""
+    return any(p.lower() == "eno" for p, _ in OPS[op][4])
+
+
+def opcode_of(name: str):
+    """«TCPMDR» -> (opcode, 0); «D.ADD» -> (opcode, 1) — the 32-bit form."""
+    up = str(name).upper()
+    wide = up.startswith("D.")
+    if wide:
+        up = up[2:]
+    if up in BY_NAME and (not wide or layout(BY_NAME[up])[0]):
+        return BY_NAME[up], 1 if wide else 0
+    return None, None
+
+
+def _input(text: str, ptype: int, pname: str, encode_address) -> tuple:
+    """(flag bits, bytes) of one input operand."""
+    s = str(text).strip()
+    ip = _IP.match(s)
+    if ip and pname == "IP":
+        return 3, bytes(int(x) for x in reversed(ip.groups()))
+    if ptype == 3 and _FLOAT.match(s):
+        return 3, struct.pack("<f", float(s.lstrip("Kk")))
+    m = _NUM.match(s)
+    if m:
+        v = int(m.group(1))
+        if -32768 <= v <= 65535:
+            return 2, struct.pack("<H", v & 0xFFFF)
+        if -2 ** 31 <= v < 2 ** 32:
+            return 3, struct.pack("<I", v & 0xFFFFFFFF)
+        raise DecodeError(f"constant {s} does not fit 32 bits")
+    return 0, struct.pack("<H", 0xFFFF if s == "-" else encode_address(s))
+
+
+def encode(name: str, args: list, encode_address, eno=None) -> bytes:
+    """The bytes of one instruction of the table, the inverse of decode(): «TCPMDR 192.168.1.112, K2, K16, K40, K1,
+    -, M8000», «SEL M0, AI0, AI1, V0», «ADD EN=M0, V10, K200, AQ0». eno: the ENO number (f3 + u16) or None."""
+    op, var = opcode_of(name)
+    if op is None:
+        raise DecodeError(f"instruction {name} is not in the instruction table")
+    nm, _f6, nin, power, pins = OPS[op]
+    args = [str(a).strip() for a in args]
+    if not power:
+        if len(args) != len(pins):
+            raise DecodeError(f"{nm} takes {len(pins)} operand(s): {', '.join(p for p, _ in pins)}")
+        out = bytes([op])
+        for a in args:
+            m = _NUM.match(a)
+            out += struct.pack("<H", (int(m.group(1)) & 0xFFFF) if m else encode_address(a))
+        return out
+    en = 0x4206
+    if args and args[0].upper().startswith("EN="):
+        en = encode_address(args.pop(0)[3:])
+    base = 0
+    if nm in TIMERS and args and args[-1].lower() in ("1s", "100ms", "10ms"):
+        base = ("1s", "100ms", "10ms").index(args.pop().lower()) << 6
+    outs = outputs(op)
+    want = (nin - 1) + len(outs)
+    if len(args) != want:
+        names = [p for p, _ in pins[1:nin]] + outs
+        raise DecodeError(f"{nm} takes {want} operand(s): {', '.join(names)}")
+    variant, nflags = layout(op)
+    flags, body = base, b""
+    for k in range(1, nin):
+        bits, raw = _input(args[k - 1], pins[k][1], pins[k][0], encode_address)
+        flags |= bits << (2 * k)
+        body += raw
+    for a in args[nin - 1:]:
+        body += struct.pack("<H", 0xFFFF if a == "-" else encode_address(a))
+    head = bytes([op]) + (bytes([var]) if variant else b"") + flags.to_bytes(nflags, "little")
+    tail = bytes([ENO]) + struct.pack("<H", eno) if eno is not None and has_eno(op) else b""
+    return head + struct.pack("<H", en) + body + tail

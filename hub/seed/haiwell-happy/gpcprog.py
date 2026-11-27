@@ -236,7 +236,9 @@ def compile_network(lines, eno_next: int) -> tuple:
         elif op in COILS:
             if len(args) != 1:
                 raise ProgramError(f"{op} takes one address")
-            code += bytes([COILS[op], 0]) + _u16(POWER) + _u16(encode_address(args[0]))
+            # a coil right after MPP carries 01 (Happy, 119 of 119 on ЕФБШ-600.01)
+            after_mpp = n > 0 and ins[n - 1][0] == "MPP"
+            code += bytes([COILS[op], 1 if after_mpp else 0]) + _u16(POWER) + _u16(encode_address(args[0]))
             kinds.append("o")
         elif op == "CTUD":
             if len(args) != 3:
@@ -278,6 +280,17 @@ def compile_network(lines, eno_next: int) -> tuple:
             kinds.append("e")
         elif op == "END":
             continue
+        elif gpcops.opcode_of(op)[0] is not None:
+            # every other instruction of Happy's table (D.MOV, TCPMDR, PID, SHL …): a box gets its ENO like MOV
+            opc = gpcops.opcode_of(op)[0]
+            eno = gpcops.OPS[opc][3] and gpcops.has_eno(opc)
+            try:
+                code += gpcops.encode(op, args, encode_address, ENO_BASE + eno_next if eno else None)
+            except (gpcops.DecodeError, struct.error) as exc:
+                raise ProgramError(f"{op}: {exc}") from None
+            if eno:
+                eno_next += 1
+            kinds.append("e" if eno else "o")
         else:
             raise ProgramError(f"instruction {op} is not supported by the writer yet")
     if not any(k in "oe" for k in kinds):
@@ -362,6 +375,9 @@ def build_project(blocks, *, project="SYSAI project", comments=None, template=No
         entries = []
         code += bytes([0xF8, idx])
         for n, net in enumerate(blk.get("networks") or [], 1):
+            if not [x for x in net if _parse_line(x)]:
+                entries.append(bytes([1]) + _u16(0) + _u16(0))     # an empty network, as Happy keeps one
+                continue
             try:
                 c, e, eno = compile_network(net, eno)
             except ProgramError as exc:
