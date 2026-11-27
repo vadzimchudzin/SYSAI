@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hwcat  # noqa: E402
 import plcbuild  # noqa: E402
 import plclink  # noqa: E402
 import plcme  # noqa: E402
@@ -23,7 +24,7 @@ import plcstage  # noqa: E402
 import plcstyle  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.2.1"
+VERSION = "2.3.0"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
@@ -215,6 +216,24 @@ TOOLS = [
         "Готовность — проверено на настоящем файле, а не «код написан».",
         {"kind": {"type": "string", "enum": ["plc", "hmi"],
                   "description": "Только программы ПЛК или только экраны панели; пусто — всё"}},
+        ()),
+    _ro("hw_panel", "Панель оператора по модели: разрешение экрана",
+        "Найти панель по тому, как она записана в ТЗ, схеме или спецификации («cMT3072XH», «МТ8071iЕ», «ETG-CP-070»), "
+        "в каталоге всех панелей Weintek (EasyBuilder Pro 6.10 — какие модели знает программа) и ONI: марка, программа, "
+        "диагональ, разрешение экрана, источник (лист данных производителя). Разрешение экранов проекта берётся отсюда, "
+        "а не вопросом инженеру. Не нашлась (found: false) — модели нет: показать инженеру похожие (candidates) и "
+        "спросить, какая панель на самом деле; разрешение не угадывать. Без model — весь список (vendor — одной марки).",
+        {"model": {"type": "string", "description": "Модель панели как в документе: «cMT3072XH», «Weintek MT8071iE 7\"»"},
+         "vendor": {"type": "string", "description": "weintek или oni — при выводе списка"}},
+        ()),
+    _ro("hw_plc", "Контроллер и модули расширения: каналы и сколько модулей встаёт",
+        "Найти контроллер и модули по записи «T60S0T + H40DI + 2×H64XDT» или «TM241CE40T, TM3DI16, TM3DQ16T» в "
+        "каталоге Haiwell (модули из самой Happy) и Schneider (M241 и модули TM3): каналы DI/DO/AI/AO итогом, "
+        "сколько модулей ставится на этот процессор (Haiwell T/H/N — 7, AT/AH — 15, C — ни одного; Modicon — 7, "
+        "с TM3XTRA1 + TM3XREC1 — 14) и что не так (problems: перебор модулей, модель не из каталога, чужая марка). "
+        "Без config — список процессоров и модулей (vendor — одной марки).",
+        {"config": {"type": "string", "description": "Процессор и модули: «T60S0T + H40DI + 2×H64XDT»"},
+         "vendor": {"type": "string", "description": "haiwell или schneider — при выводе списка"}},
         ()),
     _rw("plc_export", "Сохранить программу в формате",
         "Записать программу в выбранном формате: format — me, oni или hawell (plc_formats покажет, что готово). "
@@ -591,6 +610,39 @@ def _call(name, args):
             return _text("\n".join(f"- {f['id']} ({f['kind_title']}): {f['title']} — {_state(f)}; {f['note']}"
                                    for f in fmts),
                          data={"formats": fmts})
+        if name == "hw_panel":
+            if args.get("model"):
+                r = hwcat.find_panel(args["model"])
+                if r["found"]:
+                    pn = r["panel"]
+                    head = (f"{pn['vendor']} {pn['model']} ({pn['program']}): {pn.get('inch') or '?'}\", "
+                            f"{pn.get('resolution') or 'разрешение проекта на выбор: ' + ', '.join(pn.get('resolutions') or [])}"
+                            f" — {pn.get('source')}")
+                    return _text(head + (f"\n{r['note']}" if r["note"] else ""), data=r)
+                lines = [r["note"]] + [f"- {c['vendor']} {c['model']}: {c.get('inch') or '?'}\", "
+                                       f"{c.get('resolution') or '?'}" for c in r["candidates"]]
+                return _text("\n".join(lines), data=r)
+            v = (args.get("vendor") or "").lower()
+            rows = [x for x in hwcat.panels() if not v or v in (x["vendor"] or "").lower()]
+            rows = [{k: x.get(k) for k in ("vendor", "model", "aliases", "inch", "resolution", "resolutions")}
+                    for x in rows]
+            part, meta = _page(rows, args)
+            return _text(_json({"rows": part, **meta}), data={"rows": part, **meta})
+        if name == "hw_plc":
+            if args.get("config"):
+                r = hwcat.find_controller(args["config"])
+                cpu = r["cpu"]
+                head = (f"{cpu['vendor']} {cpu['model']}" if cpu else "процессор не найден") + \
+                    f", модулей {len(r['modules'])}" + (f" из {r['limit']} возможных" if r["limit"] is not None else "") + \
+                    f"; каналы DI {r['io']['di']}, DO {r['io']['do']}, AI {r['io']['ai']}, AO {r['io']['ao']}"
+                return _text(head + "".join(f"\n✗ {x}" for x in r["problems"]), is_error=not r["ok"] and not cpu,
+                             data=r)
+            v = (args.get("vendor") or "").lower()
+            rows = [x for x in hwcat.controllers() if not v or v in (x["vendor"] or "").lower()]
+            rows = [{k: x.get(k) for k in ("vendor", "role", "model", "kind", "di", "do", "ai", "ao", "max_modules",
+                                           "max_modules_with_bus_expansion")} for x in rows]
+            part, meta = _page(rows, args)
+            return _text(_json({"rows": part, **meta}), data={"rows": part, **meta})
         p = _open(args["path"])
         if name == "plc_info":
             if str(args["path"]).lower().endswith((".project", ".projectarchive")):
