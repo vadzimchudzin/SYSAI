@@ -257,7 +257,7 @@
     setTimeout(() => { const b = [...document.querySelectorAll('.swarm-card .btn')].find((x) => /Запустить/.test(x.textContent)); if (b) b.click(); }, 1100);
     setTimeout(() => { const c = document.querySelector('.comb-grid .cell.done'); if (c) c.click(); }, 4200);
   }
-  if (scene === 'panel') {    // экраны: сначала формат панели, потом разрешение — панели разные
+  if (scene === 'panel') {    // экраны: формат панели; разрешение — по модели из каталога, вопрос только про неизвестную модель
     setTimeout(() => emit('acp:request', { id: 9002, method: 'elicitation/create', params: {
       sessionId: 's-work',
       message: 'В каком формате рисовать экраны?',
@@ -265,12 +265,18 @@
         enum: ['ONI', 'EasyBuilder'],
         'x-icons': { 'ONI': 'img/format-oni.svg', 'EasyBuilder': 'img/format-easybuilder.svg' } } } },
     } }), 600);
+    // разрешение не спрашивается: оно по модели панели из ТЗ (hw_panel). Вопрос — только когда модели нет в
+    // каталоге: в ТЗ «15к42» — карточка с похожими моделями из каталога, у каждой её экран
     setTimeout(() => emit('acp:request', { id: 9003, method: 'elicitation/create', params: {
       sessionId: 's-work',
-      message: 'Под какое разрешение рисовать экраны? Панели разные — экран под 1024×768 на 800×480 не влезает.',
+      message: 'В ТЗ панель «15к42» — такой модели нет ни у Weintek, ни у ONI. Какая панель на объекте? '
+        + 'Разрешение экранов возьму по ней.',
       requestedSchema: { type: 'object', properties: { answer: { type: 'string',
-        enum: ['800×480 — 7" панель', '1024×600 — 7" широкая', '1024×768 — 10,4"/12,1"',
-               '1280×800 — 10,1"', '1366×768 — 15"', '1920×1080 — 15"/21,5"'] } } },
+        enum: ['cMT3152X — 15", 1024×768', 'cMT3162X — 15,6", 1920×1080', 'ETG-CP-150 (ONI) — 15", 1024×768',
+               'Другая — напишу модель'],
+        'x-icons': { 'cMT3152X — 15", 1024×768': 'img/format-easybuilder.svg',
+                     'cMT3162X — 15,6", 1920×1080': 'img/format-easybuilder.svg',
+                     'ETG-CP-150 (ONI) — 15", 1024×768': 'img/format-oni.svg' } } } },
     } }), 1400);
   }
 

@@ -2,7 +2,7 @@
 name: oni-project
 kind: mcp
 description: Экраны панели оператора ONI Visual Studio (русская сборка Flexem Studio) — окна, объекты, подписи, картинки, адреса ПЛК на экранах, разрешение панели, новый проект, правка окна с записью обратно и сборка экранов из спецификации объекта (мнемосхема с механизмами, экран на каждый механизм, карта Modbus-адресов). Программа контроллера — не здесь.
-version: 1.0.0
+version: 1.1.0
 run: python server.py
 platform: any
 tools: oni_windows, oni_objects, oni_addresses, oni_check, oni_panel, oni_new_project, oni_write_window, oni_screens
