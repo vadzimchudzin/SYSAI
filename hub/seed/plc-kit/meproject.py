@@ -445,6 +445,43 @@ class MEProject:
         ])
         return self._put(self._meta(guid, owner.guid, name, T_METHOD, [T_DECL, T_ST]), obj)
 
+    def add_cfc_pou(self, name, declaration, net, parent=None, folder=None) -> Node:
+        """A POU drawn as CFC (`mecfc` net): boxes, operands and the connections between their pins."""
+        import mecfc
+        self._check_name(name, parent)
+        pg = NULL if parent is None else self.node(parent).guid
+        guid = str(uuid.uuid4())
+        decl = self._norm(declaration)
+        last = self._lines(guid, decl, None)
+        body, next_id = mecfc.build(net, start_id=max(last, 1) + 1)
+        empty = M.Coll(M.F_HOM_LIST, 'System.Collections.ArrayList', (M.F_NULL, None), [])
+        obj = M.Obj(T_POU, [
+            ('SpecialFunc', M.F_TYPECONVERTER, C_SPECIAL, 'None'),
+            ('Implementation', M.F_ARCHIVABLE, None, body),
+            ('Interface', M.F_ARCHIVABLE, None, self._decl(guid, decl)),
+            ('UniqueIdGenerator', M.F_STRING, None, str(max(last, next_id - 1))),
+            ('POULevel', M.F_TYPECONVERTER, C_LEVEL, 'Standard'),
+            ('ChildObjectGuids', empty.fmt, empty.ctype, empty),
+            ('AddAttributeSubsequent', M.F_BOOL, None, False),
+        ])
+        return self._put(self._meta(guid, pg, name, T_POU, [T_DECL, mecfc.T_CFC], folder), obj)
+
+    def set_cfc(self, ref, net):
+        """Replace the body of a CFC block with this net; the declaration stays."""
+        import mecfc
+        n = self.node(ref)
+        o = self.object(n)
+        body = o.get('Implementation')
+        if not isinstance(body, M.Obj) or body.is_null or body.type_guid != mecfc.T_CFC:
+            raise ProjectError(f'объект {n.name} нарисован не в CFC: сетью его тело не заменить')
+        new, next_id = mecfc.build(net, start_id=int(o.get('UniqueIdGenerator') or 1) + 1)
+        o['Implementation'] = new
+        o['UniqueIdGenerator'] = str(max(int(o.get('UniqueIdGenerator') or 0), next_id - 1))
+        n.meta['Timestamp'] = self._next_stamp()
+        self.a.store(n.guid + '.meta', n.meta)
+        self.a.store(n.guid + '.object', o)
+        self._touch()
+
     def add_property(self, pou, name, declaration, get_body='', set_body='',
                      get_decl='VAR\nEND_VAR', set_decl=None) -> Node:
         """A property of a block: the declaration (`PROPERTY Speed : INT`) and its accessors.

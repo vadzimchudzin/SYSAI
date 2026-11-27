@@ -205,7 +205,8 @@ TOOLS = [
          "force": {"type": "boolean", "description": "Записать и с ошибками проверки (черновик)"}},
         ("src_dir", "out_file")),
     _ro("plc_formats", "Форматы файла: программа ПЛК и экраны панели",
-        "Два разных вида, путать нельзя. ПЛК: Machine Expert (.project, LD и ST), Haiwell Happy (.gpc, только LD). "
+        "Два разных вида, путать нельзя. ПЛК: Machine Expert (.project, ST и LD, схему CFC читает и сохраняет), "
+        "Haiwell Happy (.gpc, только LD). "
         "Панель: ONI (.fsprj, это русская сборка Flexem Studio), EasyBuilder (.cmtp, Weintek). У каждого — id, "
         "название, вид (kind: plc или hmi), лого (icon), читаем ли (read) и пишем ли (write). У панелей рядом "
         "ещё и список разрешений экрана: панели разные, экран под 1024×768 на 800×480 не влезает, поэтому "

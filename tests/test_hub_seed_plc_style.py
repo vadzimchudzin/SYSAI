@@ -143,7 +143,8 @@ def test_the_formats_separate_the_plc_from_the_panel():
     assert fmts["me"]["read"] and fmts["me"]["write"] and fmts["me"]["icon"].endswith("format-me.svg")
     assert fmts["oni"]["read"] is True and fmts["oni"]["write"] is True    # окно перезаписывается без потерь
     assert fmts["hawell"]["read"] is True and fmts["hawell"]["write"] is True
-    assert "LD и ST" in fmts["me"]["note"] and "только LD" in fmts["hawell"]["note"]
+    assert "ST и LD" in fmts["me"]["note"] and "CFC" in fmts["me"]["note"]
+    assert "только LD" in fmts["hawell"]["note"]
 
 
 def test_each_format_names_the_tool_that_answers_for_it():
