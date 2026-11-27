@@ -207,6 +207,8 @@ def parse(text):
                 p.take()
                 continue
             break
+        if p.i != len(p.t):
+            raise LdSourceError(f'{where}: лишнее после катушки: «{p.t[p.i][1]}» — катушки разделяются запятой')
         # `->` without a coil is a network that writes nothing: Machine Expert keeps such networks too
         net = {'coils': coils}
         if pending and pending.get('comment'):
@@ -242,7 +244,7 @@ def _expr_text(t):
     if k == 'const':
         return 'TRUE' if t[1] else 'FALSE'
     if k == 'edge':
-        return t[1]
+        raise LdUnsupported(f'контакт по фронту «{t[1]}» лестница текстом не выражает — блок остаётся как есть')
     if k == 'rail':
         return ''
     if k in ('and', 'or'):
@@ -266,7 +268,14 @@ def _expr_text(t):
             args.append(f'{pin} := {body}' if pin else body)
         head_name = s.get('instance') or s['type']
         head = f"{head_name}({', '.join(args)})" if args else head_name
-        outs = [o for o in (s.get('outputs') or ()) if o]
+        if s.get('bits'):
+            raise LdUnsupported(f"у блока «{s.get('instance') or s['type']}» отрицание или фронт на самом блоке — "
+                                f"лестница текстом этого не выражает, блок остаётся как есть")
+        every = list(s.get('outputs') or ())
+        outs = [o for o in every if o]
+        if outs and every[:len(outs)] != outs:
+            raise LdUnsupported(f"у блока «{s.get('instance') or s['type']}» выход пропущен перед подключённым — "
+                                f"текстом не выразить, на каком выводе что, блок остаётся как есть")
         return ' AND '.join([head] + outs) if outs else head
     return '(* элемент, которого нет в тексте *)'
 

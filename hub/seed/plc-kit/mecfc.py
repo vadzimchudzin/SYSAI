@@ -138,16 +138,19 @@ def _box(spec, ids, pin_of):
                     set_reset=p.get('set_reset', 'None'), set_reset_ref=p.get('set_reset_ref', 'None'),
                     connected=p.get('connected', False))
                for p in spec.get('outputs', ())]
-    texts = [_text(t if isinstance(t, str) else t.get('text', ''), id_=ids(),
-                   bounds=EMPTY_BOX if isinstance(t, str) else t.get('bounds', EMPTY_BOX),
-                   modifiable=True if isinstance(t, str) else t.get('modifiable', True))
-             for t in spec.get('texts', ())]
+    meta = list(spec.get('text_meta') or ())
+    texts = []
+    for i, t in enumerate(spec.get('texts', ())):
+        m = t if isinstance(t, dict) else (meta[i] if i < len(meta) else {})
+        texts.append(_text(t if isinstance(t, str) else t.get('text', ''), id_=ids(),
+                           bounds=m.get('bounds', EMPTY_BOX), modifiable=m.get('modifiable', True)))
     obj = M.Obj(T_BOX, [
         ('Inputs', M.F_ARCHIVABLE, None, _inner(inputs)),
         ('Outputs', M.F_ARCHIVABLE, None, _inner(outputs)),
         ('Texts', M.F_ARCHIVABLE, None, _inner(texts)),
-        ('Parameters', M.F_ARCHIVABLE, None, _inner([])),
-        ('PreparedParameters', M.F_NULL, None, None),
+        ('Parameters', M.F_ARCHIVABLE, None, _inner([]) if _absent(spec.get('parameters')) else spec['parameters']),
+        ('PreparedParameters', M.F_NULL if _absent(spec.get('prepared')) else M.F_ARCHIVABLE, None,
+         None if _absent(spec.get('prepared')) else spec['prepared']),
         ('PageArea', M.F_INT, None, int(spec.get('page_area') or 0)),
         ('Bounds', M.F_STRING, None, spec.get('bounds') or EMPTY_BOX),
         ('ElementGroupId', M.F_NULL, None, None),
@@ -166,10 +169,13 @@ def _box(spec, ids, pin_of):
 
 def _element(spec, ids, pin_of):
     """An operand on the left (`in`: the value comes in from a variable) or on the right (`out`: it writes one)."""
-    pin = _pin('out' if spec['k'] == 'in' else 'in', id_=ids(),
+    pin = _pin('out' if spec['k'] == 'in' else 'in', id_=ids(), bounds=spec.get('pin_bounds', EMPTY_BOX),
+               value=spec.get('pin_value', ''), access=spec.get('access', 'None'),
                negated=spec.get('negated', False), set_reset=spec.get('set_reset', 'None'),
-               set_reset_ref=spec.get('set_reset_ref', 'None'))
-    text = _text(spec.get('text') or '', id_=ids())
+               set_reset_ref=spec.get('set_reset_ref', 'None'), connected=spec.get('connected', False),
+               extensible=spec.get('extensible'))
+    text = _text(spec.get('text') or '', id_=ids(), bounds=spec.get('text_bounds', EMPTY_BOX),
+                 modifiable=spec.get('text_modifiable', True))
     first = ('Output', pin) if spec['k'] == 'in' else ('Input', pin)
     obj = M.Obj(T_IN if spec['k'] == 'in' else T_OUT, [
         (first[0], M.F_ARCHIVABLE, None, first[1]),
@@ -192,7 +198,8 @@ def build(net, start_id=1):
     `{'k': 'in'|'out', 'text': 'M_RUN', 'bounds': '0, 0, 0, 0'}`. A connection is `[src, dst]` where each end is
     `(item index, 'in'|'out', pin index)`.
     """
-    counter = [int(start_id)]
+    # ids kept from a read (elements, and everything inside raw objects) must not be given out again
+    counter = [max(int(start_id), _top_id(net) + 1)]
 
     def ids():
         counter[0] += 1
@@ -203,6 +210,16 @@ def build(net, start_id=1):
     for spec in net.get('items', ()):
         if spec['k'] == 'raw':
             items.append(spec['obj'])
+            where.append(None)
+            continue
+        if spec['k'] in ('comment', 'label'):
+            obj = spec.get('obj')
+            if not isinstance(obj, M.Obj):
+                raise CfcError(f"{'комментарий' if spec['k'] == 'comment' else 'метку'} заново не пишем — "
+                               f"только сохраняем прочитанный")
+            if 'Text' in obj.names and spec.get('text') is not None:
+                obj['Text'] = spec['text']
+            items.append(obj)
             where.append(None)
             continue
         if spec['k'] == 'box':
@@ -272,6 +289,34 @@ def build(net, start_id=1):
     return body, counter[0]
 
 
+def _absent(v):
+    return v is None or (isinstance(v, M.Obj) and v.is_null)
+
+
+def _top_id(net):
+    """The largest id a net keeps from the body it was read from (its elements and its raw objects)."""
+    top = 0
+
+    def walk(v):
+        nonlocal top
+        if isinstance(v, M.Obj):
+            if v.is_null:
+                return
+            for k, x in zip(v.names, v.values):
+                if k == 'Id' and isinstance(x, int):
+                    top = max(top, x)
+                walk(x)
+        elif isinstance(v, M.Coll):
+            for x in v.items:
+                walk(x)
+    for spec in net.get('items', ()):
+        if isinstance(spec.get('id'), int):
+            top = max(top, spec['id'])
+        for key in ('obj', 'parameters', 'prepared'):
+            walk(spec.get(key))
+    return top
+
+
 # ---- reading ---------------------------------------------------------------------------------------------
 def _enum_value(v):
     return v.value if isinstance(v, M.Prim) else v
@@ -322,6 +367,9 @@ def read(body):
                     'en_eno': bool(it.get('EnEno')), 'extensible': bool(it.get('ContainsExtensibleInputs')),
                     'forced': bool(it.get('Forced')), 'feedback_start': bool(it.get('IsFeedbackStart')),
                     'texts': [t['text'] for t in _texts(it.get('Texts'))],
+                    'text_meta': [{'bounds': t['bounds'], 'modifiable': t['modifiable']}
+                                  for t in _texts(it.get('Texts'))],
+                    'parameters': it.get('Parameters'), 'prepared': it.get('PreparedParameters'),
                     'inputs': [], 'outputs': []}
             for side, key in (('in', 'Inputs'), ('out', 'Outputs')):
                 holder = it.get(key)
@@ -338,21 +386,26 @@ def read(body):
             continue
         if it.type_guid in (T_IN, T_OUT):
             side = 'in' if it.type_guid == T_IN else 'out'
+            text = _texts(M.Obj(T_ITEMLIST, [('InnerList', M.F_HOM_LIST_TI, None, _list([it.get('Text')]))]))
+            text = text[0] if text else {'text': '', 'bounds': EMPTY_BOX, 'modifiable': True}
             spec = {'k': side, 'id': it.get('Id'), 'bounds': it.get('Bounds') or EMPTY_BOX,
-                    'page_area': it.get('PageArea') or 0,
-                    'text': _texts(M.Obj(T_ITEMLIST, [('InnerList', M.F_HOM_LIST_TI, None,
-                                                       _list([it.get('Text')]))]))[0]['text']
-                    if it.get('Text') is not None else ''}
+                    'page_area': it.get('PageArea') or 0, 'text': text['text'],
+                    'text_bounds': text['bounds'], 'text_modifiable': text['modifiable']}
             pin = it.get('Output') if side == 'in' else it.get('Input')
             p = _pin_ir(pin) or {}
-            spec.update({k: v for k, v in p.items() if k != 'value'})
+            # the pin's own rectangle and value are not the element's: they are kept apart
+            spec.update({k: v for k, v in p.items() if k not in ('value', 'bounds')})
+            if p:
+                spec['pin_bounds'] = p['bounds']
+            if 'value' in p:
+                spec['pin_value'] = p['value']
             if pin is not None and not pin.is_null:
                 pins[pin.get('Id')] = (len(out), 'out' if side == 'in' else 'in', 0)
             out.append(spec)
             continue
         if it.type_guid in (T_COMMENT, T_LABEL):
             out.append({'k': 'comment' if it.type_guid == T_COMMENT else 'label', 'id': it.get('Id'),
-                        'bounds': it.get('Bounds') or EMPTY_BOX, 'text': it.get('Text') or ''})
+                        'bounds': it.get('Bounds') or EMPTY_BOX, 'text': it.get('Text') or '', 'obj': it})
             continue
         out.append({'k': 'raw', 'obj': it})
     return {'items': out, 'conns': conns, 'pins': pins,

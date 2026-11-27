@@ -82,8 +82,11 @@ def _resolve_types(networks, declaration):
     """A box call is written by its instance (`TON_1(IN := …)`); the box needs the type. The declaration says
     `TON_1 : TON;`, so the type is looked up there and the tree is given both."""
     types = {}
-    for m in re.finditer(r'^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([A-Za-z_][A-Za-z0-9_.]*)', declaration or '', re.M):
-        types.setdefault(m.group(1).lower(), m.group(2))
+    # `TON_1 : TON;`, `T1, T2 : TON;`, `X AT %IX0.0 : BOOL;`
+    decl_re = r'^\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*(?:AT\s+%\S+\s*)?:\s*([A-Za-z_][A-Za-z0-9_.]*)'
+    for m in re.finditer(decl_re, declaration or '', re.M | re.I):
+        for name in m.group(1).split(','):
+            types.setdefault(name.strip().lower(), m.group(2))
 
     def fix(t):
         if isinstance(t, list):
@@ -501,16 +504,21 @@ class MEProject:
         ]))
         set_decl = get_decl if set_decl is None else set_decl
         for is_get, body, body_decl in ((True, get_body, get_decl), (False, set_body, set_decl)):
-            aguid = str(uuid.uuid4())
-            impl, idl = self._norm(body), self._norm(body_decl)
-            alast = self._lines(aguid, idl, impl)
-            self._put(self._meta(aguid, guid, 'Get' if is_get else 'Set', T_ACCESSOR, [T_DECL, T_ST], None),
-                      M.Obj(T_ACCESSOR, [
-                          ('Implementation', M.F_ARCHIVABLE, None, self._impl(aguid, impl)),
-                          ('Interface', M.F_ARCHIVABLE, None, self._decl(aguid, idl)),
-                          ('IsGet', M.F_BOOL, None, is_get),
-                      ]))
+            self._add_accessor(guid, is_get, body, body_decl)
         return node
+
+    def _add_accessor(self, property_guid, is_get, body, body_decl):
+        """The `Get` or `Set` child of a property."""
+        aguid = str(uuid.uuid4())
+        impl, idl = self._norm(body or ''), self._norm(body_decl or 'VAR\nEND_VAR')
+        self._lines(aguid, idl, impl)
+        return self._put(self._meta(aguid, property_guid, 'Get' if is_get else 'Set', T_ACCESSOR, [T_DECL, T_ST],
+                                    None),
+                         M.Obj(T_ACCESSOR, [
+                             ('Implementation', M.F_ARCHIVABLE, None, self._impl(aguid, impl)),
+                             ('Interface', M.F_ARCHIVABLE, None, self._decl(aguid, idl)),
+                             ('IsGet', M.F_BOOL, None, is_get),
+                         ]))
 
     def add_interface(self, name, declaration, parent=None, folder=None) -> Node:
         """A project-level interface (`INTERFACE I_<имя>`) — the declaration of a contract a block implements."""
@@ -970,13 +978,21 @@ class MEProject:
                 elif c.get('part') == 'property':
                     if old:
                         self.set_text(old, c.get('declaration') or None, None)
+                        seen = set()
                         for acc in self.children(old):
                             if acc.kind != 'accessor':
                                 continue
                             want = 'get' if acc.name.lower() == 'get' else 'set'
+                            seen.add(want)
                             body = c.get('get_body' if want == 'get' else 'set_body')
                             adecl = c.get('get_declaration' if want == 'get' else 'set_declaration')
                             self.set_text(acc, adecl or None, body if body is not None else None)
+                        # the source asks for a side the project has not got yet: it is created, not dropped
+                        for want in ('get', 'set'):
+                            body = c.get(f'{want}_body')
+                            if want not in seen and body is not None:
+                                adecl = c.get(f'{want}_declaration') or c.get('get_declaration') or 'VAR\nEND_VAR'
+                                self._add_accessor(old.guid, want == 'get', body, adecl)
                     else:
                         self.add_property(n, c['name'], c.get('declaration') or f'PROPERTY {c["name"]}',
                                           c.get('get_body') or '', c.get('set_body') or '',

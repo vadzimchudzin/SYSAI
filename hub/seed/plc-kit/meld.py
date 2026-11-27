@@ -173,8 +173,8 @@ def _box(box_type, *, id_, opid, instance=None, instance_type='', call_type=None
         ('OutputParam', M.F_ARCHIVABLE, None, _pins([], [])),
         ('CallType', M.F_TYPECONVERTER, C_CALL,
          M.Prim(M.F_TYPECONVERTER, call_type or CALL_TYPES.get(box_type.upper(), 'FunctionBlock'), C_CALL)),
-        ('EN', M.F_NULL, None, en),
-        ('ENO', M.F_NULL, None, eno),
+        ('EN', M.F_NULL if en is None else M.F_ARCHIVABLE, None, en),
+        ('ENO', M.F_NULL if eno is None else M.F_ARCHIVABLE, None, eno),
         ('STSnippet', M.F_NULL, None, None),
         ('ContainsExtensibleInputs', M.F_BOOL, None, False),
         ('ProvidesSTSnippet', M.F_BOOL, None, False),
@@ -376,7 +376,7 @@ def _tree(v, branches=None):
             return None
         nu = name.upper()
         if nu in ('TRUE', 'FALSE'):
-            return ('const', nu == 'TRUE')
+            return ('const', (nu == 'TRUE') != bool(bits & NEG))
         if bits & (RISING | FALLING):
             return ('edge', name, bits & (RISING | FALLING))
         return ('not', name) if bits & NEG else ('var', name)
@@ -405,15 +405,15 @@ def _tree(v, branches=None):
         outs = v.get('OutputItems')
         outputs = []
         if isinstance(outs, M.Obj) and not outs.is_null and isinstance(outs.get('OutputItems'), M.Coll):
-            outputs = [_operand_text(x) for x in outs['OutputItems'] if x is not None]
-        outputs = [x for x in outputs if x]
+            # an unconnected output keeps its slot: the outputs after it stay on their own pins
+            outputs = [_operand_text(x) for x in outs['OutputItems']]
         call = v.get('CallType')
         call = call.value if isinstance(call, M.Prim) else (call or '')
         return ('box', {'type': v.get('BoxType') or '', 'call': str(call),
                         'instance': _operand_text(inst) or None,
                         'instance_type': (inst.get('Type') or '') if isinstance(inst, M.Obj) and not inst.is_null else '',
                         'inputs': [_tree(x, branches) for x in inputs],
-                        'pins': names, 'pin_types': types, 'outputs': outputs})
+                        'pins': names, 'pin_types': types, 'outputs': outputs, 'bits': _bits(v)})
     return ('raw', v)
 
 

@@ -140,6 +140,17 @@ def split_ladder(body: str):
     return body[m.end():n.start()].strip('\n'), (body[:m.start()] + body[n.end():]).strip('\n')
 
 
+def _ladder_text(ladder):
+    """Rungs as ladder text, or None when the text cannot say them (the POU then gets the drawn-block note)."""
+    if isinstance(ladder, str):
+        return ladder
+    import plcld
+    try:
+        return plcld.render(ladder)
+    except plcld.LdUnsupported:
+        return None
+
+
 def write_dir(p: plcme.Project, out_dir: str) -> list:
     """The project as a folder of ST files (see the module text); the files written. Drawn POUs (LD / FBD / CFC) get
     their declaration and a note: their code is not text."""
@@ -158,11 +169,8 @@ def write_dir(p: plcme.Project, out_dir: str) -> list:
     for x in p.pous:
         if x['language'] == 'st':
             put(f"{x['name']}.st", x['declaration'].rstrip('\n') + '\n\n' + x['body'])
-        elif x['language'] == 'ld' and x.get('ladder') is not None:
-            ladder = x['ladder']
-            if not isinstance(ladder, str):
-                import plcld
-                ladder = plcld.render(ladder)
+        elif x['language'] == 'ld' and x.get('ladder') is not None and _ladder_text(x['ladder']) is not None:
+            ladder = _ladder_text(x['ladder'])
             put(f"{x['name']}.st", x['declaration'].rstrip('\n') + '\n{LD}\n' + ladder.strip('\n') + '\n{/LD}\n')
         else:
             uses = '\n'.join(f'//   {u}' for u in x.get('uses', [])[:400])

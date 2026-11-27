@@ -447,17 +447,30 @@ class Project:
             return
         declared = {v['name'].lower() for v in plcst.parse_declaration(x['declaration'])['vars']}
         known = set(declared)
+        in_gvl = {}
         for g in self.gvls:
-            known |= {v['name'].lower() for v in plcst.parse_declaration(g['declaration'])['vars']}
+            names_ = {v['name'].lower() for v in plcst.parse_declaration(g['declaration'])['vars']}
+            in_gvl[g['name'].lower()] = names_
+            known |= names_
         pou_names = {p['name'].lower() for p in self.pous}
+
+        def coil_known(var):
+            if re.match(r'^%', var) or var.lower() in known:
+                return True
+            head, _, tail = var.partition('.')
+            if not tail:
+                return False
+            if head.lower() in in_gvl:            # `GVL.Run`: the list must have `Run`
+                return tail.split('.')[0].lower() in in_gvl[head.lower()]
+            return head.lower() in known          # `FB_1.Out`: an instance this POU knows
         for net in nets:
             for c in net['coils']:
-                if c['var'].lower() not in known and not re.match(r'^%', c['var']):
+                if not coil_known(c['var']):
                     add('warning', x['name'], f"{c['var']}: катушка пишет в имя, которого нет в объявлении "
                                               f"и в списках переменных", None)
                 for name in _ladder_names(c['expr']):
                     low = name.lower()
-                    if low in known or low in pou_names or '.' in name or re.match(r'^(%|T#|\d|TRUE|FALSE)', name, re.I):
+                    if low in known or low in pou_names or '.' in name or re.match(r'^(%|T#|\d|TRUE$|FALSE$)', name, re.I):
                         continue
                     if '*' in name or name in plcst.ELEMENTARY:
                         continue
