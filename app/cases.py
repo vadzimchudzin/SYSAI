@@ -101,18 +101,21 @@ def _event(s, case_id: int, kind: str, text: str, step_id=None, data=None):
 
 
 def _leaders(who: str = "reviewers") -> list:
-    """Who runs the cases day to day: the reviewers (full rights). The director only watches and is told only when
-    there are no reviewers. who="commanders": a reviewer's own important request — the director and the admins
-    decide it (agent_skills.route); the reviewers when neither is set."""
+    """Who runs the cases day to day: the reviewers (full rights), then the admins. The director is not bothered with
+    them at all — he writes himself when he wants something, and his own requests come back to him as their answers.
+    who="commanders": a reviewer's own important request — the admins decide it (agent_skills.route), the reviewers
+    when no admin is set. Only when neither exists does the director hear about a case."""
+    reviewers = list(settings_store.get("approver_chat_ids") or [])
+    admins = list(settings_store.get("admin_chat_ids") or [])
     if who == "commanders":
-        refs = list(settings_store.get("director_chat_ids") or []) + list(settings_store.get("admin_chat_ids") or [])
+        refs = admins or reviewers
         if refs:
             return list(dict.fromkeys(refs))
-    return list(settings_store.get("approver_chat_ids") or []) or list(settings_store.get("director_chat_ids") or [])
+    return list(dict.fromkeys(reviewers or admins or list(settings_store.get("director_chat_ids") or [])))
 
 
 def needs_commander(s, case) -> bool:
-    """The case waits for the director or an admin, not for a reviewer (a reviewer's own important request)."""
+    """The case waits for an admin (or the reviewers when no admin is set), not for the reviewers' own approval."""
     return any(x.tool == "run_skill" and (x.args or {}).get("leaders") == "commanders" for x in case.steps)
 
 
@@ -897,9 +900,14 @@ def start_skill(action: dict, summary: str, mode: str, *, chat: str, requested_b
 
 
 def _tell_requester(case_id: int, purpose: str, extra: dict) -> None:
-    """The person who asked hears how their request ended; failures are logged, never raised."""
+    """The person who asked hears how their request ended; failures are logged, never raised.
+
+    `code_text` is sent as it is: the code wrote it (a need — what was written down and whom it asked), so the model
+    can neither soften nor add a promise."""
     if not userbot.ai_mode():
         return
+    extra = dict(extra or {})
+    given = str(extra.pop("code_text", "") or "").strip()
     with SessionLocal() as s:
         case = s.get(Case, case_id)
         step = next((x for x in case.steps if x.tool == "run_skill"), None) if case else None
@@ -908,7 +916,7 @@ def _tell_requester(case_id: int, purpose: str, extra: dict) -> None:
         chat = str(step.args["requested_chat"])
         facts = {"case": {"id": case.id, "title": case.title}, "requested_by": step.args.get("requested_by"), **extra}
     try:
-        _send_text(chat, _write(purpose, facts))
+        _send_text(chat, given or _write(purpose, facts))
     except Exception as exc:  # noqa: BLE001
         log.warning("case %s: the person who asked was not told (%s): %s", case_id, purpose, exc)
         return
@@ -939,7 +947,8 @@ def _run_skill(case_id: int, step_id: int) -> bool:
         step.status, step.finished_at, step.result = "done", now(), {"done": a.get("summary") or ""}
         _event(s, case_id, "skill_done", f"Сделано: {a.get('summary') or action['type']}", step_id)
         s.commit()
-    _tell_requester(case_id, "skill_done", {"done": a.get("summary") or ""})
+    _tell_requester(case_id, "skill_done", {"done": a.get("summary") or "",
+                                            **({"code_text": action["_recap"]} if action.get("_recap") else {})})
     if action["type"] == "make_document" and a.get("chat"):
         from . import doc_templates
         doc_templates.show_pending(a["chat"], explain=True)  # the approved draft goes to the person who asked
