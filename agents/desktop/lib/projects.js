@@ -601,7 +601,7 @@ function prompts(info) {
       panel: ask('панель оператора (марка, серия, разрешение)', 'по ТЗ; формат экранов — plc_formats {kind: "hmi"} с лого x-icons'),
       link: ask('связь панели и контроллера', 'plc_link по моделям: OPC UA или Modbus TCP/RTU'),
       language: ask('язык программы ПЛК', 'варианты с лого x-icons, только те, что умеет среда контроллера (plc_formats {kind: "plc"}); '
-        + 'Machine Expert: генератор пишет ST, LD для него пока не генерируется — так и скажи; Haiwell: список инструкций, LD собирается в Happy'),
+        + 'Machine Expert: генератор пишет ST, LD для него пока не генерируется — так и скажи; Haiwell: только LD, hawell_export пишет проект .gpc'),
       style: ask('стиль проекта', 'навыки style-… в Хабе: hub_search; нет — предложи разобрать готовый проект'),
     },
     stage: (stage) => {
