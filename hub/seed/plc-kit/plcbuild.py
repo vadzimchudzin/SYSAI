@@ -102,10 +102,17 @@ def load_dir(src_dir: str) -> plcme.Project:
         if part['what'] == 'pou':
             d = plcst.parse_declaration(part['declaration'])
             # a drawn POU written out by write_dir: its declaration and a note, no code — it is not an empty ST block
-            drawn = _DRAWN.match(part['body'] or '') is not None
-            p.pous.append({'name': name, 'kind': part['kind'], 'declaration': part['declaration'],
-                           'body': '' if drawn else part['body'], 'language': 'graphic' if drawn else 'st',
-                           'folder': '', 'children': [], 'returns': d['returns'], 'extends': d['extends']})
+            block = split_ladder(part['body'] or '')
+            drawn = block is None and _DRAWN.match(part['body'] or '') is not None
+            entry = {'name': name, 'kind': part['kind'], 'declaration': part['declaration'],
+                     'body': '' if (drawn or block) else part['body'],
+                     'language': 'ld' if block else ('graphic' if drawn else 'st'),
+                     'folder': '', 'children': [], 'returns': d['returns'], 'extends': d['extends']}
+            if block is not None:
+                entry['ladder'] = block[0]
+                if block[1].strip():
+                    raise plcme.PlcError(f'{fn}: лестница {{LD}} — и ещё код после неё; в блоке либо лестница, либо ST')
+            p.pous.append(entry)
         elif part['what'] == 'gvl':
             p.gvls.append({'name': name, 'declaration': part['declaration'], 'folder': ''})
         else:
@@ -120,6 +127,17 @@ def load_dir(src_dir: str) -> plcme.Project:
 
 DRAWN_NOTE = '// Графический язык (LD / FBD / CFC): кода текстом нет.'
 _DRAWN = re.compile(r'\s*' + re.escape(DRAWN_NOTE) + r'(\s*//[^\n]*)*\s*$')
+_LD_OPEN = re.compile(r'^[ \t]*\{LD\}[ \t]*$', re.M | re.I)
+_LD_CLOSE = re.compile(r'^[ \t]*\{/LD\}[ \t]*$', re.M | re.I)
+
+
+def split_ladder(body: str):
+    """The `{LD} … {/LD}` block of a body -> (rungs text, the rest of the body). None when there is no block."""
+    body = (body or '').replace('\r\n', '\n')
+    m, n = _LD_OPEN.search(body), _LD_CLOSE.search(body)
+    if not m or not n or n.start() < m.end():
+        return None
+    return body[m.end():n.start()].strip('\n'), (body[:m.start()] + body[n.end():]).strip('\n')
 
 
 def write_dir(p: plcme.Project, out_dir: str) -> list:
@@ -140,6 +158,12 @@ def write_dir(p: plcme.Project, out_dir: str) -> list:
     for x in p.pous:
         if x['language'] == 'st':
             put(f"{x['name']}.st", x['declaration'].rstrip('\n') + '\n\n' + x['body'])
+        elif x['language'] == 'ld' and x.get('ladder') is not None:
+            ladder = x['ladder']
+            if not isinstance(ladder, str):
+                import plcld
+                ladder = plcld.render(ladder)
+            put(f"{x['name']}.st", x['declaration'].rstrip('\n') + '\n{LD}\n' + ladder.strip('\n') + '\n{/LD}\n')
         else:
             uses = '\n'.join(f'//   {u}' for u in x.get('uses', [])[:400])
             put(f"{x['name']}.st", x['declaration'].rstrip('\n') + '\n\n' + DRAWN_NOTE + '\n'

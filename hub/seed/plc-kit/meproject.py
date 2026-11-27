@@ -78,6 +78,36 @@ class ProjectError(ValueError):
     pass
 
 
+def _resolve_types(networks, declaration):
+    """A box call is written by its instance (`TON_1(IN := …)`); the box needs the type. The declaration says
+    `TON_1 : TON;`, so the type is looked up there and the tree is given both."""
+    types = {}
+    for m in re.finditer(r'^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([A-Za-z_][A-Za-z0-9_.]*)', declaration or '', re.M):
+        types.setdefault(m.group(1).lower(), m.group(2))
+
+    def fix(t):
+        if isinstance(t, list):
+            return [fix(x) for x in t]
+        if not isinstance(t, tuple):
+            return t
+        if t and t[0] == 'box':
+            spec = dict(t[1])
+            name = spec.get('instance') or spec.get('type') or ''
+            declared = types.get(str(name).lower())
+            if declared and declared.lower() != str(name).lower():
+                spec['instance'] = name
+                spec['instance_type'] = declared
+                spec['type'] = declared
+            elif not spec.get('instance_type'):
+                spec['instance_type'] = spec.get('type') or ''
+            spec['inputs'] = [fix(x) for x in spec.get('inputs') or ()]
+            return ('box', spec)
+        return tuple(fix(x) if isinstance(x, (tuple, list)) else x for x in t)
+
+    return [{'coils': [dict(c, expr=fix(c.get('expr'))) for c in (n.get('coils') or [])],
+             **{k: v for k, v in n.items() if k != 'coils'}} for n in networks]
+
+
 def ticks(dt=None) -> int:
     """.NET ticks (100 ns since 0001-01-01, UTC) — the Timestamp of a meta object."""
     dt = dt or datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
@@ -358,6 +388,50 @@ class MEProject:
             ('AddAttributeSubsequent', M.F_BOOL, None, False),
         ])
         return self._put(self._meta(guid, pg, name, T_POU, [T_DECL, T_ST], folder), obj)
+
+    def add_ld_pou(self, name, declaration, networks, parent=None, folder=None) -> Node:
+        """A program, block or function drawn as a ladder: `networks` are the rungs `meld.build` takes.
+
+        The declaration stays text (as in Machine Expert); the body is the LD object, and the block's id counter
+        starts above the ids the rungs took.
+        """
+        import meld
+        self._check_name(name, parent)
+        pg = NULL if parent is None else self.node(parent).guid
+        guid = str(uuid.uuid4())
+        decl = self._norm(declaration)
+        last = self._lines(guid, decl, None)
+        body, next_id, _ = meld.build(_resolve_types(networks, decl), start_id=max(last, 1) + 1)
+        empty = M.Coll(M.F_HOM_LIST, 'System.Collections.ArrayList', (M.F_NULL, None), [])
+        obj = M.Obj(T_POU, [
+            ('SpecialFunc', M.F_TYPECONVERTER, C_SPECIAL, 'None'),
+            ('Implementation', M.F_ARCHIVABLE, None, body),
+            ('Interface', M.F_ARCHIVABLE, None, self._decl(guid, decl)),
+            ('UniqueIdGenerator', M.F_STRING, None, str(max(last, next_id - 1))),
+            ('POULevel', M.F_TYPECONVERTER, C_LEVEL, 'Standard'),
+            ('ChildObjectGuids', empty.fmt, empty.ctype, empty),
+            ('AddAttributeSubsequent', M.F_BOOL, None, False),
+        ])
+        return self._put(self._meta(guid, pg, name, T_POU, [T_DECL, meld.T_LD], folder), obj)
+
+    def set_ld(self, ref, networks):
+        """Replace the body of a drawn POU with these rungs (its declaration is left alone)."""
+        import meld
+        n = self.node(ref)
+        o = self.object(n)
+        body = o.get('Implementation')
+        if not isinstance(body, M.Obj) or body.is_null or body.type_guid != meld.T_LD:
+            raise ProjectError(f'объект {n.name} нарисован не в LD: лестницей его тело не заменить')
+        decl = self._doc_text(o.get('Interface')) or ''
+        new, next_id, _ = meld.build(_resolve_types(networks, decl),
+                                     start_id=int(o.get('UniqueIdGenerator') or 1) + 1,
+                                     start_branch=meld.last_branch(body) + 1)
+        o['Implementation'] = new
+        o['UniqueIdGenerator'] = str(max(int(o.get('UniqueIdGenerator') or 0), next_id - 1))
+        n.meta['Timestamp'] = self._next_stamp()
+        self.a.store(n.guid + '.meta', n.meta)
+        self.a.store(n.guid + '.object', o)
+        self._touch()
 
     def add_method(self, pou, name, declaration, implementation='') -> Node:
         owner = self.node(pou)
@@ -766,6 +840,34 @@ class MEProject:
             put('gvl', g)
         order = {'function': 0, 'function_block': 1, 'program': 2}
         for x in sorted(source.pous, key=lambda x: order.get(x.get('kind'), 3)):
+            if x.get('language', 'st') == 'ld' and x.get('ladder') is not None:
+                # a ladder written by the agent: rungs -> the drawn body Machine Expert keeps
+                name = x['name']
+                wanted.add(name.lower())
+                decl = x['declaration']
+                ladder = x['ladder']
+                if isinstance(ladder, str):
+                    import plcld
+                    try:
+                        ladder = plcld.parse(ladder)
+                    except plcld.LdSourceError as exc:
+                        raise ProjectError(f'{name}: {exc}') from None
+                old = by_name.get(name.lower())
+                if old is not None:
+                    d0, b0, lang = self.text(old)
+                    if lang != meld.T_LD:
+                        raise ProjectError(f'объект {name} в проекте написан не лестницей: телом LD его не заменить')
+                    if self._norm(decl) != d0:
+                        self.set_text(old, decl, None)
+                        rep['updated'].append(name)
+                    self.set_ld(old, ladder)
+                    if name not in rep['updated']:
+                        rep['updated'].append(name)
+                else:
+                    folder_ = self._folder_path(x.get('folder') or '', home)
+                    self.add_ld_pou(name, decl, ladder, home, folder_)
+                    rep['created'].append(name)
+                continue
             if x.get('language', 'st') != 'st':
                 # a drawn block keeps its picture from the project / template; text cannot replace it
                 if any(n.kind == 'pou' and n.name.lower() == x['name'].lower() for n in self.nodes.values()):
