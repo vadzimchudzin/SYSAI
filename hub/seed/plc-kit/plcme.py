@@ -40,6 +40,26 @@ class PlcError(ValueError):
     pass
 
 
+def _ladder_names(t):
+    """Every operand name a rung's condition uses (contacts and box instances; pin names are not names)."""
+    out = []
+    if not isinstance(t, tuple):
+        return out
+    kind = t[0]
+    if kind in ('var', 'not', 'edge'):
+        out.append(t[1])
+    elif kind in ('and', 'or'):
+        for x in t[1]:
+            out += _ladder_names(x)
+    elif kind == 'box':
+        spec = t[1]
+        if spec.get('instance'):
+            out.append(spec['instance'])
+        for x in spec.get('inputs') or ():
+            out += _ladder_names(x)
+    return out
+
+
 def _child(e, name):
     for c in e:
         if c.get('Name') == name:
@@ -417,6 +437,45 @@ class Project:
         return out
 
     # ------------------------------------------------------------------------------------------------ checks
+    def _check_ladder(self, x, add):
+        """A ladder POU: the rungs must parse, every name on them must be something the project knows."""
+        import plcld
+        try:
+            nets = plcld.parse(x['ladder']) if isinstance(x['ladder'], str) else x['ladder']
+        except plcld.LdSourceError as exc:
+            add('error', x['name'], str(exc), None)
+            return
+        declared = {v['name'].lower() for v in plcst.parse_declaration(x['declaration'])['vars']}
+        known = set(declared)
+        in_gvl = {}
+        for g in self.gvls:
+            names_ = {v['name'].lower() for v in plcst.parse_declaration(g['declaration'])['vars']}
+            in_gvl[g['name'].lower()] = names_
+            known |= names_
+        pou_names = {p['name'].lower() for p in self.pous}
+
+        def coil_known(var):
+            if re.match(r'^%', var) or var.lower() in known:
+                return True
+            head, _, tail = var.partition('.')
+            if not tail:
+                return False
+            if head.lower() in in_gvl:            # `GVL.Run`: the list must have `Run`
+                return tail.split('.')[0].lower() in in_gvl[head.lower()]
+            return head.lower() in known          # `FB_1.Out`: an instance this POU knows
+        for net in nets:
+            for c in net['coils']:
+                if not coil_known(c['var']):
+                    add('warning', x['name'], f"{c['var']}: катушка пишет в имя, которого нет в объявлении "
+                                              f"и в списках переменных", None)
+                for name in _ladder_names(c['expr']):
+                    low = name.lower()
+                    if low in known or low in pou_names or '.' in name or re.match(r'^(%|T#|\d|TRUE$|FALSE$)', name, re.I):
+                        continue
+                    if '*' in name or name in plcst.ELEMENTARY:
+                        continue
+                    add('warning', x['name'], f'{name}: имя цепи не объявлено в проекте', None)
+
     def check(self) -> list:
         """What the text tells before Machine Expert builds it: [{'level', 'where', 'line', 'text'}] -- broken
         blocks and brackets in ST, names used but declared nowhere, two declarations of a name, unknown types,
@@ -454,6 +513,9 @@ class Project:
                 if v['address'] and not plcst.parse_address(v['address'], self.word_bits) and '*' not in v['address']:
                     add('error', scope, f"адрес {v['address']} переменной {v['name']} записан неверно", v['line'])
         for x in self.pous:
+            if x['language'] == 'ld' and x.get('ladder') is not None:
+                self._check_ladder(x, add)
+                continue
             if x['language'] != 'st':
                 add('info', x['name'], 'графический язык (LD / FBD / CFC): код не текст, не проверяется')
                 continue

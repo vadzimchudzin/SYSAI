@@ -110,8 +110,17 @@ def model(p: meproject.MEProject, path: str = '') -> plcme.Project:
     for n in p.objects():
         if n.kind in ('method', 'action', 'property') and n.parent in pous:
             decl, body, lang = p.text(n)
-            pous[n.parent]['children'].append({'name': n.name, 'part': n.kind, 'declaration': decl or '',
-                                               'body': (body or '') if lang == 'st' else ''})
+            child = {'name': n.name, 'part': n.kind, 'declaration': decl or '',
+                     'body': (body or '') if lang == 'st' else ''}
+            if n.kind == 'property':      # the value is written in Set and read in Get: both texts belong to it
+                for acc in p.children(n):
+                    if acc.kind != 'accessor':
+                        continue
+                    side = 'get' if acc.name.lower() == 'get' else 'set'
+                    adecl, abody, alang = p.text(acc)
+                    child[f'{side}_declaration'] = adecl or ''
+                    child[f'{side}_body'] = (abody or '') if alang == 'st' else ''
+            pous[n.parent]['children'].append(child)
     out.tasks = [{'name': t['name'], 'kind': t['kind'], 'priority': t['priority'], 'interval': t['interval'],
                   'pous': t['pous']} for t in p.tasks()]
     c = p.controller()

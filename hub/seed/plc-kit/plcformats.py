@@ -17,7 +17,7 @@ FORMATS = (
     {"id": "me", "bundle": "plc-kit", "title": "Machine Expert", "kind": "plc", "icon": "img/format-me.svg", "ext": ".project",
      "read": True, "write": True,
      "note": "настоящий .project: plc_project_build собирает его из папки ST и шаблона с тем же контроллером; "
-             "языки — LD и ST"},
+             "языки — ST и LD, схема CFC читается и сохраняется"},
     {"id": "hawell", "bundle": "haiwell-happy", "title": "Haiwell Happy", "kind": "plc", "icon": "img/format-hawell.svg", "ext": ".gpc",
      "read": True, "write": True,
      "note": "язык у Haiwell только LD. .gpc разобран (docs/opo/HAIWELL_GPC_FORMAT.md) и пишется инструментом "

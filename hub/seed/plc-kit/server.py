@@ -1,4 +1,5 @@
-"""MCP-сервер plc-kit: читает, проверяет и собирает программу ПЛК (Schneider Machine Expert / CODESYS, язык ST).
+"""MCP-сервер plc-kit: читает, проверяет и собирает программу ПЛК (Schneider Machine Expert / CODESYS, ST и LD;
+схема CFC читается и сохраняется).
 
 Запускается синхронизатором на ПК (sysai-agent mcp plc-kit) и говорит по stdio построчным JSON-RPC 2.0. Доступы
 (папки на чтение/запись) проверяет сам SYSAI по подписанным правилам до вызова — здесь только работа с файлами.
@@ -22,7 +23,7 @@ import plcstage  # noqa: E402
 import plcstyle  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.1.0"
+VERSION = "2.2.1"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
@@ -205,7 +206,8 @@ TOOLS = [
          "force": {"type": "boolean", "description": "Записать и с ошибками проверки (черновик)"}},
         ("src_dir", "out_file")),
     _ro("plc_formats", "Форматы файла: программа ПЛК и экраны панели",
-        "Два разных вида, путать нельзя. ПЛК: Machine Expert (.project, LD и ST), Haiwell Happy (.gpc, только LD). "
+        "Два разных вида, путать нельзя. ПЛК: Machine Expert (.project, ST и LD, схему CFC читает и сохраняет), "
+        "Haiwell Happy (.gpc, только LD). "
         "Панель: ONI (.fsprj, это русская сборка Flexem Studio), EasyBuilder (.cmtp, Weintek). У каждого — id, "
         "название, вид (kind: plc или hmi), лого (icon), читаем ли (read) и пишем ли (write). У панелей рядом "
         "ещё и список разрешений экрана: панели разные, экран под 1024×768 на 800×480 не влезает, поэтому "
@@ -226,8 +228,11 @@ TOOLS = [
          "keep_program": {"type": "boolean", "description": "Оставить программу шаблона"},
          "io": {"type": "string", "description": "clear | keep — что делать с каналами шаблона"}},
         ("format",)),
-    _rw("plc_project_build", "Проект Machine Expert из папки ST",
-        "Записать папку ST в настоящий файл .project — без Machine Expert. С template_file — новый проект: шаблон (файл "
+    _rw("plc_project_build", "Проект Machine Expert из папки ST или лестницы",
+        "Записать папку ST в настоящий файл .project — без Machine Expert. POU на лестнице пишется в том же файле "
+        ".st блоком {LD} … {/LD} (строка — цепь, `AND` последовательно, `OR` параллельно, `(S)`/`(R)`/`(N)` у "
+        "катушки): такая программа попадает в проект рисованным телом LD, как его пишет сам Machine Expert. "
+        "С template_file — новый проект: шаблон (файл "
         ".project с тем же контроллером, модулями и библиотеками; годится готовый проект прошлых лет или шаблон из "
         "plc_project_template) + программа из папки: типы, списки переменных, функции, блоки, программы, задачи из "
         "project.json, при связи OPC UA — список публикуемых переменных; программа самого шаблона вынимается "
@@ -723,7 +728,7 @@ def _handle(msg):
         if method == "initialize":
             _out({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": str(params.get("protocolVersion") or PROTOCOL),
                   "capabilities": {"tools": {"listChanged": False}},
-                  "serverInfo": {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST", "version": VERSION},
+                  "serverInfo": {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": VERSION},
                   "instructions": INSTRUCTIONS}})
         elif method == "ping":
             _out({"jsonrpc": "2.0", "id": mid, "result": {}})
