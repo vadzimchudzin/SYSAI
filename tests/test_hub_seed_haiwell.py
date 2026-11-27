@@ -81,10 +81,13 @@ def test_a_real_project_is_read_with_its_program(tmp_path):
     hawell.export(_spec(tmp_path), tmp_path)
     one = hawell.info(next((tmp_path / "hawell").glob("*.gpc")))
     assert one["decoded"] is True and one["complete"] is True and one["project"] == "Эталон"
+    # a block per mechanism, as the object projects are made
+    assert [b["name"] for b in one["blocks"]] == ["Нория 1", "Конвейер 1"]
     main = one["blocks"][0]
-    assert main["name"] == "MAIN" and main["program"][0] == ["LD X0", "OR Y0", "ANDI X3", "ANDI X1", "OUT Y0"]
+    assert main["program"][0] == ["LD X0", "OR Y0", "ANDI X3", "ANDI X1", "OUT Y0"]
     assert one["comments"]["X0"] == "Нория 1: пуск"
-    assert one["network_comments"][1] == "Нория 1 — пуск/стоп"
+    assert main["network_comments"][1] == "Нория 1 — пуск/стоп"
+    assert one["blocks"][1]["network_comments"][1] == "Конвейер 1 — пуск/стоп"
 
 
 def test_a_file_of_another_program_is_named_as_such(tmp_path):
@@ -216,7 +219,7 @@ def test_the_server_says_which_environment_it_is():
                          input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n",
                          capture_output=True, text=True, encoding="utf-8", timeout=120)
     got = json.loads(out.stdout.strip().splitlines()[0])["result"]
-    assert got["serverInfo"] == {"name": "haiwell-happy", "title": "Haiwell Happy (.gpc, LD)", "version": "1.4.0"}
+    assert got["serverInfo"] == {"name": "haiwell-happy", "title": "Haiwell Happy (.gpc, LD)", "version": "1.5.0"}
     assert "hawell_write" in got["instructions"] and "закрыт" not in got["instructions"]
 
 
@@ -240,3 +243,83 @@ def test_the_tools_read_a_gpc_and_export_a_program(tmp_path):
     assert export["result"]["structuredContent"]["ok"] is True
     assert read["result"]["structuredContent"]["unknown_instructions"] == []
     assert (tmp_path / "hawell" / "program.il").is_file()
+
+
+# ------------------------------------------------------------------------- controller of the object, channels, blocks
+gpchw = sys.modules["haiwell_happy_gpchw"]
+
+
+def test_haiwell_models_are_found_in_the_words_of_a_document():
+    found = gpchw.find_models("ПЛК Т60S0Т (кириллицей), модули: H40DI, 2×H64XDT, Н40DI - 1 шт; панель cMT3072X")
+    assert [(m["name"], m["kind"], m["count"]) for m in found] == [
+        ("T60S0T", "cpu", 1), ("H40DI", "digital", 1), ("H64XDT", "digital", 2), ("H40DI", "digital", 1)]
+    assert gpchw.find_models("Schneider TM241CE24T, Weintek cMT3072X") == []
+
+
+def test_the_address_map_of_a_controller_and_its_modules():
+    """The rule Happy follows — checked byte for byte on the S1 of ЕФБШ-600.01 and ЕФБШ-648.03."""
+    got = gpchw.plan(gpchw.find_models("T60S0T + H40DI + 2x H64XDT + H40DI"))
+    assert [(m["name"], m["first_x"], m["first_y"]) for m in got] == [
+        ("T60S0T", 0, 0), ("H40DI", 40, 24), ("H64XDT", 80, 24), ("H64XDT", 112, 56), ("H40DI", 144, 88)]
+    got = gpchw.plan(gpchw.find_models("AT16S0T, A16DI ×2, A16XDT, A16DI"))
+    assert [(m["first_x"], m["first_y"]) for m in got] == [(0, 0), (8, 8), (24, 8), (40, 8), (48, 16)]
+
+
+def _spec_on(controller, mechs, signals=()):
+    return {"project": {"name": "Объект", "controller": controller},
+            "types": {"noria": {"title": "Нория", "faults": ["belt"]}},
+            "mechanisms": mechs, "signals": list(signals)}
+
+
+def test_channels_of_the_specification_are_the_addresses_and_the_rest_go_where_a_module_is():
+    spec = _spec_on("Haiwell T60S0T + H40DI", [
+        {"id": "N1", "type": "noria", "title": "Нория 1",
+         "in": {"start": "PLC.X40", "stop": "", "belt": "!X41"}, "out": {"run": "Y3"}},
+        {"id": "N2", "type": "noria", "title": "Нория 2", "in": {"start": "", "stop": ""}, "out": {"run": ""}}])
+    prog = hawell.build(spec)
+    a = prog["addresses"]
+    assert (a["in:N1:start"], a["in:N1:belt"], a["out:N1:run"]) == ("X40", "X41", "Y3")
+    # given channels are taken first, the others get the free ones from X0 / Y0 on
+    assert (a["in:N1:stop"], a["in:N2:start"], a["in:N2:stop"], a["out:N2:run"]) == ("X0", "X1", "X2", "Y0")
+    assert [m["name"] for m in prog["modules"]] == ["T60S0T", "H40DI"]
+    # «!X41» is a normally closed contact: the fault is the contact opening -> AND instead of ANDI
+    run = prog["rungs"][0]["il"]
+    assert any(line.startswith("AND X41") for line in run) and not any("ANI X41" in line for line in run)
+
+
+def test_a_channel_the_controller_does_not_have_is_named():
+    spec = _spec_on("T60S0T", [{"id": "N1", "type": "noria", "title": "Нория 1", "in": {"start": "X37"},
+                                "out": {"run": "Y0"}}])
+    with pytest.raises(hawell.HawellError, match="канала X37 нет"):
+        hawell.build(spec)
+
+
+def test_more_signals_than_channels_asks_for_a_module():
+    mechs = [{"id": f"M{i}", "type": "noria", "title": f"Мех {i}", "in": {"start": "", "stop": ""},
+              "out": {"run": ""}} for i in range(4)]
+    with pytest.raises(hawell.HawellError, match="не хватает каналов X"):
+        hawell.build(_spec_on("AC10S0R", mechs))     # 6 inputs, 8 asked
+
+
+def test_the_export_writes_a_block_per_mechanism_and_reads_them_back(tmp_path):
+    hawell.export(_spec(tmp_path), tmp_path)
+    back = hawell.read_export(tmp_path)
+    assert back["gpc"]["matches_il"] is True and back["gpc"]["networks"] == 5
+
+
+def test_models_tell_haiwell_from_a_bare_model_name():
+    said = hawell.models("Шкаф управления: контроллер Т60S0Т, расширение H40DI ×2")
+    assert said["haiwell"] is True and said["language"] == "LD"
+    assert said["controller"] == "Haiwell T60S0T + 2×H40DI"
+    assert [(m["name"], m["first_x"]) for m in said["plan"]] == [("T60S0T", 0), ("H40DI", 40), ("H40DI", 80)]
+    assert said["inputs"] == 116 and said["outputs"] == 24
+    assert hawell.models("Schneider TM241CE24T")["haiwell"] is False
+
+
+def test_write_takes_blocks_and_reads_them_back(tmp_path):
+    out = hawell.write(tmp_path / "o.gpc", blocks=[
+        {"name": "Нория 1", "networks": [["LD X0", "OUT Y0"]], "network_comments": {"1": "Пуск"}},
+        {"name": "Нория 2", "networks": [["LD X1", "OUT Y1"]]}], comments={"X0": "Пуск"})
+    assert out["ok"] and out["blocks"] == 2 and out["read_back_matches"] is True
+    with pytest.raises(hawell.HawellError, match="нет процессора"):
+        hawell.write(tmp_path / "p.gpc", [["LD X0", "OUT Y0"]], controller="H40DI")

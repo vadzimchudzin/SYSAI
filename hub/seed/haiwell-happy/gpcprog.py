@@ -334,48 +334,79 @@ def _blocks_offset(info: bytes) -> int:
 
 
 def build(networks, *, project="SYSAI project", block="MAIN", comments=None, network_comments=None,
-          template=None) -> bytes:
-    """networks: list of lists of IL lines ("LD X0", "OUT Y0" or ("TON", "T0", "K50")).
+          template=None, s1=None) -> bytes:
+    """One main block. networks: list of lists of IL lines ("LD X0", "OUT Y0" or ("TON", "T0", "K50")).
     comments: {address: text}; network_comments: {1-based network number: text}. Returns the .gpc bytes."""
+    return build_project([{"name": block, "networks": networks, "network_comments": network_comments or {}}],
+                         project=project, comments=comments, template=template, s1=s1)
+
+
+def build_project(blocks, *, project="SYSAI project", comments=None, template=None, s1=None) -> bytes:
+    """blocks: [{name, networks, network_comments}] — main blocks, run by the controller in this order (the way
+    the object projects are made: a block per mechanism). Blocks are numbered 1..n; S3 lists them in that order
+    with the header n, 80, 0 subroutines, 0 interrupts, n main blocks, 0 data tables; symbols keep one network
+    comment table per block number. s1: the hardware section to put instead of the template's (gpchw.build_s1)."""
+    if not blocks:
+        raise ProgramError("no blocks")
+    if len(blocks) > 255:
+        raise ProgramError("more than 255 blocks")
     g = gpc.load(template or TEMPLATE)
-    code, entries, eno = bytearray(), [], 0
-    for n, net in enumerate(networks, 1):
-        try:
-            c, e, eno = compile_network(net, eno)
-        except ProgramError as exc:
-            raise ProgramError(f"network {n}: {exc}") from None
-        code += c
-        entries.append(e)
-    if not entries:
-        raise ProgramError("no networks")
-    if len(entries) > 0xFFFF:
-        raise ProgramError("too many networks")
-    g.sections[1] = bytes([0xFE, 0xF8, 0x01]) + bytes(code) + bytes([0xF9, 0xFF])
+    if s1 is not None:
+        g.sections[0] = bytes(s1)
+    code, layouts, eno, names = bytearray([0xFE]), [], 0, set()
+    for idx, blk in enumerate(blocks, 1):
+        name = str(blk.get("name") or f"BLOCK{idx}")[:60]
+        if name in names:
+            raise ProgramError(f"two blocks named {name!r}")
+        names.add(name)
+        entries = []
+        code += bytes([0xF8, idx])
+        for n, net in enumerate(blk.get("networks") or [], 1):
+            try:
+                c, e, eno = compile_network(net, eno)
+            except ProgramError as exc:
+                raise ProgramError(f"{name}, network {n}: {exc}") from None
+            code += c
+            entries.append(e)
+        if not entries:
+            raise ProgramError(f"{name}: no networks")
+        if len(entries) > 0xFFFF:
+            raise ProgramError(f"{name}: too many networks")
+        code += bytes([0xF9])
+        layouts.append(_u16(idx) + _vb_str(name) + bytes.fromhex("00 00 01 00 00") + _u16(len(entries))
+                       + b"".join(entries))
+        blk["_count"] = len(entries)
+    code += bytes([0xFF])
+    g.sections[1] = bytes(code)
 
     info = g.decoded("project_info")
     _, rest = _read_str16(info, 0)
     k = _blocks_offset(info)
-    blocks = bytes.fromhex("01 80 00 00 01 00") + _u16(1) + _vb_str(block) + bytes.fromhex("00 00 01 00 00") \
-        + _u16(len(entries)) + b"".join(entries)
-    g.set_section("project_info", _str16(project) + info[rest:k] + blocks, compress=True)
+    n = len(blocks)
+    head = bytes([n, 0x80, 0, 0, n, 0])
+    g.set_section("project_info", _str16(project) + info[rest:k] + head + b"".join(layouts), compress=True)
 
-    # symbols = address comments, then one table per block: network count, block comment slot, one slot per
-    # network (u16 byte length - 1, 0 = none; else u16 network number + UTF-16 text). Happy indexes the
+    # symbols = address comments, then one table per block number: network count, block comment slot, one slot
+    # per network (u16 byte length - 1, 0 = none; else u16 network number + UTF-16 text). Happy indexes the
     # network table by network number, so it must always be there (missing -> run-time error 9).
     items = []
     for addr, text in (comments or {}).items():
         raw = str(text).encode("utf-16-le")[:510]
         if raw:
             items.append(_u16(encode_address(addr)) + _u16(0) + _u16(len(raw) - 1) + raw)
-    notes = {int(k): str(v) for k, v in (network_comments or {}).items() if str(v)}
-    for k in notes:
-        if not 1 <= k <= len(entries):
-            raise ProgramError(f"network comment for network {k}, but there are {len(entries)} networks")
-    table = _u16(len(entries)) + _u16(0)
-    for k in range(1, len(entries) + 1):
-        raw = notes.get(k, "").encode("utf-16-le")[:2000]
-        table += _u16(len(raw) - 1) + _u16(k) + raw if raw else _u16(0)
-    g.set_section("symbols", _u16(len(items)) + b"".join(items) + table, compress=True)
+    tables = b""
+    for blk in blocks:
+        count = blk.pop("_count")
+        notes = {int(k): str(v) for k, v in (blk.get("network_comments") or {}).items() if str(v)}
+        for k in notes:
+            if not 1 <= k <= count:
+                raise ProgramError(f"{blk.get('name')}: network comment for network {k}, but there are {count}")
+        table = _u16(count) + _u16(0)
+        for k in range(1, count + 1):
+            raw = notes.get(k, "").encode("utf-16-le")[:2000]
+            table += _u16(len(raw) - 1) + _u16(k) + raw if raw else _u16(0)
+        tables += table
+    g.set_section("symbols", _u16(len(items)) + b"".join(items) + tables, compress=True)
     return gpc.dumps(g)
 
 
@@ -638,11 +669,18 @@ def read(data) -> dict:
                 k += step
                 result["comments"][decode_address(a)] = s4[k:k + L + 1].decode("utf-16-le", "replace")
                 k += L + 1
-            notes = {}
+            # then one network comment table per block number 1..: count, block comment, a slot per network
             w = 2 if wide else 1
-            if len(result["blocks"]) == 1 and k + 2 + w <= len(s4):
+            by_index = {b["index"]: out for b, out in zip(blocks, result["blocks"])}
+            number = 0
+            while k + 2 + w <= len(s4):
+                number += 1
                 nn = struct.unpack_from("<H", s4, k)[0]
+                bc = int.from_bytes(s4[k + 2:k + 2 + w], "little")
                 k += 2 + w
+                if bc:
+                    k += bc + 1
+                notes = {}
                 for _ in range(nn):
                     L = int.from_bytes(s4[k:k + w], "little")
                     k += w
@@ -650,7 +688,10 @@ def read(data) -> dict:
                         no = struct.unpack_from("<H", s4, k)[0]
                         notes[no] = s4[k + 2:k + 3 + L].decode("utf-16-le", "replace")
                         k += 3 + L
-            result["network_comments"] = notes
+                if number in by_index:
+                    by_index[number]["network_comments"] = notes
+            if len(result["blocks"]) == 1:
+                result["network_comments"] = result["blocks"][0].get("network_comments", {})
     except Exception:
         pass
     return result

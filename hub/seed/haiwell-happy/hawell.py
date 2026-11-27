@@ -43,6 +43,7 @@ def _sibling(name: str):
 
 gpc = _sibling("gpc")
 gpcprog = _sibling("gpcprog")
+gpchw = _sibling("gpchw")
 
 MAGIC = b"\xb0\xb0HaiWell"
 LANGUAGE = "LD"
@@ -89,7 +90,8 @@ def info(path) -> dict:
     except (gpc.GpcError, gpcprog.ProgramError) as exc:
         return {**base, "decoded": False, "note": f"файл Haiwell не разобран: {exc}"}
     blocks = [{"name": b["name"], "kind": b.get("kind", "main"), "params": b.get("params", []),
-               "networks": len(b["networks"]), "program": b["networks"]} for b in prog["blocks"]]
+               "networks": len(b["networks"]), "program": b["networks"],
+               "network_comments": b.get("network_comments", {})} for b in prog["blocks"]]
     modules = prog.get("modules", [])
     return {**base, "decoded": True, "version": g.version, "project": prog["project"],
             "controller": modules[0]["name"] if modules else "",
@@ -153,21 +155,79 @@ def _title(spec: dict, mech: dict) -> str:
 
 
 class _Addresses:
-    """Адреса Haiwell: X входы, Y выходы, M внутренние, T таймеры, C счётчики, V регистры. Номера десятичные,
-    выдаются по порядку — повторный экспорт даёт тот же файл."""
+    """Адреса Haiwell: X входы, Y выходы, M внутренние, T таймеры, C счётчики, V регистры. Номера десятичные.
+    Канал из спецификации (X12, PLC.Y3) — тот адрес и есть; остальным адреса выдаются по порядку, мимо занятых и
+    только там, где есть модуль (раскладка контроллера и модулей объекта — gpchw.plan). Повторный экспорт даёт тот же
+    файл."""
 
-    def __init__(self):
+    def __init__(self, modules=None):
         self.used = {"X": 0, "Y": 0, "M": 0, "T": 0, "C": 0, "V": 0}
         self.by_signal = {}
+        self.taken = set()
+        self.valid = {}
+        if modules:
+            self.valid["X"] = [a for m in modules for a in range(m["first_x"], m["first_x"] + m["di"])]
+            self.valid["Y"] = [a for m in modules for a in range(m["first_y"], m["first_y"] + m["do"])]
+
+    def reserve(self, key: str, address: str) -> str:
+        if address in self.taken:
+            other = next(k for k, v in self.by_signal.items() if v == address)
+            raise HawellError(f"канал {address} у двух сигналов: {other} и {key}")
+        area, number = address[:1], int(address[1:])
+        if area in self.valid and number not in self.valid[area]:
+            raise HawellError(f"{key}: канала {address} нет у контроллера и модулей объекта "
+                              f"({area}: {_ranges(self.valid[area])})")
+        self.by_signal[key] = address
+        self.taken.add(address)
+        return address
 
     def take(self, area: str, key: str) -> str:
         if area not in self.used:
             raise HawellError(f"нет области адресов {area}")
         if key in self.by_signal:
             return self.by_signal[key]
-        self.by_signal[key] = f"{area}{self.used[area]}"
-        self.used[area] += 1
+        if area in self.valid:
+            free = [n for n in self.valid[area] if f"{area}{n}" not in self.taken]
+            if not free:
+                raise HawellError(f"не хватает каналов {area}: у контроллера и модулей их {len(self.valid[area])}, "
+                                  f"а сигналов больше — добавьте модуль в project.controller")
+            n = free[0]
+        else:
+            n = self.used[area]
+            while f"{area}{n}" in self.taken:
+                n += 1
+            self.used[area] = n + 1
+        self.by_signal[key] = f"{area}{n}"
+        self.taken.add(self.by_signal[key])
         return self.by_signal[key]
+
+
+def _ranges(numbers) -> str:
+    out, start, prev = [], None, None
+    for n in list(numbers) + [None]:
+        if start is None:
+            start = prev = n
+        elif n is not None and n == prev + 1:
+            prev = n
+        else:
+            out.append(f"{start}..{prev}" if prev != start else f"{start}")
+            start = prev = n
+    return ", ".join(x for x in out if x != "None")
+
+
+_XY = re.compile(r"(!)?(?:[\w]+\.)?([XY])(\d{1,4})$", re.IGNORECASE)
+
+
+def _xy(channel):
+    """«X12», «PLC.Y3», «!X5» (нормально замкнутый) -> ("X12", nc); иначе None (канал Schneider, пустой…)."""
+    m = _XY.match(str(channel or "").strip())
+    return (f"{m.group(2).upper()}{int(m.group(3))}", bool(m.group(1))) if m else None
+
+
+def _controller(spec: dict) -> list:
+    """Контроллер и модули объекта из project.controller — по справочнику Happy; [] если там не Haiwell."""
+    models = gpchw.find_models(str((spec.get("project") or {}).get("controller") or ""))
+    return gpchw.plan(models) if models and models[0]["kind"] == "cpu" else []
 
 
 def _norm(name: str) -> str:
@@ -178,13 +238,38 @@ def _comment(text: str) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip()
 
 
+_FLIP = {"LD": "LDI", "LDI": "LD", "OR": "ORI", "ORI": "OR", "AND": "ANI", "ANI": "AND"}
+
+
 def build(spec: dict) -> dict:
     """Программа из спецификации: {rungs, io, addresses, notes}. Ничего не пишет."""
     mechs = _mechanisms(spec)
     if not mechs:
         raise HawellError("в спецификации нет механизмов (mechanisms) — программа пустая")
-    addr = _Addresses()
+    modules = _controller(spec)
+    addr = _Addresses(modules)
     io_rows, rungs, notes = [], [], []
+    nc = set()
+    if not modules:
+        said = str((spec.get("project") or {}).get("controller") or "").strip()
+        notes.append(f"контроллер «{said}» не найден в справочнике Haiwell — проект собран под шаблон AC10S0R, "
+                     "модель надо выбрать в Happy" if said else
+                     "в project.controller не указан контроллер — проект собран под шаблон AC10S0R")
+    # Каналы, указанные в спецификации, занимаются первыми: остальные адреса выдаются мимо них.
+    for m in mechs:
+        for side, area in (("in", "X"), ("out", "Y")):
+            for name, ch in (m.get(side) or {}).items():
+                got = _xy(ch)
+                if got and got[0][:1] == area:
+                    key = f"{side}:{m['id']}:{_norm(name)}"
+                    addr.reserve(key, got[0])
+                    if got[1]:
+                        nc.add(key)
+    for sig in spec.get("signals") or []:
+        if isinstance(sig, dict) and sig.get("id") and str(sig.get("dir") or "") == "in":
+            got = _xy(sig.get("channel"))
+            if got and got[0][:1] == "X":
+                addr.reserve(f"signal:{_norm(sig['id'])}", got[0])
 
     # Входы: сначала каналы механизмов, потом отдельные сигналы спецификации — чтобы адреса не зависели от порядка
     # разделов в файле.
@@ -228,10 +313,13 @@ def build(spec: dict) -> dict:
             notes.append(f"{mid}: нет входа пуска (start/local_start) — включение только из маршрута, "
                          "схема собрана по общему пуску маршрута")
         first = True
+        def op(ins, k):   # нормально замкнутый вход («!» в канале): контакт наоборот
+            return _FLIP[ins] if f"in:{mid}:{_norm(k)}" in nc else ins
+
         for k in start_keys:
             a = addr.by_signal[f"in:{mid}:{_norm(k)}"]
-            run_lines.append(_line("LD" if first else "OR", a, _signal_title(spec, m, k)))
-            ladder.append(("LD" if first else "OR", a, _signal_title(spec, m, k)))
+            run_lines.append(_line(op("LD" if first else "OR", k), a, _signal_title(spec, m, k)))
+            ladder.append((op("LD" if first else "OR", k), a, _signal_title(spec, m, k)))
             first = False
         if not first:  # самоблокировка: выход держит себя сам
             run_lines.append(_line("OR", run, f"{title}: самоблокировка"))
@@ -239,17 +327,17 @@ def build(spec: dict) -> dict:
         for k in fault_keys + [k for k in stop_keys if k not in fault_keys]:
             a = addr.by_signal[f"in:{mid}:{_norm(k)}"]
             if _norm(k) in faults:
-                run_lines.append(_line("ANI", a, _signal_title(spec, m, k, fault=True)))
-                ladder.append(("ANI", a, _signal_title(spec, m, k, fault=True)))
+                run_lines.append(_line(op("ANI", k), a, _signal_title(spec, m, k, fault=True)))
+                ladder.append((op("ANI", k), a, _signal_title(spec, m, k, fault=True)))
             else:
-                run_lines.append(_line("ANI", a, _signal_title(spec, m, k)))
-                ladder.append(("ANI", a, _signal_title(spec, m, k)))
+                run_lines.append(_line(op("ANI", k), a, _signal_title(spec, m, k)))
+                ladder.append((op("ANI", k), a, _signal_title(spec, m, k)))
         if first:  # ни одного пуска: включаем по внутреннему реле, которое ставит маршрут
             run_lines.append(_line("LD", mem_run, f"{title}: включение из маршрута"))
             ladder.append(("LD", mem_run, f"{title}: включение из маршрута"))
         run_lines.append(_line("OUT", run, f"{title}: работа"))
         ladder.append(("OUT", run, f"{title}: работа"))
-        rungs.append({"n": len(rungs) + 1, "title": f"{title} — пуск/стоп", "il": run_lines, "ladder": ladder,
+        rungs.append({"n": len(rungs) + 1, "block": title, "title": f"{title} — пуск/стоп", "il": run_lines, "ladder": ladder,
                       "comment": _where(m)})
 
         delay = _delay_s(m)
@@ -257,12 +345,12 @@ def build(spec: dict) -> dict:
             t = addr.take("T", f"timer:{mid}:start")
             k = max(1, min(32767, int(round(delay * 10))))
             pt = f"K{k}, 100ms"
-            rungs.append({"n": len(rungs) + 1, "title": f"{title} — задержка пуска {delay:g} с",
+            rungs.append({"n": len(rungs) + 1, "block": title, "title": f"{title} — задержка пуска {delay:g} с",
                           "il": [_line("LD", run, f"{title}: пошёл"),
                                  _line("TON", f"{t}, {pt}", f"задержка {delay:g} с: {k} × 100 мс")],
                           "ladder": [("LD", run, f"{title}: пошёл"), ("TON", f"{t}, {pt}", f"задержка {delay:g} с")],
                           "comment": f"время {k} × 100 мс"})
-            rungs.append({"n": len(rungs) + 1, "title": f"{title} — работает после задержки",
+            rungs.append({"n": len(rungs) + 1, "block": title, "title": f"{title} — работает после задержки",
                           "il": [_line("LD", t, f"{title}: время вышло"),
                                  _line("OUT", mem_run, f"{title}: работает после задержки")],
                           "ladder": [("LD", t, "время вышло"), ("OUT", mem_run, f"{title}: работает")],
@@ -274,21 +362,21 @@ def build(spec: dict) -> dict:
         if fault_keys:
             latch = addr.take("M", f"fault:{mid}")
             reset = addr.by_signal.get(f"in:{mid}:reset")
-            latch_il = [_line("LD", addr.by_signal["in:" + mid + ":" + _norm(fault_keys[0])],
+            latch_il = [_line(op("LD", fault_keys[0]), addr.by_signal["in:" + mid + ":" + _norm(fault_keys[0])],
                               _signal_title(spec, m, fault_keys[0], fault=True)),
                         _line("OR", latch, "самоблокировка аварии")]
-            latch_ld = [("LD", addr.by_signal["in:" + mid + ":" + _norm(fault_keys[0])],
+            latch_ld = [(op("LD", fault_keys[0]), addr.by_signal["in:" + mid + ":" + _norm(fault_keys[0])],
                          _signal_title(spec, m, fault_keys[0], fault=True)),
                         ("OR", latch, "самоблокировка аварии")]
             if reset:
-                latch_il.append(_line("ANI", reset, "сброс аварии оператором"))
-                latch_ld.append(("ANI", reset, "сброс аварии оператором"))
+                latch_il.append(_line(op("ANI", "reset"), reset, "сброс аварии оператором"))
+                latch_ld.append((op("ANI", "reset"), reset, "сброс аварии оператором"))
             else:
                 notes.append(f"{mid}: входа сброса аварии (reset) нет — авария держится до перезапуска программы, "
                              "кнопку сброса стоит завести в спецификации")
             latch_il.append(_line("OUT", latch, f"{title}: авария"))
             latch_ld.append(("OUT", latch, f"{title}: авария"))
-            rungs.append({"n": len(rungs) + 1, "title": f"{title} — авария (защёлка)", "il": latch_il,
+            rungs.append({"n": len(rungs) + 1, "block": title, "title": f"{title} — авария (защёлка)", "il": latch_il,
                           "ladder": latch_ld,
                           "comment": "снять аварию — кнопкой сброса" if reset else "сброс не заведён"})
 
@@ -305,7 +393,7 @@ def build(spec: dict) -> dict:
     if not any(r["il"][-1].startswith("OUT") for r in rungs):
         notes.append("нет ни одного выхода: программа ничего не включает")
     return {"project": _spec_name(spec), "rungs": rungs, "io": io_rows, "notes": notes,
-            "addresses": {k: v for k, v in addr.by_signal.items()}}
+            "addresses": {k: v for k, v in addr.by_signal.items()}, "modules": modules}
 
 
 def _where(mech: dict) -> str:
@@ -405,6 +493,17 @@ def comments_text(prog: dict) -> str:
     return "\n".join(lines) + ("\n" if lines else "")
 
 
+def _hw_said(prog: dict) -> str:
+    mods = prog.get("modules") or []
+    if not mods:
+        return "выбрать контроллер и модули, которые стоят на объекте (в файле — шаблон AC10S0R)."
+    cpu = mods[0]["name"]
+    head = (f"контроллер {cpu} уже в проекте" if gpchw.cpu_s1(cpu) else
+            f"выбрать контроллер {cpu} (в файле — шаблон AC10S0R)")
+    rest = ", ".join(f"{m['name']} (X{m['first_x']}…, Y{m['first_y']}…)" for m in mods[1:])
+    return head + (f"; добавить модули по порядку: {rest}." if rest else ".")
+
+
 def readme_text(prog: dict) -> str:
     areas = {}
     for row in prog["io"]:
@@ -421,15 +520,15 @@ def readme_text(prog: dict) -> str:
   README.txt    этот файл
 
 Что сделать в Haiwell Happy:
-  1. File → Open → {gpc_name(prog)}. Программа — блок MAIN в «Main program», подписи видны под контактами.
-  2. Hardware configuration: выбрать контроллер и модули, которые стоят на объекте (в файле — шаблон AC10S0R).
+  1. File → Open → {gpc_name(prog)}. Программа — блоки по механизмам в «Main program», подписи под контактами.
+  2. Hardware configuration: {_hw_said(prog)}
   3. Проверка: компиляция. Ошибок быть не должно; замечания — по строкам, которые Haiwell покажет.
   4. Сохранить (File → Save) и записать в контроллер (On-line control PLC).
 
 Важно:
   · Задержки пуска — таймеры TON с базой 100 мс и уставкой-константой (значение в заголовке сети).
-  · Адреса входов и выходов выданы по порядку спецификации — их надо свести с монтажом (какой провод
-    куда); это делает инженер на объекте.
+  · Адреса входов и выходов: каналы из спецификации — как есть, остальные выданы по порядку на свободные
+    каналы модулей — их надо свести с монтажом (какой провод куда); это делает инженер на объекте.
 
 Замечания по спецификации:
 {chr(10).join('  · ' + n for n in prog['notes']) if prog['notes'] else '  · нет'}
@@ -453,16 +552,36 @@ def gpc_name(prog: dict) -> str:
 
 def networks(prog: dict) -> list:
     """Сети программы для gpcprog: по сети на схему, строки IL без комментариев."""
-    return [[line.split("//")[0].strip() for line in r["il"] if line.split("//")[0].strip()] for r in prog["rungs"]]
+    return [_net(r) for r in prog["rungs"]]
+
+
+def _net(r: dict) -> list:
+    return [line.split("//")[0].strip() for line in r["il"] if line.split("//")[0].strip()]
+
+
+def blocks(prog: dict) -> list:
+    """Блоки проекта: по блоку на механизм, как в проектах объектов (ЕФБШ-600.01 — 63 блока), в порядке
+    спецификации; заголовок сети — название схемы."""
+    out, by_name = [], {}
+    for r in prog["rungs"]:
+        name = str(r.get("block") or "MAIN")[:60]
+        if name not in by_name:
+            by_name[name] = {"name": name, "networks": [], "network_comments": {}}
+            out.append(by_name[name])
+        b = by_name[name]
+        b["networks"].append(_net(r))
+        b["network_comments"][len(b["networks"])] = r["title"]
+    return out
 
 
 def gpc_bytes(prog: dict) -> bytes:
     """Проект .gpc: программа, подписи адресов из io, заголовки сетей из названий схем."""
     comments = {row["address"]: row["comment"] or row["id"] for row in prog["io"] if row.get("address")}
     titles = {r["n"]: r["title"] for r in prog["rungs"]}
+    del titles
     try:
-        return gpcprog.build(networks(prog), project=str(prog["project"])[:120], block="MAIN",
-                             comments=comments, network_comments=titles)
+        return gpcprog.build_project(blocks(prog), project=str(prog["project"])[:120], comments=comments,
+                                     s1=gpchw.build_s1(prog.get("modules") or []))
     except gpcprog.ProgramError as exc:
         raise HawellError(f"программа не укладывается в .gpc: {exc}") from exc
 
@@ -535,25 +654,64 @@ def read_export(out_dir) -> dict:
     return result
 
 
-def write(path, nets, *, project=None, comments=None, network_comments=None, overwrite=False) -> dict:
-    """.gpc из сетей IL; файл сразу читается обратно и сверяется."""
+def models(text: str) -> dict:
+    """Модели Haiwell в тексте (ТЗ, спецификация, перечень оборудования): процессор, модули, их каналы и адреса."""
+    found = gpchw.find_models(text)
+    if not found:
+        return {"haiwell": False, "found": [],
+                "note": "моделей Haiwell в тексте нет — это другая марка (см. asutp-kb references/platforms.md)"}
+    cpu = found[0] if found[0]["kind"] == "cpu" else None
+    plan = gpchw.plan(found) if cpu else []
+    line = " + ".join((f"{m['count']}×{m['name']}" if m["count"] > 1 else m["name"]) for m in found)
+    return {"haiwell": True, "environment": "Haiwell Happy", "language": LANGUAGE, "found": found,
+            "controller": f"Haiwell {line}", "plan": plan,
+            "inputs": sum(m["di"] for m in plan), "outputs": sum(m["do"] for m in plan),
+            "controller_model_in_project": bool(cpu and gpchw.cpu_s1(cpu["name"])),
+            "note": ("процессор первым — адреса X/Y модулей посчитаны; строку controller запишите в "
+                     "project.controller спецификации" if cpu else
+                     "процессора среди найденного нет (первым должен идти CPU: T60S0T, AT16S0T …) — "
+                     "спросите инженера, какой контроллер")}
+
+
+def write(path, nets=None, *, project=None, comments=None, network_comments=None, overwrite=False, blocks=None,
+          controller=None) -> dict:
+    """.gpc из сетей IL (один блок MAIN) или из блоков [{name, networks, network_comments}]; controller — строка
+    с моделями Haiwell («T60S0T + H40DI»): проект под этот контроллер. Файл сразу читается обратно и сверяется."""
     p = pathlib.Path(str(path))
     if p.suffix.lower() != GPC_SUFFIX:
         raise HawellError(f"файл проекта Haiwell — .gpc, а не {p.suffix or 'без расширения'}: {p}")
     if p.exists() and not overwrite:
         raise HawellError(f"файл уже есть: {p} (overwrite: true, чтобы перезаписать)")
-    if not isinstance(nets, list) or not all(isinstance(n, list) for n in nets):
-        raise HawellError("networks — список сетей, сеть — список строк IL")
+    if blocks is None:
+        if not isinstance(nets, list) or not all(isinstance(n, list) for n in nets):
+            raise HawellError("networks — список сетей, сеть — список строк IL")
+        blocks = [{"name": "MAIN", "networks": nets, "network_comments": network_comments or {}}]
+    if not isinstance(blocks, list) or not all(isinstance(b, dict) and isinstance(b.get("networks"), list)
+                                               for b in blocks):
+        raise HawellError("blocks — список блоков {name, networks, network_comments}")
+    blocks = [{"name": str(b.get("name") or f"BLOCK{i}"), "networks": b["networks"],
+               "network_comments": {int(k): v for k, v in (b.get("network_comments") or {}).items()}}
+              for i, b in enumerate(blocks, 1)]
+    plan = []
+    if controller:
+        found = gpchw.find_models(str(controller))
+        if not found or found[0]["kind"] != "cpu":
+            raise HawellError(f"в «{controller}» нет процессора Haiwell первым (T60S0T, AT16S0T …)")
+        plan = gpchw.plan(found)
     try:
-        data = gpcprog.build(nets, project=str(project or p.stem)[:120], block="MAIN", comments=comments or {},
-                             network_comments={int(k): v for k, v in (network_comments or {}).items()})
+        data = gpcprog.build_project([dict(b) for b in blocks], project=str(project or p.stem)[:120],
+                                     comments=comments or {}, s1=gpchw.build_s1(plan))
     except (gpcprog.ProgramError, ValueError) as exc:
         raise HawellError(str(exc)) from exc
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(data)
     back = gpcprog.read(data)
+
     def norm(net):
         return [c for c in (_canon(x) for x in net) if c and c != "END"]
-    same = [norm(n) for n in back["blocks"][0]["networks"]] == [norm(n) for n in nets]
-    return {"ok": True, "path": str(p), "size": len(data), "networks": len(nets),
-            "comments": len(back["comments"]), "read_back_matches": same}
+    same = [[norm(n) for n in b["networks"]] for b in back["blocks"]] == \
+        [[norm(n) for n in b["networks"]] for b in blocks]
+    mods = back.get("modules") or []
+    return {"ok": True, "path": str(p), "size": len(data), "blocks": len(blocks),
+            "networks": sum(len(b["networks"]) for b in blocks), "comments": len(back["comments"]),
+            "controller": mods[0]["name"] if mods else "", "read_back_matches": same}

@@ -238,3 +238,28 @@ def test_compare_contacts_are_written_byte_for_byte_as_happy_saves_them():
 def test_a_compare_needs_two_operands():
     with pytest.raises(gpcprog.ProgramError, match="two operands"):
         gpcprog.compile_network(["LD= V0", "OUT Y0"], 0)
+
+
+def test_main_blocks_are_written_in_order_with_their_network_comments():
+    """A block per mechanism, as ЕФБШ-600.01 is made: S2 fe (f8 n … f9)… ff, S3 header n 80 0 0 n 0, symbols a network
+    comment table per block number."""
+    blocks = [{"name": "Входы", "networks": [["LD X0", "OUT M0"], ["LD X1", "OUT M1"]], "network_comments": {1: "Пуск"}},
+              {"name": "Нория 1", "networks": [["LD M0", "OR Y0", "ANDI M1", "OUT Y0"]], "network_comments": {}},
+              {"name": "Аварии", "networks": [["LD X2", "OUT M10"]], "network_comments": {1: "Обрыв"}}]
+    data = gpcprog.build_project([dict(b) for b in blocks], project="Объект", comments={"X0": "Пуск"})
+    g = gpc.loads(data)
+    code = g.section("program")
+    assert code[:3] == bytes([0xFE, 0xF8, 1]) and code[-2:] == bytes([0xF9, 0xFF]) and code.count(bytes([0xF9])) >= 3
+    back = gpcprog.read(data)
+    assert back["complete"]
+    assert [(b["name"], b["kind"], b["networks"], b["network_comments"]) for b in back["blocks"]] == [
+        ("Входы", "main", [["LD X0", "OUT M0"], ["LD X1", "OUT M1"]], {1: "Пуск"}),
+        ("Нория 1", "main", [["LD M0", "OR Y0", "ANDI M1", "OUT Y0"]], {}),
+        ("Аварии", "main", [["LD X2", "OUT M10"]], {1: "Обрыв"})]
+    assert back["comments"] == {"X0": "Пуск"}
+
+
+def test_two_blocks_with_one_name_are_refused():
+    with pytest.raises(gpcprog.ProgramError, match="two blocks named"):
+        gpcprog.build_project([{"name": "A", "networks": [["LD X0", "OUT Y0"]]},
+                               {"name": "A", "networks": [["LD X1", "OUT Y1"]]}])

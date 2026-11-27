@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hawell  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 PATH = {"type": "string", "description": r"Файл проекта Haiwell Happy (.gpc), например C:\Projects\line\plc\Line.gpc"}
 SPEC = {"type": "string", "description": r"Файл спецификации проекта (_work\spec\project.spec.json) — его делает plc_spec"}
 OUT = {"type": "string", "description": r"Папка проекта, куда положить hawell/, например C:\Projects\line"}
@@ -76,17 +76,29 @@ TOOLS = [
         "Обратное чтение hawell/: адреса из io.csv (адрес один на сигнал), инструкции program.il, и .gpc — "
         "прочитанный обратно и сверенный с program.il (`gpc.matches_il`).",
         {"out_dir": OUT}, ("out_dir",)),
-    _rw("hawell_write", "Записать .gpc из списка сетей",
-        "Пишет проект Haiwell Happy (.gpc) из сетей IL: один блок MAIN, подписи адресов (comments: {\"X0\": "
-        "\"Пуск\"}), заголовки сетей (network_comments: {\"1\": \"Самоподхват\"}). Сразу читает файл обратно и "
-        "возвращает, совпало ли. Существующий файл не перезаписывает без overwrite: true.",
+    _ro("hawell_models", "Контроллер Haiwell по моделям в тексте",
+        "Находит в тексте (ТЗ, спецификация, перечень оборудования) модели Haiwell по справочнику самой среды Happy "
+        "— процессор и модули, и кириллицей «Т60S0Т»: число входов и выходов, адреса X/Y каждого модуля, строку для "
+        "project.controller. Нет моделей — это не Haiwell. Так узнают марку, когда в документах только модель.",
+        {"text": {"type": "string", "description": "Текст, где названы модели: «ПЛК T60S0T, модули H40DI, 2×H64XDT»"}},
+        ("text",)),
+    _rw("hawell_write", "Записать .gpc из сетей или блоков",
+        "Пишет проект Haiwell Happy (.gpc) из сетей IL (networks — один блок MAIN) или из блоков (blocks — "
+        "[{name, networks, network_comments}], основные блоки по порядку выполнения: блок на механизм), под "
+        "контроллер объекта (controller: «T60S0T + H40DI»), с подписями адресов (comments: {\"X0\": \"Пуск\"}) и "
+        "заголовками сетей (network_comments: {\"1\": \"Самоподхват\"}). Сразу читает файл обратно и возвращает, "
+        "совпало ли. Существующий файл не перезаписывает без overwrite: true.",
         {"path": PATH, "networks": NETWORKS, "project": {"type": "string", "description": "Имя проекта в Haiwell"},
          "comments": {"type": "object", "additionalProperties": {"type": "string"},
                       "description": "Подписи адресов: {\"X0\": \"Пуск\", \"Y0\": \"Мотор\"}"},
          "network_comments": {"type": "object", "additionalProperties": {"type": "string"},
                               "description": "Заголовки сетей по номеру с 1: {\"1\": \"Пуск/стоп\"}"},
-         "overwrite": {"type": "boolean", "description": "Перезаписать существующий файл"}},
-        ("path", "networks")),
+         "overwrite": {"type": "boolean", "description": "Перезаписать существующий файл"},
+         "blocks": {"type": "array", "items": {"type": "object"}, "description": (
+             "Блоки вместо networks: [{\"name\": \"Нория 1\", \"networks\": [[\"LD X0\", \"OUT Y0\"]], "
+             "\"network_comments\": {\"1\": \"Пуск\"}}]")},
+         "controller": {"type": "string", "description": "Контроллер и модули Haiwell: «T60S0T + H40DI + 2×H64XDT»"}},
+        ("path",)),
 ]
 
 
@@ -154,10 +166,15 @@ def _call(name, args):
             return _both(hawell.export(args["spec_file"], args["out_dir"]))
         if name == "hawell_read":
             return _both(hawell.read_export(args["out_dir"]))
+        if name == "hawell_models":
+            return _both(hawell.models(args["text"]))
         if name == "hawell_write":
-            return _both(hawell.write(args["path"], args["networks"], project=args.get("project"),
+            if args.get("networks") in (None, "") and args.get("blocks") in (None, ""):
+                return _text("инструменту hawell_write нужны networks (один блок) или blocks (несколько)", True)
+            return _both(hawell.write(args["path"], args.get("networks"), project=args.get("project"),
                                       comments=args.get("comments"), network_comments=args.get("network_comments"),
-                                      overwrite=bool(args.get("overwrite"))))
+                                      overwrite=bool(args.get("overwrite")), blocks=args.get("blocks"),
+                                      controller=args.get("controller")))
         return _text(f"неизвестный инструмент: {name}", True)
     except hawell.HawellError as exc:
         return _text(str(exc), True)
