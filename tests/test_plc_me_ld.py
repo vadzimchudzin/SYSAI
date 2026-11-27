@@ -162,3 +162,37 @@ def test_check_names_what_the_project_does_not_have():
     texts = [i["text"] for i in p.check() if i["level"] in ("warning", "error")]
     assert any("NOPE_1" in t for t in texts)
     assert any("MISSING_COIL" in t for t in texts)
+
+
+def test_property_is_written_with_both_accessors():
+    p = meproject.MEProject.open(FIXTURE)
+    fb = [n for n in p.objects() if n.name == "FB_Motor"][0]
+    p.add_property(fb, "Level", "PROPERTY Level : INT", "Level := _level;", "_level := Level;")
+    q = meproject.MEProject.open(p.to_bytes())
+    node = [n for n in q.objects() if n.name == "Level" and n.kind == "property"][0]
+    assert q.text(node)[0] == "PROPERTY Level : INT"
+    sides = {a.name.lower(): q.text(a) for a in q.children(node)}
+    assert set(sides) == {"get", "set"}
+    assert sides["get"][1] == "Level := _level;"
+    assert sides["set"][1] == "_level := Level;"
+    is_get = {a.name.lower(): q.object(a)["IsGet"] for a in q.children(node)}
+    assert is_get == {"get": True, "set": False}
+
+
+def test_interface_is_written_at_project_level():
+    p = meproject.MEProject.open(FIXTURE)
+    p.add_interface("I_Run", "INTERFACE I_Run\nMETHOD Run\nEND_METHOD\nEND_INTERFACE")
+    q = meproject.MEProject.open(p.to_bytes())
+    node = [n for n in q.objects() if n.name == "I_Run"][0]
+    assert node.kind == "interface"
+    assert q.text(node)[0].startswith("INTERFACE I_Run")
+
+
+def test_existing_property_is_updated_not_duplicated():
+    p = meproject.MEProject.open(FIXTURE)
+    before = len([n for n in p.objects() if n.name == "Speed"])
+    prop = [n for n in p.objects() if n.name == "Speed" and n.kind == "property"][0]
+    p.set_text(prop, "PROPERTY Speed : REAL", None)
+    q = meproject.MEProject.open(p.to_bytes())
+    assert len([n for n in q.objects() if n.name == "Speed"]) == before
+    assert q.text([n for n in q.objects() if n.name == "Speed"][0])[0] == "PROPERTY Speed : REAL"

@@ -445,6 +445,48 @@ class MEProject:
         ])
         return self._put(self._meta(guid, owner.guid, name, T_METHOD, [T_DECL, T_ST]), obj)
 
+    def add_property(self, pou, name, declaration, get_body='', set_body='',
+                     get_decl='VAR\nEND_VAR', set_decl=None) -> Node:
+        """A property of a block: the declaration (`PROPERTY Speed : INT`) and its accessors.
+
+        Machine Expert keeps a property as an object of its own with two children — `Get` (`IsGet`) and `Set` —
+        and each child carries the same pair of texts as a method. The write side of the value lives in `Set`,
+        the read side in `Get`; an empty body is a property the program writes but never reads (or the reverse).
+        """
+        owner = self.node(pou)
+        self._check_name(name, owner)
+        guid = str(uuid.uuid4())
+        decl = self._norm(declaration)
+        last = self._lines(guid, decl, None)
+        node = self._put(self._meta(guid, owner.guid, name, T_PROPERTY, [T_DECL], None), M.Obj(T_PROPERTY, [
+            ('Interface', M.F_ARCHIVABLE, None, self._decl(guid, decl)),
+            ('UniqueIdGenerator', M.F_STRING, None, str(last)),
+        ]))
+        set_decl = get_decl if set_decl is None else set_decl
+        for is_get, body, body_decl in ((True, get_body, get_decl), (False, set_body, set_decl)):
+            aguid = str(uuid.uuid4())
+            impl, idl = self._norm(body), self._norm(body_decl)
+            alast = self._lines(aguid, idl, impl)
+            self._put(self._meta(aguid, guid, 'Get' if is_get else 'Set', T_ACCESSOR, [T_DECL, T_ST], None),
+                      M.Obj(T_ACCESSOR, [
+                          ('Implementation', M.F_ARCHIVABLE, None, self._impl(aguid, impl)),
+                          ('Interface', M.F_ARCHIVABLE, None, self._decl(aguid, idl)),
+                          ('IsGet', M.F_BOOL, None, is_get),
+                      ]))
+        return node
+
+    def add_interface(self, name, declaration, parent=None, folder=None) -> Node:
+        """A project-level interface (`INTERFACE I_<имя>`) — the declaration of a contract a block implements."""
+        self._check_name(name, parent)
+        pg = NULL if parent is None else self.node(parent).guid
+        guid = str(uuid.uuid4())
+        decl = self._norm(declaration)
+        last = self._lines(guid, decl, None)
+        return self._put(self._meta(guid, pg, name, T_INTERFACE, [T_DECL], folder), M.Obj(T_INTERFACE, [
+            ('Interface', M.F_ARCHIVABLE, None, self._decl(guid, decl)),
+            ('UniqueIdGenerator', M.F_STRING, None, str(last)),
+        ]))
+
     def add_action(self, pou, name, implementation='') -> Node:
         owner = self.node(pou)
         self._check_name(name, owner)
@@ -888,6 +930,21 @@ class MEProject:
                         self.set_text(old, c.get('declaration') or '', c.get('body') or '')
                     else:
                         self.add_method(n, c['name'], c.get('declaration') or f"METHOD {c['name']}\n", c.get('body') or '')
+                elif c.get('part') == 'property':
+                    if old:
+                        self.set_text(old, c.get('declaration') or None, None)
+                        for acc in self.children(old):
+                            if acc.kind != 'accessor':
+                                continue
+                            want = 'get' if acc.name.lower() == 'get' else 'set'
+                            body = c.get('get_body' if want == 'get' else 'set_body')
+                            adecl = c.get('get_declaration' if want == 'get' else 'set_declaration')
+                            self.set_text(acc, adecl or None, body if body is not None else None)
+                    else:
+                        self.add_property(n, c['name'], c.get('declaration') or f'PROPERTY {c["name"]}',
+                                          c.get('get_body') or '', c.get('set_body') or '',
+                                          c.get('get_declaration') or 'VAR\nEND_VAR',
+                                          c.get('set_declaration'))
                 elif c.get('part') == 'action':
                     if old:
                         self.set_text(old, None, c.get('body') or '')
