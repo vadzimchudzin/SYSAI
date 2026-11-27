@@ -19,7 +19,17 @@ setup)
   pip install -q sfextract
   [ -x /usr/local/bin/winetricks ] || { curl -sSL -o /usr/local/bin/winetricks https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks; chmod +x /usr/local/bin/winetricks; }
   WINEDEBUG=-all wineboot -i
-  WINEDEBUG=-all winetricks -q mfc42
+  if ! WINEDEBUG=-all winetricks -q mfc42; then
+    # winetricks fails here (code 43); the same DLLs straight from Microsoft's VC6 redistributable
+    # (the redistributable winetricks has just downloaded; it only fails to run it under this wine)
+    V=$(mktemp -d); R=$(find "$HOME/.cache/winetricks/vcrun6" -iname 'VC6RedistSetup*.exe' 2>/dev/null | head -1)
+    if [ -n "$R" ]; then cp "$R" "$V/r.exe"; else curl -fsSL -o "$V/r.exe" https://download.microsoft.com/download/vc60pro/update/1/w9xnt4/en-us/vc6redistsetup_enu.exe || true; fi
+    (cd "$V" && cabextract -q r.exe && cabextract -q vcredist.exe) || true
+    for d in mfc42.dll mfc42u.dll msvcp60.dll oleaut32.dll olepro32.dll; do
+      f=$(find "$V" -iname "$d" | head -1); if [ -n "$f" ]; then cp -f "$f" "$WINEPREFIX/drive_c/windows/system32/$d"; echo "copied $d"; fi
+    done
+    [ -f "$WINEPREFIX/drive_c/windows/system32/mfc42u.dll" ] || { echo "mfc42u.dll not found"; exit 1; }
+  fi
   X=$(mktemp -d)
   # Setup Factory 7: this build has no 1-byte shift before the first file; sfextract 2.x assumes one.
   python3 - <<'PY'

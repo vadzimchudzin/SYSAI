@@ -219,7 +219,7 @@ def test_the_server_says_which_environment_it_is():
                          input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n",
                          capture_output=True, text=True, encoding="utf-8", timeout=120)
     got = json.loads(out.stdout.strip().splitlines()[0])["result"]
-    assert got["serverInfo"] == {"name": "haiwell-happy", "title": "Haiwell Happy (.gpc, LD)", "version": "1.7.0"}
+    assert got["serverInfo"] == {"name": "haiwell-happy", "title": "Haiwell Happy (.gpc, LD)", "version": "1.8.0"}
     assert "hawell_write" in got["instructions"] and "закрыт" not in got["instructions"]
 
 
@@ -374,3 +374,85 @@ def test_write_puts_the_modules_into_the_project(tmp_path):
     assert out["ok"]
     data = (tmp_path / "o.gpc").read_bytes()
     assert [m["name"] for m in sys.modules["haiwell_happy_gpcprog"].read(data)["modules"]] == ["T60S0T", "H40DI", "H64XDT"]
+
+
+# ------------------------------------------------------------------------- .gpc: части проекта, которых нет в таблице
+gpcprog = _load("haiwell_happy_gpcprog", KIT / "gpcprog.py")
+gpcops = _load("haiwell_happy_gpcops", KIT / "gpcops.py")
+sys.modules.setdefault("haiwell_happy_gpcprog", gpcprog)
+sys.modules.setdefault("haiwell_happy_gpcops", gpcops)
+
+
+def _header(data: bytes) -> bytes:
+    info = gpcprog.gpc.loads(data).decoded("project_info")
+    k = gpcprog._table_end(info)
+    return info[k:k + 6]
+
+
+def test_the_header_counts_block_numbers_and_data_tables():
+    """The first byte of the block list header is the size of the numbering, not the number of blocks: Happy says
+    «project file is damaged» when it is smaller than the highest block number (ЕФБШ-648.03: 16 for 8 blocks).
+    The last byte is how many data tables the project has — the template's, not nought (switch.gpc: 2)."""
+    data = gpcprog.build_project([{"name": "A", "index": 1, "networks": [["LD X0", "OUT Y0"]]},
+                                 {"name": "B", "index": 5, "networks": [["LD X1", "OUT Y1"]]}], project="p")
+    assert _header(data)[0] == 5
+    real = (ROOT / "tests" / "fixtures" / "haiwell" / "switch.gpc").read_bytes()
+    ours = gpcprog.build_project([{"name": "S", "networks": [["LD X0", "OUT Y0"]]}], project="s",
+                                 template=str(ROOT / "tests" / "fixtures" / "haiwell" / "switch.gpc"))
+    assert _header(ours)[5] == _header(real)[5] == 2
+
+
+def test_the_blocks_are_numbered_the_way_s2_keeps_them():
+    """Subroutines and interrupts first, then the main blocks: a subroutine numbered after the last main block makes
+    Happy report damage (checked on the stand). The reader gives the numbers back."""
+    blocks = [{"name": "Main", "networks": [["LD SM0", "CALL Sub, V0, Out=V1"]]},
+              {"name": "Sub", "kind": "subroutine", "params": [{"name": "In", "dir": "in", "type": "word"},
+                                                               {"name": "Out", "dir": "out", "type": "word"}],
+               "networks": [["LD SM0", "MOV LV0, LV1"]]}]
+    data = gpcprog.build_project(blocks, project="p")
+    assert [(b["index"], b["name"]) for b in gpcprog.read(data)["blocks"]] == [(1, "Sub"), (2, "Main")]
+    assert any(ln.startswith("CALL P1") for b in gpcprog.read(data)["blocks"] for n in b["networks"] for ln in n)
+
+
+def test_a_subroutine_keeps_its_parameters_in_local_words_and_bits():
+    """CALL Scale, AI0, K0, Out=V100 — the subroutine's own networks speak LV0.. (words) and LM0.. (bits)."""
+    data = gpcprog.build_project([
+        {"name": "Scale", "kind": "subroutine", "params": [
+            {"name": "In", "dir": "in", "type": "word"}, {"name": "Up", "dir": "in", "type": "bit"},
+            {"name": "Out", "dir": "out", "type": "word"}],
+         "networks": [["LD LM0", "MOV LV0, LV1"]]},
+        {"name": "Main", "networks": [["LD SM0", "CALL Scale, V0, X0, Out=V1"]]}], project="p")
+    back = gpcprog.read(data)
+    scale = next(b for b in back["blocks"] if b["name"] == "Scale")
+    assert scale["params"] == [{"name": "In", "dir": "in", "type": 2}, {"name": "Up", "dir": "in", "type": 1},
+                               {"name": "Out", "dir": "out", "type": 2}]
+    assert scale["networks"] == [["LD LM0", "MOV LV0, LV1"]]
+
+
+def test_an_interrupt_is_attached_by_the_name_of_its_block():
+    """ATCH K18, INT_X1 -> the number the interrupt got, whatever the order the blocks were given in."""
+    data = gpcprog.build_project([{"name": "Main", "networks": [["LD M7", "ATCH K18, INT_X1"]]},
+                                  {"name": "Other", "networks": [["LD X0", "OUT Y0"]]},
+                                  {"name": "INT_X1", "kind": "interrupt", "networks": [["LD SM0", "INC V0"]]}],
+                                 project="p")
+    lines = [ln for b in gpcprog.read(data)["blocks"] for n in b["networks"] for ln in n if ln.startswith("ATCH")]
+    assert lines == ["ATCH K18, K1"]
+
+
+def test_a_step_network_starts_with_stl_or_sfrom():
+    """STL S20 … STEND and SFROM LD S30 … — a network of steps, kind 2; STO outside the steps carries 80."""
+    data = gpcprog.build_project([{"name": "Main", "networks": [
+        ["LDU SM2", "STO S3"],
+        ["STL S20", "AND X0", "STO S30", "STEND"],
+        ["SFROM LD S30", "SFROM AND S31", "AND X5", "STO S3", "STEND"]]}], project="p")
+    back = gpcprog.read(data)
+    assert back["complete"] is True
+    assert back["blocks"][0]["networks"] == [
+        ["LDU SM2", "STO S3"], ["STL S20", "AND X0", "STO S30", "STEND"],
+        ["SFROM LD S30", "SFROM AND S31", "AND X5", "STO S3", "STEND"]]
+
+
+def test_the_logic_box_belongs_to_the_function_blocks():
+    """AND X0, ~X1, M0, M2 is an FBD box: in ladder Happy reads it differently, so the writer says how to write it."""
+    with pytest.raises(gpcprog.ProgramError, match="FBD logic box"):
+        gpcprog.build_project([{"name": "Main", "networks": [["LD M1", "AND X0, ~X1, M2, M3"]]}], project="p")

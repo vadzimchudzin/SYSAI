@@ -9,6 +9,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import importlib.util
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,13 @@ from app.net import hub
 SEED = Path(__file__).resolve().parent.parent / "hub" / "seed" / "ebpro-cmtp"
 sys.path.insert(0, str(SEED))
 import ebpcmtp  # noqa: E402
+
+# By path under its own name: ten seed folders ship a `server.py`, and a bare `import server` takes whichever one some
+# other test left first on sys.path.
+_spec = importlib.util.spec_from_file_location("ebpro_cmtp_server", SEED / "server.py")
+server = importlib.util.module_from_spec(_spec)
+sys.modules["ebpro_cmtp_server"] = server
+_spec.loader.exec_module(server)
 
 TOOLS = ["cmtp_info", "cmtp_new", "cmtp_labels", "cmtp_extract_images", "cmtp_unpack", "cmtp_pack", "cmtp_relabel",
          "cmtp_windows", "cmtp_objects", "cmtp_index", "cmtp_tags", "cmtp_devices", "cmtp_scene", "cmtp_links",
@@ -45,6 +53,12 @@ def _project(revision: int = 378, version: str = "6.07.02.420", revision_min=Non
 def _files() -> dict:
     return {str(p.relative_to(SEED)).replace(os.sep, "/"): p.read_bytes()
             for p in SEED.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+
+
+def test_the_tools_are_this_seed_s_own():
+    """Ten seeds ship a `server.py`: read by bare name, this file once got another tool's module and its tests broke."""
+    assert Path(server.__file__).resolve() == (SEED / "server.py").resolve()
+    assert {t["name"] for t in server.TOOLS} == set(TOOLS)
 
 
 def test_seed_passes_the_hub_check():
@@ -364,7 +378,6 @@ def test_bind_tag_one_existing_slot_only():
 
 
 def test_mcp_style_and_tag_binding_are_atomic(tmp_path):
-    import server
     src, dst = tmp_path / "in.cmtp", tmp_path / "out.cmtp"
     src.write_bytes(_ui_project().dump())
     args = {"path": str(src), "out_file": str(dst), "edits": [
@@ -461,7 +474,6 @@ def test_clone_multistate_keeps_each_picture_and_independent_geometry():
 
 def test_picture_states_are_independent_and_checked(tmp_path):
     import ebpedit
-    import server
     p = ebpcmtp.Project.load(_look_project())
     clone = p.clone_object("Экран", 3, to="Клавиатура", dx=-390, dy=-90)
     old_copy = p.scene("Клавиатура")["objects"][clone]["picture"]
@@ -744,7 +756,6 @@ def test_windows_that_share_a_guid_are_deleted_and_taken_like_any_other():
 
 
 def test_a_new_project_from_a_base_keeps_the_system_windows_and_empties_the_rest(tmp_path):
-    import server
     from ebpcmtp import Project
     p = _menu_project()
     for name, number in (("Нория 2", 12), ("Нория 3", 13), ("Keypad 1 - Integer", 14)):
@@ -836,7 +847,6 @@ def test_the_index_lists_every_window_object_and_picture_with_a_hash():
 
 
 def test_the_index_tool_answers_with_a_catalogue(tmp_path):
-    import server
     p = _menu_project()
     f = tmp_path / "p.cmtp"
     p.save(str(f))
@@ -1195,7 +1205,6 @@ def test_a_progressive_jpeg_is_refused_rather_than_drawn_wrong():
 
 def test_render_selects_picture_states_without_connecting_to_plc(tmp_path):
     from PIL import Image
-    import server
     p = ebpcmtp.Project.load(_look_project())
     im = Image.open(io.BytesIO(ebprender.render(p, "Экран", states={"3": 1}))).convert("RGB")
     assert im.getpixel((430, 110)) == (0, 128, 192)  # transparent blue BMP reveals background
@@ -1240,7 +1249,6 @@ def test_fonts_render_glyphs():
 
 
 def test_server_links_check_render_and_building_from_a_donor(tmp_path):
-    import server
     menu, donor, out = tmp_path / "menu.cmtp", tmp_path / "donor.cmtp", tmp_path / "out.cmtp"
     menu.write_bytes(ebpcmtp.Project(378, "6.10.02.300", True, _menu_payload()).dump())
     donor.write_bytes(ebpcmtp.Project(378, "6.10.02.300", True, _donor_payload()).dump())
@@ -1283,7 +1291,6 @@ def test_server_links_check_render_and_building_from_a_donor(tmp_path):
 
 
 def test_the_lock_keeps_two_writers_apart(tmp_path):
-    import server
     out = tmp_path / "p.cmtp"
     with server._Lock(out, wait=0.1):
         assert Path(f"{out}.sysai-lock").exists()
@@ -1301,7 +1308,6 @@ def test_the_lock_keeps_two_writers_apart(tmp_path):
 
 def test_a_window_and_the_tables_come_in_pages(tmp_path):
     """An answer stays in the conversation and is paid for with every next request: a window is read in parts."""
-    import server
     menu = tmp_path / "menu.cmtp"
     menu.write_bytes(ebpcmtp.Project(378, "6.10.02.300", True, _menu_payload()).dump())
     call = lambda name, **args: json.loads(server._call(name, {"path": str(menu), **args})["content"][0]["text"])  # noqa: E731

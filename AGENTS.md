@@ -20,6 +20,8 @@
 - Меняешь инструмент хаба (`hub/seed/*`) — подними `version` в `TOOL.md`, в `server.py` и в тестах
   (`tests/test_net_hub.py`, `tests/test_hub_seed_*.py`), иначе агенты на ПК не получат изменение.
 - Файлы EasyBuilder проверяй в настоящем EasyBuilder: `scripts/ebpro_wine.sh open <файл>` → `OPENED "…"`.
+- В десяти `hub/seed/*` есть свой `server.py`: в тестах берите свой по пути (`spec_from_file_location`) и не
+  оставляйте seed-папку в `sys.path` — иначе весь прогон получает чужой `server` (падало на тестах ebpro).
 
 ## Git
 
