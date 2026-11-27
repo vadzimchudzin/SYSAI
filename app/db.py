@@ -1173,6 +1173,26 @@ class MemoryVector(Base):
     updated_at = Column(DateTime(timezone=True), default=now, onupdate=now)
 
 
+class PendingAction(Base):
+    """An important action of the AI employee that waits for the «да» of the person who asked (pending.py): the code
+    retold it (whom, how many, when, what) and does it only on that person's own «да» within the time to live."""
+    __tablename__ = "pending_actions"
+    id = Column(Integer, primary_key=True)
+    created_at = Column(DateTime(timezone=True), default=now)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    chat_id = Column(String(40), nullable=False, index=True)   # the person who asked: only their «да» counts
+    requested_by = Column(String(120), default="")
+    employee_id = Column(Integer, nullable=True)
+    full = Column(Boolean, default=False)
+    sender = Column(JSON, default=dict)
+    action = Column(JSON, nullable=False)
+    level = Column(String(12), default="important")            # touches | important (agent_skills.risk)
+    recap = Column(Text, default="")                            # what the person was asked, word for word
+    status = Column(String(12), default="waiting", index=True)  # waiting | done | declined | superseded | expired | stopped | failed
+    decided_at = Column(DateTime(timezone=True), nullable=True)
+    note = Column(Text, default="")
+
+
 def _add_column_if_missing(table: str, column: str, ddl: str):
     """Lightweight migration for databases created by earlier versions."""
     from sqlalchemy import inspect

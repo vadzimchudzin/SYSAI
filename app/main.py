@@ -1227,7 +1227,10 @@ def progress_view(request: Request, scope: str = "last"):
     """Every case of the assistant and every task after a meeting: what is done, who is awaited, what needs a decision."""
     guard(request)
     me = current_user(request) or {}
-    return page(request, "progress.html", data=_progress_data(request, scope), admin=me.get("role") == "superuser")
+    admin = me.get("role") == "superuser"
+    from . import pending
+    return page(request, "progress.html", data=_progress_data(request, scope), admin=admin,
+                confirmations=pending.journal(30) if admin else [])
 
 
 @app.get("/progress/feed", response_class=HTMLResponse)
@@ -1554,7 +1557,8 @@ def skills_view(request: Request, edit: int = 0, saved: int = 0):
                 modes_ru=agent_skills.MODE_RU, modes_short=agent_skills.MODE_SHORT, mode_hints=agent_skills.MODE_HINT,
                 transport=agent_skills.transport(), transports=agent_skills.TRANSPORT_RU, agent_model=voice.model(),
                 limit_ru=agent_skills.LIMIT_RU, limit_short=agent_skills.LIMIT_SHORT,
-                director_set=bool(settings_store.get("director_chat_ids")))
+                director_set=bool(settings_store.get("director_chat_ids") or settings_store.get("admin_chat_ids")),
+                mass_threshold=agent_skills.mass_threshold())
 
 
 @app.post("/skills/agent")
@@ -1580,6 +1584,11 @@ async def skills_agent_save(request: Request):
                "agent_transport": way if way in agent_skills.TRANSPORTS else agent_skills.transport()}
     if f.get("present_switches") == "1":  # an older form without the switches leaves them as they are
         updates.update({"agent_skills_off": off, "agent_skill_who": limits})
+    try:
+        if f.get("mass_threshold") not in (None, ""):
+            updates["mass_threshold"] = min(50, max(2, int(str(f.get("mass_threshold")))))
+    except ValueError:
+        pass
     settings_store.set_many(updates)
     return RedirectResponse("/skills?saved=1#agent-skills", 303)
 

@@ -66,7 +66,8 @@ def test_whom_a_person_may_give_orders_to():
     assert agent_skills.check({**task, "to": 5}, ctx, head) == ""
     assert not agent_skills.denied({**task, "to": 5}, head)
     assert agent_skills.denied({**task, "to": 1}, head) and agent_skills.check({**task, "to": 1}, ctx, head)
-    assert agent_skills.check({"type": "remind", "to": [5], "topic": "допуск", "at": None}, ctx, head) == ""
+    assert agent_skills.check({"type": "remind", "to": [5], "topic": "допуск", "at": None, "now": True}, ctx, head) == ""
+    assert "время" in agent_skills.check({"type": "remind", "to": [5], "topic": "допуск", "at": None}, ctx, head)
     assert agent_skills.denied({"type": "remind", "to": [1], "topic": "x"}, head)
     assert agent_skills.denied({"type": "remind", "to": "all", "topic": "x"}, head)
 

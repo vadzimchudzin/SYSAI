@@ -20,6 +20,7 @@ MAX_AHEAD_DAYS = 90
 MAX_ATTEMPTS = 5
 RETRY_AFTER = 60          # seconds before a failed delivery is tried again (grows with every attempt)
 SEND_DELAY = 4            # a reminder "now" leaves a few seconds later, so the answer to the person goes first
+MASS_DELAY = 120          # a reminder to many people (agent_skills.mass_threshold) waits this long: «стоп» still stops it
 STALE_SENDING = 300       # a delivery that has been "sending" this long was interrupted: take it again
 MAX_LATE = 20 * 60        # seconds: a reminder noticed later than this (the service was down or asleep) is not sent to people
 TALKING_HOURS = 8

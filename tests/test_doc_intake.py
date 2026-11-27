@@ -203,6 +203,8 @@ def test_whom_the_person_names_wins_over_the_rule(office, tgacc, imodel):
         {"type": "deliver_files", "to": office["petya"], "document_ids": [facts["file_received"]["document_id"]]}]})
     agent.handle_incoming(incoming(7, "boss", text="Это Пете", message_id=601,
                                    document=doc(invoice_text(day, pay).encode(), "счёт_15.txt", "text/plain")))
+    assert tgacc.files == [] and tgacc.sent[-1][1].startswith("Проверю перед тем, как сделать: отправить 1 файл")
+    agent.handle_incoming(incoming(7, "boss", text="да", message_id=602))   # the leader's own «да»
     assert [f[0] for f in tgacc.files] == ["@petya"]
     status, facts = facts_of(1)
     assert facts["route"]["status"] == "by_person"

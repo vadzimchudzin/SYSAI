@@ -702,8 +702,13 @@ def test_the_reviewer_can_approve_a_meeting_in_words(tgacc, model):
     model.decisions.append({"reply": "Отправляю", "actions": [{"type": "approve_meeting", "meeting_id": mid}]})
     agent.handle_incoming(incoming(user_id=7, username="boss", text="всё ок, отправляй", message_id=3, name="Шеф"))
     assert model.calls[0]["facts"]["meetings_awaiting_approval"][0]["id"] == mid
+    # a protocol goes to everybody: the code retells it and waits for the reviewer's own «да»
+    assert not any(ref == "@ivan" for ref, _ in tgacc.sent)
+    assert tgacc.sent[-1][0] == "7" and tgacc.sent[-1][1].startswith(
+        "Проверю перед отправкой: разослать протокол и задачи совещания «Планёрка» — 2 чел., сразу.")
+    agent.handle_incoming(incoming(user_id=7, username="boss", text="да", message_id=4, name="Шеф"))
     assert ("@ivan", "[assignee:Иван Петров]") in tgacc.sent and ("@team", "[group]") in tgacc.sent
-    assert ("7", "Отправляю") in tgacc.sent
+    assert tgacc.sent[-1][0] == "7" and tgacc.sent[-1][1].startswith("Готово")
     with SessionLocal() as s:
         assert s.get(Meeting, mid).status == "done"
 

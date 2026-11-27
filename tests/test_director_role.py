@@ -78,7 +78,9 @@ def test_the_director_orders_a_reminder_for_everybody(tgacc, model):
     set_director(tgacc)
     model.decisions.append(lambda facts: remind(everyone(facts), reply="Напомню всем"))
     ask("напомни всем о совещании")
-    assert ("9", "Напомню всем") in tgacc.sent and sorted(reminder_rows()[0][3]) == ["@anna", "@ivan"]
+    assert reminder_rows() == [] and tgacc.sent[-1][1].startswith("Проверю перед отправкой: напомнить 2 чел.")
+    ask("да", message_id=2)                                     # the director's own «да» to what the code retold
+    assert sorted(reminder_rows()[0][3]) == ["@anna", "@ivan"] and tgacc.sent[-1][1].startswith("Готово")
 
 
 def test_the_director_asks_for_the_team_report(tgacc, model):
@@ -86,6 +88,8 @@ def test_the_director_asks_for_the_team_report(tgacc, model):
     set_director(tgacc)
     model.decisions.append({"reply": "Вот отчёт", "actions": [{"type": "team_report", "scope": "all"}]})
     ask("пришли отчёт кто что делает")
+    assert not tgacc.files and tgacc.sent[-1][1].startswith("Проверю перед тем, как сделать: прислать PDF-отчёт")
+    ask("да", message_id=2)
     assert len(tgacc.files) == 1 and tgacc.files[0][0] == "9"
 
 

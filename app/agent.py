@@ -24,7 +24,8 @@ import time
 from sqlalchemy.exc import IntegrityError
 
 from . import (access, agent_skills, cases, deadlines, dialog_memory, doc_intake, doc_templates, entities,
-               memory as company_memory, llm, orders, reminders, settings_store, transcribe, userbot, voice)
+               meeting_alerts, memory as company_memory, llm, orders, pending, privacy, reminders, settings_store,
+               transcribe, userbot, voice)
 from .db import (ConversationEscalation, ConversationMessage, Document, Employee, Meeting, Note, PersonMemory, SessionLocal,
                  Task, now)
 
@@ -100,7 +101,8 @@ def _roster() -> dict:
         with SessionLocal() as s:
             people = tuple((u or "", c or "") for u, c in
                            s.query(Employee.telegram_user_id, Employee.telegram_chat_id).filter_by(active=True).all())
-        refs = (tuple(settings_store.get("director_chat_ids") or []) + tuple(settings_store.get("approver_chat_ids") or [])
+        refs = (tuple(settings_store.get("director_chat_ids") or []) + tuple(settings_store.get("admin_chat_ids") or [])
+                + tuple(settings_store.get("approver_chat_ids") or [])
                 + tuple(settings_store.get("full_access_chat_ids") or []) + tuple(settings_store.get("observer_chat_ids") or []))
         _ROSTER.update(at=time.time(), refs=refs, employees=people)
     return _ROSTER
@@ -286,7 +288,8 @@ def _merge_burst(chat: str):
 def _accept(msg: dict):
     chat = str(msg["user_id"])
     with SessionLocal() as s:
-        director = _in_refs("director_chat_ids", msg)
+        admin = _in_refs("admin_chat_ids", msg)
+        director = admin or _in_refs("director_chat_ids", msg)  # an admin has the director's rights (access.py)
         reviewer = director or _in_refs("approver_chat_ids", msg)
         observer = _in_refs("observer_chat_ids", msg)
         full = reviewer or _in_refs("full_access_chat_ids", msg) or observer
@@ -297,7 +300,7 @@ def _accept(msg: dict):
             status="agent_pending" if wanted else "agent_ignored",
             text=str(msg["text"]).strip()[:4000] if wanted else "",  # a stranger's words are not kept
             result={"attempts": 0, "name": msg.get("name", "") if wanted else "", "reviewer": reviewer,
-                    "director": director, "full_access": full, "observer": observer, "employee_id": employee.id if employee else None,
+                    "director": director, "admin": admin, "full_access": full, "observer": observer, "employee_id": employee.id if employee else None,
                     "voice": bool(msg.get("voice_info")), "voice_problem": (msg.get("voice_info") or {}).get("problem"),
                     "username": msg.get("username", "") if wanted else "", "phone": msg.get("phone", "") if wanted else "",
                     "reply_to": msg.get("reply_to"), "document": msg.get("document_info") if wanted else None,
@@ -611,7 +614,9 @@ def _context(s, row, result: dict, employee, reviewer: bool, full: bool, directo
         ctx["silence_to_decide"] = silences  # you told this person that somebody is silent: their answer decides
     ctx["reminders_pending"] = reminders.pending_view(s, chat, full)
     if reviewer or director:
-        ctx["cases_awaiting_decision"] = cases.decisions_view()
+        ctx["cases_awaiting_decision"] = cases.decisions_view(person.commander if person is not None else True)
+    if person is not None and person.leader:  # the alerts of the panel: they may switch and change them (after «да»)
+        ctx["meeting_alerts"] = meeting_alerts.for_agent()
     if reviewer:
         waiting = s.query(Meeting).filter_by(status="awaiting_approval").order_by(Meeting.id.desc()).limit(5).all()
         ctx["meetings_awaiting_approval"] = [{**_meeting_view(m, True), "tasks": len(m.tasks)} for m in waiting]
@@ -619,6 +624,8 @@ def _context(s, row, result: dict, employee, reviewer: bool, full: bool, directo
         ctx["open_questions_from_employees"] = [
             {"id": q.id, "employee": _name_for_chat(s, q.chat_id), "question": q.reason,
              "task": (s.get(Task, q.task_id).title if q.task_id and s.get(Task, q.task_id) else None)} for q in questions]
+    if person is None or not person.commander:  # other people's personal data: the director and the admins only
+        privacy.scrub_context(ctx)
     return ctx
 
 
@@ -703,7 +710,19 @@ GENERAL_RULES = ORDER_RULES + DOC_RULES + MAIL_RULES + (
     "Новое устойчивое знание о человеке или работе сохраняй действием note (только факты, без оценок людей). "
     "skills_with_approval — действия, которые для этого человека выполняются только после одобрения руководителя "
     "(или только предлагаются ему): проси их как обычно, но в reply не говори, что уже сделал, а скажи, что передал "
-    "руководителю на одобрение. ")
+    "руководителю на одобрение. "
+    "important_requests — что код делает с важными просьбами этого человека: следуй этому. "
+    "НЕ ПОДМЕНЯЙ: если у тебя нет действия, которое делает ровно то, о чём просят, не подбирай похожее (рассылка ≠ "
+    "настройка, напоминание людям ≠ включение напоминания в панели). Скажи, что именно ты можешь, и спроси. «Включи "
+    "/ выключи / настрой уведомление (напоминание) о совещании» — это meeting_alert_switch / meeting_alert_edit по "
+    "meeting_alerts, а не remind; если таких действий у тебя нет, скажи, что это делается в панели «Напоминания». "
+    "Сомневаешься, кому, когда, что или о каком совещании речь — задай один вопрос и не давай действий. "
+    "not_confirmed — то, что ты пересказывал этому человеку, а он вместо «да» написал другое: если это поправка, дай "
+    "действие заново с исправлением (код снова перескажет); если человек передумал — ничего не делай. "
+    "Личные данные других людей (телефоны, почта, Telegram, адреса, документы, зарплата, переписка) — только "
+    "директору и админу; в данных для остальных они скрыты как «[личные данные скрыты]». Если такой человек просит "
+    "чужие личные данные, не выдумывай их и не ищи обходных путей: скажи, что их даёт директор, и предложи передать "
+    "вопрос проверяющему (ask_reviewer). ")
 MEMORY_JSON = ("Поле memory: если узнал что-то важное о человеке или его работе, верни обновлённую краткую память (до 1200 "
                "символов, сохрани важное из прошлой памяти), иначе не добавляй поле.")
 RECALL_JSON = ('{"type":"recall","query":"что искать"}: вспомнить — найти в полной истории этого чата старые сообщения, '
@@ -964,6 +983,10 @@ PROMISES = (  # (words in the reply, actions that keep the promise, does a runni
     (_W.format("подготовлю|соберу|сделаю|составлю"), {"team_report", "assign_task", "deliver_files", "remind",
                                                       "make_document", "mail_reply"}, False),
     (_W.format("поручу|назначу|поставлю задачу"), {"order", "confirm_order", "assign_task"}, False),
+    (_W.format("разошлю|оповещу|включу|выключу|настрою"),
+     {"remind", "approve_meeting", "meeting_alert_switch", "meeting_alert_edit"}, False),
+    (_W.format("разослала|разослал|оповестила|оповестил|напомнила|напомнил|включила|включил|выключила|выключил"),
+     (agent_skills.SAFE | agent_skills.DECISIONS) - {"order", "make_document", "mail_reply"}, True),  # done at once
 )
 _CONDITIONAL = re.compile(r"(?<![а-яё])(если|как только|когда|после того как|могу|можно|хочешь|нужно ли)(?![а-яё])")
 # Employee asks to change logistics (car/driver/date), not a joke about pay.
@@ -1172,7 +1195,7 @@ def _process(row_id: int) -> None:
             employee = None
         reviewer, full = bool(result.get("reviewer")), bool(result.get("full_access"))
         director = bool(result.get("director"))
-        director_mode = bool(settings_store.get("director_chat_ids"))
+        director_mode = bool(settings_store.get("director_chat_ids") or settings_store.get("admin_chat_ids"))
         if employee is None and not full:
             row.status = "agent_ignored"
             s.commit()
@@ -1182,13 +1205,26 @@ def _process(row_id: int) -> None:
         author = result.get("name") or (employee.name if employee else "")
         person = agent_skills.person_of(s, employee, reviewer, full, director)  # with the rights of the employee card
         decision = result.get("decision")
+    if decision is None:  # «да» / «нет» / «стоп» to what the code retold: the code answers, the model is not asked
+        handled = pending.on_message(chat, text, person, author)
+        if handled is not None:
+            decision = {"reply": handled["reply"], "actions": [], "memory": "", "pending": handled["kind"]}
+            result["decision"] = decision
+            _store(row_id, result)
+    not_confirmed = pending.supersede(chat) if decision is None else []  # anything else replaces the wait
+    with SessionLocal() as s:
+        row = s.get(ConversationMessage, row_id)
+        employee = s.get(Employee, employee.id) if employee is not None else None
         ctx = (_context(s, row, result, employee, reviewer, full, director, director_mode, person=person)
                if decision is None else None)
     if decision is None:  # 2. decide (checked actions; a bad answer is explained to the model once)
+        if not_confirmed:
+            ctx["not_confirmed"] = not_confirmed
         ctx.update(agent_skills.approval_hint(person))
         model = voice.model()
         decision = decide(ctx, text, person, model=model, label=f"message {row_id}",
                           recall=lambda query: dialog_memory.recall(chat, query, row_id))
+        decision["open_values"] = privacy.open_values(ctx)  # client contacts the answer may repeat
         result["decision"], result["model"], result["transport"] = decision, model, decision.get("transport")
         _store(row_id, result)
     if not result.get("actions_done"):  # 3. act (each action once, even when a later one fails and all is retried)
@@ -1199,6 +1235,17 @@ def _process(row_id: int) -> None:
             result["outcomes"] = outcomes
             _store(row_id, result)
         _save_memory(chat, person.employee_id, decision.get("memory", ""))
+        told = [o["recap"] for o in outcomes if isinstance(o, dict) and o.get("recap")]
+        if told:  # the code's own retelling replaces what the model wrote: it can neither soften nor confirm it
+            decision["model_reply"], decision["reply"] = decision["reply"], " ".join(told)
+            result["decision"] = decision
+        if not person.commander and decision["reply"]:  # other people's personal data: the director and admins only
+            own = " ".join([text or "", author or "", result.get("username") or "", result.get("phone") or "",
+                            (employee.telegram_chat_id or "") if employee is not None else ""]
+                           + list(decision.get("open_values") or []))
+            decision["reply"], taken = privacy.scrub_reply(decision["reply"], own)
+            if taken:
+                log.warning("message %s: personal data taken out of the reply: %d item(s)", row_id, len(taken))
         result["actions_done"] = True
         _store(row_id, result)
     if decision["reply"] and not result.get("reply_sent"):  # 4. answer

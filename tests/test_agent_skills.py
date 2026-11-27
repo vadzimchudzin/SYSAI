@@ -58,7 +58,7 @@ def test_every_action_is_a_skill_with_a_form_and_a_rule():
         "set_deadline", "task_status", "note", "ask_reviewer", "relay_answer", "approve_meeting", "reject_meeting",
         "assign_task", "deliver_files", "team_report", "remind", "cancel_reminder", "approve_case", "cancel_case",
         "order", "confirm_order", "silence_choice", "make_document", "confirm_document", "mail_reply",
-        "confirm_mail_reply", "mail_pass"}
+        "confirm_mail_reply", "mail_pass", "meeting_alert_switch", "meeting_alert_edit"}
     for name, skill in agent_skills.SKILLS.items():
         assert skill.title and skill.hint and skill.when and skill.who in agent_skills.WHO_RU
         assert f'"type":"{name}"' in skill.template.replace(" ", "")
@@ -130,9 +130,11 @@ def test_modes_and_the_hint_for_the_model():
     worker = agent_skills.Person(employee=types.SimpleNamespace(id=3))
     boss = agent_skills.Person(reviewer=True)
     assert agent_skills.mode_for("remind", worker) == "approve" and agent_skills.mode_for("remind", boss) == "auto"
-    assert agent_skills.approval_hint(worker) == {"skills_with_approval": {
+    assert agent_skills.approval_hint(worker) == {"important_requests": agent_skills.IMPORTANT_OTHERS,
+                                                  "skills_with_approval": {
         "remind": "с одобрением руководителя", "note": "только предложение руководителю"}}
-    assert agent_skills.approval_hint(boss) == {}
+    # nobody is the director yet: the reviewer commands (and their important requests wait for their own «да»)
+    assert agent_skills.approval_hint(boss) == {"important_requests": agent_skills.IMPORTANT_COMMANDER}
 
 
 def test_a_request_waits_for_the_director_then_runs_and_the_person_hears(tgacc, smodel):

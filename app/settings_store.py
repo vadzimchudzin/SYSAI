@@ -15,8 +15,10 @@ DEFAULTS = {
     "ai_employee": False,
     "director_chat_ids": [],         # the director: the AI employee answers to them directly. Once somebody is listed, only
                                      # they may ask about other people, give orders, ask for reports and reminders for others
+    "admin_chat_ids": [],            # admins: like the director, their word is an order (after their own «да»)
     "full_access_chat_ids": [],
     "observer_chat_ids": [],
+    "mass_threshold": 3,             # from this many people a message is a mass one: only the director or an admin, after «да»
     # summary of the assistant's cases for the reviewers (digest.py)
     "digest_frequency": "daily",     # off | daily | weekly
     "digest_hour": 9,                # service time zone

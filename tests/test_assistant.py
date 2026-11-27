@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from app import agent, analyze, assistant, pipeline, settings_store, userbot, visuals
-from app.db import (Artifact, ConversationEscalation, ConversationMessage, Employee, Meeting, Note, PersonMemory,
+from app import agent, analyze, assistant, cases, pipeline, settings_store, userbot, visuals
+from app.db import (Artifact, Case, ConversationEscalation, ConversationMessage, Employee, Meeting, Note, PersonMemory,
                     SessionLocal, Task)
 from test_ai_mode import FakeBackend, FakeModel, history, incoming, make_meeting, model, tgacc  # noqa: F401  (fixtures)
 
@@ -394,7 +394,12 @@ def test_full_access_contacts_get_a_report_of_who_does_what(tgacc, model, monkey
     ctx = model.calls[0]["facts"]
     assert ctx["roles"] == ["full_access"] and {p["name"] for p in ctx["team"]} == {"Иван Петров", "Анна Орлова"}
     assert "meetings_awaiting_approval" not in ctx and "open_questions_from_employees" not in ctx  # not a reviewer
-    assert tgacc.sent[-1][0] == "55" and "Детали в файле" in tgacc.sent[-1][1]
+    # a report about people is important: it waits for the reviewer, the person hears so; nothing is sent yet
+    assert tgacc.sent[-1][0] == "55" and tgacc.sent[-1][1].startswith("Это важное, сама не делаю: передала проверяющему")
+    assert not tgacc.files
+    with SessionLocal() as s:
+        case_id = s.query(Case).filter_by(kind="skill").one().id
+    cases.approve(case_id, by="Проверяющий")
     assert tgacc.files[-1][0] == "55" and tgacc.files[-1][1].startswith("Кто_что_делает_") and tgacc.file_data[-1].startswith(b"%PDF")
 
 
