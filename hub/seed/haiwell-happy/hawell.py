@@ -25,7 +25,6 @@ import os
 import pathlib
 import re
 import sys
-import zlib
 import importlib.util
 
 

@@ -142,7 +142,7 @@ def test_old_format_strings_have_one_byte_lengths():
 # ------------------------------------------------------------------------------------------------ reading projects
 # customer projects stay out of the repository: the object-project test runs on the owner's materials when
 # SYSAI_HAIWELL_CORPUS points to them (a folder with 648_03_PLC_VNII_SOI_PROT.gpc), and is skipped otherwise
-CORPUS = Path(os.environ.get("SYSAI_HAIWELL_CORPUS", ROOT / ".tmp" / "corpus"))
+CORPUS = Path(os.environ.get("SYSAI_HAIWELL_CORPUS", ROOT / ".cache" / "haiwell" / "corpus"))  # tools/re/haiwell_corpus.sh
 VNII = next(iter(sorted(CORPUS.glob("*648_03_PLC_VNII_SOI*.gpc"))), None) if CORPUS.is_dir() else None
 SWITCH = ROOT / "tests" / "fixtures" / "haiwell" / "switch.gpc"            # help example «Compare switch»
 ops = sys.modules["haiwell_happy_gpcops"]
@@ -300,3 +300,28 @@ def test_a_box_with_an_eno_pin_gets_its_eno_and_a_coil_after_mpp_carries_01():
 def test_an_empty_network_is_written_and_read_back_empty():
     data = gpcprog.build_project([{"name": "A", "networks": [["LD X0", "OUT Y0"], [], ["LD X1", "OUT Y1"]]}])
     assert gpcprog.read(data)["blocks"][0]["networks"] == [["LD X0", "OUT Y0"], [], ["LD X1", "OUT Y1"]]
+
+
+@pytest.mark.skipif(not CORPUS.is_dir(), reason="the corpus is not here (tools/re/haiwell_corpus.sh)")
+def test_the_whole_corpus_is_read_and_written_back():
+    """436 files of the help and the object projects: every one reads whole, and all but a handful of networks —
+    FBD, empty, the MPS quirk of two help examples, the rail of a contact SM0 — go back to the same bytes."""
+    import collections
+    saved = sys.path[:]
+    try:
+        spec = importlib.util.spec_from_file_location("haiwell_survey", ROOT / "tools" / "re" / "haiwell_survey.py")
+        survey = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(survey)   # the tool puts haiwell-happy and tools/re on sys.path itself
+    finally:
+        sys.path[:] = saved               # …and a seed path left there makes another test import the wrong `server`
+    files = sorted(CORPUS.glob("*.gpc"))
+    assert len(files) > 400
+    whole, written, failures = 0, collections.Counter(), []
+    for f in files:
+        data = f.read_bytes()
+        if gpcprog.read(data)["complete"]:
+            whole += 1
+            survey.round_trip(data, written, failures, f.name)
+    assert whole == len(files), f"{len(files) - whole} files do not read whole"
+    assert written["same"] > 2250 and not [x for x in written if x.startswith("not written")]
+    assert written["different"] <= 8

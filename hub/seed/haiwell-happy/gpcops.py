@@ -36,7 +36,7 @@ OPS = {
     0x02: ('OR', 2, 15, True, (('In1', 1), ('In2', 1), ('In3', 1), ('In4', 1), ('In5', 1), ('In6', 1), ('In7', 1), ('In8', 1), ('In9', 1), ('In10', 1), ('In11', 1), ('In12', 1), ('In13', 1), ('In14', 1), ('In15', 1), ('Out', 1))),
     0x03: ('XOR', 2, 15, True, (('In1', 1), ('In2', 1), ('In3', 1), ('In4', 1), ('In5', 1), ('In6', 1), ('In7', 1), ('In8', 1), ('In9', 1), ('In10', 1), ('In11', 1), ('In12', 1), ('In13', 1), ('In14', 1), ('In15', 1), ('Out', 1))),
     0x04: ('STL', 2, 1, False, (('S', 1),)),
-    0x05: ('SFROM', 2, 1, False, (('S', 1),)),
+    0x05: ('SFROM', 2, 0, False, ()),   # a prefix of the contact that names the step: 05 · LD S40 (sfrom_zrst)
     0x06: ('OUT', 2, 1, True, (('In', 1), ('Out', 1))),
     0x07: ('SET', 2, 1, True, (('In', 1), ('Out', 1))),
     0x08: ('RST', 2, 1, True, (('In', 1), ('Out', 1))),
@@ -242,7 +242,7 @@ TIMERS = {"TON", "TOF", "TP"}
 COUNTERS = {"CTU", "CTD", "CTUD"}
 VARIANT = COUNTERS | {"GHLB"}
 AXIS_OUTPUTS = {"PLSY": {"Pn", "Pos"}, "MPTO": {"Pn", "Pos"}, "SYNP": {"SPos"}, "DVIT": {"Pn", "Pos"},
-                "ECAM": {"SPos"}, "JOGP": {"Pos"}}
+                "ECAM": {"SPos"}, "JOGP": {"Pos"}, "HHSC": {"HVal", "HFre"}}   # HHSC: they live with the counter
 POWER = 0x4206
 ENO = 0xF3
 COMPARE_CONTACT = 0x0A
@@ -263,7 +263,8 @@ def outputs(op: int) -> list:
         return outs[:1]
     if name in TIMERS or name in COUNTERS:
         return outs[:1]
-    skip = AXIS_OUTPUTS.get(name, set())
+    # an instruction driving an axis (a PLSx/SPLSx pin, type 8) keeps Pn/Pos/SPos with the axis, not as operands
+    skip = AXIS_OUTPUTS.get(name, set()) | ({"Pn", "Pos", "SPos"} if any(t == 8 for _p, t in pins) else set())
     return [p for p in outs if p not in skip]
 
 
@@ -284,7 +285,7 @@ def compare_contact(code: bytes, i: int, fmt_operand) -> tuple:
         bits = (flags >> (2 * k)) & 3
         if bits == 3:
             raw = code[j:j + 4]
-            args.append(fmt_operand(struct.unpack("<f" if t == 5 else "<i", raw)[0], "float" if t == 5 else "const"))
+            args.append(fmt_operand(struct.unpack("<f" if t == 5 else "<i", raw)[0], "float" if t == 5 else "const32"))
             j += 4
         else:
             args.append(fmt_operand(struct.unpack_from("<H", code, j)[0], "const" if bits == 2 else "addr"))
@@ -293,12 +294,97 @@ def compare_contact(code: bytes, i: int, fmt_operand) -> tuple:
     return f"{CMP_POSITIONS[pos]}{prefix}{CMP_MODES[mode]}", args, j, pos == 1
 
 
-def decode(code: bytes, i: int, fmt_operand) -> tuple:
-    """One instruction at i -> (name, [operand text], next index, has ENO). fmt_operand(value, kind) gives text."""
+LOGIC_BOX = {0x01: "AND", 0x02: "OR", 0x03: "XOR"}
+# 2 bits per input of a logic box; 01 — the input is inverted (a circle on the pin in Happy).
+# 10 is seen once (a bit constant) — kept as it is: K<value>.
+NEGATED = "~"
+
+
+def logic_box(code: bytes, i: int, fmt_operand) -> tuple:
+    """AND/OR/XOR box (2..15 inputs, not in the instruction table's form): code · n · flags (2 bits per input,
+    ceil(2n/8) bytes) · n inputs · output -> (name, [In1, ..., Out], next index). No power flow, no ENO."""
+    n = code[i + 1]
+    if not 2 <= n <= 15:
+        raise DecodeError(f"{LOGIC_BOX[code[i]]} box at {i}: {n} inputs")
+    nflags = (2 * n + 7) // 8
+    flags = int.from_bytes(code[i + 2:i + 2 + nflags], "little")
+    j, args = i + 2 + nflags, []
+    for k in range(n + 1):
+        v = struct.unpack_from("<H", code, j)[0]
+        j += 2
+        bits = (flags >> (2 * k)) & 3 if k < n else 0
+        if bits == 2:
+            args.append(fmt_operand(v, "const"))
+        elif bits == 1:
+            args.append(NEGATED + fmt_operand(v, "addr"))
+        elif bits == 0:
+            args.append(fmt_operand(v, "addr"))
+        else:
+            raise DecodeError(f"{LOGIC_BOX[code[i]]} box at {i}: input flags 11")
+    return LOGIC_BOX[code[i]], args, j
+
+
+SLAVE_FROM = 0x05   # from which format the LATER_PINS are there (04: absent in all help examples; 0d: present)
+
+
+CALL = 0x9C
+CALL_ADDR, CALL_CONST, CALL_OUTPUTS = 0x22, 0x23, 0xF5
+
+
+def call(code: bytes, i: int, fmt_operand) -> tuple:
+    """CALL of a subroutine with parameters (help example call1):
+    9c · flags (00) · En · subroutine number · n · n × (22 addr | 23 const16) · f5 · m · m × (22 · LV of the
+    subroutine's output · where it goes) · [f3 ENO]
+    -> ("CALL", [P<number>, in..., "LV5=V100"...], next index). The output names the parameter it takes."""
+    if code[i + 1] != 0:
+        raise DecodeError(f"CALL at {i}: flags {code[i + 1]:02x}")
+    en = struct.unpack_from("<H", code, i + 2)[0]
+    number, n = code[i + 4], code[i + 5]
+    args = [] if en == POWER else [fmt_operand(en, "en")]
+    args.append(f"P{number}")
+    j = i + 6
+    for _ in range(n):
+        tag, v = code[j], struct.unpack_from("<H", code, j + 1)[0]
+        if tag == CALL_ADDR:
+            args.append(fmt_operand(v, "addr"))
+        elif tag == CALL_CONST:
+            args.append(fmt_operand(v, "const"))
+        else:
+            raise DecodeError(f"CALL at {i}: parameter tag {tag:02x}")
+        j += 3
+    if code[j] != CALL_OUTPUTS:
+        raise DecodeError(f"CALL at {i}: no output list")
+    for _ in range(code[j + 1]):
+        if code[j + 2] != CALL_ADDR:
+            raise DecodeError(f"CALL at {i}: output tag {code[j + 2]:02x}")
+        local, dest = struct.unpack_from("<HH", code, j + 3)
+        args.append(f"{fmt_operand(local, 'addr')}={fmt_operand(dest, 'addr')}")
+        j += 5
+    j += 2
+    eno = j < len(code) and code[j] == ENO
+    return "CALL", args, j + (3 if eno else 0), eno
+
+
+# Inputs added to an instruction by later versions of Happy: absent in project files of an older format (the third
+# byte of 02 02 xx 40). TCP: Slave; COMM: Mod — both missing in the help examples (format 04), present at 0d.
+LATER_PINS = {0xAB: "Slave", 0xAC: "Slave", 0xAD: "Slave", 0xAE: "Slave", 0x8A: "Mod"}
+
+
+def decode(code: bytes, i: int, fmt_operand, minor: int = 0x0D) -> tuple:
+    """One instruction at i -> (name, [operand text], next index, has ENO). fmt_operand(value, kind) gives text;
+    minor — the third byte of the file format (02 02 xx 40): the old TCP instructions have no Slave input."""
     op = code[i]
+    if op in LOGIC_BOX:
+        name, args, j = logic_box(code, i, fmt_operand)
+        return name, args, j, False
+    if op == CALL:
+        return call(code, i, fmt_operand)
     if op not in OPS:
         raise DecodeError(f"opcode 0x{op:02x} at {i} is not in the instruction table")
     name, f6, nin, power, pins = OPS[op]
+    if op in LATER_PINS and minor < SLAVE_FROM:
+        pins = tuple(p for p in pins if p[0] != LATER_PINS[op])
+        nin -= 1
     if not power:
         args, j = [], i + 1
         for pname, ptype in pins:
@@ -306,7 +392,8 @@ def decode(code: bytes, i: int, fmt_operand) -> tuple:
             args.append(fmt_operand(v, "const" if ptype == 4 else "addr"))
             j += 2
         return name, args, j, False
-    variant, nflags = layout(op)
+    variant = layout(op)[0]
+    nflags = (2 * nin + 7) // 8
     j = i + 1
     var = None
     if variant:
@@ -326,7 +413,7 @@ def decode(code: bytes, i: int, fmt_operand) -> tuple:
             elif pins[k][0] == "IP":
                 args.append(fmt_operand(".".join(str(x) for x in reversed(raw)), "ip"))
             else:
-                args.append(fmt_operand(struct.unpack("<i", raw)[0], "const"))
+                args.append(fmt_operand(struct.unpack("<i", raw)[0], "const32"))
             j += 4
         else:
             v = struct.unpack_from("<H", code, j)[0]
@@ -372,8 +459,9 @@ def opcode_of(name: str):
     return None, None
 
 
-def _input(text: str, ptype: int, pname: str, encode_address) -> tuple:
-    """(flag bits, bytes) of one input operand."""
+def _input(text: str, ptype: int, pname: str, encode_address, wide: bool = False) -> tuple:
+    """(flag bits, bytes) of one input operand. wide — the 32-bit form (D.): a constant takes 2 bytes only when it
+    fits 16 bits with the sign (D.PLSR K50000: 4 bytes, K4000: 2 — help example setz)."""
     s = str(text).strip()
     ip = _IP.match(s)
     if ip and pname == "IP":
@@ -383,7 +471,7 @@ def _input(text: str, ptype: int, pname: str, encode_address) -> tuple:
     m = _NUM.match(s)
     if m:
         v = int(m.group(1))
-        if -32768 <= v <= 65535:
+        if -32768 <= v <= (32767 if wide else 65535):
             return 2, struct.pack("<H", v & 0xFFFF)
         if -2 ** 31 <= v < 2 ** 32:
             return 3, struct.pack("<I", v & 0xFFFFFFFF)
@@ -391,13 +479,65 @@ def _input(text: str, ptype: int, pname: str, encode_address) -> tuple:
     return 0, struct.pack("<H", 0xFFFF if s == "-" else encode_address(s))
 
 
-def encode(name: str, args: list, encode_address, eno=None) -> bytes:
+def encode_logic_box(name: str, args: list, encode_address) -> bytes:
+    """«AND X0, ~X1, M0, M5» -> the logic box (2..15 inputs, the last operand is the output); the inverse of
+    logic_box()."""
+    op = {v: k for k, v in LOGIC_BOX.items()}[name.upper()]
+    ins, out = [str(a).strip() for a in args[:-1]], str(args[-1]).strip()
+    if not 2 <= len(ins) <= 15:
+        raise DecodeError(f"{name} box takes 2..15 inputs and an output")
+    flags, body = 0, b""
+    for k, a in enumerate(ins):
+        if a.startswith(NEGATED):
+            flags |= 1 << (2 * k)
+            a = a[len(NEGATED):]
+        m = _NUM.match(a)
+        if m:
+            flags |= 2 << (2 * k)
+            body += struct.pack("<H", int(m.group(1)) & 0xFFFF)
+        else:
+            body += struct.pack("<H", encode_address(a))
+    return bytes([op, len(ins)]) + flags.to_bytes((2 * len(ins) + 7) // 8, "little") + body \
+        + struct.pack("<H", encode_address(out))
+
+
+def encode_call(args: list, encode_address, eno=None) -> bytes:
+    """«CALL P2, V0, K1500, LV5=V100» -> CALL of subroutine 2 with its inputs and outputs; the inverse of call()."""
+    args = [str(a).strip() for a in args]
+    en = POWER
+    if args and args[0].upper().startswith("EN="):
+        en = encode_address(args.pop(0)[3:])
+    if not args or not args[0].upper().startswith("P") or not args[0][1:].isdigit():
+        raise DecodeError("CALL takes the subroutine first: CALL P2, V0, K10, LV2=V100")
+    number = int(args.pop(0)[1:])
+    ins = [a for a in args if "=" not in a]
+    outs = [a for a in args if "=" in a]
+    if args != ins + outs:
+        raise DecodeError("CALL: the inputs first, then the outputs LVn=address")
+    body = bytes([CALL, 0]) + struct.pack("<H", en) + bytes([number, len(ins)])
+    for a in ins:
+        m = _NUM.match(a)
+        body += bytes([CALL_CONST]) + struct.pack("<H", int(m.group(1)) & 0xFFFF) if m else \
+            bytes([CALL_ADDR]) + struct.pack("<H", encode_address(a))
+    body += bytes([CALL_OUTPUTS, len(outs)])
+    for a in outs:
+        local, dest = a.split("=", 1)
+        body += bytes([CALL_ADDR]) + struct.pack("<HH", encode_address(local), encode_address(dest))
+    return body + (bytes([ENO]) + struct.pack("<H", eno) if eno is not None else b"")
+
+
+def encode(name: str, args: list, encode_address, eno=None, minor: int = 0x0D) -> bytes:
     """The bytes of one instruction of the table, the inverse of decode(): «TCPMDR 192.168.1.112, K2, K16, K40, K1,
     -, M8000», «SEL M0, AI0, AI1, V0», «ADD EN=M0, V10, K200, AQ0». eno: the ENO number (f3 + u16) or None."""
+    if str(name).upper() == "CALL":
+        return encode_call(args, encode_address, eno)
     op, var = opcode_of(name)
     if op is None:
         raise DecodeError(f"instruction {name} is not in the instruction table")
     nm, _f6, nin, power, pins = OPS[op]
+    if op in LATER_PINS and minor < SLAVE_FROM:   # an older project format (see decode)
+        pins = tuple(p for p in pins if p[0] != LATER_PINS[op])
+        nin -= 1
     args = [str(a).strip() for a in args]
     if not power:
         if len(args) != len(pins):
@@ -415,13 +555,14 @@ def encode(name: str, args: list, encode_address, eno=None) -> bytes:
         base = ("1s", "100ms", "10ms").index(args.pop().lower()) << 6
     outs = outputs(op)
     want = (nin - 1) + len(outs)
+    nflags = (2 * nin + 7) // 8
     if len(args) != want:
         names = [p for p, _ in pins[1:nin]] + outs
         raise DecodeError(f"{nm} takes {want} operand(s): {', '.join(names)}")
-    variant, nflags = layout(op)
+    variant = layout(op)[0]
     flags, body = base, b""
     for k in range(1, nin):
-        bits, raw = _input(args[k - 1], pins[k][1], pins[k][0], encode_address)
+        bits, raw = _input(args[k - 1], pins[k][1], pins[k][0], encode_address, var == 1)
         flags |= bits << (2 * k)
         body += raw
     for a in args[nin - 1:]:

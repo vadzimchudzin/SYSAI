@@ -67,7 +67,8 @@ TEMPLATE = pathlib.Path(__file__).with_name("templates") / "empty_ac10s0r.gpc"
 BIT_AREAS = {"X": (0x0000, 1536), "Y": (0x0600, 1536), "M": (0x0C00, 12288), "T": (0x3C00, 1024),
              "C": (0x4000, 512), "SM": (0x4200, 11776), "S": (0x7000, 2048), "LM": (0x7800, 2048)}
 WORD_AREAS = {"AI": (0x8000, 256), "AQ": (0x8100, 256), "V": (0x8200, 14848), "TV": (0xBC00, 1024),
-              "CV": (0xC000, 1024), "SV": (0xC400, 15360)}
+              "CV": (0xC000, 1024), "SV": (0xC400, 15360),
+              "LV": (0xF740, 32)}   # the local words of a subroutine: its parameters (call1: LV0..LV4 in, LV5 out)
 SM0 = 0x4200
 POWER = 0x4206          # "power flow" operand every output instruction starts with
 ENO_BASE = 0x4534       # ENO results are numbered from here, one per box in the program
@@ -191,23 +192,28 @@ def _compare_contact(op: str, args, inside: bool) -> bytes:
     return bytes([gpcops.COMPARE_CONTACT, 0x20 * t + 4 * mode + pos, flags]) + body
 
 
-def compile_network(lines, eno_next: int) -> tuple:
-    """One network -> (bytecode, layout entry, eno_next). Raises ProgramError on anything unsupported."""
-    code, kinds = bytearray(), []
+def compile_network(lines, eno_next: int, minor: int = 0x0D) -> tuple:
+    """One network -> (bytecode, layout entry, eno_next). Raises ProgramError on anything unsupported. minor — the
+    project format to write (Happy V2.2.13 writes 0d; older ones only to check against old files)."""
+    code, kinds, records = bytearray(), [], {}   # records: index -> the 7+ byte record of an output
     ins = [p for p in (_parse_line(x) for x in lines) if p]
     if not ins:
         raise ProgramError("empty network")
     first_op, first_args = ins[0]
     rail = first_op == "LD" and first_args and encode_address(first_args[0]) == SM0 and len(ins) > 1 \
         and ins[1][0] not in CONTACTS and ins[1][0] not in STACK
+    step = first_op in ("STL", "SFROM")   # a network of a step (STL S20 …) or of steps meeting (SFROM LD S40 …)
     if rail:
         kind = 1
     elif first_op in NETWORK_KIND:
         kind = NETWORK_KIND[first_op]
+    elif step:
+        kind = 2
     elif _compare(first_op) and _compare(first_op)[0] == "LD":
         kind = 2   # what Happy writes for a network opened by a compare contact
     else:
-        raise ProgramError(f"a network starts with LD/LDI/LDU/LDD or a compare LD=, LD>…, not {first_op}")
+        raise ProgramError(f"a network starts with LD/LDI/LDU/LDD, a compare LD=, LD>… or a step STL/SFROM, "
+                           f"not {first_op}")
     branches = 0   # LD inside a network opens a branch; ORB/ANB closes it. An output with one open is not a network
     for n, (op, args) in enumerate(ins):
         cmp = _compare(op)
@@ -220,6 +226,17 @@ def compile_network(lines, eno_next: int) -> tuple:
         elif branches and op not in CONTACTS and op not in STACK and not cmp and op != "END":
             raise ProgramError(f"{op}: {branches} branch(es) opened by LD are not closed with ORB/ANB — "
                                "a second rung goes into its own network")
+        if op == "SFROM":   # «SFROM LD S40»: the prefix and its contact are one instruction
+            if len(args) != 2 or args[0].upper() not in CONTACTS:
+                raise ProgramError("SFROM takes a contact and a step: SFROM LD S40, SFROM AND S41")
+            code += bytes([SFROM, CONTACTS[args[0].upper()]]) + _u16(encode_address(args[1]))
+            kinds.append("i")
+            continue
+        if op in ("AND", "OR", "XOR") and len(args) >= 2:
+            # the logic box with 2..15 inputs is an FBD element: in LD Happy reads its code differently (checked on
+            # the stand: the inputs vanish, the rest of the block falls apart) — contacts in series / ORB instead
+            raise ProgramError(f"{op} with {len(args)} operands is the FBD logic box; in LD write contacts: "
+                               f"LD X0, {op} X1 … OUT M0")
         if cmp:
             code += _compare_contact(op, args, inside=n > 0)
             kinds.append("i")
@@ -285,20 +302,45 @@ def compile_network(lines, eno_next: int) -> tuple:
             opc = gpcops.opcode_of(op)[0]
             eno = gpcops.OPS[opc][3] and gpcops.has_eno(opc)
             try:
-                code += gpcops.encode(op, args, encode_address, ENO_BASE + eno_next if eno else None)
+                raw = gpcops.encode(op, args, encode_address, ENO_BASE + eno_next if eno else None, minor)
             except (gpcops.DecodeError, struct.error) as exc:
                 raise ProgramError(f"{op}: {exc}") from None
+            if opc == STO and not step:   # entering the steps from ordinary ladder (LDU SM2, STO S3): 80
+                raw = raw[:1] + b"\x80" + raw[2:]
+            code += raw
             if eno:
                 eno_next += 1
-            kinds.append("e" if eno else "o")
+            # the record of an output: byte 1 — 01 ENO, 40 the 32-bit form; the last byte — how many bytes follow
+            wide = 0x40 if op.startswith("D.") else 0
+            pins = {t for _p, t in gpcops.OPS[opc][4]}
+            if opc == gpcops.CALL:     # CALL P2 with 5 inputs: 07 · 02 05 00
+                tail = bytes([7, int(args[1 if args[0].upper().startswith("EN=") else 0][1:]),
+                              sum(1 for a in args if "=" not in a) - 1, 0])
+            elif pins & {22}:          # writes a table to a device (HWWR, TCPHWW): 04 · 00
+                tail = bytes([4, 0])
+            elif pins & {21, 23, 24}:  # any other table (HWRD, TCPHWR, BUNB, BDIB, WDIW …): 01 · 00
+                tail = bytes([1, 0])
+            else:
+                tail = b"\0"
+            records[len(kinds)] = bytes([0, (1 if eno else 0) | wide, 0, 0, 0, 0]) + tail
+            if opc in ENTRY_EXTRA:
+                kinds.append("s")              # STL: an input with one more byte
+            elif opc in NOT_OUTPUTS:
+                kinds.append("i")
+            elif opc in NO_POWER:
+                kinds.append("n")              # an output without power flow: a 6-byte record
+            else:
+                kinds.append("e" if eno else "o")
         else:
             raise ProgramError(f"instruction {op} is not supported by the writer yet")
-    if not any(k in "oe" for k in kinds):
+    if not any(k in "oen" for k in kinds):
         raise ProgramError("a network needs an output (OUT/SET/RST/TON/MOV ...)")
     w = len(kinds)
-    h = sum(1 for k in kinds if k in "oe")
-    mask = sum(1 << i for i, k in enumerate(kinds) if k in "oe")
-    body = b"".join(b"\0\0" if k == "i" else bytes([0, 0, 0, 1 if k == "e" else 0, 0, 0, 0, 0, 0]) for k in kinds)
+    h = sum(1 for k in kinds if k in "oen")
+    mask = sum(1 << i for i, k in enumerate(kinds) if k in "oen")
+    body = b"".join(b"\0\0" if k == "i" else b"\0\0\xd9" if k == "s" else bytes(8) if k == "n"
+                    else b"\0\0" + records[n] if n in records
+                    else bytes([0, 0, 0, 1 if k == "e" else 0, 0, 0, 0, 0, 0]) for n, k in enumerate(kinds))
     entry = bytes([kind]) + _u16(w) + _u16(h) + mask.to_bytes((w + 7) // 8, "little") + body
     return bytes(code), entry, eno_next
 
@@ -339,6 +381,25 @@ def _read_str16(b: bytes, i: int) -> tuple:
 _TABLE_END = bytes.fromhex("ee 02 00 00 64 00 00 00")
 
 
+# Eight 8-byte records stand before the block list: u16 a (ee 02 = 750 in most files, b0 04 = 1200 in some help
+# examples; the same in all eight), 00 00, u16 b (64 00 mostly; 32/14 in the interpolation examples), 00 00.
+_RECORDS = re.compile(rb"(..)\x00\x00.\x00\x00\x00(?:\1\x00\x00.\x00\x00\x00){7}", re.S)
+# The interpolation examples (PPMR, CIMR: a flag 01 before the records) keep 24 bytes of settings after them.
+_AFTER_RECORDS = (0, 24)
+
+
+def _table_end(info: bytes) -> int:
+    """Where the block list header starts (after the eight records and their settings), -1 when there is none."""
+    found = _RECORDS.search(info)   # the first ones: data further on can look the same
+    if not found:
+        return -1
+    k = found.end()
+    for extra in _AFTER_RECORDS:
+        if k + extra + 1 < len(info) and info[k + extra + 1] == 0x80:
+            return k + extra
+    return k
+
+
 def _blocks_offset(info: bytes) -> int:
     k = info.rfind(_TABLE_END)
     if k < 0:
@@ -354,11 +415,101 @@ def build(networks, *, project="SYSAI project", block="MAIN", comments=None, net
                          project=project, comments=comments, template=template, s1=s1)
 
 
+BLOCK_CODES = {"main": (0xF8, 0xF9, 0), "subroutine": (0xFA, 0xFB, 1), "interrupt": (0xFC, 0xFD, 2)}
+PARAM_TYPES = {"bit": 1, "word": 2}
+
+
+def _locals(params: list) -> list:
+    """The address of every parameter of a subroutine: words LV0, LV1 … in order (call1: 5 inputs LV0..LV4, the
+    output LV5), bits LM0, LM1 …"""
+    out, words, bits = [], 0, 0
+    for prm in params:
+        if prm["type"] == PARAM_TYPES["bit"]:
+            out.append(f"LM{bits}")
+            bits += 1
+        else:
+            out.append(f"LV{words}")
+            words += 1
+    return out
+
+
+def _params(blk: dict, name: str) -> list:
+    """[{name, dir: in|out, type: 1 bit | 2 word}] of a subroutine, inputs first."""
+    params = []
+    for prm in blk.get("params") or []:
+        pname = str(prm.get("name") or "").strip()
+        if not pname or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,15}", pname):
+            raise ProgramError(f"{name}: parameter name {pname!r} — Latin letters and digits, up to 16")
+        direction = str(prm.get("dir") or "in").lower()
+        ptype = prm.get("type", "word")
+        ptype = PARAM_TYPES.get(str(ptype).lower(), ptype)
+        if direction not in ("in", "out") or ptype not in (1, 2):
+            raise ProgramError(f"{name}: parameter {pname}: dir in|out, type bit|word")
+        params.append({"name": pname, "dir": direction, "type": ptype})
+    ins = [x for x in params if x["dir"] == "in"]
+    outs = [x for x in params if x["dir"] == "out"]
+    if params != ins + outs:
+        raise ProgramError(f"{name}: the inputs of a subroutine go first, then its outputs")
+    if len({x["name"] for x in params}) != len(params) or len(params) > 32:
+        raise ProgramError(f"{name}: parameter names repeat or more than 32 parameters")
+    return params
+
+
+def _refs(net: list, blocks: dict) -> list:
+    """«ATCH K18, INT_X1» -> «ATCH K18, K3»: a block named in an instruction by its number."""
+    out = []
+    for line in net:
+        parsed = _parse_line(line)
+        if parsed and parsed[0] == "ATCH":
+            args = list(parsed[1])
+            if len(args) == 2 and args[1] in blocks:
+                args[1] = f"K{blocks[args[1]]}"
+                line = " ".join(["ATCH"] + [", ".join(args)])
+        out.append(line)
+    return out
+
+
+def _calls(net: list, subs: dict) -> list:
+    """«CALL Scale, AI0, K0, Out=V100» -> «CALL P2, AI0, K0, LV5=V100»: a subroutine and its outputs by name."""
+    out = []
+    for line in net:
+        parsed = _parse_line(line)
+        if not parsed or parsed[0] != "CALL":
+            out.append(line)
+            continue
+        args = list(parsed[1])
+        en = [args.pop(0)] if args and args[0].upper().startswith("EN=") else []
+        if not args:
+            raise ProgramError("CALL needs a subroutine: CALL Scale, AI0, K0, Out=V100")
+        target = args.pop(0)
+        if target in subs:
+            number, params = subs[target]
+        elif re.fullmatch(r"[Pp]\d+", target) and int(target[1:]) in {v[0] for v in subs.values()}:
+            number, params = next(v for v in subs.values() if v[0] == int(target[1:]))
+        else:
+            raise ProgramError(f"CALL {target}: no such subroutine (there are: {', '.join(subs) or 'none'})")
+        local = dict(zip([x["name"] for x in params], _locals(params)))
+        ins = [x for x in params if x["dir"] == "in"]
+        given = [a for a in args if "=" not in a]
+        if len(given) != len(ins):
+            raise ProgramError(f"CALL {target} takes {len(ins)} input(s): {', '.join(x['name'] for x in ins)}")
+        outs = []
+        for a in args[len(given):]:
+            if "=" not in a:
+                raise ProgramError(f"CALL {target}: the inputs first, then the outputs Name=address")
+            k, v = a.split("=", 1)
+            outs.append(f"{local.get(k, k)}={v}")
+        out.append(" ".join(["CALL"] + [", ".join(en + [f"P{number}"] + given + outs)]))
+    return out
+
+
 def build_project(blocks, *, project="SYSAI project", comments=None, template=None, s1=None) -> bytes:
-    """blocks: [{name, networks, network_comments}] — main blocks, run by the controller in this order (the way
-    the object projects are made: a block per mechanism). Blocks are numbered 1..n; S3 lists them in that order
-    with the header n, 80, 0 subroutines, 0 interrupts, n main blocks, 0 data tables; symbols keep one network
-    comment table per block number. s1: the hardware section to put instead of the template's (gpchw.build_s1)."""
+    """blocks: [{name, networks, network_comments, kind, params}] — kind main (default; run by the controller in
+    this order: a block per mechanism), subroutine (params [{name, dir: in|out, type: bit|word}], called with
+    «CALL Name, inputs…, Output=address») or interrupt (attached with ATCH). Blocks are numbered 1..n in the order
+    given; S2 has the subroutines and interrupts first, S3 lists subroutines, interrupts, main blocks with the
+    header n, 80, subroutines, interrupts, main blocks, 0 data tables; symbols keep one network comment table per
+    block number. s1: the hardware section to put instead of the template's (gpchw.build_s1)."""
     if not blocks:
         raise ProgramError("no blocks")
     if len(blocks) > 255:
@@ -366,20 +517,48 @@ def build_project(blocks, *, project="SYSAI project", comments=None, template=No
     g = gpc.load(template or TEMPLATE)
     if s1 is not None:
         g.sections[0] = bytes(s1)
-    code, layouts, eno, names = bytearray([0xFE]), [], 0, set()
-    for idx, blk in enumerate(blocks, 1):
+    names, subs, used = set(), {}, set()
+    # Numbers: as the caller gives them (a file it read), else in the order S2 keeps the blocks — subroutines and
+    # interrupts first, then the main blocks. A subroutine numbered after the last main block makes Happy report
+    # «project file is damaged» (checked on the stand), and this order never does that.
+    numbered = [b for k in ("subroutine", "interrupt", "main") for b in blocks
+                if str(b.get("kind") or "main") == k]
+    for n, blk in enumerate(numbered, 1):
+        idx = int(blk.get("index") or n)
+        if not 1 <= idx <= 255 or idx in used:
+            raise ProgramError(f"block number {idx}: 1..255 and no repeat")
+        used.add(idx)
         name = str(blk.get("name") or f"BLOCK{idx}")[:60]
         if name in names:
             raise ProgramError(f"two blocks named {name!r}")
         names.add(name)
+        blk["_name"], blk["_index"] = name, idx
+        kind = str(blk.get("kind") or "main")
+        if kind not in BLOCK_CODES:
+            raise ProgramError(f"{name}: kind is main, subroutine or interrupt")
+        blk["_kind"] = kind
+        blk["_params"] = _params(blk, name) if kind == "subroutine" else []
+        if kind == "subroutine":
+            subs[name] = (idx, blk["_params"])
+    if not any(b["_kind"] == "main" for b in blocks):
+        raise ProgramError("no main block: the controller runs only main blocks")
+    order = [b for k in ("subroutine", "interrupt", "main") for b in blocks if b["_kind"] == k]
+    code, layouts, eno, mains_open = bytearray(), {}, 0, False
+    numbers = {b["_name"]: b["_index"] for b in blocks}
+    for blk in order:
+        name, idx, kind = blk["_name"], blk["_index"], blk["_kind"]
+        start, end, kcode = BLOCK_CODES[kind]
+        if kind == "main" and not mains_open:   # fe: the main blocks begin
+            code.append(0xFE)
+            mains_open = True
         entries = []
-        code += bytes([0xF8, idx])
+        code += bytes([start, idx])
         for n, net in enumerate(blk.get("networks") or [], 1):
             if not [x for x in net if _parse_line(x)]:
                 entries.append(bytes([1]) + _u16(0) + _u16(0))     # an empty network, as Happy keeps one
                 continue
             try:
-                c, e, eno = compile_network(net, eno)
+                c, e, eno = compile_network(_calls(_refs(net, numbers), subs), eno)
             except ProgramError as exc:
                 raise ProgramError(f"{name}, network {n}: {exc}") from None
             code += c
@@ -388,9 +567,18 @@ def build_project(blocks, *, project="SYSAI project", comments=None, template=No
             raise ProgramError(f"{name}: no networks")
         if len(entries) > 0xFFFF:
             raise ProgramError(f"{name}: too many networks")
-        code += bytes([0xF9])
-        layouts.append(_u16(idx) + _vb_str(name) + bytes.fromhex("00 00 01 00 00") + _u16(len(entries))
-                       + b"".join(entries))
+        code += bytes([end])
+        if kind == "subroutine":
+            params = blk["_params"]
+            head = bytes([sum(x["dir"] == "in" for x in params), sum(x["dir"] == "out" for x in params), 0])
+            for x in params:
+                head += bytes([0 if x["dir"] == "in" else 2, x["type"]]) + _vb_str(x["name"])
+            if params:
+                head += _vb_str(",".join(_locals(params)))
+        else:
+            head = b"\0"
+        layouts[idx] = (_u16(idx) + _vb_str(name) + _u16(kcode) + _u16(1) + head + _u16(len(entries))
+                        + b"".join(entries))
         blk["_count"] = len(entries)
     code += bytes([0xFF])
     g.sections[1] = bytes(code)
@@ -398,9 +586,12 @@ def build_project(blocks, *, project="SYSAI project", comments=None, template=No
     info = g.decoded("project_info")
     _, rest = _read_str16(info, 0)
     k = _blocks_offset(info)
-    n = len(blocks)
-    head = bytes([n, 0x80, 0, 0, n, 0])
-    g.set_section("project_info", _str16(project) + info[rest:k] + head + b"".join(layouts), compress=True)
+    count = {k: sum(1 for b in blocks if b["_kind"] == k) for k in BLOCK_CODES}
+    slots = max(b["_index"] for b in blocks)   # the first byte is the numbering size, not the number of blocks
+    tables = info[k + 5] if k + 5 < len(info) else 0   # the data tables stay the template's: their count as it is
+    head = bytes([slots, 0x80, count["subroutine"], count["interrupt"], count["main"], tables])
+    g.set_section("project_info", _str16(project) + info[rest:k] + head
+                  + b"".join(layouts[b["_index"]] for b in order), compress=True)
 
     # symbols = address comments, then one table per block number: network count, block comment slot, one slot
     # per network (u16 byte length - 1, 0 = none; else u16 network number + UTF-16 text). Happy indexes the
@@ -423,6 +614,9 @@ def build_project(blocks, *, project="SYSAI project", comments=None, template=No
             table += _u16(len(raw) - 1) + _u16(k) + raw if raw else _u16(0)
         tables += table
     g.set_section("symbols", _u16(len(items)) + b"".join(items) + tables, compress=True)
+    for blk in blocks:
+        for key in ("_name", "_index", "_kind", "_params"):
+            blk.pop(key, None)
     return gpc.dumps(g)
 
 
@@ -432,23 +626,57 @@ TERMINATORS = {0xF9, 0xFB, 0xFD}
 BLOCK_STARTS = {0xF8: "main", 0xFA: "subroutine", 0xFC: "interrupt"}
 
 
-def _layout_entry(b: bytes, i: int, wide_entries: bool) -> tuple:
+SFROM = 0x05
+STO = 0x13
+NOT_OUTPUTS = {0x14}   # STEND closes a step: an input in the layout
+# STL starts a step like a contact starts a network: its entry has one more byte, the contact kind (d9 = LD).
+ENTRY_EXTRA = {0x04: 1}
+# Instructions without a power flow input (STL, MCR, LBL, NEXT...): their output record has no ENO byte — 6 bytes.
+NO_POWER = {op for op, (_n, _f6, _nin, power, _pins) in gpcops.OPS.items() if not power}
+
+
+def _layout_entry(b: bytes, i: int, wide_entries: bool, ops=None) -> tuple:
     """One network layout -> ((kind, W, H), next index). Every instruction has a 2-byte head in files from format
-    02 02 01 40 on (none before); an output adds 7 bytes, and as many more as bits are set in its last byte."""
+    02 02 01 40 on (none before); an output adds 7 bytes, and as many more as bits are set in its last byte; an
+    instruction without power flow (NO_POWER) 6 bytes. ops — the opcodes of the W instructions (from S2), when known."""
     kind = b[i]
     w, h = struct.unpack_from("<HH", b, i + 1)
     mask = int.from_bytes(b[i + 5:i + 5 + (w + 7) // 8], "little")
     j = i + 5 + (w + 7) // 8
     for n in range(w):
         j += 2 if wide_entries else 0
+        if ops is not None and n < len(ops):
+            j += ENTRY_EXTRA.get(ops[n], 0)
         if mask >> n & 1:
+            if ops is not None and n < len(ops) and ops[n] in NO_POWER:
+                j += 6
+                continue
             if j + 7 > len(b):
                 raise ProgramError("network layout runs past the project info")
             j += 7 + bin(b[j + 6]).count("1")
     return (kind, w, h), j
 
 
-def _layout_blocks(info: bytes, i: int, count: int, wide_entries: bool) -> tuple:
+def _network_ops(code: bytes, j, kind: int, w: int, minor: int) -> tuple:
+    """The opcodes of a network's W instructions in S2 from j, and where the next network starts (None: unknown)."""
+    if j is None:
+        return None, None
+    try:
+        if kind == 1 and w:
+            _, j, _ = _disassemble(code, j, minor)
+        ops = []
+        for _ in range(w):
+            ops.append(code[j])
+            _, j, _ = _disassemble(code, j, minor)
+        return ops, j
+    except (ProgramError, IndexError, struct.error):
+        return None, None
+
+
+def _layout_blocks(info: bytes, i: int, count: int, wide_entries: bool, code: bytes | None = None,
+                   minor: int = 0x0D, starts: dict | None = None) -> tuple:
+    if starts is None:
+        starts = _program_blocks(code, minor)[0] if code is not None else {}
     out = []
     for _ in range(count):
         idx = struct.unpack_from("<H", info, i)[0]
@@ -457,12 +685,25 @@ def _layout_blocks(info: bytes, i: int, count: int, wide_entries: bool) -> tuple
         name, i = _read_vb_str(info, i + 2)
         if not name or not name.isprintable():
             raise ProgramError("block name is not text")
-        kind, one = struct.unpack_from("<HH", info, i)
+        kind, lang = struct.unpack_from("<HH", info, i)
         i += 4
-        if kind not in BLOCK_KINDS or one > 1:
-            raise ProgramError(f"block {name!r}: kind {kind}")
+        if kind not in BLOCK_KINDS or lang > 2:
+            raise ProgramError(f"block {name!r}: kind {kind}, language {lang}")
+        if lang != 1:
+            # FBD (the help examples and_or_xor, eno): box positions instead of network layouts. The program is
+            # whole in S2, so the block is read as one network of all its instructions; the drawing is not taken.
+            # Its record length is not known — only as the last block of the list.
+            if len(out) != count - 1 or idx not in starts:
+                raise ProgramError(f"block {name!r}: FBD not as the last block")
+            j, w = starts[idx][1], 0
+            while code[j] not in TERMINATORS:
+                _, j, _ = _disassemble(code, j, minor)
+                w += 1
+            out.append({"index": idx, "name": name, "kind": BLOCK_KINDS[kind], "params": [], "language": "FBD",
+                        "networks": [(0, w, 0)]})
+            return out, len(info)
         params = []
-        if kind == 0:
+        if kind in (0, 2):   # a main block and an interrupt: one byte 00; a subroutine: its parameters
             i += 1
         else:
             nin, nout = info[i], info[i + 1]
@@ -475,30 +716,36 @@ def _layout_blocks(info: bytes, i: int, count: int, wide_entries: bool) -> tuple
                 _locals, i = _read_vb_str(info, i)
         nn = struct.unpack_from("<H", info, i)[0]
         i += 2
-        nets = []
+        nets, raw = [], []
+        at = starts.get(idx, (None, None))[1]
         for _ in range(nn):
-            e, i = _layout_entry(info, i, wide_entries)
+            w = struct.unpack_from("<H", info, i + 1)[0]
+            ops, at = _network_ops(code, at, info[i], w, minor) if code is not None else (None, None)
+            i0 = i
+            e, i = _layout_entry(info, i, wide_entries, ops)
             nets.append(e)
-        out.append({"index": idx, "name": name, "kind": BLOCK_KINDS[kind], "params": params, "networks": nets})
+            raw.append(info[i0:i])
+        out.append({"index": idx, "name": name, "kind": BLOCK_KINDS[kind], "params": params, "language": "LD",
+                    "networks": nets, "entries": raw})
     return out, i
 
 
-def _walk(code: bytes, start: int, networks) -> int:
+def _walk(code: bytes, start: int, networks, minor: int = 0x0D) -> int:
     """Decode the instructions the layout gives a block from start; the index after them."""
     j = start
     for (t, w, _h) in networks:
         for _ in range(w + (1 if t == 1 and w else 0)):
-            _, j, _ = _disassemble(code, j)
+            _, j, _ = _disassemble(code, j, minor)
     return j
 
 
-def _fits(blocks: list, code: bytes) -> bool:
+def _fits(blocks: list, code: bytes, minor: int = 0x0D) -> bool:
     """Every block of the layout is in the program with its kind, and its instructions end at its terminator."""
-    starts, _ = _program_blocks(code)
+    starts, _ = _program_blocks(code, minor)
     try:
         for b in blocks:
             kind, j = starts[b["index"]]
-            if kind != b["kind"] or code[_walk(code, j, b["networks"])] not in TERMINATORS:
+            if kind != b["kind"] or code[_walk(code, j, b["networks"], minor)] not in TERMINATORS:
                 return False
     except (KeyError, ProgramError, IndexError, struct.error):
         return False
@@ -509,24 +756,23 @@ def _parse_blocks(info: bytes, version: str = "02 02 04 40", code: bytes | None 
     """The block list at the end of the project info: header (?, 80, subroutines, interrupts, main blocks, data
     tables), the data tables, then every block with its network layouts. Must end exactly at the end of S3; when data
     tables stand before the blocks, the start is searched, and with the program given the layout must also fit it."""
-    k = info.find(_TABLE_END)
+    k = _table_end(info)
     if k < 0:
         raise ProgramError("project info has no block list")
-    while info[k:k + len(_TABLE_END)] == _TABLE_END:
-        k += len(_TABLE_END)
     if info[k + 1] != 0x80:
         raise ProgramError(f"block list header {info[k:k + 6].hex(' ')}")
     count = info[k + 2] + info[k + 3] + info[k + 4]
     tables = info[k + 5]
     minor = int(version.split()[2], 16)
     starts = [k + 6] if not tables else range(k + 6, len(info))   # data tables are skipped by finding the blocks
+    in_code = _program_blocks(code, minor)[0] if code is not None else {}
     for wide_entries in ((True, False) if minor >= 1 else (False, True)):
         for start in starts:
             try:
-                blocks, end = _layout_blocks(info, start, count, wide_entries)
+                blocks, end = _layout_blocks(info, start, count, wide_entries, code, minor, in_code)
             except (ProgramError, IndexError, struct.error):
                 continue
-            if end == len(info) and (not tables or code is None or _fits(blocks, code)):
+            if end == len(info) and (not tables or code is None or _fits(blocks, code, minor)):
                 return blocks
     raise ProgramError("the block list does not add up to the end of the project info")
 
@@ -544,13 +790,16 @@ def _fmt(value, kind: str) -> str:
         return f"EN={decode_address(value)}"
     if kind == "float":
         return f"{value:g}"
+    if kind == "const32":   # a 4-byte constant is written as it is: K50000, K-1
+        return f"K{value}"
     if kind == "const" and isinstance(value, int) and -0x8000 <= value < 0x10000:
         return _const(value)
     return f"K{value}"
 
 
-def _disassemble(code: bytes, i: int) -> tuple:
-    """One instruction at i -> (text, next index, is_output). Raises ProgramError when unknown."""
+def _disassemble(code: bytes, i: int, minor: int = 0x0D) -> tuple:
+    """One instruction at i -> (text, next index, is_output). Raises ProgramError when unknown. minor — the format
+    (02 02 xx 40) of the file: some instructions had fewer inputs in older versions (gpcops.LATER_PINS)."""
     op = code[i]
     if 0xDD <= op <= 0xE0:
         op -= BRANCH
@@ -560,6 +809,9 @@ def _disassemble(code: bytes, i: int) -> tuple:
         return NAMES[op], i + 1, False
     if code[i] == 0xEB:
         return "CRO", i + 1, False
+    if code[i] == SFROM:   # «from step»: a prefix and the contact naming the step make one instruction
+        text, j, _ = _disassemble(code, i + 1, minor)
+        return f"SFROM {text}", j, False
     if op == gpcops.COMPARE_CONTACT:
         name, args, j, _branch = gpcops.compare_contact(code, i, _fmt)
         return f"{name} {', '.join(args)}", j, False
@@ -595,13 +847,13 @@ def _disassemble(code: bytes, i: int) -> tuple:
                 j += 3
             return f"{name} {', '.join(args + [decode_address(vals[-1])])}", j, True
     try:
-        name, args, j, _eno = gpcops.decode(code, i, _fmt)
+        name, args, j, _eno = gpcops.decode(code, i, _fmt, minor)
     except (gpcops.DecodeError, IndexError, struct.error) as exc:
         raise ProgramError(f"opcode 0x{code[i]:02x} at {i} is not decoded yet ({exc})") from None
     return (f"{name} {', '.join(args)}" if args else name), j, gpcops.OPS[code[i]][3]
 
 
-def _program_blocks(code: bytes) -> tuple:
+def _program_blocks(code: bytes, minor: int = 0x0D) -> tuple:
     """S2 -> ({block number: (kind, start)}, error). Subroutines (fa..fb) and interrupts (fc..fd) come first, fe opens
     the main blocks (f8..f9), ff ends the program. Walking needs every instruction's length, so an unknown opcode
     stops the walk; the blocks found before it are still returned."""
@@ -616,7 +868,7 @@ def _program_blocks(code: bytes) -> tuple:
             starts[code[i + 1]] = (BLOCK_STARTS[code[i]], i + 2)
             i += 2
             while code[i] not in TERMINATORS:
-                _, i, _ = _disassemble(code, i)
+                _, i, _ = _disassemble(code, i, minor)
             i += 1
     except (ProgramError, IndexError, struct.error) as exc:
         return starts, str(exc)
@@ -634,13 +886,14 @@ def read(data) -> dict:
     result = {"project": project, "version": g.version, "blocks": [], "comments": {}, "complete": True,
               "modules": gpchw.modules(g.section("hardware"))}
     code = g.section("program")
+    minor = int(g.version.split()[2], 16)
     try:
         blocks = _parse_blocks(info, g.version, code)
     except (ProgramError, IndexError, struct.error) as exc:
         blocks = []
         result["complete"] = False
         result["problem"] = f"список блоков не разобран: {exc}"
-    starts, problem = _program_blocks(code)
+    starts, problem = _program_blocks(code, minor)
     if problem:
         result["complete"] = False
         result.setdefault("problem", problem)
@@ -657,10 +910,10 @@ def read(data) -> dict:
             lines, count = [], 0
             try:
                 if t == 1 and w:   # «LD SM0» of a rail is in the stream but not in W; an empty network has none
-                    text, j, _ = _disassemble(code, j)
+                    text, j, _ = _disassemble(code, j, minor)
                     lines.append(text)
                 while count < w:
-                    text, j, _ = _disassemble(code, j)
+                    text, j, _ = _disassemble(code, j, minor)
                     lines.append(text)
                     count += 1
             except (ProgramError, IndexError, struct.error) as exc:
@@ -671,7 +924,8 @@ def read(data) -> dict:
         if j is not None and (j >= len(code) or code[j] not in TERMINATORS):
             result["complete"] = False
             result.setdefault("problem", f"блок {b['name']!r}: инструкций в программе больше, чем в раскладке")
-        result["blocks"].append({"name": b["name"], "kind": b["kind"], "params": b["params"], "networks": nets})
+        result["blocks"].append({"index": b["index"], "name": b["name"], "kind": b["kind"], "params": b["params"],
+                                 "language": b.get("language", "LD"), "networks": nets})
     if not blocks:
         result["complete"] = False
     try:

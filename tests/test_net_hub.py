@@ -2,6 +2,7 @@
 import hashlib
 import io
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -362,14 +363,18 @@ def test_bundled_easybuilder_packages_download_without_publishing(client, net_ag
     before = client.get('/agents/api/hub/manifest', headers=net_agent['headers']).json()
     page = client.get('/hub')
     assert page.status_code == 200
-    for name, version, doc in [('ebpro-cmtp', '1.11.0', 'TOOL.md'),
-                               ('ebpro-mnemoscheme', '1.1.0', 'SKILL.md'),
-                               ('ebpro-gui', '1.0.2', 'TOOL.md'), ('plc-kit', '2.1.0', 'TOOL.md'),
-                               ('machine-expert', '0.1.4', 'TOOL.md'), ('pic-index', '1.1.0', 'TOOL.md'),
-                               ('doc-kit', '1.1.2', 'TOOL.md'), ('plc-project', '2.11.0', 'SKILL.md'),
-                               ('project-docs', '1.2.0', 'SKILL.md'), ('drawing-kit', '1.1.2', 'TOOL.md'), ('plc-live', '1.0.2', 'TOOL.md'),
-                               ('oni-project', '1.0.0', 'TOOL.md'), ('haiwell-happy', '1.7.0', 'TOOL.md'),
-                               ('asutp-kb', '1.0.0', 'SKILL.md')]:
+    seed = Path(__file__).resolve().parents[1] / "hub" / "seed"
+    for name, doc in [('ebpro-cmtp', 'TOOL.md'),
+                      ('ebpro-mnemoscheme', 'SKILL.md'),
+                      ('ebpro-gui', 'TOOL.md'), ('plc-kit', 'TOOL.md'),
+                      ('machine-expert', 'TOOL.md'), ('pic-index', 'TOOL.md'),
+                      ('doc-kit', 'TOOL.md'), ('plc-project', 'SKILL.md'),
+                      ('project-docs', 'SKILL.md'), ('drawing-kit', 'TOOL.md'), ('plc-live', 'TOOL.md'),
+                      ('oni-project', 'TOOL.md'), ('haiwell-happy', 'TOOL.md'),
+                      ('asutp-kb', 'SKILL.md')]:
+        # the version the way the seed on disk declares it: the served bundle must be that same seed
+        declared, _ = hub.parse_skill_md((seed / name / doc).read_text(encoding='utf-8'))
+        version = declared['version']
         assert f'/hub/bundled/{name}.zip' in page.text
         result = client.get(f'/hub/bundled/{name}.zip')
         assert result.status_code == 200
