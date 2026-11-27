@@ -4,6 +4,8 @@
     full      Полный доступ   the whole team, reports, reminders to others, orders to the assistant, sending files
     reviewer  Проверяющий     full access + approves minutes and decides on cases; case reports go to them
     observer  Наблюдатель     sees everything, the assistant never asks or reports to them on its own
+    admin     Админ           like the director: may order the important things (mass messages, settings of SYSAI,
+                              other people's personal data), always after their own «да»; set only by a superuser
 
 The settings lists stay the single source (approver_chat_ids, full_access_chat_ids, observer_chat_ids, and the legacy
 director_chat_ids): the card only puts the person's Telegram reference into the right list. So drafts, reports and the
@@ -11,17 +13,18 @@ AI employee's rules keep working the same way whichever page the rights were set
 """
 from . import settings_store, userbot
 
-LEVELS = ("employee", "full", "reviewer", "observer")
+LEVELS = ("employee", "full", "reviewer", "observer", "admin")
 LEVEL_RU = {"employee": "Сотрудник", "full": "Полный доступ", "reviewer": "Проверяющий", "observer": "Наблюдатель",
-            "director": "Директор"}
+            "director": "Директор", "admin": "Админ"}
 LEVEL_HINT = {
     "employee": "свои задачи и сроки, вопросы проверяющему, напоминания себе",
     "full": "вся команда, отчёты, напоминания другим, поручения ассистенту, пересылка файлов",
     "reviewer": "полный доступ + одобряет протоколы и решает по делам; ему идут отчёты ассистента",
     "observer": "видит всё, но ассистент его не тревожит: без вопросов и отчётов",
+    "admin": "как директор: может поручать важное — рассылки, настройки SYSAI, личные данные — после своего «да»",
 }
-SETTING = {"full": "full_access_chat_ids", "reviewer": "approver_chat_ids", "observer": "observer_chat_ids"}
-STRONG = ("director", "reviewer", "full")  # marked red in the directory: their word is an order for the assistant
+SETTING = {"admin": "admin_chat_ids", "full": "full_access_chat_ids", "reviewer": "approver_chat_ids", "observer": "observer_chat_ids"}
+STRONG = ("director", "admin", "reviewer", "full")  # marked red in the directory: their word is an order for the assistant
 
 
 class AccessError(ValueError):
@@ -44,11 +47,11 @@ def _listed(setting: str, who: dict) -> bool:
 
 
 def level_of(employee) -> str:
-    """'director' | 'reviewer' | 'full' | 'observer' | 'employee'."""
+    """'director' | 'admin' | 'reviewer' | 'full' | 'observer' | 'employee'."""
     who = probe(employee)
     if not (who["user_id"] or who["username"] or who["phone"]):
         return "employee"
-    for level, setting in (("director", "director_chat_ids"), ("reviewer", "approver_chat_ids"),
+    for level, setting in (("director", "director_chat_ids"), ("admin", "admin_chat_ids"), ("reviewer", "approver_chat_ids"),
                            ("full", "full_access_chat_ids"), ("observer", "observer_chat_ids")):
         if _listed(setting, who):
             return level

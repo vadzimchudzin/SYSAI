@@ -17,7 +17,7 @@ import logging
 from . import (bitrix, cases, deadlines, doc_templates, meeting_alerts, orders, reminders, settings_store, skill_stats,
                userbot)
 from .db import (Case, ConversationEscalation, ConversationMessage, DocDraft, DocTemplate, Employee, EmployeeDepartment,
-                 Meeting, Note, SessionLocal, Task, now)
+                 Meeting, MeetingAlert, Note, Reminder, SessionLocal, Task, now)
 
 log = logging.getLogger("sysai.agent")
 
@@ -29,7 +29,8 @@ MODE_HINT = {"auto": "выполняет сразу", "approve": "сначала
 WHO_RU = {"anyone": "любой собеседник", "employee": "сотрудник из справочника", "full": "полный доступ",
           "reviewer": "проверяющий", "assign": "проверяющий с полным доступом",
           "order": "кому можно поручать — в карточке сотрудника",
-          "mail": "кому передают письма и руководители (когда почта подключена)"}
+          "mail": "кому передают письма и руководители (когда почта подключена)",
+          "leader": "директор, админ и проверяющие"}
 # To whom a person may give orders in the chat (the employee card; "" = by the access level).
 ORDER_SCOPES = ("all", "department", "self")
 SCOPE_RU = {"": "по уровню доступа", "all": "всем", "department": "своему отделу", "self": "только себе"}
@@ -43,13 +44,14 @@ LIMITS = ("leaders", "director")
 LIMIT_RU = {"": "как задумано", "leaders": "только руководители (проверяющие и директор)", "director": "только директор"}
 # Short words for the Skills page (the full ones stay in the hints): a long option made the selects as wide as a column.
 WHO_SHORT = {"anyone": "любой собеседник", "employee": "сотрудники", "full": "полный доступ", "reviewer": "проверяющие",
-             "assign": "проверяющие", "order": "сотрудники", "mail": "сотрудники"}
+             "assign": "проверяющие", "order": "сотрудники", "mail": "сотрудники", "leader": "руководители"}
 WHO_NOTE = {"assign": "с полным доступом", "order": "кому поручать — в карточке", "mail": "когда почта подключена"}
 LIMIT_SHORT = {"": "как задумано", "leaders": "руководители", "director": "директор"}
 MODE_SHORT = {"auto": "сразу", "approve": "с одобрением", "suggest": "только предложить"}
 # How the Skills page groups the built-in skills; a skill missing here is shown under «Другое».
 GROUPS = (("Задачи и поручения", ("set_deadline", "task_status", "assign_task", "order")),
-          ("Напоминания и заметки", ("remind", "cancel_reminder", "silence_choice", "note")),
+          ("Напоминания и заметки", ("remind", "cancel_reminder", "meeting_alert_switch", "meeting_alert_edit",
+                                     "silence_choice", "note")),
           ("Вопросы и решения руководителя", ("ask_reviewer", "relay_answer", "approve_case", "cancel_case")),
           ("Совещания", ("approve_meeting", "reject_meeting")),
           ("Документы и файлы", ("make_document", "deliver_files", "team_report")),
@@ -77,8 +79,14 @@ class Person:
 
     @property
     def leader(self) -> bool:
-        """Leaders approve what needs approval, so what they ask for runs at once."""
+        """Leaders: the director (an admin is one, access.py) and the reviewers. They approve what needs approval."""
         return bool(self.reviewer or self.director)
+
+    @property
+    def commander(self) -> bool:
+        """Who may order the important things (after their own «да»): the director and the admins; while neither is
+        set, the reviewers (somebody must be able to)."""
+        return bool(self.director or (self.reviewer and not commanders_set()))
 
     @property
     def employee_id(self):
@@ -92,6 +100,10 @@ class Person:
         if self.scope in ORDER_SCOPES:
             return self.scope
         return "all" if self.full else "self"
+
+
+def commanders_set() -> bool:
+    return bool(settings_store.get("director_chat_ids") or settings_store.get("admin_chat_ids"))
 
 
 def department_team(s, employee) -> set:
@@ -223,17 +235,22 @@ SKILLS = {s.name: s for s in (
           "человек просит кому-то напомнить (например, о совещании). meeting=true, если напоминание о совещании, встрече "
           "или планёрке: напоминание, которое поставлено в личном кабинете и ещё не сработало, тогда снимается для этих "
           "людей, чтобы не писать им дважды (для остальных тем meeting не указывай). at это время напоминания по "
-          "now.local (сегодня в 15:00, за час до совещания, завтра утром считай сам от now), null значит сразу. to=me: "
-          "себе, это может любой; остальным (all это все сотрудники из справочника, reviewers это проверяющие) "
-          "напоминают только проверяющий и люди с полным доступом. Текст напоминания потом напишешь сам, в reply скажи "
-          "кому и когда напомнишь; если неясно кому, когда или о чём, сначала спроси",
+          "now.local (сегодня в 15:00, за час до совещания, завтра утром считай сам от now). Отправить сразу — только "
+          "если человек прямо сказал «сейчас», «прямо сейчас», «сразу»: тогда at=null и now=true; без времени и без "
+          "такого слова remind не давай, а спроси, когда напомнить. Это НЕ включение напоминаний из панели: «включи / "
+          "выключи / настрой уведомление о совещании» — meeting_alert_switch или meeting_alert_edit. to=me: себе, это "
+          "может любой; остальным (all это все сотрудники из справочника, reviewers это проверяющие) напоминают только "
+          "проверяющий и люди с полным доступом. Напоминание другим людям код сначала перескажет человеку и сделает "
+          "только после его «да», поэтому в reply не пиши «напомнила» или «отправила». Если неясно кому, когда или о "
+          "чём, сначала спроси",
           '{"type":"remind","to":"me" или "all" или "reviewers" или [ID сотрудников из команды],"at":"ГГГГ-ММ-ДД ЧЧ:ММ" '
-          'или null,"topic":"о чём напомнить, коротко","details":"время и место, что подготовить, если назвали",'
-          '"meeting":true или false}',
+          'или null,"now":true только если человек прямо сказал «сейчас»,"topic":"о чём напомнить, коротко",'
+          '"details":"время и место, что подготовить, если назвали","meeting":true или false}',
           {"to": _str("me — себе, all — всем сотрудникам, reviewers — проверяющим, people — сотрудникам из people",
                       ("me", "all", "reviewers", "people")),
            "people": {"type": "array", "items": {"type": "integer"}, "description": "ID сотрудников из team, если to=people"},
-           "at": _str("время напоминания ГГГГ-ММ-ДД ЧЧ:ММ по now.local; не указывай, чтобы напомнить сразу"),
+           "at": _str("время напоминания ГГГГ-ММ-ДД ЧЧ:ММ по now.local; не указывай только вместе с now=true"),
+           "now": {"type": "boolean", "description": "true — отправить сразу; только если человек прямо сказал «сейчас»"},
            "topic": _str("о чём напомнить, коротко"),
            "details": _str("время и место, что подготовить, если назвали"),
            "meeting": {"type": "boolean", "description": "true, если напоминание о совещании, встрече или планёрке"}},
@@ -242,6 +259,29 @@ SKILLS = {s.name: s for s in (
           "отменить напоминание из reminders_pending",
           '{"type":"cancel_reminder","reminder_id":ID}',
           {"reminder_id": _int("ID напоминания из reminders_pending")}, ("reminder_id",), modes=True),
+    Skill("meeting_alert_switch", "Включить или выключить напоминание о совещании",
+          "Напоминание о совещании из панели («Напоминания»): включить или выключить, без рассылки сейчас",
+          "человек просит включить, выключить, вернуть или остановить напоминание (уведомление) о совещании, которое "
+          "настроено в панели — оно есть в meeting_alerts (по дню недели, времени, названию). Это настройка: сейчас никому "
+          "ничего не отправляется. Если таких напоминаний несколько и неясно какое — спроси. Код перескажет и включит только "
+          "после «да»",
+          '{"type":"meeting_alert_switch","alert_id":ID из meeting_alerts,"on":true|false}',
+          {"alert_id": _int("ID напоминания из meeting_alerts"),
+           "on": {"type": "boolean", "description": "true — включить, false — выключить"}},
+          ("alert_id", "on"), who="leader"),
+    Skill("meeting_alert_edit", "Изменить напоминание о совещании",
+          "Время, дни, за сколько минут и кому напоминать — у напоминания из панели",
+          "человек просит поменять у напоминания из meeting_alerts время совещания, дни недели, за сколько минут "
+          "напоминать или кому. Указывай только то, что меняется. Если неясно, какое напоминание или что поменять — спроси. Код "
+          "перескажет изменения и сделает только после «да»",
+          '{"type":"meeting_alert_edit","alert_id":ID,"meet_time":"ЧЧ:ММ" или null,"weekdays":[0-6] или null,'
+          '"lead_minutes":число или null,"people":[ID сотрудников из team] или null}',
+          {"alert_id": _int("ID напоминания из meeting_alerts"),
+           "meet_time": _str("новое время совещания ЧЧ:ММ"),
+           "weekdays": {"type": "array", "items": {"type": "integer"}, "description": "дни недели: 0 — пн … 6 — вс"},
+           "lead_minutes": _int("за сколько минут до совещания напоминать"),
+           "people": {"type": "array", "items": {"type": "integer"}, "description": "кому напоминать: ID из team"}},
+          ("alert_id",), who="leader"),
     Skill("approve_case", "Одобрить дело", "Руководитель разрешил план дела, пересылку документа или повтор шага",
           "руководитель прямо разрешил начать дело, переслать документ или повторить остановленный шаг из "
           "cases_awaiting_decision (если дел несколько и неясно какое, спроси)",
@@ -419,6 +459,8 @@ def available(skill: Skill, person: Person) -> bool:
         return bool(person.reviewer)
     if skill.who == "assign":
         return bool(person.reviewer and person.full)
+    if skill.who == "leader":
+        return person.leader
     if skill.who == "mail":  # the letters of the company box (mail_route.py, mail_reply.py)
         return (person.employee is not None or person.full) and (not person.switches
                                                                  or bool(settings_store.get("mail_enabled")))
@@ -433,19 +475,111 @@ def modes() -> dict:
 
 
 def mode_for(name: str, person: Person) -> str:
-    """What the director asks for is never sent to the director for approval."""
+    """The mode of the Skills page for a safe action (risk): what a leader asks for is never sent for approval."""
     if person.leader:
         return "auto"
     return modes().get(name, "auto")
 
 
+# ----------------------------------------------------------------------------- what is important (the code decides)
+# Safe: the person's own things, and the skills that already wait for a «да» / «ок» of their own (an order is retold
+# and starts on confirm_order, a document and a letter are shown as a draft first).
+SAFE = {"note", "set_deadline", "task_status", "ask_reviewer", "silence_choice", "order", "confirm_order",
+        "make_document", "confirm_document", "mail_reply", "confirm_mail_reply"}
+# Always important: many people at once, files and data about people, the settings of SYSAI.
+IMPORTANT = {"approve_meeting", "deliver_files", "team_report", "meeting_alert_switch", "meeting_alert_edit"}
+# The leaders' answers to what the assistant brought them (a question, a case, a protocol, a task without an
+# executor): the decision itself, done at once. Sending a protocol to everybody is still a mass message («да»).
+DECISIONS = {"reject_meeting", "approve_case", "cancel_case", "relay_answer", "assign_task", "mail_pass"}
+# The reviewers' own work: they confirm it themselves (with «да»), it does not go up to the director.
+REVIEWER_DUTIES = DECISIONS | {"approve_meeting"}
+
+
+def mass_threshold() -> int:
+    try:
+        return max(2, int(settings_store.get("mass_threshold") or 3))
+    except (TypeError, ValueError):
+        return 3
+
+
+def remind_count(to, chat: str = "", sender: dict | None = None) -> int:
+    """How many people a reminder reaches (the same list the code writes to)."""
+    if to == "me":
+        return 1
+    with SessionLocal() as s:
+        return len(reminders.recipients_for(s, to, chat, sender))
+
+
+def risk(action: dict, person: Person, chat: str = "", sender: dict | None = None) -> str:
+    """safe | touches (another person) | important (many people, files, data about people, the settings of SYSAI).
+    The code decides it from the action, not the model: a mass message «now» can never pass as a small thing."""
+    kind = action.get("type")
+    if kind in SAFE:
+        return "safe"
+    if kind in IMPORTANT:
+        return "important"
+    if kind == "remind":
+        to = action.get("to")
+        if to == "me":
+            return "safe"
+        if to in ("all", "reviewers"):
+            return "important"
+        count = remind_count(to, chat, sender) if chat else len(to or [])
+        if count >= mass_threshold() or (count > 1 and not action.get("at")):
+            return "important"
+        return "touches"
+    if kind == "mail_pass" and action.get("to") in (None, person.employee_id):
+        return "safe"  # «не моё»: the letter goes back to the leader, nobody else is written to
+    if kind == "cancel_reminder":
+        with SessionLocal() as s:
+            row = s.get(Reminder, action.get("reminder_id")) if isinstance(action.get("reminder_id"), int) else None
+            mine = row is not None and person.employee_id is not None and all(
+                p.get("employee_id") == person.employee_id for p in (row.recipients or []))
+        return "safe" if mine else "touches"
+    return "touches"
+
+
+def route(action: dict, person: Person, chat: str = "", sender: dict | None = None) -> str:
+    """auto (at once) | confirm (retold by the code, done on the person's own «да») | reviewers | commanders (a case
+    that waits for their approval). The director and the admins command; the reviewers confirm their own work and
+    send anything else important up; everybody else goes through the reviewers."""
+    level = risk(action, person, chat, sender)
+    if level == "safe" or (action.get("type") in DECISIONS and person.leader):
+        return "auto"
+    if person.commander:
+        return "confirm"
+    if person.reviewer:
+        return "confirm" if level == "touches" or action.get("type") in REVIEWER_DUTIES else "commanders"
+    return "reviewers"
+
+
+IMPORTANT_COMMANDER = ("Важное (напоминание или сообщение другим людям, рассылка, пересылка файлов, отчёт о людях, "
+                       "одобрение протокола, настройки SYSAI) код не делает сразу: он сам перескажет человеку кому, что и "
+                       "когда и сделает только после его «да». Поэтому в reply не пиши, что уже сделала или отправила, и "
+                       "не спрашивай «делаю?» сама — пересказ напишет код.")
+IMPORTANT_REVIEWER = ("Твою собственную работу проверяющего (одобрить или отклонить протокол и дело, передать ответ, назначить "
+                      "исполнителя) и напоминание одному-двум людям код перескажет и сделает после «да». Другое важное "
+                      "(рассылка многим, файлы, отчёт о людях, настройки SYSAI) по просьбе проверяющего решает директор "
+                      "или админ: код передаст им сам. В reply не пиши, что уже сделала.")
+IMPORTANT_OTHERS = ("Ты свободно разговариваешь с этим человеком и сразу делаешь только его собственные мелочи (свои задачи, "
+                    "сроки, заметки, напоминание себе, вопрос проверяющему). Всё, что касается других людей или важно "
+                    "(напомнить или написать другим, файлы, отчёты, настройки SYSAI, чужие личные данные), код передаст "
+                    "проверяющему: в reply скажи, что передала проверяющему и напишешь, когда он решит. Не обещай, что "
+                    "сделаешь сама.")
+
+
 def approval_hint(person: Person) -> dict:
-    """For the model: which of this person's requests go to the director first (nothing when everything runs at once)."""
-    if person.leader:
-        return {}
+    """For the model: what happens to this person's important requests, and which skills wait for the director."""
+    if person.commander:
+        return {"important_requests": IMPORTANT_COMMANDER}
+    if person.reviewer:
+        return {"important_requests": IMPORTANT_REVIEWER}
+    out = {"important_requests": IMPORTANT_OTHERS}
     waiting = {name: ("с одобрением руководителя" if mode == "approve" else "только предложение руководителю")
                for name, mode in modes().items() if mode != "auto" and available(SKILLS[name], person)}
-    return {"skills_with_approval": waiting} if waiting else {}
+    if waiting:
+        out["skills_with_approval"] = waiting
+    return out
 
 
 def transport() -> str:
@@ -473,7 +607,7 @@ def tools(person: Person) -> list:
 
 
 _INT_FIELDS = ("task_id", "employee_id", "question_id", "meeting_id", "reminder_id", "case_id", "order_id",
-               "template_id", "draft_id", "mail_id")
+               "template_id", "draft_id", "mail_id", "alert_id", "lead_minutes")
 
 
 def _as_int(value):
@@ -691,6 +825,10 @@ def check(action: dict, ctx: dict, person: Person, approvers=None) -> str:
                     return f"remind: у {', '.join(silent)} нет Telegram-контакта в справочнике, написать нельзя"
             else:
                 return 'remind: to это "me", "all", "reviewers" или список ID сотрудников'
+        if to != "me" and not str(action.get("at") or "").strip() and action.get("now") is not True:
+            return ("remind: не указано время. Спроси человека, когда напомнить, и не давай remind, пока он не "
+                    "ответит; now=true — только если он прямо сказал «сейчас» или «сразу». Если он просит включить или "
+                    "настроить напоминание о совещании из панели — это meeting_alert_switch / meeting_alert_edit")
         try:
             reminders.parse_when(action.get("at"))
         except reminders.WhenError as exc:
@@ -760,7 +898,48 @@ def check(action: dict, ctx: dict, person: Person, approvers=None) -> str:
         return ""
     if kind in ("mail_reply", "confirm_mail_reply", "mail_pass"):
         return _check_mail(action, ctx, person)
+    if kind in ("meeting_alert_switch", "meeting_alert_edit"):
+        return _check_alert(action, ctx, person)
     return f"неизвестное действие {kind!r}"
+
+
+def _check_alert(action: dict, ctx: dict, person: Person) -> str:
+    kind = action["type"]
+    if not person.leader:
+        return f"{kind}: напоминания из панели меняют только директор, админ и проверяющие"
+    alerts = {a["id"]: a for a in ctx.get("meeting_alerts") or []}
+    alert = alerts.get(action.get("alert_id"))
+    if alert is None:
+        return f"{kind}: напоминание не найдено в meeting_alerts"
+    if kind == "meeting_alert_switch":
+        if action.get("on") not in (True, False):
+            return "meeting_alert_switch: on это true или false"
+        if bool(action["on"]) == bool(alert.get("enabled")):
+            return (f"meeting_alert_switch: напоминание «{alert.get('title')}» уже "
+                    f"{'включено' if alert.get('enabled') else 'выключено'}: так и скажи человеку, ничего не делай")
+        return ""
+    changes = {k: action.get(k) for k in ("meet_time", "weekdays", "lead_minutes", "people") if action.get(k) is not None}
+    if not changes:
+        return "meeting_alert_edit: не сказано, что поменять: спроси"
+    if "people" in changes:
+        team = {p["id"] for p in ctx.get("team", [])}
+        if not isinstance(changes["people"], list) or not changes["people"] or any(x not in team for x in changes["people"]):
+            return "meeting_alert_edit: people — непустой список ID сотрудников из team"
+    try:
+        meeting_alerts.clean(_alert_values(alert, changes))
+    except meeting_alerts.AlertError as exc:
+        return f"meeting_alert_edit: {exc}"
+    return ""
+
+
+def _alert_values(alert: dict, changes: dict) -> dict:
+    """The panel form of the alert (meeting_alerts.clean) with the changes asked for."""
+    return {"title": alert.get("title"), "details": alert.get("details") or "",
+            "meet_time": changes.get("meet_time") or alert.get("meet_time"),
+            "lead_minutes": changes.get("lead_minutes") if changes.get("lead_minutes") is not None else alert.get("lead_minutes"),
+            "weekdays": changes.get("weekdays") if changes.get("weekdays") is not None else alert.get("weekdays"),
+            "once_date": alert.get("once_iso") or "",
+            "recipients": changes.get("people") if changes.get("people") is not None else alert.get("recipient_ids")}
 
 
 def _is_id(value) -> bool:
@@ -920,6 +1099,8 @@ def denied(action: dict, person: Person) -> bool:
         return person.order_scope == "self"
     if kind in ("relay_answer", "approve_meeting", "reject_meeting", "approve_case", "cancel_case"):
         return not person.reviewer
+    if kind in ("meeting_alert_switch", "meeting_alert_edit"):
+        return not person.leader
     if kind == "note":
         return action.get("employee_id") not in (None, employee.id if employee else None) and not person.full
     return False
@@ -1028,7 +1209,8 @@ def execute(action: dict, chat: str, employee_id, author: str, sender: dict | No
             people = reminders.recipients_for(s, action["to"], chat, sender)
             if not people:
                 raise SkillError("некому напоминать: у адресатов нет контактов или это сам автор просьбы")
-            due = max(reminders.parse_when(action.get("at")), now() + dt.timedelta(seconds=reminders.SEND_DELAY))
+            delay = reminders.MASS_DELAY if len(people) >= mass_threshold() else reminders.SEND_DELAY
+            due = max(reminders.parse_when(action.get("at")), now() + dt.timedelta(seconds=delay))  # «стоп» still in time
             reminder_id = reminders.create(s, chat=chat, requested_by=author, due=due, topic=str(action["topic"]),
                                            details=str(action.get("details") or ""), recipients=people)
             if action.get("meeting") is True and full:  # the alert from the panel that has not fired gives way to this
@@ -1042,6 +1224,17 @@ def execute(action: dict, chat: str, employee_id, author: str, sender: dict | No
             if not reminders.cancel(s, action["reminder_id"]):
                 raise SkillError("напоминание уже отправлено или отменено")
             meeting_alerts.release(s, action["reminder_id"])
+            s.commit()
+        elif kind in ("meeting_alert_switch", "meeting_alert_edit"):
+            try:
+                if kind == "meeting_alert_switch":
+                    meeting_alerts.switch(action["alert_id"], bool(action["on"]))
+                else:
+                    meeting_alerts.edit(action["alert_id"], {k: action.get(k) for k in
+                                                             ("meet_time", "weekdays", "lead_minutes", "people")})
+            except meeting_alerts.AlertError as exc:
+                raise SkillError(f"{kind}: {exc}") from exc
+            _remember(s, describe(action), kind="done", source="system", author=author)
             s.commit()
         elif kind == "deliver_files":
             s.commit()
@@ -1172,6 +1365,30 @@ def describe(action: dict) -> str:
             return f"напомнить {who or to} «{str(action.get('topic') or '')[:150]}» — {when}"
         if kind == "cancel_reminder":
             return f"отменить напоминание #{action.get('reminder_id')}"
+        if kind in ("meeting_alert_switch", "meeting_alert_edit"):
+            alert = s.get(MeetingAlert, action.get("alert_id")) if isinstance(action.get("alert_id"), int) else None
+            what = (f"«{alert.title}» ({meeting_alerts.days_text(alert.weekdays or [], alert.once_date.isoformat() if alert.once_date else '')} "
+                    f"в {alert.meet_time})") if alert else f"#{action.get('alert_id')}"
+            if kind == "meeting_alert_switch":
+                return f"{'включить' if action.get('on') else 'выключить'} напоминание о совещании {what}"
+            changes = [f"{k}={action[k]}" for k in ("meet_time", "weekdays", "lead_minutes") if action.get(k) is not None]
+            if action.get("people") is not None:
+                changes.append("кому: " + ", ".join(name(x) for x in action["people"]))
+            return f"изменить напоминание о совещании {what}: " + "; ".join(changes)
+        if kind in ("approve_meeting", "reject_meeting"):
+            meeting = s.get(Meeting, action.get("meeting_id")) if isinstance(action.get("meeting_id"), int) else None
+            title = f"«{meeting.title}»" if meeting else f"#{action.get('meeting_id')}"
+            return (f"разослать протокол и задачи совещания {title}" if kind == "approve_meeting"
+                    else f"отклонить протокол совещания {title}")
+        if kind == "assign_task":
+            to = "ассистенту" if action.get("to") == "assistant" else name(action.get("to"))
+            return f"назначить задачу {task(action.get('task_id'))} — {to}"
+        if kind == "relay_answer":
+            return f"передать сотруднику ответ: {str(action.get('message') or '')[:150]}"
+        if kind in ("approve_case", "cancel_case"):
+            case = s.get(Case, action.get("case_id")) if isinstance(action.get("case_id"), int) else None
+            what = f"«{case.title}»" if case else f"#{action.get('case_id')}"
+            return f"{'одобрить' if kind == 'approve_case' else 'отменить'} дело {what}"
         if kind == "deliver_files":
             count = len(action.get("document_ids") or [])
             return (f"{'упаковать в ZIP и ' if action.get('zip') else ''}отправить {count} файл(ов) "
@@ -1218,8 +1435,21 @@ def describe(action: dict) -> str:
 
 
 def run(action: dict, chat: str, person: Person, author: str, sender: dict | None = None) -> dict:
-    """Carries out a checked action in its mode: at once ({"done": True}) or as a case waiting for the director
-    ({"case_id": ..., "mode": "approve" | "suggest"})."""
+    """Carries out a checked action by its importance (route): at once ({"done": True}); kept for the person's own
+    «да» with the retelling the code wrote ({"pending": id, "recap": ...}); or as a case waiting for the reviewers,
+    or for the director and the admins ({"case_id": ..., "mode": ..., "routed": ..., "recap": ...})."""
+    from . import pending
+    way = route(action, person, chat, sender)
+    if way == "confirm":
+        pending_id, text = pending.create(action, chat=chat, person=person, author=author, sender=sender,
+                                          level=risk(action, person, chat, sender))
+        return {"pending": pending_id, "recap": text}
+    if way in ("reviewers", "commanders"):
+        mode = "suggest" if modes().get(action["type"]) == "suggest" else "approve"
+        case_id = cases.start_skill(action, describe(action), mode, chat=chat, requested_by=author,
+                                    employee_id=person.employee_id, sender=sender, full=person.full, leaders=way)
+        skill_stats.record(action["type"], "approval" if mode == "approve" else "suggested", chat=chat)
+        return {"case_id": case_id, "mode": mode, "routed": way, "recap": pending.routed_text(action, way)}
     mode = mode_for(action["type"], person)
     if mode != "auto":
         case_id = cases.start_skill(action, describe(action), mode, chat=chat, requested_by=author,

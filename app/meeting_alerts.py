@@ -165,6 +165,77 @@ def toggle(alert_id: int) -> bool:
         return bool(alert.enabled)
 
 
+def switch(alert_id: int, on: bool) -> bool:
+    """Switches an alert on or off (the AI employee, after the person's «да»); switched on, it starts with the next
+    occurrence — nobody is reminded of a meeting whose time has already come. Returns the new state."""
+    local_now = now().astimezone(reminders.zone())
+    with SessionLocal() as s:
+        alert = s.get(MeetingAlert, alert_id)
+        if alert is None:
+            raise AlertError("Напоминание не найдено")
+        alert.enabled = bool(on)
+        if alert.enabled:
+            _settle(alert, local_now)
+        s.commit()
+        return bool(alert.enabled)
+
+
+def edit(alert_id: int, changes: dict) -> None:
+    """Changes the time, days, lead or people of an alert, the rest stays (the same form rules as the panel)."""
+    with SessionLocal() as s:
+        alert = s.get(MeetingAlert, alert_id)
+        if alert is None:
+            raise AlertError("Напоминание не найдено")
+        values = {"title": alert.title, "details": alert.details or "", "meet_time": alert.meet_time,
+                  "lead_minutes": alert.lead_minutes, "weekdays": list(alert.weekdays or []),
+                  "once_date": alert.once_date.isoformat() if alert.once_date else "",
+                  "recipients": list(alert.recipients or [])}
+    for key, field in (("meet_time", "meet_time"), ("lead_minutes", "lead_minutes"), ("weekdays", "weekdays"),
+                       ("people", "recipients")):
+        if changes.get(key) is not None:
+            values[field] = changes[key]
+    save(values, alert_id)
+
+
+def for_agent() -> list:
+    """The alerts of the panel for the AI employee (the director, the admins and the reviewers see them): which are on,
+    when, for whom and when the next one goes."""
+    local_now = now().astimezone(reminders.zone())
+    with SessionLocal() as s:
+        people = {e.id: {"name": e.name, "reachable": reminders.reachable(e)} for e in s.query(Employee).all()}
+        out = []
+        for alert in s.query(MeetingAlert).order_by(MeetingAlert.meet_time, MeetingAlert.id).all():
+            v = view(alert, people, local_now)
+            out.append({"id": v["id"], "enabled": v["enabled"], "title": v["title"], "details": v["details"],
+                        "meet_time": v["meet_time"], "lead_minutes": v["lead_minutes"], "lead_text": v["lead_text"],
+                        "weekdays": v["weekdays"], "days": [WEEKDAYS[i] for i in v["weekdays"]],
+                        "once_iso": v["once_iso"], "people": [p["name"] for p in v["people"]],
+                        "recipient_ids": v["recipient_ids"], "next": v["next"]})
+        return out
+
+
+def next_if_on(alert_id: int) -> str:
+    """When the first reminder would go if this alert were switched on now (nothing is changed)."""
+    local_now = now().astimezone(reminders.zone())
+    with SessionLocal() as s:
+        alert = s.get(MeetingAlert, alert_id)
+        if alert is None:
+            return ""
+        s.expunge(alert)
+    alert.enabled = True
+    _settle(alert, local_now)
+    text = _next_text(alert, local_now)
+    return text.removeprefix("следующее напоминание: ") if text.startswith("следующее") else ""
+
+
+def days_text(weekdays: list, once_iso: str = "") -> str:
+    if once_iso:
+        return dt.date.fromisoformat(once_iso).strftime("%d.%m.%Y")
+    if sorted(weekdays or []) == [0, 1, 2, 3, 4]:
+        return "по будням"
+    return "по " + ", ".join(WEEKDAYS[i].lower() for i in sorted(weekdays or [])) if weekdays else "без дней"
+
+
 def delete(alert_id: int) -> None:
     with SessionLocal() as s:
         alert = s.get(MeetingAlert, alert_id)

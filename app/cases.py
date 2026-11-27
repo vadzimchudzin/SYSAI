@@ -100,10 +100,20 @@ def _event(s, case_id: int, kind: str, text: str, step_id=None, data=None):
     s.add(CaseEvent(case_id=case_id, step_id=step_id, kind=kind, text=str(text)[:1500], data=data))
 
 
-def _leaders() -> list:
+def _leaders(who: str = "reviewers") -> list:
     """Who runs the cases day to day: the reviewers (full rights). The director only watches and is told only when
-    there are no reviewers."""
+    there are no reviewers. who="commanders": a reviewer's own important request — the director and the admins
+    decide it (agent_skills.route); the reviewers when neither is set."""
+    if who == "commanders":
+        refs = list(settings_store.get("director_chat_ids") or []) + list(settings_store.get("admin_chat_ids") or [])
+        if refs:
+            return list(dict.fromkeys(refs))
     return list(settings_store.get("approver_chat_ids") or []) or list(settings_store.get("director_chat_ids") or [])
+
+
+def needs_commander(s, case) -> bool:
+    """The case waits for the director or an admin, not for a reviewer (a reviewer's own important request)."""
+    return any(x.tool == "run_skill" and (x.args or {}).get("leaders") == "commanders" for x in case.steps)
 
 
 # ----------------------------------------------------------------------------- people and plans
@@ -411,9 +421,9 @@ def _send_text(ref: str, text: str) -> dict:
     return sent
 
 
-def _tell_leaders(case_id: int, purpose: str, extra: dict, document=None) -> int:
+def _tell_leaders(case_id: int, purpose: str, extra: dict, document=None, who: str = "reviewers") -> int:
     """A text for the director (or the reviewers) about the case; failures are logged, never raised."""
-    leaders = _leaders()
+    leaders = _leaders(who)
     if not leaders or not userbot.ai_mode():
         return 0
     with SessionLocal() as s:
@@ -863,7 +873,7 @@ def _close_step(case_id: int, step_id: int) -> bool:
 
 # ----------------------------------------------------------------------------- a skill waiting for the director
 def start_skill(action: dict, summary: str, mode: str, *, chat: str, requested_by: str, employee_id=None,
-                sender: dict | None = None, full: bool = False) -> int:
+                sender: dict | None = None, full: bool = False, leaders: str = "reviewers") -> int:
     """A request from the chat whose skill needs the director (Skills page: «с подтверждением» or «только предложить»):
     a case of run_skill → close that waits for the approval, then does it and tells the person who asked."""
     mode = mode if mode in ("approve", "suggest") else "approve"
@@ -875,14 +885,14 @@ def start_skill(action: dict, summary: str, mode: str, *, chat: str, requested_b
                      args={"skill": action.get("type"), "action": dict(action), "summary": summary[:500],
                            "chat": str(chat), "employee_id": employee_id, "author": requested_by[:120],
                            "sender": sender or {}, "full": bool(full), "requested_by": requested_by[:120],
-                           "requested_chat": str(chat)}),
+                           "requested_chat": str(chat), "leaders": leaders}),
             CaseStep(position=1, tool="close", args={})])
         s.add(case)
         s.flush()
         _event(s, case.id, "planned", f"Просьба от {requested_by or 'сотрудника'}: {summary}")
         s.commit()
         case_id = case.id
-    _tell_leaders(case_id, "approval", {"plan": summary, "autonomy": mode, "requested_by": requested_by})
+    _tell_leaders(case_id, "approval", {"plan": summary, "autonomy": mode, "requested_by": requested_by}, who=leaders)
     return case_id
 
 
@@ -1961,13 +1971,14 @@ def waiting_view(employee_id) -> list:
         return out
 
 
-def decisions_view() -> list:
-    """Cases waiting for the director (plans to approve, transfers to allow, stopped cases)."""
+def decisions_view(commander: bool = True) -> list:
+    """Cases waiting for the director (plans to approve, transfers to allow, stopped cases). A reviewer does not see
+    the ones only the director or an admin decide."""
     with SessionLocal() as s:
         return [{"id": c.id, "title": c.title, "status": c.status, "status_ru": STATUS_RU.get(c.status, c.status),
                  "plan": describe_plan(s, c), "note": c.note or None}
                 for c in s.query(Case).filter(Case.status.in_(("awaiting_approval", "suggested", "attention")))
-                .order_by(Case.id).limit(10)]
+                .order_by(Case.id).limit(20) if commander or not needs_commander(s, c)][:10]
 
 
 def for_meeting(meeting_id: int) -> dict:

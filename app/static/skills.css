@@ -189,3 +189,12 @@
   .sk-head .btn { width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) { .sk-page * { transition: none !important; } }
+
+/* Важное — только после «да» */
+.sk-important { grid-template-columns: minmax(0, 1fr) 220px; align-items: start; }
+.sk-important .sk-who-what { margin-top: 10px; }
+.sk-important .sk-who-what th, .sk-important .sk-who-what td { font-size: 13px; }
+.sk-mass { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.sk-mass input { width: 64px; min-height: 36px; }
+@media (max-width: 720px) { .sk-important { grid-template-columns: 1fr; } }
+@container sk (max-width: 820px) { .sk-important { grid-template-columns: 1fr; } }

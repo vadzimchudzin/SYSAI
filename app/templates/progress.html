@@ -17,5 +17,18 @@
 {% include "_progress_feed.html" %}
 </div>
 <p class="muted small" id="progress-live">Обновляется само, без перезагрузки страницы.</p>
+{% if admin and confirmations %}
+<section class="card pg-confirm" id="confirmations" aria-labelledby="confirmations-title">
+  <h2 id="confirmations-title">Важное — после «да»</h2>
+  <p class="muted small">Что ИИ-сотрудник пересказал перед важным действием и чем кончилось: кто просил, что ему сказано, ответ.</p>
+  <div class="tbl"><table>
+    <thead><tr><th>Когда</th><th>Кто просил</th><th>Что пересказано</th><th>Итог</th></tr></thead>
+    <tbody>{% for c in confirmations %}
+      <tr><td class="nowrap">{{ c.at.strftime('%d.%m %H:%M') }}</td><td>{{ c.who }}</td><td>{{ c.recap }}</td>
+        <td><span class="pill {{ 'green' if c.status == 'done' else 'gray' if c.status in ('superseded', 'expired', 'declined') else 'red' if c.status in ('failed', 'stopped') else 'blue' }}">{{ c.status_ru }}</span>{% if c.note %}<div class="muted small">{{ c.note }}</div>{% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+</section>
+{% endif %}
 <script src="{{ asset('progress.js') }}" defer></script>
 {% endblock %}

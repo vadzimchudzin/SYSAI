@@ -34,6 +34,11 @@ def send_photos(start=700):
         agent.handle_incoming(incoming(60, "omg", message_id=start + i, document=doc(data, "фото.jpg", "image/jpeg")))
 
 
+def tgacc_files_sent():
+    from app import userbot
+    return list(getattr(userbot.backend, "files", []))
+
+
 def order(cmodel, team, zip_it=True):
     """The model reads recent_files and recent_cases and orders the delivery (what a good answer looks like)."""
     seen = {}
@@ -46,6 +51,8 @@ def order(cmodel, team, zip_it=True):
              "archive_name": "Скриншоты для Вадима", "note": "Скриншоты для Вадима"}]}
     cmodel.decisions.append(decide)
     agent.handle_incoming(incoming(60, "omg", text="Это всё нужно запаковать и отправить зипом", message_id=800))
+    assert not tgacc_files_sent(), "files go only after the «да» to what the code retold"
+    agent.handle_incoming(incoming(60, "omg", text="да", message_id=799))
     return seen
 
 

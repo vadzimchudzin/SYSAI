@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from app import agent, llm, reminders, settings_store, transcribe, userbot
+from app import agent, llm, pending, reminders, settings_store, transcribe, userbot
 from app.db import ConversationMessage, Employee, Reminder, SessionLocal, now
 from test_ai_mode import FakeModel, _facts, incoming, make_meeting, tgacc  # noqa: F401  (fixtures)
 
@@ -85,14 +85,20 @@ def in_hours(hours):
     return (dt.datetime.now(reminders.zone()) + dt.timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M")
 
 
-def director(model, decision, text="напомни"):
+def director(model, decision, text="напомни", confirm=True):
+    """The director asks; a reminder to other people is retold by the code and done on the director's «да»."""
     model.decisions.append(decision)
     agent.handle_incoming(incoming(user_id=7, username="boss", name="Директор", text=text,
                                    message_id=int(now().timestamp() * 1000) % 10**8 + len(model.calls)))
+    if confirm and pending.waiting("7"):
+        agent.handle_incoming(incoming(user_id=7, username="boss", name="Директор", text="да",
+                                       message_id=int(now().timestamp() * 1000) % 10**8 + len(model.calls) + 50_000))
 
 
 def remind(to, at=None, topic="Совещание сегодня", details="в 15:00, переговорная 2", reply="Напомню"):
-    return {"reply": reply, "actions": [{"type": "remind", "to": to, "at": at, "topic": topic, "details": details}]}
+    """No time means the person said «сейчас» (now=true): without it the code asks for the time."""
+    return {"reply": reply, "actions": [{"type": "remind", "to": to, "at": at, "topic": topic, "details": details,
+                                         **({"now": True} if at is None else {})}]}
 
 
 def everyone(facts):
@@ -234,7 +240,9 @@ def test_the_director_asks_to_remind_everyone_and_gets_a_report(tgacc, model):
     make_meeting()
     director(model, lambda facts: remind(everyone(facts), reply="Напомню Ивану и Анне про совещание"),
              "напомни всем, что сегодня совещание в 15:00")
-    assert ("7", "Напомню Ивану и Анне про совещание") in tgacc.sent       # the answer goes first
+    asked, done = tgacc.sent[0], tgacc.sent[1]                         # the code retells, the director says «да»
+    assert asked[0] == "7" and asked[1].startswith("Проверю перед отправкой: напомнить 2 чел. (Анна Орлова, Иван Петров)")
+    assert "СЕЙЧАС" in asked[1] and done == ("7", done[1]) and done[1].startswith("Готово: напоминание поставлено")
     assert [r[1] for r in reminder_rows()] == ["pending"]
     reminders.run_due()
     assert ("@ivan", "[reminder:Иван Петров] Совещание сегодня | в 15:00, переговорная 2") in tgacc.sent
@@ -278,7 +286,7 @@ def test_a_reminder_waits_for_its_time(tgacc, model):
     make_meeting()
     director(model, lambda facts: remind(everyone(facts), at=in_hours(3)), "напомни за три часа")
     reminders.run_due()
-    assert [ref for ref, _ in tgacc.sent] == ["7"] and reminder_rows()[0][1] == "pending"
+    assert {ref for ref, _ in tgacc.sent} == {"7"} and reminder_rows()[0][1] == "pending"   # retold, «да», «готово»
     with SessionLocal() as s:
         s.query(Reminder).update({"due_at": now() - dt.timedelta(minutes=1)})
         s.commit()
@@ -304,6 +312,8 @@ def test_a_bad_time_is_explained_to_the_model_which_corrects_itself(tgacc, model
     model.decisions.append(lambda facts: remind(everyone(facts), at=in_hours(2)))
     agent.handle_incoming(incoming(user_id=7, username="boss", name="Директор", text="напомни", message_id=21))
     assert fragment in model.calls[1]["user"]
+    assert reminder_rows() == []                                   # the corrected one waits for the director's «да»
+    agent.handle_incoming(incoming(user_id=7, username="boss", name="Директор", text="да", message_id=22))
     assert len(reminder_rows()) == 1
 
 
