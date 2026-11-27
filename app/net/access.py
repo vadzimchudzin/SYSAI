@@ -843,8 +843,10 @@ def document(agent_id: int, server: str = "", session=None) -> dict:
         from . import soul
         tools = hub.delivered_tools(ctx, rules)
         cache = cache_tiers(rules)
+        from . import memory
         character = soul.for_agent(agent.name, (user.display_name or user.username) if user else "",
-                                   user.username if user else "", dept.name if dept else "")
+                                   user.username if user else "", dept.name if dept else "",
+                                   memory=memory.configured())
         offer = synchronizer_offer()
         from . import desktop
         window = desktop.offer(offer["auto_update"])

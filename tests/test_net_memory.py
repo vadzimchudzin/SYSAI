@@ -134,3 +134,13 @@ def test_health_tells_unknown_from_down_and_the_watch_asks_hindsight(hindsight, 
         memory.stop_watch()
     assert asked == ["http://hindsight:8888/health"]
     assert memory.status(probe=False) == {"configured": True, "ok": True, "why": ""}
+
+
+def test_the_character_tells_to_look_into_the_shared_memory_only_when_it_is_on(net_agent, monkeypatch):
+    from app.net import access
+    monkeypatch.setattr(config, "MEMORY_URL", "")
+    assert "hindsight_recall" not in access.document(net_agent["id"])["doc"]["soul"]
+    monkeypatch.setattr(config, "MEMORY_URL", "http://hindsight:8888")
+    monkeypatch.setattr(config, "MEMORY_KEY", "hs-secret")
+    soul = access.document(net_agent["id"])["doc"]["soul"]
+    assert "## Долгосрочная память" in soul and "hindsight_recall" in soul and "hindsight_retain" in soul

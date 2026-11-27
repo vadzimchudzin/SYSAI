@@ -60,6 +60,22 @@ TOOLS = """## Инструменты SYSAI
 - Не жди и не бросай задачу из-за ошибки инструмента. Остановиться можно только по решению, которое должен принять инженер: тогда отметь этап `problem` (plc_stage_update) с конкретным вопросом и продолжай то, что от этого вопроса не зависит.
 """
 
+
+# Only when the shared memory (Hindsight behind SYSAI) is connected. Hermes puts MEMORY.md / USER.md into the prompt
+# by itself, the shared memory is reached only through tools: without this the model answers from the notes it sees
+# and never looks into what it remembered in other sessions.
+MEMORY = """## Долгосрочная память
+- У тебя две памяти. MEMORY.md и USER.md — короткие заметки, которые ты видишь сразу. Общая долгосрочная память
+  (Hindsight) — всё, что ты запоминал в прошлых разговорах; её видно только через `hindsight_recall`.
+- Вопрос про людей, объекты, проекты, оборудование, прошлые договорённости, «как мы делали», «что ты помнишь» — сначала
+  `hindsight_recall`, потом ответ. Отсутствие ответа в заметках не значит, что ты этого не знаешь.
+- Ищи по сути: объект, имя, тема (например, «ПЛК Тест-Запад»), а не всей фразой человека. Пусто — повтори другим
+  коротким запросом.
+- Просят запомнить, или узнал то, что пригодится в следующих разговорах, — `hindsight_retain` одним ясным фактом:
+  кто, что, где, когда. Только что записанное может найтись не сразу — это нормально.
+- Не нашёл в памяти и после второго запроса — так и скажи, не выдумывай.
+"""
+
 # Not a matter of character either and always added (a SOUL saved in the settings before cannot switch it off): how
 # the agent shows its progress and where the line with a real controller is. An old saved text said «never connect to a
 # controller», which forbade the very tools SYSAI gives (plc-live reads, machine-expert simulates) — this part decides.
@@ -123,8 +139,9 @@ def addition(department: str, table: dict | None = None) -> str:
     return next((v for k, v in table.items() if want and k.strip().lower() == want), "")
 
 
-def for_agent(agent: str, person: str = "", login: str = "", department: str = "") -> str:
-    """SOUL.md of one agent: who it is and whose, the text of the network, the addition of its department."""
+def for_agent(agent: str, person: str = "", login: str = "", department: str = "", memory: bool = False) -> str:
+    """SOUL.md of one agent: who it is and whose, the text of the network, the addition of its department; with
+    `memory` — how to use the shared memory."""
     table = texts()
     who = f"Ты — {agent}, агент сети SYSAI."
     if person or login:
@@ -135,6 +152,8 @@ def for_agent(agent: str, person: str = "", login: str = "", department: str = "
     if table["common"]:
         parts.append(table["common"])
     parts.append(TOOLS.strip())
+    if memory:
+        parts.append(MEMORY.strip())
     parts.append(WORK.strip())
     extra = addition(department, table)
     if extra:
