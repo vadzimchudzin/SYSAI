@@ -2462,3 +2462,40 @@ test('вопрос агента с вариантами-программами �
   const chat = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'chat.js'), 'utf8');
   assert.ok(chat.includes('logoFor(optionLabel(o))') && chat.includes('icons[c] || logoFor(c)'));
 });
+
+// «Скомпилировали в самой программе»: след удачной компиляции рядом с проектом, новее момента открытия
+test('a compile in the vendor program is seen by what it leaves next to the project', () => {
+  const dir = tmp();
+  const since = Date.now() - 60000;
+  const put = (name, ago) => {
+    const p = path.join(dir, name);
+    fs.writeFileSync(p, 'x');
+    const t = new Date(Date.now() - ago);
+    fs.utimesSync(p, t, t);
+  };
+  put('Line.project', 1000);
+  put('Line.Old.compileinfo', 120000);           // a compile from before the project was opened: not this one
+  assert.equal(apps.compiledSince('me', dir, since), null);
+  put('Line.Application.compileinfo', 500);
+  assert.equal(path.basename(apps.compiledSince('me', dir, since).file), 'Line.Application.compileinfo');
+  put('Line.cxob', 200);
+  assert.equal(path.basename(apps.compiledSince('easybuilder', dir, since).file), 'Line.cxob');
+  assert.equal(apps.compiledSince('hawell', dir, since), null);     // Happy leaves no known trace: buttons only
+  assert.equal(apps.compiledSince('me', path.join(dir, 'nope'), since), null);
+  // the page hears it and tells the agent; the main process watches what it opened
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  assert.ok(main.includes("send('apps:compiled'") && main.includes('watchCompile(r)'));
+  const preload = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8');
+  assert.ok(preload.includes("onCompiled: on('apps:compiled')"));
+});
+
+test('the compile card asks the agent to compile here or to connect, read-only', () => {
+  const p = projectPrompts({ name: 'Элеватор', path: 'C:\\P\\Элеватор' });
+  assert.match(p.compileHere, /me_find/);
+  assert.match(p.compileHere, /me_build/);
+  assert.match(p.connect, /только на чтение/);
+  assert.match(p.connect, /Ничего не загружай/);
+  assert.match(p.compiled, /перечитай проект/);
+  const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'app.js'), 'utf8');
+  assert.ok(app.includes("say('compileHere'") && app.includes("say('connect'") && app.includes('api.apps.onCompiled'));
+});

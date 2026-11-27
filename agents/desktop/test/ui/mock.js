@@ -56,6 +56,13 @@
     tool('t6', 'mcp__plc_kit__plc_project_build: ' + PROJECT, { project_dir: PROJECT }, 'completed', 'Elevator.project собран: 12 FB, 96 каналов, OPC UA');
     tool('t7', 'mcp__machine_expert__me_build: plc/Elevator.project', { file: 'plc/Elevator.project' }, scene === 'work' ? 'in_progress' : 'completed',
       scene === 'work' ? null : '0 ошибок, 2 предупреждения');
+    if (scene === 'compile') {   // сборка дошла до файла проекта при открытом разговоре — под ней плашка компиляции
+      setTimeout(() => {
+        tool('t8', 'mcp__plc_kit__plc_project_build: ' + PROJECT, { project_dir: PROJECT }, 'in_progress');
+        u({ sessionUpdate: 'tool_call_update', toolCallId: 't8', status: 'completed', content: out('Elevator.project собран заново: 12 FB, 96 каналов') });
+      }, 800);
+      return;
+    }
     if (scene !== 'work') {
       u({ sessionUpdate: 'agent_message_chunk', content: text('Компиляция прошла: **0 ошибок**, 2 предупреждения (неиспользуемые переменные `GVL.tmp1`, `GVL.tmp2`).\n\n| Этап | Состояние |\n|---|---|\n| Программа ПЛК | готово |\n| Компиляция | готово |\n| Экраны | следующий |\n\nДальше — проверка в симуляции и экраны.') });
     }
@@ -85,7 +92,7 @@
       notify: async () => {}, respond: async () => {},
       onState: on('acp:state'), onNotification: on('acp:notification'), onRequest: on('acp:request'), onRequestGone: on('acp:request-gone'),
     },
-    auto: { get: async () => ({ on: true, count: 3, project: 'Элеватор Благовещенск' }), set: async (v) => ({ on: v, count: 3 }),
+    auto: { get: async () => ({ on: true, count: 3, project: 'Элеватор Благовещенск', root: '/tmp/sysai-ui-demo' }), set: async (v) => ({ on: v, count: 3 }),
       recent: async () => [], undo: async () => ({}), onState: on('auto:state'), onToggle: on('auto:toggle') },
     fs: {
       places: async () => [], drives: async () => [], list: async () => ({ path: 'C:\\', items: [] }),
@@ -178,6 +185,7 @@
         { id: 'hawell', title: 'Haiwell Happy', kind: 'plc', open: 'file', file: PROJECT + '/hawell/Line.gpc', vendor: 'Haiwell', serves: 'контроллеры Haiwell — проект .gpc, программа LD' },
       ],
       open: async (id) => ({ id, exe: '', file: '', clipboard: false, auto: true }),
+      onCompiled: on('apps:compiled'),
 
       // «где и что будет»: в стенде железо проекта — M241 и панель cMT3072X
       plan: async () => {
@@ -250,6 +258,12 @@
         enum: ['Machine Expert', 'Haiwell Happy'],
         'x-icons': { 'Machine Expert': 'img/format-me.svg', 'Haiwell Happy': 'img/format-hawell.svg' } } } },
     } }), 900);
+  }
+  // ?scene=compile — плашка компиляции под сборкой; ?scene=compile&seen=1 — инженер скомпилировал в Machine Expert,
+  // окно увидело след компиляции рядом с проектом и само сказало агенту
+  if (scene === 'compile' && /[?&]seen=1/.test(location.search)) {
+    setTimeout(() => emit('apps:compiled', { id: 'me', file: PROJECT + '/plc/Elevator.project',
+      marker: PROJECT + '/plc/Elevator.Application.compileinfo', at: Date.now() }), 2500);
   }
   if (scene === 'swarm') {
     setTimeout(() => { const b = document.querySelector('.comb-btn'); if (b) b.click(); }, 700);

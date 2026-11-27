@@ -197,4 +197,37 @@ function environment(facts = {}, openers = []) {
   };
 }
 
-module.exports = { FORMATS, IDS, VENDORS, LANGUAGES, format, candidates, detect, projectRoot, pasteScript, plan, environment, pickFor };
+// «Скомпилировали в самой программе»: что программа пишет рядом с проектом после удачной компиляции. Machine Expert
+// (CODESYS) — `<проект>.<приложение>.compileinfo` после сборки приложения; EasyBuilder Pro — `<проект>.cxob` / `.exob`
+// (результат «Компилировать»). Файл новее момента, когда окно открыло проект в программе, — компиляция прошла. С
+// ошибками программа этих файлов не обновляет — тогда инженер жмёт «Есть ошибки». Haiwell Happy и ONI Visual Studio
+// такого следа не оставляют (или он не известен) — у них только кнопки. Проверено по описанию CODESYS и EasyBuilder,
+// на живом Machine Expert — нет (B2).
+const COMPILED = { me: ['.compileinfo'], easybuilder: ['.cxob', '.exob'] };
+
+// -> {file, mtime} | null: самый свежий след компиляции формата id в папке dir, новее since (мс).
+// list(dir) -> [{name, mtime}] — подставляется в тестах; по умолчанию читает папку.
+function compiledSince(id, dir, since, list) {
+  const exts = COMPILED[id];
+  if (!exts || !dir) return null;
+  const entries = (list || listDir)(dir);
+  let best = null;
+  for (const e of entries) {
+    const low = e.name.toLowerCase();
+    if (!exts.some((x) => low.endsWith(x))) continue;
+    if (e.mtime > since && (!best || e.mtime > best.mtime)) best = { file: path.join(dir, e.name), mtime: e.mtime };
+  }
+  return best;
+}
+
+function listDir(dir) {
+  const fs = require('node:fs');
+  try {
+    return fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isFile())
+      .map((d) => ({ name: d.name, mtime: fs.statSync(path.join(dir, d.name)).mtimeMs }));
+  } catch {
+    return [];
+  }
+}
+
+module.exports = { FORMATS, IDS, VENDORS, LANGUAGES, COMPILED, format, candidates, detect, projectRoot, pasteScript, plan, environment, pickFor, compiledSince };
