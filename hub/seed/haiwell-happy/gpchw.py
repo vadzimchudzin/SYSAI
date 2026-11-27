@@ -1,10 +1,12 @@
 """Haiwell Happy hardware section (S1): the controller and its expansion modules.
 
 S1 = settings header, u8 module count, then 18 bytes per module (CPU first):
-    u8 module code (Modlue_EN.lst of HaiwellHappy V2.2.13), 01 00, u8 id, 00, u8 kind (03 digital, 00 analog),
-    u8 DI count, u16 first X address, u8 DO count, u16 first Y address, u8 AI count, u16 first AI address,
+    u8 module code (Modlue_EN.lst of HaiwellHappy V2.2.13), 01 00 (00 00 in the B series), u16 offset of the
+    module's settings block in S1, u8 input filter (3 if the module has inputs, else 0), u8 DI count,
+    u16 first X address, u8 DO count, u16 first Y address, u8 AI count, u16 first AI address,
     u8 AQ count, u16 first AQ address
-then per-channel settings of analog modules (not decoded). Checked on 434 project files: 415 read, the rest are
+then the settings blocks, CPU first, one after another (u8 length - 1, then the settings; see build_s1). All 436
+project files of the collection follow this chain. Checked on 434 project files: 415 read, the rest are
 projects whose header is laid out differently (see docs/opo/HAIWELL_GPC_FORMAT.md, section "Hardware").
 """
 from __future__ import annotations
@@ -207,7 +209,7 @@ def _records(s1: bytes, p: int):
     out = []
     for k in range(n):
         r = s1[p + 1 + RECORD * k:p + 1 + RECORD * (k + 1)]
-        if r[1:3] != b"\x01\x00" or r[0] not in MODULES:
+        if r[1] not in (0, 1) or r[2] != 0 or r[0] not in MODULES:      # 00 00 in the B series, else 01 00
             return None
         di, x, do, y, ai, ai0, aq, aq0 = r[6], *struct.unpack_from("<H", r, 7), r[9], \
             *struct.unpack_from("<H", r, 10), r[12], *struct.unpack_from("<H", r, 13), r[15], \
@@ -294,8 +296,59 @@ def cpu_s1(name: str):
     return bytes.fromhex(raw) if raw else None
 
 
-def build_s1(modules: list):
-    """S1 for the controller of the object (plan() output, CPU first), or None to keep the template's."""
+# Settings block of a module that has analog channels — as Happy writes it for a newly plugged module (seen in
+# projects; the e8 03 / 34 21 words are the channel defaults). A module of another kind with no entry here cannot
+# be written yet: its settings are not known.
+ANALOG_BLOCKS = {
+    "S04AI024N": "23 04 00 00" + " 00 05 e8 03 00 00 00 00" * 4,
+    "S04RC024N": "23 04 00 00" + " 10 05 34 21 30 f8 00 00" * 4,
+    "S04XA024N": "23 0c 00 00 00 05 e8 03 00 00 00 00 00 05 e8 03 00 00 00 00 10 00 e8 03 00 00 00 00 00 00 e8 03"
+                 " 00 00 00 00",
+}
+
+
+def _module_block(m: dict) -> bytes:
+    """Settings block of an expansion module in the tail of S1: u8 length - 1, then the settings. Digital modules:
+    00 with no outputs, else 02 and ceil(DO / 8) + 2 zero bytes (A16XDT, H40XDT, H64XDT, H36DOT)."""
+    if m["kind"] == "digital":
+        if not m["do"]:
+            return b"\x00"
+        n = (m["do"] + 7) // 8
+        return bytes([n + 3, 2]) + bytes(n + 2)
+    raw = ANALOG_BLOCKS.get(m["name"])
+    if raw is None:
+        raise ValueError(f"модуль {m['name']} пока нельзя записать в конфигурацию: неизвестны его настройки "
+                         f"(известны дискретные модули и {', '.join(sorted(ANALOG_BLOCKS))})")
+    return bytes.fromhex(raw)
+
+
+def _record(code: int, mark: int, ptr: int, flt: int, m: dict) -> bytes:
+    return struct.pack("<BBBHBBHBHBHBH", code, mark, 0, ptr, flt, m["di"], m["first_x"], m["do"],
+                       0x600 + m["first_y"], m["ai"], 0x8000 + m["first_ai"], m["aq"], 0x8100 + m["first_aq"])
+
+
+def build_s1(modules: list, base: bytes | None = None):
+    """S1 for the controller of the object and its expansions (plan() output, CPU first), or None to keep the
+    template's. base: S1 to take the settings header, the CPU record and the CPU settings from — by default the one
+    Happy writes for a new project on this CPU (cpu_s1). Every record points (u16, absolute) at its settings block
+    in the tail; the blocks follow one another; the CPU block holds one more absolute pointer at its byte 2."""
     if not modules or modules[0]["kind"] != "cpu":
         return None
-    return cpu_s1(modules[0]["name"])
+    base = base if base is not None else cpu_s1(modules[0]["name"])
+    if base is None:
+        return None
+    p = next((p for p in range(20, min(len(base), 120)) if _records(base, p)), None)
+    if p is None:
+        raise ValueError("в шаблоне конфигурации не найден список модулей")
+    head, cpu_rec = base[:p], base[p + 1:p + 1 + RECORD]
+    old = struct.unpack_from("<H", cpu_rec, 3)[0]
+    cpu_blk = bytearray(base[old:old + base[old] + 1])
+    blocks = [_module_block(m) for m in modules[1:]]
+    at = p + 1 + RECORD * len(modules)
+    struct.pack_into("<H", cpu_blk, 2, struct.unpack_from("<H", cpu_blk, 2)[0] - old + at)
+    recs = [cpu_rec[:3] + struct.pack("<H", at) + cpu_rec[5:]]
+    at += len(cpu_blk)
+    for m, blk in zip(modules[1:], blocks):
+        recs.append(_record(m["code"], cpu_rec[1], at, 3 if m["di"] else 0, m))
+        at += len(blk)
+    return head + bytes([len(modules)]) + b"".join(recs) + bytes(cpu_blk) + b"".join(blocks)

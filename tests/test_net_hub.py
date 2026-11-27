@@ -368,7 +368,7 @@ def test_bundled_easybuilder_packages_download_without_publishing(client, net_ag
                                ('machine-expert', '0.1.4', 'TOOL.md'), ('pic-index', '1.1.0', 'TOOL.md'),
                                ('doc-kit', '1.1.2', 'TOOL.md'), ('plc-project', '2.11.0', 'SKILL.md'),
                                ('project-docs', '1.2.0', 'SKILL.md'), ('drawing-kit', '1.1.2', 'TOOL.md'), ('plc-live', '1.0.2', 'TOOL.md'),
-                               ('oni-project', '1.0.0', 'TOOL.md'), ('haiwell-happy', '1.6.0', 'TOOL.md'),
+                               ('oni-project', '1.0.0', 'TOOL.md'), ('haiwell-happy', '1.7.0', 'TOOL.md'),
                                ('asutp-kb', '1.0.0', 'SKILL.md')]:
         assert f'/hub/bundled/{name}.zip' in page.text
         result = client.get(f'/hub/bundled/{name}.zip')

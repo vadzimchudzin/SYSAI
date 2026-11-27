@@ -219,7 +219,7 @@ def test_the_server_says_which_environment_it_is():
                          input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n",
                          capture_output=True, text=True, encoding="utf-8", timeout=120)
     got = json.loads(out.stdout.strip().splitlines()[0])["result"]
-    assert got["serverInfo"] == {"name": "haiwell-happy", "title": "Haiwell Happy (.gpc, LD)", "version": "1.6.0"}
+    assert got["serverInfo"] == {"name": "haiwell-happy", "title": "Haiwell Happy (.gpc, LD)", "version": "1.7.0"}
     assert "hawell_write" in got["instructions"] and "закрыт" not in got["instructions"]
 
 
@@ -323,3 +323,54 @@ def test_write_takes_blocks_and_reads_them_back(tmp_path):
     assert out["ok"] and out["blocks"] == 2 and out["read_back_matches"] is True
     with pytest.raises(hawell.HawellError, match="нет процессора"):
         hawell.write(tmp_path / "p.gpc", [["LD X0", "OUT Y0"]], controller="H40DI")
+
+
+def _chain(s1):
+    """Settings blocks of S1, following the offsets in the records: [(name, block bytes)]; checks that the blocks
+    follow one another to the end of the section, as in every project of Happy."""
+    import struct
+    p = next(p for p in range(20, 120) if gpchw._records(s1, p))
+    out, at = [], p + 1 + 18 * s1[p]
+    for k in range(s1[p]):
+        rec = s1[p + 1 + 18 * k:p + 19 + 18 * k]
+        assert struct.unpack_from("<H", rec, 3)[0] == at
+        blk = s1[at:at + s1[at] + 1]
+        out.append((gpchw.MODULES[rec[0]][0], rec[5], blk))
+        at += len(blk)
+    assert at == len(s1)
+    return out
+
+
+def test_the_hardware_section_has_the_expansion_modules():
+    """Before, the written project had the controller only: Happy showed «Number of extension modules: 0» for
+    T60S0T + H40DI + 2×H64XDT + H40DI. The blocks are what Happy writes (ЕФБШ-600.01, 436 projects of the collection)."""
+    plan = gpchw.plan(gpchw.find_models("T60S0T, H40DI, 2×H64XDT, H40DI"))
+    s1 = gpchw.build_s1(plan)
+    got = gpchw.modules(s1)
+    assert [(m["name"], m["first_x"], m["first_y"]) for m in got] == [
+        ("T60S0T", 0, 0), ("H40DI", 40, 24), ("H64XDT", 80, 24), ("H64XDT", 112, 56), ("H40DI", 144, 88)]
+    chain = _chain(s1)
+    assert [(n, f, b.hex(" ")) for n, f, b in chain[1:]] == [
+        ("H40DI", 3, "00"), ("H64XDT", 3, "07 02 00 00 00 00 00 00"), ("H64XDT", 3, "07 02 00 00 00 00 00 00"),
+        ("H40DI", 3, "00")]
+    cpu = chain[0][2]
+    start = len(s1) - sum(len(b) for _, _, b in chain)
+    assert cpu[:2].hex(" ") == "0d 33" and int.from_bytes(cpu[2:4], "little") == start + 9   # points at its byte 9
+    assert len(s1) == 171
+    # the controller alone is the template Happy writes, unchanged
+    assert gpchw.build_s1(plan[:1]) == gpchw.cpu_s1("T60S0T")
+
+
+def test_output_modules_and_a_module_with_unknown_settings():
+    s1 = gpchw.build_s1(gpchw.plan(gpchw.find_models("AT16S0T, A16XDT, H36DOT, S04AI024N")))
+    assert [(n, f, b[:2].hex(" "), len(b)) for n, f, b in _chain(s1)[1:]] == [
+        ("A16XDT", 3, "04 02", 5), ("H36DOT", 0, "08 02", 9), ("S04AI024N", 0, "23 04", 36)]
+    with pytest.raises(ValueError, match="S04TC024N"):
+        gpchw.build_s1(gpchw.plan(gpchw.find_models("T16S2T, S04TC024N")))
+
+
+def test_write_puts_the_modules_into_the_project(tmp_path):
+    out = hawell.write(tmp_path / "o.gpc", [["LD X40", "OUT Y24"]], controller="T60S0T + H40DI + H64XDT")
+    assert out["ok"]
+    data = (tmp_path / "o.gpc").read_bytes()
+    assert [m["name"] for m in sys.modules["haiwell_happy_gpcprog"].read(data)["modules"]] == ["T60S0T", "H40DI", "H64XDT"]

@@ -582,7 +582,7 @@ def gpc_bytes(prog: dict) -> bytes:
     try:
         return gpcprog.build_project(blocks(prog), project=str(prog["project"])[:120], comments=comments,
                                      s1=gpchw.build_s1(prog.get("modules") or []))
-    except gpcprog.ProgramError as exc:
+    except (gpcprog.ProgramError, ValueError) as exc:
         raise HawellError(f"программа не укладывается в .gpc: {exc}") from exc
 
 
