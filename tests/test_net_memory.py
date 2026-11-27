@@ -1,6 +1,7 @@
 """The shared memory (Hindsight behind SYSAI): the journal first, the key of Hindsight never leaves SYSAI, recall from
 the journal while Hindsight is away."""
 import json
+import time
 
 import httpx
 import pytest
@@ -112,3 +113,24 @@ def test_the_key_of_hindsight_goes_only_to_hindsight(monkeypatch):
     memory._send("GET", "http://hindsight:8888/v1/version", b"a=1", b"", "")
     assert seen == {"method": "GET", "target": "http://hindsight:8888/v1/version?a=1",
                     "headers": {"Authorization": "Bearer hs-secret"}}
+
+
+def test_health_tells_unknown_from_down_and_the_watch_asks_hindsight(hindsight, monkeypatch):
+    assert memory.status(probe=False) == {"configured": True, "ok": None, "why": "ещё не проверялась"}
+    asked = []
+
+    def get(target, timeout):
+        asked.append(target)
+        return httpx.Response(200)
+
+    monkeypatch.setattr(memory.httpx, "get", get)
+    memory.start_watch()
+    try:
+        for _ in range(100):
+            if asked:
+                break
+            time.sleep(0.02)
+    finally:
+        memory.stop_watch()
+    assert asked == ["http://hindsight:8888/health"]
+    assert memory.status(probe=False) == {"configured": True, "ok": True, "why": ""}

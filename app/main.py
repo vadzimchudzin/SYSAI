@@ -170,6 +170,8 @@ def startup():
     give_new_defaults_to_profiles()
     _probe_jev_later()
     notion.start_worker()
+    from .net import memory as net_memory
+    net_memory.start_watch()
     if userbot.ai_mode():
         # The AI employee answers from the Telegram account, the bot webhook stays off. The connection waits a little so
         # the platform's port check passes before the heavy Telegram library loads.
@@ -193,6 +195,8 @@ def shutdown():
         return
     server_watch.stop()  # first: a clean stop is told apart from a killed process even if the rest takes too long
     notion.stop_worker()
+    from .net import memory as net_memory
+    net_memory.stop_watch()
     try:
         userbot.stop()
     except Exception:  # noqa: BLE001

@@ -158,6 +158,8 @@ def status(probe: bool = True) -> dict:
         fresh = _state["ok"] is not None and time.monotonic() - _state["at"] < HEALTH_EVERY
         known = dict(_state)
     if fresh or not probe:
+        if known["ok"] is None:
+            return {"configured": True, "ok": None, "why": "ещё не проверялась"}
         return {"configured": True, "ok": bool(known["ok"]), "why": known["why"]}
     try:
         r = httpx.get(f"{url()}/health", timeout=httpx.Timeout(10.0, connect=5.0))
@@ -165,6 +167,29 @@ def status(probe: bool = True) -> dict:
     except httpx.HTTPError as exc:
         _mark(False, f"{type(exc).__name__}: {exc}")
     return status(probe=False)
+
+
+_watch_stop = threading.Event()
+
+
+def start_watch() -> None:
+    """Asks Hindsight once a minute, so /health and the panel show a fact, not the last agent's request."""
+    _watch_stop.clear()
+
+    def loop():
+        while not _watch_stop.is_set():
+            try:
+                if configured():
+                    status(probe=True)
+            except Exception:  # noqa: BLE001 — the watch must outlive any single failure
+                log.exception("memory watch")
+            _watch_stop.wait(HEALTH_EVERY)
+
+    threading.Thread(target=loop, name="memory-watch", daemon=True).start()
+
+
+def stop_watch() -> None:
+    _watch_stop.set()
 
 
 def forward(agent_id: int, method: str, path: str, query: bytes, body: bytes, content_type: str, parsed) -> tuple:
