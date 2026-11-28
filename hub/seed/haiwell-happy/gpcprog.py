@@ -200,8 +200,12 @@ def compile_network(lines, eno_next: int, minor: int = 0x0D) -> tuple:
     if not ins:
         raise ProgramError("empty network")
     first_op, first_args = ins[0]
+    # «LD SM0» before an output is the rail itself — unless the engineer drew SM0 as a contact: the bytecode is the
+    # same, only the layout differs (ЕФБШ-600.01, ЕФБШ-648.03); read() marks that one «LD SM0 // контакт»
+    raw = next((x for x in lines if not isinstance(x, str) or x.strip()), "")
+    drawn = isinstance(raw, str) and re.search(r"//\s*(контакт|contact)\b", raw, re.I)
     rail = first_op == "LD" and first_args and encode_address(first_args[0]) == SM0 and len(ins) > 1 \
-        and ins[1][0] not in CONTACTS and ins[1][0] not in STACK
+        and ins[1][0] not in CONTACTS and ins[1][0] not in STACK and not drawn
     step = first_op in ("STL", "SFROM")   # a network of a step (STL S20 …) or of steps meeting (SFROM LD S40 …)
     if rail:
         kind = 1
@@ -920,6 +924,10 @@ def read(data) -> dict:
                 lines.append(f"// {exc}")
                 result["complete"] = False
                 j = None
+            if t != 1 and len(lines) > 1 and lines[0].strip().upper() == "LD SM0":
+                nxt = _parse_line(lines[1])
+                if nxt and nxt[0] not in CONTACTS and nxt[0] not in STACK:
+                    lines[0] = "LD SM0 // контакт"   # drawn as a contact, not the rail: compile_network keeps it so
             nets.append(lines)
         if j is not None and (j >= len(code) or code[j] not in TERMINATORS):
             result["complete"] = False
