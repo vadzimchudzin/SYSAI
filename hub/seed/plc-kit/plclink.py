@@ -10,6 +10,8 @@ EasyBuilder Pro when the panel project is created.
 """
 import re
 
+import hwcat
+
 OPCUA, MODBUS_TCP, MODBUS_RTU = 'opcua', 'modbus_tcp', 'modbus_rtu'
 LINK_RU = {OPCUA: 'OPC UA', MODBUS_TCP: 'Modbus TCP', MODBUS_RTU: 'Modbus RTU (последовательная линия)'}
 
@@ -44,16 +46,8 @@ PANELS = [
     (r'EMT\d{4}\w*', {'series': 'Weintek eMT', 'opcua': False, 'ethernet': True, 'file': '.emtp'}),
     (r'MT\d{4}\w*', {'series': 'Weintek MT', 'opcua': False, 'ethernet': None, 'file': '.emtp'}),
 ]
-# Screen sizes of the models met most often (series datasheets); others — None: ask or read in EasyBuilder Pro.
-RESOLUTIONS = {
-    'MT8051IP': (480, 272), 'MT8071IP': (800, 480), 'MT8102IP': (1024, 600), 'MT8071IE': (800, 480),
-    'MT8102IE': (1024, 600), 'MT6071IP': (800, 480), 'MT6103IP': (1024, 600),
-    'CMT3072': (800, 480), 'CMT3072X': (1024, 600), 'CMT3072XH': (1024, 600), 'CMT2078X': (1024, 600),
-    'CMT3090': (1024, 768), 'CMT3092X': (1024, 768), 'CMT3102X': (1024, 600), 'CMT3103': (1024, 600),
-    'CMT2108X': (1024, 600), 'CMT3151': (1024, 768), 'CMT3152X': (1024, 768), 'CMT3162X': (1920, 1080),
-}
 _CONTROLLER_WORD = re.compile(r'\b(TM\d{3}[A-Z]{1,4}\d{0,2}[A-Z]{0,3}|LMC058\w*)\b', re.I)
-_PANEL_WORD = re.compile(r'\b(cMT[- ]?[A-Z0-9]{3,8}|eMT\d{4}\w*|MT\d{4}\w{0,3})\b', re.I)
+_PANEL_WORD = re.compile(r'\b(cMT[- ]?[A-Z0-9]{3,8}|eMT\d{4}\w*|MT\d{4}\w{0,3}|(?:ETG|ETC|OEM)-[A-Z0-9-]{4,22})\b', re.I)
 _WISH = [(OPCUA, re.compile(r'OPC[\s\-_]*UA', re.I)),
          (MODBUS_RTU, re.compile(r'Modbus[\s\-_]*RTU|RS[\s\-]*485|RS[\s\-]*232', re.I)),
          (MODBUS_TCP, re.compile(r'Modbus[\s\-_/]*TCP', re.I)),
@@ -61,7 +55,7 @@ _WISH = [(OPCUA, re.compile(r'OPC[\s\-_]*UA', re.I)),
 
 
 def _norm(model: str) -> str:
-    return re.sub(r'[\s\-_]+', '', str(model or '')).upper()
+    return hwcat.norm(model)      # also «МТ8071iЕ» typed with Cyrillic letters
 
 
 def controller(model: str) -> dict:
@@ -73,13 +67,30 @@ def controller(model: str) -> dict:
     return {'model': str(model or '').strip(), 'known': False}
 
 
+def _screen(model: str) -> dict:
+    """Screen of the panel from the hardware catalog (hwcat: EasyBuilder's own model list + Weintek datasheets, ONI
+    manual): {'resolution': [w, h] | None, 'resolutions', 'inch', 'catalog_model', 'resolution_source', 'candidates'}"""
+    r = hwcat.find_panel(model)
+    if not r['found']:
+        return {'resolution': None, 'candidates': [f"{c['model']} ({c.get('resolution') or '?'})" for c in r['candidates']]}
+    pn = r['panel']
+    res = pn.get('resolution')
+    return {'resolution': [int(x) for x in res.split('x')] if res else None, 'resolutions': pn.get('resolutions'),
+            'inch': pn.get('inch'), 'catalog_model': pn['model'], 'vendor': pn['vendor'],
+            'resolution_source': pn.get('source')}
+
+
 def panel(model: str) -> dict:
     key = _norm(model)
     for pattern, facts in PANELS:
         if re.match(pattern, key):
-            size = RESOLUTIONS.get(key)
-            return dict(facts, model=str(model).strip(), known=True, resolution=list(size) if size else None)
-    return {'model': str(model or '').strip(), 'known': False, 'resolution': None}
+            return dict(facts, model=str(model).strip(), known=True, **_screen(model))
+    scr = _screen(model) if key else {'resolution': None}
+    if scr.get('vendor') == 'ONI (IEK)':
+        # ONI: Ethernet on every model of the catalogue; whether the panel is an OPC UA client is not said there
+        return dict({'series': 'ONI (IEK)', 'opcua': None, 'ethernet': True, 'file': '.fsprj'},
+                    model=str(model).strip(), known=True, **scr)
+    return dict({'model': str(model or '').strip(), 'known': False}, **scr)
 
 
 def scan(text: str) -> dict:
@@ -129,7 +140,15 @@ def decide(controller_model: str = '', panel_model: str = '', wish: str = '', te
     if not p['model']:
         ask.append('Модель панели не названа (например cMT3072X или MT8071iE).')
     elif not p['known']:
-        ask.append(f'Панель {p["model"]} не из таблицы инструмента: умеет ли она OPC UA (клиент) и есть ли Ethernet?')
+        like = f" Похожие в каталоге: {', '.join(p['candidates'])}." if p.get('candidates') else ''
+        ask.append(f'Панели {p["model"]} нет в каталоге (hw_panel) — какая панель на самом деле?{like} Разрешение '
+                   f'экранов не угадываем.')
+    elif not p.get('resolution') and p.get('resolutions'):
+        ask.append(f'{p["model"]} — без своего экрана: под какое разрешение делать проект ({", ".join(p["resolutions"])})?')
+    elif not p.get('resolution'):
+        ask.append(f'Разрешение экрана {p["model"]} в каталоге не указано — какое у панели разрешение?')
+    if p.get('known') and p.get('opcua') is None and wish == OPCUA:
+        ask.append(f'Умеет ли панель {p["model"]} OPC UA (клиент)? В каталоге производителя об этом нет.')
     link = ''
     both = c.get('known') and p.get('known')
     can_opcua = bool(c.get('opcua') and p.get('opcua'))

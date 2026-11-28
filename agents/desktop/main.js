@@ -658,6 +658,30 @@ async function openInApp(id, file) {
   return { id, exe, file: p, clipboard: false, auto: true };
 }
 
+// Проект открыт в программе — окно смотрит, не появился ли рядом след удачной компиляции (apps.COMPILED), и говорит
+// об этом странице: карточка компиляции сама сообщает агенту «скомпилировано». Смотрим 3 часа, раз в 4 секунды.
+const compileWatch = new Map();
+function watchCompile(opened) {
+  if (!opened || !opened.file || !apps.COMPILED[opened.id]) return;
+  const key = `${opened.id}|${opened.file}`;
+  clearInterval(compileWatch.get(key));
+  const dir = path.dirname(opened.file);
+  const since = Date.now();
+  const until = since + 3 * 3600 * 1000;
+  const timer = setInterval(() => {
+    const seen = apps.compiledSince(opened.id, dir, since);
+    if (seen || Date.now() > until) {
+      clearInterval(timer);
+      compileWatch.delete(key);
+    }
+    if (seen) {
+      log(`${apps.format(opened.id).title}: скомпилировано (${path.basename(seen.file)})`);
+      send('apps:compiled', { id: opened.id, file: opened.file, marker: seen.file, at: seen.mtime });
+    }
+  }, 4000);
+  compileWatch.set(key, timer);
+}
+
 // ------------------------------------------------------------------------------------------------- the bridge
 // What the agent asks of the window (lib/uimcp.js): checked by the signed rules as the synchronizer checks them —
 // showing needs reading, opening also stays out of SYSAI's places, a program needs «Команды на ПК».
@@ -1176,7 +1200,7 @@ function ipc() {
     const openers = apps.detect(need(dir));
     return { openers, environment: apps.environment(facts || {}, openers) };
   });
-  handle('apps:open', (id, file) => openInApp(String(id || ''), file));
+  handle('apps:open', async (id, file) => { const r = await openInApp(String(id || ''), file); watchCompile(r); return r; });
   ipcMain.on('canvas:pointer', (event, p) => {
     if (win && event.sender === win.webContents && p && typeof p === 'object') canvas.pointer(p);
   });

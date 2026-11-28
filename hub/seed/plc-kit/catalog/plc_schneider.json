@@ -1,0 +1,549 @@
+{
+ "vendor": "Schneider Electric",
+ "program": "EcoStruxure Machine Expert",
+ "source": "Modicon TM3 catalogue (DIA3ED2140109EN) + Modicon M241 catalogue 2022",
+ "rules": [
+  "Локально на контроллер M221/M241/M251/M262 — до 7 модулей TM3 (каталог TM3: «Local I/O Maximum configuration: 7»).",
+  "С модулями шины TM3XTRA1 (передатчик) + TM3XREC1 (приёмник) — до 14: 7 локально + 7 удалённо.",
+  "В зависимости от потребления модулей их может быть меньше 7 (каталог TM3, расчёт тока шины, с. 12) — итог проверяет Machine Expert при сборке конфигурации.",
+  "TM3XTRA1/TM3XREC1 и TM3BC* (каплеры) не считаются модулями ввода-вывода.",
+  "На M241 можно и TM2 — с ограничениями (каталог M241), в новых проектах не используем.",
+  "Суффикс G — те же каналы, винтовые клеммы с шагом 5,08 (или пружинные); K — разъём HE10."
+ ],
+ "families": [
+  {
+   "family": "M221",
+   "max_modules": 7,
+   "max_modules_with_bus_expansion": 14
+  },
+  {
+   "family": "M221 Book",
+   "max_modules": 7,
+   "max_modules_with_bus_expansion": 14
+  },
+  {
+   "family": "M241",
+   "max_modules": 7,
+   "max_modules_with_bus_expansion": 14
+  },
+  {
+   "family": "M251",
+   "max_modules": 7,
+   "max_modules_with_bus_expansion": 14
+  },
+  {
+   "family": "M262",
+   "max_modules": 7,
+   "max_modules_with_bus_expansion": 14
+  }
+ ],
+ "cpus": [
+  {
+   "model": "TM241C24R",
+   "family": "M241",
+   "di": 14,
+   "do": 10,
+   "output": "relay",
+   "ethernet": false,
+   "canopen": false,
+   "max_modules": 7,
+   "max_modules_with_bus_expansion": 14,
+   "source": "Modicon M241 catalogue 2022, Selection guide / References"
+  },
+  {
+   "model": "TM241C24T",
+   "family": "M241",
+   "di": 14,
+   "do": 10,
+   "output": "transistor source",
+   "ethernet": false,
+   "canopen": false,
+   "max_modules": 7,
+   "max_modules_with_bus_expansion": 14,
+   "source": "Modicon M241 catalogue 2022, Selection guide / References"
+  },
+  {
+   "model": "TM241C24U",
+   "family": "M241",
+   "di": 14,
+   "do": 10,
+   "output": "transistor sink",
+   "ethernet": false,
+   "canopen": false,
+   "max_modules": 7,
+   "max_modules_with_bus_expansion": 14,
+   "source": "Modicon M241 catalogue 2022, Selection guide / References"
+  },
+  {
+   "model": "TM241C40R",
+   "family": "M241",
+   "di": 24,
+   "do": 16,
+   "output": "relay",
+   "ethernet": false,
+   "canopen": false,
+   "max_modules": 7,
+   "max_modules_with_bus_expansion": 14,
+   "source": "Modicon M241 catalogue 2022, Selection guide / References"
+  },
+  {
+   "model": "TM241C40T",
+   "family": "M241",
+   "di": 24,
+   "do": 16,
+   "output": "transistor source",
+   "ethernet": false,
+   "canopen": false,
+   "max_modules": 7,
+   "max_modules_with_bus_expansion": 14,
+   "source": "Modicon M241 catalogue 2022, Selection guide / References"
+  },
+  {
+   "model": "TM241C40U",
+   "family": "M241",
+   "di": 24,
+   "do": 16,
+   "output": "transistor sink",
+   "ethernet": false,
+   "canopen": false,
+   "max_modules": 7,
+   "max_modules_with_bus_expansion": 14,
+   "source": "Modicon M241 catalogue 2022, Selection guide / References"
+  },
+  {
+   "model": "TM241CE24R",
+   "family": "M241",
+   "di": 14,
+   "do": 10,
+   "output": "relay",
+   "ethernet": true,
+   "canopen": false,
+   "max_modules": 7,
+   "max_modules_with_bus_expansion": 14,
+   "source": "Modicon M241 catalogue 2022, Selection guide / References"
+  },
+  {
+   "model": "TM241CE24T",
+   "family": "M241",
+   "di": 14,
+   "do": 10,
+   "output": "transistor source",
+   "ethernet": true,
+   "canopen": false,
+   "max_modules": 7,
+   "max_modules_with_bus_expansion": 14,
+   "source": "Modicon M241 catalogue 2022, Selection guide / References"
+  },
+  {
+   "model": "TM241CE24U",
+   "family": "M241",
+   "di": 14,
+   "do": 10,
+   "output": "transistor sink",
+   "ethernet": true,
+   "canopen": false,
+   "max_modules": 7,
+   "max_modules_with_bus_expansion": 14,
+   "source": "Modicon M241 catalogue 2022, Selection guide / References"
+  },
+  {
+   "model": "TM241CE40R",
+   "family": "M241",
+   "di": 24,
+   "do": 16,
+   "output": "relay",
+   "ethernet": true,
+   "canopen": false,
+   "max_modules": 7,
+   "max_modules_with_bus_expansion": 14,
+   "source": "Modicon M241 catalogue 2022, Selection guide / References"
+  },
+  {
+   "model": "TM241CE40T",
+   "family": "M241",
+   "di": 24,
+   "do": 16,
+   "output": "transistor source",
+   "ethernet": true,
+   "canopen": false,
+   "max_modules": 7,
+   "max_modules_with_bus_expansion": 14,
+   "source": "Modicon M241 catalogue 2022, Selection guide / References"
+  },
+  {
+   "model": "TM241CE40U",
+   "family": "M241",
+   "di": 24,
+   "do": 16,
+   "output": "transistor sink",
+   "ethernet": true,
+   "canopen": false,
+   "max_modules": 7,
+   "max_modules_with_bus_expansion": 14,
+   "source": "Modicon M241 catalogue 2022, Selection guide / References"
+  },
+  {
+   "model": "TM241CEC24R",
+   "family": "M241",
+   "di": 14,
+   "do": 10,
+   "output": "relay",
+   "ethernet": true,
+   "canopen": true,
+   "max_modules": 7,
+   "max_modules_with_bus_expansion": 14,
+   "source": "Modicon M241 catalogue 2022, Selection guide / References"
+  },
+  {
+   "model": "TM241CEC24T",
+   "family": "M241",
+   "di": 14,
+   "do": 10,
+   "output": "transistor source",
+   "ethernet": true,
+   "canopen": true,
+   "max_modules": 7,
+   "max_modules_with_bus_expansion": 14,
+   "source": "Modicon M241 catalogue 2022, Selection guide / References"
+  },
+  {
+   "model": "TM241CEC24U",
+   "family": "M241",
+   "di": 14,
+   "do": 10,
+   "output": "transistor sink",
+   "ethernet": true,
+   "canopen": true,
+   "max_modules": 7,
+   "max_modules_with_bus_expansion": 14,
+   "source": "Modicon M241 catalogue 2022, Selection guide / References"
+  }
+ ],
+ "modules": [
+  {
+   "model": "TM3AI2H",
+   "kind": "analog",
+   "ai": 2
+  },
+  {
+   "model": "TM3AI2HG",
+   "kind": "analog",
+   "ai": 2
+  },
+  {
+   "model": "TM3AI4",
+   "kind": "analog",
+   "ai": 4
+  },
+  {
+   "model": "TM3AI4G",
+   "kind": "analog",
+   "ai": 4
+  },
+  {
+   "model": "TM3AI8",
+   "kind": "analog",
+   "ai": 8
+  },
+  {
+   "model": "TM3AI8G",
+   "kind": "analog",
+   "ai": 8
+  },
+  {
+   "model": "TM3AM6",
+   "kind": "analog",
+   "ai": 4,
+   "ao": 2
+  },
+  {
+   "model": "TM3AM6G",
+   "kind": "analog",
+   "ai": 4,
+   "ao": 2
+  },
+  {
+   "model": "TM3AQ2",
+   "kind": "analog",
+   "ao": 2
+  },
+  {
+   "model": "TM3AQ2G",
+   "kind": "analog",
+   "ao": 2
+  },
+  {
+   "model": "TM3AQ4",
+   "kind": "analog",
+   "ao": 4
+  },
+  {
+   "model": "TM3AQ4G",
+   "kind": "analog",
+   "ao": 4
+  },
+  {
+   "model": "TM3BCCO",
+   "kind": "bus_coupler"
+  },
+  {
+   "model": "TM3BCEIP",
+   "kind": "bus_coupler"
+  },
+  {
+   "model": "TM3BCSL",
+   "kind": "bus_coupler"
+  },
+  {
+   "model": "TM3DI16",
+   "kind": "digital",
+   "di": 16
+  },
+  {
+   "model": "TM3DI16G",
+   "kind": "digital",
+   "di": 16
+  },
+  {
+   "model": "TM3DI16K",
+   "kind": "digital",
+   "di": 16
+  },
+  {
+   "model": "TM3DI32K",
+   "kind": "digital",
+   "di": 32
+  },
+  {
+   "model": "TM3DI8",
+   "kind": "digital",
+   "di": 8
+  },
+  {
+   "model": "TM3DI8A",
+   "kind": "digital",
+   "di": 8
+  },
+  {
+   "model": "TM3DI8G",
+   "kind": "digital",
+   "di": 8
+  },
+  {
+   "model": "TM3DIA8",
+   "kind": "digital",
+   "di": 8
+  },
+  {
+   "model": "TM3DM24R",
+   "kind": "digital",
+   "di": 16,
+   "do": 8
+  },
+  {
+   "model": "TM3DM24RG",
+   "kind": "digital",
+   "di": 16,
+   "do": 8
+  },
+  {
+   "model": "TM3DM8R",
+   "kind": "digital",
+   "di": 4,
+   "do": 4
+  },
+  {
+   "model": "TM3DM8RG",
+   "kind": "digital",
+   "di": 4,
+   "do": 4
+  },
+  {
+   "model": "TM3DQ16R",
+   "kind": "digital",
+   "do": 16
+  },
+  {
+   "model": "TM3DQ16RG",
+   "kind": "digital",
+   "do": 16
+  },
+  {
+   "model": "TM3DQ16T",
+   "kind": "digital",
+   "do": 16
+  },
+  {
+   "model": "TM3DQ16TG",
+   "kind": "digital",
+   "do": 16
+  },
+  {
+   "model": "TM3DQ16TK",
+   "kind": "digital",
+   "do": 16
+  },
+  {
+   "model": "TM3DQ16U",
+   "kind": "digital",
+   "do": 16
+  },
+  {
+   "model": "TM3DQ16UG",
+   "kind": "digital",
+   "do": 16
+  },
+  {
+   "model": "TM3DQ16UK",
+   "kind": "digital",
+   "do": 16
+  },
+  {
+   "model": "TM3DQ32TK",
+   "kind": "digital",
+   "do": 32
+  },
+  {
+   "model": "TM3DQ32UK",
+   "kind": "digital",
+   "do": 32
+  },
+  {
+   "model": "TM3DQ8R",
+   "kind": "digital",
+   "do": 8
+  },
+  {
+   "model": "TM3DQ8RG",
+   "kind": "digital",
+   "do": 8
+  },
+  {
+   "model": "TM3DQ8T",
+   "kind": "digital",
+   "do": 8
+  },
+  {
+   "model": "TM3DQ8TG",
+   "kind": "digital",
+   "do": 8
+  },
+  {
+   "model": "TM3DQ8U",
+   "kind": "digital",
+   "do": 8
+  },
+  {
+   "model": "TM3DQ8UG",
+   "kind": "digital",
+   "do": 8
+  },
+  {
+   "model": "TM3SAC5R",
+   "kind": "safety"
+  },
+  {
+   "model": "TM3SAC5RG",
+   "kind": "safety"
+  },
+  {
+   "model": "TM3SAF5R",
+   "kind": "safety"
+  },
+  {
+   "model": "TM3SAF5RG",
+   "kind": "safety"
+  },
+  {
+   "model": "TM3SAFL5R",
+   "kind": "safety"
+  },
+  {
+   "model": "TM3SAFL5RG",
+   "kind": "safety"
+  },
+  {
+   "model": "TM3SAK6R",
+   "kind": "safety"
+  },
+  {
+   "model": "TM3SAK6RG",
+   "kind": "safety"
+  },
+  {
+   "model": "TM3TI4",
+   "kind": "temperature",
+   "ai": 4
+  },
+  {
+   "model": "TM3TI4D",
+   "kind": "temperature",
+   "ai": 4
+  },
+  {
+   "model": "TM3TI4DG",
+   "kind": "temperature",
+   "ai": 4
+  },
+  {
+   "model": "TM3TI4G",
+   "kind": "temperature",
+   "ai": 4
+  },
+  {
+   "model": "TM3TI8T",
+   "kind": "temperature",
+   "ai": 8
+  },
+  {
+   "model": "TM3TI8TG",
+   "kind": "temperature",
+   "ai": 8
+  },
+  {
+   "model": "TM3TM3",
+   "kind": "temperature",
+   "ai": 2,
+   "ao": 1
+  },
+  {
+   "model": "TM3TM3G",
+   "kind": "temperature",
+   "ai": 2,
+   "ao": 1
+  },
+  {
+   "model": "TM3XFHSC202",
+   "kind": "counter",
+   "channels": 2
+  },
+  {
+   "model": "TM3XFHSC202G",
+   "kind": "counter",
+   "channels": 2
+  },
+  {
+   "model": "TM3XHSC202",
+   "kind": "counter",
+   "channels": 2
+  },
+  {
+   "model": "TM3XHSC202G",
+   "kind": "counter",
+   "channels": 2
+  },
+  {
+   "model": "TM3XREC1",
+   "kind": "bus_expansion"
+  },
+  {
+   "model": "TM3XTRA1",
+   "kind": "bus_expansion"
+  },
+  {
+   "model": "TM3XTYS4",
+   "kind": "tesys",
+   "channels": 4
+  }
+ ]
+}

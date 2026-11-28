@@ -62,6 +62,7 @@ contextBridge.exposeInMainWorld('sysai', {
     detect: (dir) => call('apps:detect', dir),
     plan: (dir, facts) => call('apps:plan', dir, facts || {}),
     open: (id, file) => call('apps:open', id, file),
+    onCompiled: on('apps:compiled'), // проект скомпилирован в самой программе (след компиляции рядом с файлом)
   },
   dialog: { files: (opts) => call('dialog:files', opts || {}) },
   // «Проверить обновление»: check — что предлагает SYSAI и что стоит здесь, now — попросить синхронизатор

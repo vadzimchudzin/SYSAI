@@ -9,3 +9,4 @@ data/
 .hoplite/cache/
 .hoplite/artifacts/
 .cache/
+dist/

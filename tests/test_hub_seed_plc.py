@@ -25,7 +25,7 @@ import plcstage  # noqa: E402
 TOOLS = ["plc_info", "plc_pous", "plc_pou", "plc_variables", "plc_addresses", "plc_hmi_tags", "plc_tag_check", "plc_check", "plc_style",
          "plc_style_save", "plc_style_list", "plc_style_show",
          "plc_link", "plc_stage_update", "plc_spec_new", "plc_spec_check", "plc_generate", "plc_export_st", "plc_build",
-         "plc_formats",
+         "plc_formats", "hw_panel", "hw_plc",
          "plc_export", "plc_project_build", "plc_project_template", "plc_io", "plc_io_map"]
 
 GVL = """VAR_GLOBAL
@@ -389,7 +389,7 @@ def test_server_reads_checks_and_builds(tmp_path):
         ("plc_build", {"src_dir": str(out / "st"), "out_file": str(out / "plc.xml")}), ("plc_info", {"path": str(out / "st")}),
         ("plc_info", {"path": str(tmp_path / "x.project")}), ("plc_pou", {"path": exp, "name": "Nope"}),
     ])
-    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.2.1"}
+    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.3.0"}
     assert [t["name"] for t in replies[1]["result"]["tools"]] == TOOLS
     r = [x["result"] for x in replies[2:]]
     assert json.loads(r[0]["content"][0]["text"])["pous"] == 3
@@ -432,9 +432,25 @@ def test_project_file_that_is_not_one_is_refused(tmp_path):
     assert r[1]["isError"] and "не файл проекта" in r[1]["content"][0]["text"]
 
 
+def test_panel_screen_comes_from_the_catalog_not_from_a_guess():
+    """Старая таблица инструмента держала cMT3072X = 1024×600, cMT3072 = 800×480, cMT2078X = 1024×600 — по листам
+    данных Weintek наоборот: экраны рисовались бы не под ту панель."""
+    for model, res in (("cMT3072X", [800, 480]), ("cMT3072", [1024, 600]), ("cMT2078X", [800, 480]),
+                       ("cMT3108XH", [1280, 800]), ("ETG-CP-070", [800, 480]), ("МТ8071iЕ", [800, 480])):
+        p = plclink.panel(model)
+        assert p["known"] and p["resolution"] == res and p["resolution_source"], model
+    d = plclink.decide("TM241CE40R", "15к42")
+    assert not d["sure"] and any("нет в каталоге" in a and "не угадываем" in a for a in d["ask"])
+    d = plclink.decide("TM241CE40R", "cMT-SVR-100")
+    assert any("без своего экрана" in a and "1920x1080" in a for a in d["ask"])
+    d = plclink.decide(text="ПЛК TM241CE40T, панель ONI ETG-CP-070, Modbus TCP")
+    assert (d["link"], d["panel"]["model"], d["panel"]["resolution"], d["panel"]["file"]) == \
+        ("modbus_tcp", "ETG-CP-070", [800, 480], ".fsprj")
+
+
 def test_link_is_decided_from_the_models():
     d = plclink.decide("TM241CE40R", "cMT3072X")
-    assert (d["link"], d["sure"], d["panel"]["resolution"], d["panel"]["file"]) == ("opcua", True, [1024, 600], ".cmtp")
+    assert (d["link"], d["sure"], d["panel"]["resolution"], d["panel"]["file"]) == ("opcua", True, [800, 480], ".cmtp")
     assert d["project_json"] == {"link": {"kind": "opcua", "lists": ["GVL"]}}
     d = plclink.decide("TM241CE24T", "MT8071iE")
     assert (d["link"], d["sure"], d["panel"]["resolution"], d["panel"]["file"]) == ("modbus_tcp", True, [800, 480], ".emtp")

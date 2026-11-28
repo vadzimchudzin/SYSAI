@@ -56,6 +56,13 @@
     tool('t6', 'mcp__plc_kit__plc_project_build: ' + PROJECT, { project_dir: PROJECT }, 'completed', 'Elevator.project собран: 12 FB, 96 каналов, OPC UA');
     tool('t7', 'mcp__machine_expert__me_build: plc/Elevator.project', { file: 'plc/Elevator.project' }, scene === 'work' ? 'in_progress' : 'completed',
       scene === 'work' ? null : '0 ошибок, 2 предупреждения');
+    if (scene === 'compile') {   // сборка дошла до файла проекта при открытом разговоре — под ней плашка компиляции
+      setTimeout(() => {
+        tool('t8', 'mcp__plc_kit__plc_project_build: ' + PROJECT, { project_dir: PROJECT }, 'in_progress');
+        u({ sessionUpdate: 'tool_call_update', toolCallId: 't8', status: 'completed', content: out('Elevator.project собран заново: 12 FB, 96 каналов') });
+      }, 800);
+      return;
+    }
     if (scene !== 'work') {
       u({ sessionUpdate: 'agent_message_chunk', content: text('Компиляция прошла: **0 ошибок**, 2 предупреждения (неиспользуемые переменные `GVL.tmp1`, `GVL.tmp2`).\n\n| Этап | Состояние |\n|---|---|\n| Программа ПЛК | готово |\n| Компиляция | готово |\n| Экраны | следующий |\n\nДальше — проверка в симуляции и экраны.') });
     }
@@ -85,7 +92,7 @@
       notify: async () => {}, respond: async () => {},
       onState: on('acp:state'), onNotification: on('acp:notification'), onRequest: on('acp:request'), onRequestGone: on('acp:request-gone'),
     },
-    auto: { get: async () => ({ on: true, count: 3, project: 'Элеватор Благовещенск' }), set: async (v) => ({ on: v, count: 3 }),
+    auto: { get: async () => ({ on: true, count: 3, project: 'Элеватор Благовещенск', root: '/tmp/sysai-ui-demo' }), set: async (v) => ({ on: v, count: 3 }),
       recent: async () => [], undo: async () => ({}), onState: on('auto:state'), onToggle: on('auto:toggle') },
     fs: {
       places: async () => [], drives: async () => [], list: async () => ({ path: 'C:\\', items: [] }),
@@ -178,6 +185,7 @@
         { id: 'hawell', title: 'Haiwell Happy', kind: 'plc', open: 'file', file: PROJECT + '/hawell/Line.gpc', vendor: 'Haiwell', serves: 'контроллеры Haiwell — проект .gpc, программа LD' },
       ],
       open: async (id) => ({ id, exe: '', file: '', clipboard: false, auto: true }),
+      onCompiled: on('apps:compiled'),
 
       // «где и что будет»: в стенде железо проекта — M241 и панель cMT3072X
       plan: async () => {
@@ -251,13 +259,19 @@
         'x-icons': { 'Machine Expert': 'img/format-me.svg', 'Haiwell Happy': 'img/format-hawell.svg' } } } },
     } }), 900);
   }
+  // ?scene=compile — плашка компиляции под сборкой; ?scene=compile&seen=1 — инженер скомпилировал в Machine Expert,
+  // окно увидело след компиляции рядом с проектом и само сказало агенту
+  if (scene === 'compile' && /[?&]seen=1/.test(location.search)) {
+    setTimeout(() => emit('apps:compiled', { id: 'me', file: PROJECT + '/plc/Elevator.project',
+      marker: PROJECT + '/plc/Elevator.Application.compileinfo', at: Date.now() }), 2500);
+  }
   if (scene === 'swarm') {
     setTimeout(() => { const b = document.querySelector('.comb-btn'); if (b) b.click(); }, 700);
     setTimeout(() => { const q = document.querySelector('.swarm-q'); if (q) { q.value = 'сверь адреса в спецификации с Э3'; q.dispatchEvent(new Event('input', { bubbles: true })); } }, 900);
     setTimeout(() => { const b = [...document.querySelectorAll('.swarm-card .btn')].find((x) => /Запустить/.test(x.textContent)); if (b) b.click(); }, 1100);
     setTimeout(() => { const c = document.querySelector('.comb-grid .cell.done'); if (c) c.click(); }, 4200);
   }
-  if (scene === 'panel') {    // экраны: сначала формат панели, потом разрешение — панели разные
+  if (scene === 'panel') {    // экраны: формат панели; разрешение — по модели из каталога, вопрос только про неизвестную модель
     setTimeout(() => emit('acp:request', { id: 9002, method: 'elicitation/create', params: {
       sessionId: 's-work',
       message: 'В каком формате рисовать экраны?',
@@ -265,12 +279,18 @@
         enum: ['ONI', 'EasyBuilder'],
         'x-icons': { 'ONI': 'img/format-oni.svg', 'EasyBuilder': 'img/format-easybuilder.svg' } } } },
     } }), 600);
+    // разрешение не спрашивается: оно по модели панели из ТЗ (hw_panel). Вопрос — только когда модели нет в
+    // каталоге: в ТЗ «15к42» — карточка с похожими моделями из каталога, у каждой её экран
     setTimeout(() => emit('acp:request', { id: 9003, method: 'elicitation/create', params: {
       sessionId: 's-work',
-      message: 'Под какое разрешение рисовать экраны? Панели разные — экран под 1024×768 на 800×480 не влезает.',
+      message: 'В ТЗ панель «15к42» — такой модели нет ни у Weintek, ни у ONI. Какая панель на объекте? '
+        + 'Разрешение экранов возьму по ней.',
       requestedSchema: { type: 'object', properties: { answer: { type: 'string',
-        enum: ['800×480 — 7" панель', '1024×600 — 7" широкая', '1024×768 — 10,4"/12,1"',
-               '1280×800 — 10,1"', '1366×768 — 15"', '1920×1080 — 15"/21,5"'] } } },
+        enum: ['cMT3152X — 15", 1024×768', 'cMT3162X — 15,6", 1920×1080', 'ETG-CP-150 (ONI) — 15", 1024×768',
+               'Другая — напишу модель'],
+        'x-icons': { 'cMT3152X — 15", 1024×768': 'img/format-easybuilder.svg',
+                     'cMT3162X — 15,6", 1920×1080': 'img/format-easybuilder.svg',
+                     'ETG-CP-150 (ONI) — 15", 1024×768': 'img/format-oni.svg' } } } },
     } }), 1400);
   }
 

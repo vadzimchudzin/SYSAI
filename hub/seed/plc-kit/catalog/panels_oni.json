@@ -1,0 +1,232 @@
+{
+ "vendor": "ONI (IEK)",
+ "program": "ONI Visual Studio",
+ "models": [
+  {
+   "article": "ETC-250-EMH-070-0000",
+   "series": "ETC",
+   "description": "Панель оператора общепром. 7\" с сенсорно-емкостным диспл. и метал. корпусом; ЦПУ 600 МГц ARM Corteх A8; экран 16:9 (1024х600); 24-бит; 1хUSB Type-C 2.0 port 1хUSB Host 2.0 port; 1хRS485/232/422 2хRS485 1хRS232; 1хEthernet; 24В DC ONI",
+   "inch": 7.0,
+   "resolution": "1024x600",
+   "source": "oni-system.com, каталог «Панели оператора общепромышленные»",
+   "on_sale": true
+  },
+  {
+   "article": "ETC-A8TS-HSSE-P-070",
+   "series": "ETC",
+   "inch": 7.0,
+   "resolution": "1024x600",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 32",
+   "description": "Панель оператора емкостная ETС 7” металлический корпус ONI",
+   "on_sale": true
+  },
+  {
+   "article": "ETC-A8TS-HSSE-S-070",
+   "series": "ETC",
+   "inch": 7.0,
+   "resolution": "1024x600",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 32"
+  },
+  {
+   "article": "ETC-A8TS-HSSE-P-097",
+   "series": "ETC",
+   "inch": 9.7,
+   "resolution": "1024x768",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 32",
+   "description": "Панель оператора емкостная ETС 9,7” металлический корпус ONI",
+   "on_sale": true
+  },
+  {
+   "article": "ETC-A8TS-HSSE-S-097",
+   "series": "ETC",
+   "inch": 9.7,
+   "resolution": "1024x768",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 32",
+   "description": "Панель оператора 9,7” с емкостным мультисенсорным дисплеем и пласт. корпусом; ЦПУ Cortex A8 600МГц; экран 4:3 (1024х768); цветопередача 24бит; USB 1xHost 1xSlave; 2хRS485/232 1хEthernet; 24В DC; защита от перенапр. ONI",
+   "on_sale": true
+  },
+  {
+   "article": "ETC-250-EMH-101-0000",
+   "series": "ETC",
+   "description": "Панель оператора общепром. 10,1\" с сенсорно-емкостным диспл. и метал. корпусом; ЦПУ 4 яд. 1.2 ГГц ARM Corteх A7; экран 16:10 (800×1280); 24-бит; 1хUSB Type-C 2.0 port 1хUSB Host 2.0 port; 1хRS485/232/422 1хRS485 1хRS232 1хEthernet; 4G; 24В DC ONI",
+   "inch": 10.1,
+   "resolution": "800x1280",
+   "source": "oni-system.com, каталог «Панели оператора общепромышленные»",
+   "on_sale": true
+  },
+  {
+   "article": "ETC-A8TS-HSSE-P-170",
+   "series": "ETC",
+   "inch": 17.0,
+   "resolution": "1280x1024",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 32",
+   "description": "Панель оператора емкостная ETС 17” металлический корпус ONI",
+   "on_sale": true
+  },
+  {
+   "article": "ETC-A8TS-HSSE-P-220",
+   "series": "ETC",
+   "inch": 22.0,
+   "resolution": "1920x1080",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 34",
+   "description": "Панель оператора емкостная ETС 22” металлический корпус ONI",
+   "on_sale": true
+  },
+  {
+   "article": "ETG-A8TS-HSSN-S-043",
+   "series": "ETG",
+   "inch": 4.3,
+   "resolution": "480x272",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 13",
+   "description": "Панель оператора ETG 4,3” пластиковый корпус ONI",
+   "on_sale": true
+  },
+  {
+   "article": "ETG-CP-043",
+   "series": "ETG",
+   "inch": 4.3,
+   "resolution": "480x272",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 13",
+   "description": "Панель оператора 4.3” с резистивным сенсорным дисплеем и метал. корпусом; цветопередача 24 бит; экран 480x272; ЦПУ 600MHz ARM Cortex-A8; 1хRS232/RS485/RS422, 1хRS232, 1хUSB Device2.0, 1хUSB Host2.0, 1хEthernet. DC 24В. ONI",
+   "on_sale": true
+  },
+  {
+   "article": "ETG-A8TH-HSSE-S-070",
+   "series": "ETG",
+   "inch": 7.0,
+   "resolution": "1024x600",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 13"
+  },
+  {
+   "article": "ETG-A8TS-HSSE-P-070",
+   "series": "ETG",
+   "inch": 7.0,
+   "resolution": "800x480",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 15",
+   "description": "Панель оператора ETG 7” металлический корпус ONI",
+   "on_sale": true
+  },
+  {
+   "article": "ETG-A8TS-HSSN-P-070",
+   "series": "ETG",
+   "inch": 7.0,
+   "resolution": "800x480",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 15",
+   "description": "Панель оператора ETG 7” базовая металлический корпус ONI",
+   "on_sale": true
+  },
+  {
+   "article": "ETG-A8TS-HSSN-S-070",
+   "series": "ETG",
+   "inch": 7.0,
+   "resolution": "800x480",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 13",
+   "description": "Панель оператора ETG 7” базовая пластиковый корпус ONI",
+   "on_sale": true
+  },
+  {
+   "article": "ETG-CP-070",
+   "series": "ETG",
+   "inch": 7.0,
+   "resolution": "800x480",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 13",
+   "description": "Панель оператора 7” с резистивным сенсорным дисплеем и пласт. корпусом; цветопередача 24 бит; экран 800х480; ЦПУ 600MHz ARM Cortex-A8; 1хEthernet, 1хRS232/RS485/RS422, 1хRS232, 1хUSB Device2.0, 1хUSB Host2.0. DC 24В. ONI",
+   "on_sale": true
+  },
+  {
+   "article": "ETG-A8TS-HSSE-P-097",
+   "series": "ETG",
+   "inch": 9.7,
+   "resolution": "1024x768",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 15",
+   "description": "Панель оператора ETG 9,7” металлический корпус ONI",
+   "on_sale": true
+  },
+  {
+   "article": "ETG-A8TS-HSSN-S-097",
+   "series": "ETG",
+   "inch": 9.7,
+   "resolution": "1024x768",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 15",
+   "description": "Панель оператора ETG 9,7” базовая пластиковый корпус ONI",
+   "on_sale": true
+  },
+  {
+   "article": "ETG-CP-097",
+   "series": "ETG",
+   "inch": 9.7,
+   "resolution": "1024x768",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 15",
+   "description": "Панель оператора 9,7” с резистивным сенсорным дисплеем и пласт. корпусом; цветопередача 24 бит; экран 1024×768; ЦПУ 600MHz ARM Cortex-A8; 1хEthernet, 2хRS232/RS485/RS422, 2хRS232, 1хUSB Device2.0, 1хUSB Host2.0. Поддержка SD карт. DC 24В. ONI",
+   "on_sale": true
+  },
+  {
+   "article": "ETG-A8TS-HSSE-P-104",
+   "series": "ETG",
+   "inch": 10.4,
+   "resolution": "800x600",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 17",
+   "description": "Панель оператора ETG 10,4” металлический корпус ONI",
+   "on_sale": true
+  },
+  {
+   "article": "ETG-CP-121",
+   "series": "ETG",
+   "inch": 12.1,
+   "resolution": "1024x768",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 17",
+   "description": "Панель оператора 12,1” с резистивным сенсорным дисплеем и метал. корпусом; цветопередача 24 бит; экран 1024×768; ЦПУ 600MHz ARM Cortex-A8; 1хEthernet, 2хRS232/RS485/RS422, 2хRS232, 1хUSB Device2.0, 1хUSB Host2.0. Поддержка SD карт. DC 24В. ONI",
+   "on_sale": true
+  },
+  {
+   "article": "ETG-CP-150",
+   "series": "ETG",
+   "inch": 15.0,
+   "resolution": "1024x768",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 17",
+   "description": "Панель оператора 15” с резистивным сенсорным дисплеем и метал. корпусом; цветопередача 24 бит; экран 1024×768; ЦПУ 600MHz ARM Cortex-A8; 1хEthernet, 2хRS232/RS485/RS422, 2хRS232, 1хUSB Device2.0, 1хUSB Host2.0. Поддержка SD карт. DC 24В. ONI",
+   "on_sale": true
+  },
+  {
+   "article": "OEM-A8HS-HSSN-S-043",
+   "series": "OEM",
+   "inch": 4.3,
+   "resolution": "480x272",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 42",
+   "description": "Панель оператора OEM 4,3\" без лицевой рамки ONI",
+   "on_sale": true
+  },
+  {
+   "article": "OEM-A8HS-HSSN-S-050",
+   "series": "OEM",
+   "inch": 5.0,
+   "resolution": "800x480",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 42"
+  },
+  {
+   "article": "OEM-A8HS-HSSN-S-070",
+   "series": "OEM",
+   "inch": 7.0,
+   "resolution": "800x480",
+   "source": "ONI «Системное руководство» 20201215.C1, с. 42"
+  },
+  {
+   "article": "OEM-A8TS-HSSN-S-070",
+   "series": "OEM",
+   "description": "Панель оператора OEM 7\" без лицевой рамки ONI",
+   "inch": 7.0,
+   "resolution": null,
+   "source": "oni-system.com, каталог «Панели оператора общепромышленные»",
+   "on_sale": true
+  },
+  {
+   "article": "TD-MP-043",
+   "series": "TD",
+   "description": "Текстовая панель TD серии ONI",
+   "inch": null,
+   "resolution": null,
+   "source": "oni-system.com, каталог «Панели оператора общепромышленные»",
+   "on_sale": true
+  }
+ ]
+}

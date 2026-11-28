@@ -297,6 +297,20 @@ def test_a_box_with_an_eno_pin_gets_its_eno_and_a_coil_after_mpp_carries_01():
     assert bytes.fromhex("06 00 06 42 e8 0f") in code                     # the first OUT, not after MPP
 
 
+def test_sm0_drawn_as_a_contact_is_not_the_rail():
+    """«LD SM0» before an output is the rail (layout kind 1, not counted in W). Where the engineer drew SM0 as a contact
+    the bytecode is the same, but the layout has a real element (kind 2) — 16 networks of Благовещенск (TCPMDR) were read
+    back as the rail and got a different layout. The text keeps the difference: «LD SM0 // контакт»."""
+    code_rail, rail, _ = gpcprog.compile_network(["LD SM0", "MOV K0, V0"], 0)
+    code_drawn, drawn, _ = gpcprog.compile_network(["LD SM0 // контакт", "MOV K0, V0"], 0)
+    assert code_rail == code_drawn and rail[0] == 1 and drawn[0] == 2 and drawn != rail
+    data = gpcprog.build_project([{"name": "Main", "networks": [
+        ["LD SM0 // контакт", "TCPMDR 192.168.1.112, K2, K16, K40, K1, -, M8000"],
+        ["LD SM0", "MOV K0, V0"], ["LD X0", "OUT Y0"]]}])
+    nets = gpcprog.read(data)["blocks"][0]["networks"]
+    assert nets[0][0] == "LD SM0 // контакт" and nets[1][0] == "LD SM0"
+
+
 def test_an_empty_network_is_written_and_read_back_empty():
     data = gpcprog.build_project([{"name": "A", "networks": [["LD X0", "OUT Y0"], [], ["LD X1", "OUT Y1"]]}])
     assert gpcprog.read(data)["blocks"][0]["networks"] == [["LD X0", "OUT Y0"], [], ["LD X1", "OUT Y1"]]
@@ -305,7 +319,7 @@ def test_an_empty_network_is_written_and_read_back_empty():
 @pytest.mark.skipif(not CORPUS.is_dir(), reason="the corpus is not here (tools/re/haiwell_corpus.sh)")
 def test_the_whole_corpus_is_read_and_written_back():
     """436 files of the help and the object projects: every one reads whole, and all but a handful of networks —
-    FBD, empty, the MPS quirk of two help examples, the rail of a contact SM0 — go back to the same bytes."""
+    FBD, empty, the MPS quirk of two help examples — go back to the same bytes."""
     import collections
     saved = sys.path[:]
     try:
@@ -323,5 +337,5 @@ def test_the_whole_corpus_is_read_and_written_back():
             whole += 1
             survey.round_trip(data, written, failures, f.name)
     assert whole == len(files), f"{len(files) - whole} files do not read whole"
-    assert written["same"] > 2250 and not [x for x in written if x.startswith("not written")]
-    assert written["different"] <= 8
+    assert written["same"] >= 2300 and not [x for x in written if x.startswith("not written")]
+    assert written["different"] <= 6

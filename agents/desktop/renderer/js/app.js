@@ -265,14 +265,33 @@ function compileInChat(conv, kind) {
       for (const b of box.querySelectorAll('button')) b.disabled = true;
       send({ text: wrap([{ label: `${info.name} · ${label}`, text: info.prompts[what] }], ''), files: [] }, conv);
     };
-    box.append(open ? h('img', { class: 'logo', src: `img/format-${open.id}.svg`, alt: '' }) : icon('code', 'sm'),
+    const openApp = () => pane.projects.openIn(open);
+    // лого — тоже кнопка «открыть в программе»; скомпилировали там — окно увидит след компиляции и скажет агенту само
+    const seen = h('span', { class: 'compile-seen', hidden: true });
+    if (open && api.apps.onCompiled) {
+      const off = api.apps.onCompiled((ev) => {
+        if (!ev || ev.id !== open.id || !box.isConnected) return;
+        if (off) off();
+        const at = new Date(ev.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+        seen.textContent = `${open.title}: скомпилировано в ${at} — сообщаю агенту`;
+        seen.hidden = false;
+        say(hmi ? 'hmiCompiled' : 'compiled', `скомпилировано в ${open.title}`);
+      });
+    }
+    box.append(open ? h('button', { class: 'logo-btn', title: `Открыть в ${open.title}`, onclick: openApp },
+      h('img', { class: 'logo', src: `img/format-${open.id}.svg`, alt: open.title })) : icon('code', 'sm'),
       h('div', {}, h('b', { text: hmi ? `Экраны собраны — скомпилируйте в ${program}` : `Проект собран — скомпилируйте в ${program}` }),
         h('span', { text: !open ? 'Файл для среды не найден в проекте: откройте его вручную и скажите, что вышло.'
           : hmi ? 'Откройте, скомпилируйте и скажите, что вышло. Загрузить на панель можно прямо из среды.'
-            : 'Откройте, скомпилируйте и скажите, что вышло. Подключиться к контроллеру можно прямо из среды.' })),
+            : open.id === 'me' ? 'Скомпилируйте здесь — или откройте (лого) и скомпилируйте в Machine Expert: окно увидит это само.'
+              : 'Откройте, скомпилируйте и скажите, что вышло. Подключиться к контроллеру можно прямо из среды.' }), seen),
       h('div', { class: 'pj-compile-acts' },
-        open ? h('button', { class: 'open-app', onclick: () => pane.projects.openIn(open) },
+        !hmi && (!open || open.id === 'me') ? h('button', { class: 'btn sm', onclick: () => say('compileHere', 'скомпилировать здесь') },
+          icon('play', 'sm'), h('span', { text: 'Скомпилировать здесь' })) : null,
+        open ? h('button', { class: 'open-app', onclick: openApp },
           h('img', { src: `img/format-${open.id}.svg`, alt: '' }), h('span', { text: `Открыть в ${open.title}` })) : null,
+        !hmi ? h('button', { class: 'btn sm', onclick: () => say('connect', 'подключиться к контроллеру') },
+          icon('globe', 'sm'), h('span', { text: 'Подключиться к контроллеру' })) : null,
         h('button', { class: 'btn sm ok', onclick: () => say(hmi ? 'hmiCompiled' : 'compiled', hmi ? 'экраны скомпилированы' : 'скомпилировано без ошибок') }, icon('check', 'sm'), h('span', { text: 'Скомпилировалось' })),
         h('button', { class: 'btn sm warn', onclick: () => say(hmi ? 'hmiCompileErrors' : 'compileErrors', 'ошибки компиляции') }, icon('alert', 'sm'), h('span', { text: 'Есть ошибки' }))));
     box.hidden = false;
