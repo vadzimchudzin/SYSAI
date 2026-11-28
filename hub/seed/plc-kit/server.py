@@ -18,13 +18,14 @@ import plclink  # noqa: E402
 import plcme  # noqa: E402
 import plcformats  # noqa: E402
 import plcgen  # noqa: E402
+import plcpackage  # noqa: E402
 import plcproj  # noqa: E402
 import plcspec  # noqa: E402
 import plcstage  # noqa: E402
 import plcstyle  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
@@ -142,6 +143,15 @@ TOOLS = [
          "panel": {"type": "string", "description": "Модель панели, например cMT3072X или MT8071iE"},
          "wish": {"type": "string", "description": "Связь, названная заказчиком: OPC UA, Modbus TCP, Modbus RTU"},
          "text": {"type": "string", "description": "Текст ТЗ или спецификации: модели и связь будут найдены в нём"}}, ()),
+    _rw("plc_package", "Пакет заказчику",
+        "Собрать всё для отправки заказчику в _package/<имя>/ и архив <имя>.zip: программа (plc/), проект панели "
+        "(hmi/), документы (docs/), спецификация и заметки. Каждый файл с контрольной суммой (manifest.json), отчёт "
+        "PACKAGE.md — что проверено машиной и что инженер должен проверить вручную. Статус «готов к отправке» только "
+        "когда все этапы объёма закрыты и компиляция подтверждена этапом build; иначе — черновик с причинами. "
+        "Вызывать после plc_stage_update.",
+        {"project_dir": {"type": "string", "description": r"Папка проекта, например C:\Users\me\Documents\SYSAI Проекты\Линия 1"},
+         "name": {"type": "string", "description": "Имя пакета (по умолчанию — имя папки проекта)"}},
+        ("project_dir",)),
     _rw("plc_stage_update", "Отметить этап проекта",
         "Ход проекта «под ключ» в pipeline.json папки проекта — его показывает окно «Агент SYSAI» полосой этапов: "
         "materials, decisions, plc, build, hmi, docs. state: work (начал), done (готов), problem (нужен инженер — в "
@@ -465,6 +475,9 @@ def _call(name, args):
                 changes = plcspec.io_changes(data)
                 out["io_map"] = {"count": len(changes), "changes": changes[:PAGE_MAX]}
             return _text(_json(out))  # an incomplete specification is the answer the call asked for, not a failure
+        if name == "plc_package":
+            got = plcpackage.build(args["project_dir"], args.get("name") or "")
+            return _text(_json(got))
         if name == "plc_stage_update":
             got = plcstage.update(args["project_dir"], args.get("stage") or "", args.get("state") or "",
                                   args.get("note"), args.get("facts"))
@@ -757,7 +770,8 @@ def _call(name, args):
             files = plcbuild.write_dir(p, args["out_dir"])
             return _text(f"Записано файлов: {len(files)} → {args['out_dir']}", data={"files": files})
         return _text(f"нет инструмента {name}", True)
-    except (plcme.PlcError, plcproj.ProjectFileError, plcstage.StageError, plcspec.SpecError, plcgen.GenError) as exc:
+    except (plcme.PlcError, plcproj.ProjectFileError, plcstage.StageError, plcspec.SpecError, plcgen.GenError,
+            plcpackage.PackageError) as exc:
         return _text(str(exc), True)
     except KeyError as exc:
         return _text(f"не хватает поля {exc}", True)

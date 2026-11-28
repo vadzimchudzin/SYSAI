@@ -2,10 +2,10 @@
 name: plc-kit
 kind: mcp
 description: Читает, проверяет и собирает программу ПЛК Schneider Machine Expert / CODESYS на языках ST и LD без Machine Expert — в том числе сам файл .project (читает любой и пишет настоящий из папки ST и шаблона), программы, блоки, переменные, адреса Modbus, каналы ввода-вывода, теги для панели (Modbus и OPC UA), стиль проекта, PLCopen XML; спецификация объекта и программа по ней; решает связь панели и контроллера по моделям из ТЗ и ведёт этапы проекта «под ключ». Экраны панели — не здесь: ONI это oni-project, EasyBuilder это ebpro-cmtp, Haiwell Happy это haiwell-happy.
-version: 2.3.0
+version: 2.4.0
 run: python server.py
 platform: any
-tools: plc_info, plc_pous, plc_pou, plc_variables, plc_addresses, plc_hmi_tags, plc_tag_check, plc_check, plc_style, plc_style_save, plc_style_list, plc_style_show, plc_link, plc_stage_update, plc_spec_new, plc_spec_check, plc_generate, plc_export_st, plc_build, plc_formats, hw_panel, hw_plc, plc_export, plc_project_build, plc_project_template, plc_io, plc_io_map
+tools: plc_info, plc_pous, plc_pou, plc_variables, plc_addresses, plc_hmi_tags, plc_tag_check, plc_check, plc_style, plc_style_save, plc_style_list, plc_style_show, plc_link, plc_package, plc_stage_update, plc_spec_new, plc_spec_check, plc_generate, plc_export_st, plc_build, plc_formats, hw_panel, hw_plc, plc_export, plc_project_build, plc_project_template, plc_io, plc_io_map
 requires: python>=3.11
 ---
 # ПЛК: Machine Expert / CODESYS, языки ST и LD
@@ -44,6 +44,7 @@ XML в Machine Expert тоже не проверен.
 - Дать панели теги: `plc_hmi_tags` — адреса Modbus или имена OPC UA для привязки объектов экранов (ebpro-cmtp).
 - Перед программой решить связь панели и контроллера: `plc_link` по моделям из ТЗ.
 - Вести проект «под ключ» по этапам: `plc_stage_update` (окно «Агент SYSAI» показывает их полосой).
+- Собрать отправку заказчику: `plc_package` — папка и архив с программой, панелью, документами и спецификацией, контрольные суммы и отчёт «что проверено машиной / что проверить вручную».
 
 ## Как запускать
 
@@ -73,6 +74,7 @@ XML в Machine Expert тоже не проверен.
 | `plc_hmi_tags` | переменные панели: Modbus — с адресом в записи Weintek; OPC UA — имена `GVL.Имя` и готовый `add_tags`; CSV |
 | `plc_tag_check` | теги панели против программы: каких переменных нет, у каких другой тип или не тот номер узла |
 | `plc_link` | связь по моделям контроллера и панели или по тексту ТЗ: OPC UA / Modbus TCP / RTU, разрешение панели, что спросить |
+| `plc_package` | пакет заказчику `_package/<имя>/` + `<имя>.zip`: plc/, hmi/, docs/, спецификация; `manifest.json` (SHA-256), `PACKAGE.md`; «готов к отправке» только когда все этапы объёма закрыты, иначе черновик с причинами |
 | `plc_stage_update` | этапы проекта в `pipeline.json`: materials, decisions, plc, build, hmi, docs; решения (`facts`) |
 | `plc_generate` | программа ПЛК по спецификации — кодом: каналы, сигналы, теги панели, блоки механизмов, защиты, блокировки, маршруты, задача |
 | `plc_spec_new`, `plc_spec_check` | спецификация проекта `_work/spec/project.spec.json`: все механизмы и сигналы одним файлом; проверка полноты и каналов |
