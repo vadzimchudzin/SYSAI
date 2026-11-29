@@ -89,6 +89,18 @@ contextBridge.exposeInMainWorld('sysai', {
       return () => ipcRenderer.removeListener('swarm:state', h);
     },
   },
+  // Команда отдела (A2A): чем агент занят в команде (плашка «Агент занят задачей», помощники сбоку у лидера);
+  // recall — хозяин написал, агент возвращается; owner — хозяин за компьютером (busy — его задача идёт)
+  a2a: {
+    state: () => call('a2a:state'),
+    recall: (why) => call('a2a:recall', why || ''),
+    owner: (busy) => call('a2a:owner', busy == null ? null : Boolean(busy)),
+    onState: (fn) => {
+      const h = (_e, payload) => fn(payload);
+      ipcRenderer.on('a2a:state', h);
+      return () => ipcRenderer.removeListener('a2a:state', h);
+    },
+  },
   conv: { export: (data) => call('conv:export', data) },
   clipboard: { write: (text) => call('clipboard:text', String(text ?? '')) },
   storage: {

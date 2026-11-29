@@ -446,8 +446,7 @@ def a2a_page(request: Request, msg: str = "", error: str = "", m: str = ""):
     """«Команда агентов»: схема отдела — кто свободен, кто кому помогает, дерево миссий, журнал, права."""
     me = _person(request)
     data = a2a.board(me)
-    chosen = next((x for x in data["missions"] + data["recent"] if str(x["id"]) == m),
-                  data["missions"][0] if data["missions"] else None)
+    chosen = next((x for x in data["missions"] + data["recent"] if str(x["id"]) == m), None)
     return _page(request, "net/a2a.html", board=data, chosen=chosen, msg=msg, error=error, me=me,
                  traits=a2a.TRAITS, trait_ru=a2a.TRAIT_RU, boss=data["boss"])
 

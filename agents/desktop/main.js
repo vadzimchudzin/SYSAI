@@ -31,6 +31,7 @@ const updates = require('./lib/updates');
 const { Swarm, allowedOf: swarmAllowedOf, offText: swarmOffText } = require('./lib/swarm');
 const swarmTool = require('./lib/swarm-tool');
 const relaunch = require('./lib/relaunch');
+const { A2A } = require('./lib/a2a');
 const pkg = require('./package.json');
 
 const VERSION = pkg.version;
@@ -63,6 +64,7 @@ const sessionCwd = new Map(); // sessionId → the folder the session was opened
 const pending = new Map(); // questions of the agent waiting for the person: id → {id, method, params}
 const queue = []; // what waits for the page: [channel, payload]
 const swarmText = new Map(); // sessionId → the text this swarm cell has produced
+let a2a = null;              // the team of the department (lib/a2a.js): the helper's session lives here, not in the page
 let swarm = null; // the swarm running now (lib/swarm.js), one at a time: it eats the whole machine
 let relaunchLast = null; // чем кончился последний перезапуск — для «Ещё» и app:info
 let swarmBeat = 0;
@@ -169,6 +171,7 @@ async function start() {
   cleanPaste();
   await startBridge();
   startAcp();
+  startA2A();
   for (const f of fileArgs(process.argv)) showInWindow({ path: f, line: 0 });
 }
 
@@ -345,6 +348,7 @@ function windowServer() {
 function setState(patch) {
   acpInfo = { ...acpInfo, ...patch };
   send('acp:state', acpInfo);
+  if (a2a) a2a.setReady(acpInfo.state === 'ready');
 }
 
 function explain(stderr, fallback, profile) {
@@ -384,6 +388,7 @@ function startAcp() {
   client.on('notification', (n) => {
     // Рой слушает свои сессии отдельно: его ответы не должны попадать в открытый разговор
     const sid = n && n.params && n.params.sessionId;
+    if (sid && a2a && a2a.observe(sid, (n.params && n.params.update) || {})) return; // the helper's session: its log, not the page
     if (sid && swarmText.has(sid)) {
       const u = (n.params && n.params.update) || {};
       if (u.sessionUpdate === 'agent_message_chunk' && u.content && u.content.type === 'text') {
@@ -413,6 +418,7 @@ function startAcp() {
 function onAcpExit(client, info, profile) {
   if (acp !== client) return;
   acp = null;
+  if (a2a && a2a.sid) a2a.endHelping('Hermes перезапустился — помощь продолжится, когда он поднимется').catch(() => {});
   for (const id of pending.keys()) send('acp:request-gone', { id, why: 'Агент перезапускается — вопрос снят' });
   pending.clear();
   const missing = /ENOENT/.test(info.error || '');
@@ -477,6 +483,7 @@ function autoAnswer(client, id, params) {
 
 function onAgentRequest(client, { id, method, params }) {
   if (acp !== client) return;
+  if (a2a && a2a.sid && params && params.sessionId === a2a.sid) return answerHelper(client, id, method, params);
   if (method === 'session/request_permission' || method === 'elicitation/create') {
     if (method === 'session/request_permission') {
       const why = autoAnswer(client, id, params || {});
@@ -925,6 +932,93 @@ function swarmSend(state) {
   sendOrQueue('swarm:state', state);
 }
 
+// ------------------------------------------------------------------------------------------------- A2A: the team
+// Один запрос к SYSAI с телом (POST JSON) из главного процесса: токен агента не попадает на страницу.
+function netPost(url, headers = {}, body = {}, timeout = 15000) {
+  return new Promise((resolve, reject) => {
+    const lib = String(url).startsWith('https:') ? require('node:https') : require('node:http');
+    const data = Buffer.from(JSON.stringify(body || {}));
+    const req = lib.request(String(url), { method: 'POST', timeout,
+      headers: { ...headers, 'Content-Type': 'application/json', 'Content-Length': data.length } }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        let parsed = null;
+        try { parsed = JSON.parse(text); } catch { parsed = text; }
+        if ((res.statusCode || 0) >= 400) {
+          const msg = parsed && parsed.error && parsed.error.message ? parsed.error.message : `HTTP ${res.statusCode}`;
+          reject(new Error(msg));
+          return;
+        }
+        resolve(parsed);
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('истекло время ожидания')));
+    req.on('error', reject);
+    req.end(data);
+  });
+}
+
+// Помощник работает без своего человека: правку в папке проектов окно разрешает по тем же правилам «без вопросов»,
+// остальное — отказ (спрашивать чужого хозяина некому); агент видит отказ и пишет лидеру «blocked».
+function answerHelper(client, id, method, params) {
+  try {
+    if (method === 'session/request_permission') {
+      const decision = auto.decide(params, sessionCwd.get(params.sessionId) || os.homedir());
+      if (decision.auto && auto.allow(params, decision)) {
+        client.respond(id, { outcome: { outcome: 'selected', optionId: decision.optionId } });
+        return;
+      }
+      const reject = (params.options || []).find((o) => /reject/.test(String(o.kind || '')));
+      a2a.addLine(`отказано без хозяина: ${decision.why || 'нужен человек'}`);
+      if (reject) client.respond(id, { outcome: { outcome: 'selected', optionId: reject.optionId } });
+      else client.respond(id, { outcome: { outcome: 'cancelled' } });
+      return;
+    }
+    client.respond(id, { action: 'decline' });
+  } catch (err) {
+    log('A2A: ответ помощнику не ушёл:', err.message);
+  }
+}
+
+function startA2A() {
+  const request = (action, body) => {
+    const cfg = config.load(HOME);
+    if (!cfg.server || !cfg.token) return Promise.reject(new Error('компьютер не связан с SYSAI'));
+    return netPost(`${cfg.server}/agents/api/a2a/${action}`, { Authorization: `Bearer ${cfg.token}` }, body);
+  };
+  const session = {
+    start: async () => {
+      const client = acp;
+      if (!client || acpInfo.state !== 'ready') throw new Error('агент ещё не запущен');
+      const base = { cwd: os.homedir(), mcpServers: windowServer() ? [windowServer()] : [] };
+      let res;
+      try {
+        res = await client.request('session/new', base, { timeout: 120000 });
+      } catch (err) {
+        if (!/mcp/i.test(`${err.message} ${JSON.stringify(err.data || '')}`)) throw err;
+        res = await client.request('session/new', { ...base, mcpServers: [] }, { timeout: 120000 });
+      }
+      const sid = (res && res.sessionId) || '';
+      if (!sid) throw new Error('Hermes не дал сессию помощнику');
+      sessionCwd.set(sid, base.cwd);
+      return sid;
+    },
+    prompt: (sid, text) => {
+      const client = acp;
+      if (!client) return Promise.reject(new Error('агент остановился'));
+      return client.request('session/prompt', { sessionId: sid, prompt: [{ type: 'text', text }] }, { timeout: 0 });
+    },
+    cancel: async (sid) => { if (acp) acp.notify('session/cancel', { sessionId: sid }); },
+  };
+  a2a = new A2A({ request, session, log });
+  a2a.setReady(acpInfo.state === 'ready');
+  a2a.on('state', (s) => sendOrQueue('a2a:state', s));
+  a2a.on('back', ({ why }) => send('ui:notice', { text: `Агент вернулся к вам: ${why}`, kind: 'ok' }));
+  a2a.start();
+}
+
 function handle(channel, fn) {
   ipcMain.handle(channel, async (event, ...args) => {
     if (!win || event.sender !== win.webContents) return { ok: false, error: 'запрос не из окна' };
@@ -938,6 +1032,10 @@ function handle(channel, fn) {
 }
 
 function ipc() {
+  handle('a2a:state', () => (a2a ? a2a.snapshot() : null));
+  // хозяин написал своему агенту: если агент помогает команде — сразу назад (сессия помощника стоп, дела — другим)
+  handle('a2a:recall', (why) => (a2a ? a2a.recall(String(why || 'хозяин написал агенту')) : false));
+  handle('a2a:owner', (busy) => { if (a2a) { a2a.ownerActive(); if (busy != null) a2a.setOwnerBusy(Boolean(busy)); } return true; });
   handle('app:info', () => {
     const cfg = config.load(HOME);
     const got = relaunch.installed(HOME);
