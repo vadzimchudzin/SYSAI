@@ -261,3 +261,86 @@ class NetMemory(Base):
     digest = Column(String(64), nullable=False)                        # sha256 of the text: a resent item is one row
     delivered = Column(Boolean, default=False)                         # Hindsight took it (2xx)
     delivered_at = Column(DateTime(timezone=True), nullable=True)
+
+
+# ----------------------------------------------------------------------------- A2A: the agents of a department as a team
+class NetA2APersona(Base):
+    """The character of one agent in the team (docs/opo/A2A.md) and what the team needs to know of it now: is its
+    window open, is its person at the computer, may it be lent at all."""
+    __tablename__ = "net_a2a_persona"
+    id = Column(Integer, primary_key=True)
+    agent_id = Column(Integer, ForeignKey("net_agents.id", ondelete="CASCADE"), nullable=False, unique=True)
+    display = Column(String(40), default="")                           # «Ирина»: empty — from the person's name
+    character = Column(String(300), default="")                        # one line of character, in its own words
+    traits = Column(JSON, nullable=True)                               # {helpful, curious, careful, social, stamina} 0..1
+    lend = Column(Boolean, default=True)                               # the person lets the agent help others
+    polled_at = Column(DateTime(timezone=True), nullable=True)         # the window asked the last time (open = fresh)
+    ready = Column(Boolean, default=False)                             # Hermes of the window is ready
+    own_busy = Column(Boolean, default=False)                          # working on its person's task right now
+    owner_seen_at = Column(DateTime(timezone=True), nullable=True)     # the person wrote to it the last time
+    updated_at = Column(DateTime(timezone=True), default=now)
+    updated_by = Column(String(64), default="")
+
+
+class NetA2AMission(Base):
+    """One heavy task the team works on. The root member is its leader."""
+    __tablename__ = "net_a2a_missions"
+    id = Column(Integer, primary_key=True)
+    title = Column(String(200), nullable=False)
+    goal = Column(Text, default="")
+    department_id = Column(Integer, ForeignKey("departments.id", ondelete="SET NULL"), nullable=True)
+    origin_agent_id = Column(Integer, ForeignKey("net_agents.id", ondelete="SET NULL"), nullable=True)
+    status = Column(String(12), default="open")                        # open | done | stopped
+    summary = Column(Text, default="")
+    created_at = Column(DateTime(timezone=True), default=now)
+    closed_at = Column(DateTime(timezone=True), nullable=True)
+    closed_by = Column(String(64), default="")
+
+
+class NetA2AMember(Base):
+    """An agent in a mission; `parent_id` — the member who called it (the tree)."""
+    __tablename__ = "net_a2a_members"
+    __table_args__ = (Index("ix_net_a2a_members_agent_state", "agent_id", "state"),)
+    id = Column(Integer, primary_key=True)
+    mission_id = Column(Integer, ForeignKey("net_a2a_missions.id", ondelete="CASCADE"), nullable=False, index=True)
+    agent_id = Column(Integer, ForeignKey("net_agents.id", ondelete="CASCADE"), nullable=False)
+    parent_id = Column(Integer, ForeignKey("net_a2a_members.id", ondelete="SET NULL"), nullable=True)
+    # leader (the root) | approval (waits for the superuser) | invited | working | left | declined | recalled | released
+    state = Column(String(12), default="invited")
+    why = Column(String(300), default="")                              # what it said joining, declining or leaving
+    will = Column(Float, default=0.0)                                  # the willingness it decided with
+    swarm = Column(Boolean, default=False)                             # it runs its swarm for the mission
+    doing = Column(String(300), default="")                            # the last line of its work (the log)
+    status_asked_at = Column(DateTime(timezone=True), nullable=True)   # the leader asked for a status, not yet given
+    joined_at = Column(DateTime(timezone=True), default=now)
+    left_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class NetA2ATask(Base):
+    """A task a leader gave to a member of its branch."""
+    __tablename__ = "net_a2a_tasks"
+    id = Column(Integer, primary_key=True)
+    mission_id = Column(Integer, ForeignKey("net_a2a_missions.id", ondelete="CASCADE"), nullable=False, index=True)
+    member_id = Column(Integer, ForeignKey("net_a2a_members.id", ondelete="CASCADE"), nullable=False, index=True)
+    by_member_id = Column(Integer, ForeignKey("net_a2a_members.id", ondelete="SET NULL"), nullable=True)
+    title = Column(String(200), nullable=False)
+    details = Column(Text, default="")
+    state = Column(String(10), default="todo")                         # todo | work | done | blocked
+    result = Column(Text, default="")
+    handed_from = Column(String(64), default="")                       # the agent it came from when that one was recalled
+    seen = Column(Boolean, default=False)                              # the member's session got it
+    created_at = Column(DateTime(timezone=True), default=now)
+    updated_at = Column(DateTime(timezone=True), default=now)
+
+
+class NetA2AEvent(Base):
+    """The shared journal of a mission: who came, who said what, who gave what to whom. Notes are the mission's shared
+    memory (and go to the company bank too)."""
+    __tablename__ = "net_a2a_events"
+    id = Column(Integer, primary_key=True)
+    mission_id = Column(Integer, ForeignKey("net_a2a_missions.id", ondelete="CASCADE"), nullable=False, index=True)
+    agent_id = Column(Integer, ForeignKey("net_agents.id", ondelete="SET NULL"), nullable=True)
+    kind = Column(String(16), nullable=False)
+    text = Column(Text, default="")
+    data = Column(JSON, nullable=True)
+    at = Column(DateTime(timezone=True), default=now, index=True)

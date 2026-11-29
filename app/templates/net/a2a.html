@@ -1,0 +1,66 @@
+{% extends "base.html" %}{% block title %}Команда агентов — SYSAI{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ asset('org-map.css') }}"><link rel="stylesheet" href="{{ asset('a2a.css') }}">{% endblock %}
+{% block body %}
+{% set c = board.counts %}
+<section class="org-map-panel org-studio a2a-studio" id="a2a-map">
+  <header class="org-map-heading org-studio-head">
+    <div class="org-map-heading-main">
+      <div class="org-map-heading-copy">
+        <span class="org-studio-kicker"><i class="org-studio-tile" aria-hidden="true"></i>A2A · агенты отдела работают вместе</span>
+        <h2>Команда агентов <em>— кто кому помогает</em></h2>
+      </div>
+      <ul class="org-studio-stats" aria-label="Сводка" data-a2a-stats>
+        <li><b data-stat="agents">{{ c.agents }}</b><span>{{ plural(c.agents, 'агент', 'агента', 'агентов') }}</span></li>
+        <li><b data-stat="free">{{ c.free }}</b><span>свободны</span></li>
+        <li><b data-stat="busy">{{ c.busy }}</b><span>в миссиях</span></li>
+        <li class="{{ 'is-warn' if board.approvals else '' }}"><b data-stat="missions">{{ c.missions }}</b><span>{{ plural(c.missions, 'миссия', 'миссии', 'миссий') }} идёт</span></li>
+      </ul>
+      <nav class="org-map-top-actions" aria-label="Команда">
+        <span class="a2a-live-chip" data-a2a-live title="Схема обновляется сама каждые несколько секунд"><i></i>вживую</span>
+        {% if not board.settings.on %}<span class="pill red" title="Команда выключена в настройках">выключена</span>{% endif %}
+        {% if boss %}<button class="btn sm" type="button" data-a2a-settings>Настройки команды</button>{% endif %}
+        <a class="btn sm ghost" href="/agents">Агенты</a>
+      </nav>
+    </div>
+    {% if msg %}<div class="a2a-flash" role="status">{{ msg }}</div>{% endif %}
+    {% if error %}<div class="a2a-flash warn" role="alert">{{ error }}</div>{% endif %}
+  </header>
+
+  <div class="org-map-stage" id="a2a-stage">
+    <div class="org-map-scroll" id="a2a-scroll" tabindex="0" aria-label="Схема команды: колесо — масштаб, перетаскивание пустого места — перемещение">
+      <div class="org-map-canvas a2a-canvas" id="a2a-canvas">
+        <svg class="org-map-lines" id="a2a-lines" aria-hidden="true"></svg>
+      </div>
+    </div>
+
+    <div class="a2a-approvals" data-a2a-approvals {% if not board.approvals %}hidden{% endif %}></div>
+
+    <div class="org-map-toolbar" role="toolbar" aria-label="Масштаб">
+      <button type="button" data-zoom="out" title="Мельче (−)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+      <span class="org-zoom-value" data-zoom-value>100%</span>
+      <button type="button" data-zoom="in" title="Крупнее (+)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+      <span class="sep"></span>
+      <button type="button" data-zoom="fit" title="Показать всю команду (F)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span class="lbl">Вписать</span></button>
+    </div>
+
+    <div class="org-map-legend" aria-label="Обозначения">
+      <span class="a2a-lg lead"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.2 8.2 7.6 12 12 4.8l4.4 7.2 4.4-3.8-1.9 10.3H5.1Z"/></svg> Лидер миссии</span>
+      <span><i class="a2a-lg-line work"></i> Работает на лидера</span>
+      <span><i class="a2a-lg-line invited"></i> Идёт на помощь</span>
+      <span><i class="a2a-lg-line gone"></i> Вернулся к хозяину</span>
+      <span><i class="a2a-lg-dot free"></i> Свободен</span>
+      <span><i class="a2a-lg-dot own"></i> У хозяина</span>
+      <span><i class="a2a-lg-hex"></i> Рой</span>
+      <details class="org-map-help"><summary>Как это работает</summary>
+        <p class="org-map-hint">Агент с тяжёлой задачей зовёт свободных агентов отдела — каждый сам решает, идти ли, по своему характеру. К кому пришли, тот лидер: раздаёт задачи и спрашивает статусы. Помощник может позвать своих и включить рой — дерево растёт вниз. Хозяин написал своему агенту — агент сразу возвращается, его задачи уходят другим. Клик по карточке — подробности, журнал и права.</p>
+      </details>
+    </div>
+
+    <aside class="org-inspector a2a-inspector" id="a2a-inspector" aria-live="polite" hidden></aside>
+    <div class="org-toast" id="a2a-toast" role="status" aria-live="polite"></div>
+  </div>
+  <script type="application/json" id="a2a-board">{{ board|tojson }}</script>
+  <script type="application/json" id="a2a-meta">{{ {"me": {"id": me.id, "username": me.username, "boss": boss}, "chosen": chosen.id if chosen else None, "traits": traits, "trait_ru": trait_ru}|tojson }}</script>
+</section>
+<script src="{{ asset('a2a-map.js') }}" defer></script>
+{% endblock %}
