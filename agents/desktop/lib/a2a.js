@@ -61,10 +61,12 @@ function orderPrompt(order) {
 function leaderPrompt(inbox) {
   const m = (inbox && inbox.member) || {};
   const mission = m.mission || {};
+  const tasks = (m.tasks || []).filter((t) => t.state !== 'done');
   return [
     `Ты теперь лидер миссии «${mission.title || ''}»: прежний лидер вернулся к своему человеку, и команда передала руководство тебе.`,
     'Продолжай свою задачу и веди команду: посмотри миссию и задачи (`a2a_status`), раздай незакрытое (`a2a_assign`),'
       + ' попроси статус у помощников, когда нужно, и закрой миссию итогом (`a2a_close`), когда всё готово.',
+    ...(tasks.length ? ['Твои задачи сейчас:\n' + tasks.map((t) => `- [${t.id}] ${t.title}${t.details ? ` — ${t.details}` : ''}`).join('\n')] : []),
   ].join('\n');
 }
 

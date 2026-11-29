@@ -2734,12 +2734,14 @@ test('a2a: a stuck prompt of the old session does not block the new one', async 
 });
 
 test('a2a: a promoted leader gets a new session after Hermes restarts; the owner leading his own mission does not', async () => {
-  const raised = invited({ state: 'leader', role: 'leader', promoted: true, parent: '' });
+  const raised = invited({ state: 'leader', role: 'leader', promoted: true, parent: '', tasks: [{ id: 41, title: 'Лист 7', state: 'work' }, { id: 42, title: 'Готово', state: 'done' }] });
   const { client, sessions } = fakeTeam({ inboxes: [raised] });
   await client.tick();
   await new Promise((r) => setTimeout(r, 5));
   assert.deepEqual(sessions.started, ['s1']);
   assert.match(sessions.prompts[0][1], /Ты теперь лидер миссии/);
+  assert.match(sessions.prompts[0][1], /\[41\] Лист 7/); // its open tasks go into the new session before «seen»
+  assert.doesNotMatch(sessions.prompts[0][1], /Готово/);
   assert.equal(client.snapshot().helping, true);
   const own = fakeTeam({ inboxes: [invited({ state: 'leader', role: 'leader', promoted: false, parent: '' })] });
   await own.client.tick();
