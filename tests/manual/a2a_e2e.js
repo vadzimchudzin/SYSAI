@@ -19,10 +19,29 @@ const tokens = JSON.parse(fs.readFileSync(TOKENS, 'utf8'));
 const AGENTS = Object.keys(tokens).map((k) => `opo-${k}`);
 const tokenOf = (name) => tokens[String(name).replace(/^opo-/, '')];
 const ok = [];
-const check = (cond, what) => { if (!cond) throw new Error(`ПРОВАЛ: ${what}`); ok.push(what); };
+const check = (cond, what) => {
+  if (!cond) throw new Error(`ПРОВАЛ: ${what}`);
+  ok.push(what);
+  trace({ kind: 'check', what });
+};
+
+// A2A_TRACE=1 — каждый запрос одной строкой `TRACE {json}`: кто, куда (адрес), чем (инструмент/действие), с кем,
+// ответ и время. Так фоновый цикл (ops/recursion/loop.py) показывает в live.txt, что происходит внутри команды.
+const TRACE = process.env.A2A_TRACE === '1';
+const NAMES = { vadim: 'Вадим', irina: 'Ирина', algerd: 'Альгерд', dmitry: 'Дмитрий', sergey: 'Сергей', olga: 'Ольга', pavel: 'Павел' };
+const nameOf = (agent) => NAMES[String(agent).replace(/^opo-/, '')] || String(agent);
+function trace(row) { if (TRACE) console.log(`TRACE ${JSON.stringify({ at: Date.now(), ...row })}`); }
+function short(v, n = 70) { const s = typeof v === 'string' ? v : JSON.stringify(v); return s.length > n ? `${s.slice(0, n - 1)}…` : s; }
+function peers(args, res) {
+  if (res && Array.isArray(res.came)) return res.came.map((c) => c.name).join(', ') || 'никто не пришёл';
+  if (args && args.to) return args.to;
+  return '';
+}
 
 async function api(agent, action, body) {
-  const r = await fetch(`${BASE}/agents/api/a2a/${action}`, {
+  const t0 = Date.now();
+  const url = `${BASE}/agents/api/a2a/${action}`;
+  const r = await fetch(url, {
     method: 'POST',
     headers: { Authorization: `Bearer ${tokenOf(agent)}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body || {}),
@@ -30,23 +49,35 @@ async function api(agent, action, body) {
   const text = await r.text();
   let json = text;
   try { json = JSON.parse(text); } catch { /* остаётся текстом */ }
+  trace({ kind: 'http', who: nameOf(agent), via: 'окно', method: 'POST', url, what: action,
+    args: body && Object.keys(body).length ? short(body, 60) : '', status: r.status, ms: Date.now() - t0,
+    note: json && json.member ? `миссия «${short(json.member.mission && json.member.mission.title, 40)}», ${json.member.state}`
+      : json && json.me ? (json.me.free ? 'свободен' : `занят: ${json.me.why || ''}`) : '' });
   if (!r.ok) throw new Error(`${action} → HTTP ${r.status}: ${typeof json === 'string' ? json : JSON.stringify(json)}`);
   return json;
 }
 
 async function mcp(agent, name, args) {
+  const t0 = Date.now();
   const r = await fetch(`${BASE}/mcp`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${tokenOf(agent)}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
   });
   const json = await r.json();
-  if (json.result && json.result.isError) throw new Error(`${name}: ${JSON.stringify(json.result.content)}`);
-  return json.result.structuredContent;
+  const res = json.result && json.result.structuredContent;
+  const failed = json.result && json.result.isError;
+  trace({ kind: 'mcp', who: nameOf(agent), via: 'MCP', method: 'POST', url: `${BASE}/mcp`, what: name,
+    args: args && Object.keys(args).length ? short(args, 70) : '', to: failed ? '' : peers(args, res), status: r.status,
+    ms: Date.now() - t0, note: failed ? `отказ: ${short(json.result.content && json.result.content[0] && json.result.content[0].text, 60)}`
+      : res && res.task_id ? `задача #${res.task_id}` : res && res.mission_id ? `миссия #${res.mission_id}` : '' });
+  if (failed) throw new Error(`${name}: ${JSON.stringify(json.result.content)}`);
+  return res;
 }
 
 // страница кабинета — за входом человека, как и должно быть
 async function login() {
+  trace({ kind: 'http', who: 'человек sysai', via: 'браузер', method: 'POST', url: `${BASE}/login`, what: 'вход в кабинет' });
   const r = await fetch(`${BASE}/login`, {
     method: 'POST', body: new URLSearchParams({ username: 'sysai', password: 'pw' }), redirect: 'manual',
   });
@@ -114,7 +145,12 @@ async function login() {
 
   const closed = await mcp(leader, 'a2a_close', { summary: 'Проверка: экран собран' });
   check(closed.ok && closed.mission_id === ask.mission_id, 'миссия закрыта лидером');
-  const live = await (await fetch(`${BASE}/agents/a2a/live`, { headers: { Cookie: await login() } })).json();
+  const cookie = await login();
+  const t0 = Date.now();
+  const liveRes = await fetch(`${BASE}/agents/a2a/live`, { headers: { Cookie: cookie } });
+  const live = await liveRes.json();
+  trace({ kind: 'http', who: 'человек sysai', via: 'вкладка «Команда агентов»', method: 'GET', url: `${BASE}/agents/a2a/live`,
+    what: 'живая схема', status: liveRes.status, ms: Date.now() - t0, note: `миссий в работе: ${live.missions.length}` });
   check(!live.missions.some((m) => m.id === ask.mission_id), 'в живом состоянии страницы миссии больше нет');
 
   // то, что читает окно (lib/a2a.js): состояние приходит через настоящий HTTP
