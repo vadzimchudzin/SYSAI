@@ -667,11 +667,12 @@ def status(ctx, ask: bool = False) -> dict:
     return view
 
 
-def depart(ctx, why: str = "", kind: str = "recalled") -> dict:
-    """The agent goes away from its mission: «recalled» — its person wrote to it, «left» — it decided itself."""
+def depart(ctx, why: str = "", kind: str = "recalled", member_id: int | None = None) -> dict:
+    """The agent goes away from its mission: «recalled» — its person wrote to it, «left» — it decided itself.
+    `member_id` — the membership the window meant: a late (repeated) recall does not touch a newer mission."""
     with SessionLocal() as s:
         m = _member_of(s, ctx.agent_id, ("leader", "working", "invited"))
-        if m is None:
+        if m is None or (member_id is not None and m.id != member_id):
             return {"ok": True, "was": None}
         out = _depart(s, m, kind, why)
         s.commit()

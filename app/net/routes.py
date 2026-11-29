@@ -1231,7 +1231,8 @@ async def api_a2a(request: Request, action: str):
         "poll": lambda: a2a.poll(ctx, data),
         "join": lambda: a2a.join(ctx, int(data.get("member_id") or 0)),
         "decline": lambda: a2a.decline(ctx, int(data.get("member_id") or 0), str(data.get("why") or "")),
-        "recall": lambda: a2a.depart(ctx, str(data.get("why") or "хозяин написал агенту")[:300], "recalled"),
+        "recall": lambda: a2a.depart(ctx, str(data.get("why") or "хозяин написал агенту")[:300], "recalled",
+                                     int(data["member_id"]) if str(data.get("member_id") or "").isdigit() else None),
         "seen": lambda: a2a.seen(ctx, data),
         "doing": lambda: a2a.doing(ctx, str(data.get("line") or "")),
     }

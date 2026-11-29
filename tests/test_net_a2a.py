@@ -575,3 +575,16 @@ def test_a_promoted_leader_is_marked_in_the_poll(team):
     a2a.set_lend(team["vadim"]["id"], False, me)
     got = a2a.poll(team[who]["ctx"], {"ready": True, "owner_idle": 3600})["member"]
     assert got["role"] == "leader" and got["promoted"] is True
+
+
+def test_a_late_recall_for_an_old_membership_does_not_touch_a_new_mission(team):
+    from app.net import a2a
+    a2a.ask_help(team["vadim"]["ctx"], "Первая", count=1)
+    who, member = _invited(team)
+    a2a.join(team[who]["ctx"], member["id"])
+    assert a2a.depart(team[who]["ctx"], "хозяин написал", "recalled", member["id"])["was"] == "working"
+    # the agent leads its own mission now; the repeated recall of the old membership comes late
+    own = a2a.ask_help(team[who]["ctx"], "Своя", count=1)
+    assert a2a.depart(team[who]["ctx"], "повтор", "recalled", member["id"])["was"] is None
+    lead = a2a.poll(team[who]["ctx"], {"owner_idle": 3600})["member"]
+    assert lead["role"] == "leader" and lead["mission"]["id"] == own["mission_id"]

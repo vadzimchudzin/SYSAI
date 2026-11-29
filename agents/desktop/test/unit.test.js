@@ -2580,7 +2580,7 @@ test('a2a: the person writes — recall: the session stops at once and the agent
   client.on('back', (b) => { back = b; });
   const got = await client.recall('Ирина написала своему агенту');
   assert.equal(got, true); // the session stops before the server answers (who took the work — the server's business)
-  assert.deepEqual(calls.filter(([a]) => a === 'recall'), [['recall', { why: 'Ирина написала своему агенту' }]]);
+  assert.deepEqual(calls.filter(([a]) => a === 'recall'), [['recall', { why: 'Ирина написала своему агенту', member_id: 7 }]]);
   assert.deepEqual(sessions.cancelled, ['s1']);
   assert.equal(client.snapshot().helping, false);
   assert.match(back.why, /написала/);
@@ -2781,4 +2781,22 @@ test('a2a: after recall a slow server returning the member again does not restar
   assert.deepEqual(sessions.started, ['s1']);
   assert.equal(calls.filter(([a]) => a === 'recall').length, 2);
   assert.equal(client.snapshot().helping, false);
+});
+
+test('a2a: a recall during the start is retried and the member is not restarted while the server still holds it', async () => {
+  const { client, sessions, calls } = fakeTeam({ inboxes: [invited()] });
+  const real = client.request;
+  let fail = true;
+  client.request = async (action, body) => {
+    if (action === 'join') { client.recallPending = 'хозяин написал при старте'; return real(action, body); }
+    if (action === 'recall' && fail) { calls.push([action, body]); fail = false; throw new Error('сеть'); }
+    return real(action, body);
+  };
+  await client.tick();                // joined, the owner wrote during the start: no session, the recall failed
+  assert.deepEqual(sessions.started, []);
+  await client.tick();                // the server still says the member works (the inbox fake keeps «working»)
+  assert.deepEqual(sessions.started, []);
+  const recalls = calls.filter(([a]) => a === 'recall');
+  assert.equal(recalls.length, 2);
+  assert.deepEqual(recalls[1][1], { why: 'хозяин написал при старте', member_id: 7 });
 });

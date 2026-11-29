@@ -205,7 +205,8 @@ class A2A extends EventEmitter {
     if (this.recallPending || this.ownerBusy) {
       const why = this.recallPending || 'хозяин вернулся, пока сессия помощника поднималась';
       this.recallPending = '';
-      try { await this.request('recall', { why }); } catch (err) { this.log('A2A: recall не дошёл до сервера:', err.message || err); }
+      this.recalled = m.id; // пока сервер не снял участника, опрос не начнёт помощь заново; потерянный отзыв повторится
+      await this.sendRecall(why, m.id);
       if (sid) { try { await this.session.cancel(sid); } catch { /* сессия уже не нужна */ } }
       if (this.inbox) this.inbox = { ...this.inbox, member: null };
       this.log(`A2A: помощь отменена при старте (${why})`);
@@ -281,17 +282,18 @@ class A2A extends EventEmitter {
     // сначала остановить сессию помощника здесь: хозяин не ждёт ответа сервера, а помощник не работает лишнюю секунду
     // пока сервер не снял участника, опрос может вернуть его «working» ещё раз — помощь с ним не начинается заново
     this.recalled = this.memberId || (this.inbox && this.inbox.member && this.inbox.member.id) || 0;
-    this.sendRecall(why);
+    this.sendRecall(why, this.recalled);
     if (this.inbox) this.inbox = { ...this.inbox, member: null };
     await this.endHelping(why);
     this.emitState();
     return true;
   }
 
-  sendRecall(why) {
+  sendRecall(why, memberId = 0) {
     if (this.recallInFlight) return this.recallInFlight;
     this.recallWhy = why;
-    this.recallInFlight = this.request('recall', { why })
+    // номер участника: запоздалый или повторный отзыв не снимет агента с новой миссии
+    this.recallInFlight = this.request('recall', memberId ? { why, member_id: memberId } : { why })
       .catch((err) => { this.log('A2A: recall не дошёл до сервера:', err.message || err); return null; })
       .finally(() => { this.recallInFlight = null; });
     return this.recallInFlight;
@@ -312,7 +314,7 @@ class A2A extends EventEmitter {
     if (this.recalled && (!m || m.id !== this.recalled)) this.recalled = 0; // сервер снял участника — отзыв дошёл
     if (m && m.id === this.recalled) {
       // хозяин вернул агента, а сервер ещё не успел (или recall потерялся): повторить отзыв, сессию не поднимать
-      if (!this.recallInFlight) this.sendRecall(this.recallWhy || 'хозяин вернул агента');
+      if (!this.recallInFlight) this.sendRecall(this.recallWhy || 'хозяин вернул агента', this.recalled);
       inbox = { ...inbox, member: null, orders: [] };
       m = null;
     }
