@@ -638,6 +638,9 @@ def test_the_constellation_shows_every_dependency(team):
     via = vias[0]  # the sub-agents' model knows its caller and its time
     assert via["kind"] == "via" and via["role"] == "исполнитель" and via["live"] is True and nodes["model:qwen/qwen3"]["live"]
     assert uses[(f"agent:{irina['id']}", "model:deepseek/v3")]["role"] == "пчела роя"
+    links = {(l["a"], l["b"]): l for l in board["flows"]["links"]}
+    assert links[(f"agent:{irina['id']}", "svc:swarm")]["w"] == 4  # three bees and the old sub-agent: the swarm service
+    assert (f"agent:{irina['id']}", "svc:gateway") not in links
     assert sky["feed"] and sky["feed"][0]["agent"] in (vadim["id"], irina["id"])
     assert all(f["to"] != "tool:denied" for f in sky["feed"])
 

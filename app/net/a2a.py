@@ -963,7 +963,8 @@ def flows(s, agent_ids, missions, stamp=None, hours: int = FLOW_HOURS) -> dict:
                 s.query(NetSpend.agent_id, NetSpend.role, func.count(NetSpend.id), func.max(NetSpend.at))
                 .filter(NetSpend.agent_id.in_(ids), NetSpend.at >= since)
                 .group_by(NetSpend.agent_id, NetSpend.role)):
-            add(f"agent:{agent_id}", "svc:swarm" if role == "workers" else "svc:gateway", "svc", count, last)
+            # the bees (role=swarm) and the sub-agents (workers) are the swarm service; the rest — the gateway
+            add(f"agent:{agent_id}", "svc:swarm" if role in ("workers", "swarm") else "svc:gateway", "svc", count, last)
         for agent_id, count, last in (
                 s.query(NetMemory.agent_id, func.count(NetMemory.id), func.max(NetMemory.at))
                 .filter(NetMemory.agent_id.in_(ids), NetMemory.at >= since).group_by(NetMemory.agent_id)):
