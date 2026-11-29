@@ -2760,3 +2760,25 @@ test('a2a: recall stops the helper session at once, without waiting for the serv
   assert.ok(calls.some(([a]) => a === 'recall'));
   answer({ ok: true });
 });
+
+test('a2a: after recall a slow server returning the member again does not restart the helper', async () => {
+  const working = invited({ state: 'working' });
+  const { client, sessions, calls } = fakeTeam({ inboxes: [working] }); // the server keeps returning «working»
+  await client.tick();
+  await new Promise((r) => setTimeout(r, 5));
+  let answer;
+  const real = client.request;
+  client.request = (action, body) => {
+    if (action === 'recall') { calls.push([action, body]); return new Promise((r) => { answer = r; }); }
+    return real(action, body);
+  };
+  await client.recall('хозяин вернул агента кнопкой');
+  await client.tick(); // the recall has not reached the server yet
+  assert.deepEqual(sessions.started, ['s1']);
+  answer({ ok: true });
+  await new Promise((r) => setTimeout(r, 5));
+  await client.tick(); // the server still says «working» (the recall was lost): it is sent again, no new session
+  assert.deepEqual(sessions.started, ['s1']);
+  assert.equal(calls.filter(([a]) => a === 'recall').length, 2);
+  assert.equal(client.snapshot().helping, false);
+});

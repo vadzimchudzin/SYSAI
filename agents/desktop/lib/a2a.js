@@ -96,6 +96,9 @@ class A2A extends EventEmitter {
     this.queue = [];
     this.prompting = false;
     this.promptingSid = '';     // чья подсказка сейчас идёт: у каждой сессии помощника своя очередь
+    this.recalled = 0;          // участник, которого хозяин вернул: пока сервер его не снял, помощь с ним не начинается
+    this.recallInFlight = null;
+    this.recallWhy = '';
     this.doingAt = 0;
     this.doingSent = '';
     this.timer = null;
@@ -204,7 +207,7 @@ class A2A extends EventEmitter {
       this.recallPending = '';
       try { await this.request('recall', { why }); } catch (err) { this.log('A2A: recall не дошёл до сервера:', err.message || err); }
       if (sid) { try { await this.session.cancel(sid); } catch { /* сессия уже не нужна */ } }
-      if (this.inbox) this.inbox.member = null;
+      if (this.inbox) this.inbox = { ...this.inbox, member: null };
       this.log(`A2A: помощь отменена при старте (${why})`);
       this.emit('back', { why });
       return;
@@ -276,11 +279,22 @@ class A2A extends EventEmitter {
     if (this.starting) { this.recallPending = why; return true; } // старт помощи сам вернёт агента домой
     if (!this.helping() && !this.sid) return false;
     // сначала остановить сессию помощника здесь: хозяин не ждёт ответа сервера, а помощник не работает лишнюю секунду
-    this.request('recall', { why }).catch((err) => { this.log('A2A: recall не дошёл до сервера:', err.message || err); return null; });
-    if (this.inbox) this.inbox.member = null;
+    // пока сервер не снял участника, опрос может вернуть его «working» ещё раз — помощь с ним не начинается заново
+    this.recalled = this.memberId || (this.inbox && this.inbox.member && this.inbox.member.id) || 0;
+    this.sendRecall(why);
+    if (this.inbox) this.inbox = { ...this.inbox, member: null };
     await this.endHelping(why);
     this.emitState();
     return true;
+  }
+
+  sendRecall(why) {
+    if (this.recallInFlight) return this.recallInFlight;
+    this.recallWhy = why;
+    this.recallInFlight = this.request('recall', { why })
+      .catch((err) => { this.log('A2A: recall не дошёл до сервера:', err.message || err); return null; })
+      .finally(() => { this.recallInFlight = null; });
+    return this.recallInFlight;
   }
 
   // ----------------------------------------------------------------- the beat
@@ -291,11 +305,18 @@ class A2A extends EventEmitter {
   }
 
   async tickOnce() {
-    const inbox = await this.request('poll', { ready: this.ready, busy: this.ownerBusy, owner_idle: this.ownerIdle() });
+    let inbox = await this.request('poll', { ready: this.ready, busy: this.ownerBusy, owner_idle: this.ownerIdle() });
     if (!inbox || typeof inbox !== 'object') return this.snapshot();
     const was = this.inbox && this.inbox.member;
+    let m = inbox.member;
+    if (this.recalled && (!m || m.id !== this.recalled)) this.recalled = 0; // сервер снял участника — отзыв дошёл
+    if (m && m.id === this.recalled) {
+      // хозяин вернул агента, а сервер ещё не успел (или recall потерялся): повторить отзыв, сессию не поднимать
+      if (!this.recallInFlight) this.sendRecall(this.recallWhy || 'хозяин вернул агента');
+      inbox = { ...inbox, member: null, orders: [] };
+      m = null;
+    }
     this.inbox = inbox;
-    const m = inbox.member;
     // помощника повысили до лидера миссии (прежний ушёл): та же сессия работает дальше и узнаёт о новой роли
     const promoted = Boolean(m && this.sid && m.id === this.memberId && m.role === 'leader' && m.state === 'leader');
     // повышенный лидер без сессии (Hermes перезапустился, окно открыли заново) — сессия поднимается снова
