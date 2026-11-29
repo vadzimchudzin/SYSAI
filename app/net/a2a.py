@@ -1018,10 +1018,204 @@ def flows(s, agent_ids, missions, stamp=None, hours: int = FLOW_HOURS) -> dict:
                           "age": int((stamp - last).total_seconds()) if last else None})
     out_links.sort(key=lambda r: (r["kind"], r["a"], r["b"]))
     return {"hours": hours, "live_seconds": LIVE_SECONDS,
+            "map": constellation(s, ids, missions, out_links, stamp, since),
             "services": [{"key": key, "name": name, "hint": hint, "w": totals[key]["w"], "last": _iso(totals[key]["last"]),
                           "live": bool(totals[key]["last"] and (stamp - totals[key]["last"]).total_seconds() <= LIVE_SECONDS)}
                          for key, name, hint in SERVICES],
             "links": out_links}
+
+
+# ----------------------------------------------------------------------------- the constellation: every dependency
+# The page draws every agent of the department as a star on a black field and a hair to everything it touches: each
+# MCP tool by its name, each model of the gateway, each bank of the memory, each skill of the hub, each folder of the
+# storage, each other agent. The swarm is a halo around its agent with a bee for every conversation of the swarm; the
+# sub-agents (Hermes delegate_task, the «workers» model) are small stars around their agent.
+GROUPS = (
+    # key, name, side of the field (left | right), what it is
+    ("sysai", "Сервер SYSAI", "left", "инструменты MCP SYSAI: кто я, отделы, люди, журнал"),
+    ("a2a", "Команда A2A", "left", "инструменты команды: позвать, раздать, отчитаться"),
+    ("hub", "Хаб", "left", "инструменты хаба: найти, взять, предложить навык"),
+    ("files", "Хранилище", "left", "инструменты файлов SYSAI"),
+    ("memory", "Память", "left", "инструменты памяти: запомнить, вспомнить"),
+    ("swarm", "Рой", "left", "инструменты роя"),
+    ("telegram", "Telegram", "left", "сообщения своему человеку"),
+    ("model", "Нейросети", "right", "модели шлюза: главная, зрение, сжатие, дирижёр роя"),
+    ("bank", "Банки памяти", "right", "куда агенты запоминают (Hindsight)"),
+    ("skill", "Навыки хаба", "right", "навыки, взятые под задачу"),
+    ("folder", "Папки", "right", "папки хранилища, куда агент писал"),
+)
+SUB_MINUTES = 30             # a sub-agent or a bee is shown while its conversation spoke this recently
+FEED_SIZE = 40
+ROLE_NODE_RU = {"": "главная", "vision": "зрение", "compression": "сжатие", "lead": "дирижёр роя", "memory": "векторы памяти"}
+
+
+def _tool_group(name: str) -> str:
+    return "a2a" if name.startswith("a2a_") else _service_of_mcp(name)
+
+
+def _short_model(model: str) -> str:
+    return (model or "?").split("/")[-1][:48]
+
+
+def _folder(path: str) -> str:
+    parts = [p for p in str(path or "").replace("\\", "/").split("/") if p]
+    return "/".join(parts[:2]) or "/"
+
+
+def _swarm_conf(s, ids) -> dict:
+    """The swarm each agent may run (its profile with its own exceptions), without the heavy signed document."""
+    from . import access
+    from .models import NetAccessProfile, NetAgentAccess
+    rows = {r.agent_id: r for r in s.query(NetAgentAccess).filter(NetAgentAccess.agent_id.in_(ids or [-1]))}
+    profiles = {}
+    out = {}
+    for agent_id in ids:
+        row = rows.get(agent_id)
+        base = {}
+        if row is not None and row.profile_id:
+            if row.profile_id not in profiles:
+                prof = s.get(NetAccessProfile, row.profile_id)
+                profiles[row.profile_id] = prof.rules if prof else {}
+            base = profiles[row.profile_id] or {}
+        try:
+            out[agent_id] = access.normalize(access.merge(access.normalize(base), (row.overrides if row else None) or {}))["swarm"]
+        except Exception:  # noqa: BLE001 — a broken profile must not break the page
+            out[agent_id] = {"on": False, "cells": 0, "at": 0}
+    return out
+
+
+def constellation(s, ids, missions, links, stamp, since) -> dict:
+    """Every dependency of every agent: the nodes it touches, the hairs to them, its swarm and sub-agents, the feed."""
+    nodes, uses, feed = {}, {}, []
+    recent = stamp - dt.timedelta(minutes=SUB_MINUTES)
+
+    def node(nid, group, name, hint=""):
+        return nodes.setdefault(nid, {"id": nid, "group": group, "name": name, "hint": hint, "w": 0, "last": None})
+
+    def use(agent_id, nid, count, last, kind="use", extra=None):
+        key = (agent_id, nid)
+        row = uses.setdefault(key, {"a": f"agent:{agent_id}", "b": nid, "kind": kind, "w": 0, "last": None, **(extra or {})})
+        row["w"] += int(count or 0)
+        last = _aware(last)
+        if last and (row["last"] is None or last > row["last"]):
+            row["last"] = last
+        n = nodes[nid]
+        n["w"] += int(count or 0)
+        if last and (n["last"] is None or last > n["last"]):
+            n["last"] = last
+
+    swarms, subs = {}, {}
+    if ids:
+        for agent_id, action, count, last in (
+                s.query(NetEvent.agent_id, NetEvent.action, func.count(NetEvent.id), func.max(NetEvent.at))
+                .filter(NetEvent.agent_id.in_(ids), NetEvent.at >= since, NetEvent.action.like("mcp.%"),
+                        NetEvent.action != "mcp.denied")
+                .group_by(NetEvent.agent_id, NetEvent.action)):
+            name = action[4:]
+            node(f"tool:{name}", _tool_group(name), name)
+            use(agent_id, f"tool:{name}", count, last)
+        # skills, folders: the targets of the journal (a bounded slice of the day, newest first)
+        for e in (s.query(NetEvent.agent_id, NetEvent.action, NetEvent.target, NetEvent.at, NetEvent.details)
+                  .filter(NetEvent.agent_id.in_(ids), NetEvent.at >= since,
+                          (NetEvent.action.in_(("hub.take", "agent:skill_used"))) | (NetEvent.action.like("files.%")))
+                  .order_by(NetEvent.id.desc()).limit(3000)):
+            agent_id, action, target, at, details = e
+            if action == "hub.take":
+                name = str(target or "").split(":", 1)[-1]
+                if name:
+                    node(f"skill:{name}", "skill", name)
+                    use(agent_id, f"skill:{name}", 1, at)
+            elif action == "agent:skill_used":
+                name = str((details or {}).get("skill") or "") if isinstance(details, dict) else ""
+                if name:
+                    node(f"skill:{name}", "skill", name)
+                    use(agent_id, f"skill:{name}", 1, at)
+            elif str(target or "").startswith("file:"):
+                folder = _folder(str(target)[5:])
+                node(f"folder:{folder}", "folder", folder)
+                use(agent_id, f"folder:{folder}", 1, at)
+        for agent_id, role, model, count, last in (
+                s.query(NetSpend.agent_id, NetSpend.role, NetSpend.model, func.count(NetSpend.id), func.max(NetSpend.at))
+                .filter(NetSpend.agent_id.in_(ids), NetSpend.at >= since, NetSpend.model != "",
+                        NetSpend.role.notin_(("workers", "swarm")))
+                .group_by(NetSpend.agent_id, NetSpend.role, NetSpend.model)):
+            nid = f"model:{model}"
+            node(nid, "model", _short_model(model), model)
+            use(agent_id, nid, count, last, extra={"role": ROLE_NODE_RU.get(role or "", role or "")})
+        for agent_id, bank, count, last in (
+                s.query(NetMemory.agent_id, NetMemory.bank, func.count(NetMemory.id), func.max(NetMemory.at))
+                .filter(NetMemory.agent_id.in_(ids), NetMemory.at >= since).group_by(NetMemory.agent_id, NetMemory.bank)):
+            node(f"bank:{bank}", "bank", bank)
+            use(agent_id, f"bank:{bank}", count, last)
+        # the swarm's bees and the sub-agents: one star for each conversation that spoke lately
+        for agent_id, role, conv, model, count, last in (
+                s.query(NetSpend.agent_id, NetSpend.role, NetSpend.conv, func.max(NetSpend.model), func.count(NetSpend.id),
+                        func.max(NetSpend.at))
+                .filter(NetSpend.agent_id.in_(ids), NetSpend.at >= recent, NetSpend.role.in_(("workers", "swarm")))
+                .group_by(NetSpend.agent_id, NetSpend.role, NetSpend.conv)):
+            last = _aware(last)
+            star = {"id": f"{role}:{agent_id}:{conv or 'x'}", "model": _short_model(model), "w": int(count or 0),
+                    "last": last}
+            (swarms if role == "swarm" else subs).setdefault(agent_id, []).append(star)
+            if model:
+                node(f"model:{model}", "model", _short_model(model), model)
+                nodes[f"model:{model}"]["w"] += int(count or 0)
+        conf = _swarm_conf(s, ids)
+        on_mission = {n["agent_id"] for m in missions for n in m.get("nodes", []) if n.get("swarm") and n["state"] in ACTIVE}
+        # the feed: what happened last, across the department — the page fires a spark along each new one
+        for agent_id, action, target, at in (
+                s.query(NetEvent.agent_id, NetEvent.action, NetEvent.target, NetEvent.at)
+                .filter(NetEvent.agent_id.in_(ids), NetEvent.at >= since,
+                        (NetEvent.action.like("mcp.%")) | (NetEvent.action == "hub.take") | (NetEvent.action.like("files.%")))
+                .order_by(NetEvent.id.desc()).limit(FEED_SIZE)):
+            if action == "mcp.denied":
+                continue
+            if action.startswith("mcp."):
+                to, text = f"tool:{action[4:]}", action[4:]
+            elif action == "hub.take":
+                to, text = f"skill:{str(target).split(':', 1)[-1]}", "взял навык " + str(target).split(":", 1)[-1]
+            else:
+                folder = _folder(str(target)[5:])
+                to, text = f"folder:{folder}", f"{action[6:]} {str(target)[5:]}"
+            feed.append({"at": _aware(at), "agent": agent_id, "to": to, "text": text[:120]})
+        for agent_id, role, model, at in (
+                s.query(NetSpend.agent_id, NetSpend.role, NetSpend.model, NetSpend.at)
+                .filter(NetSpend.agent_id.in_(ids), NetSpend.at >= since, NetSpend.model != "")
+                .order_by(NetSpend.id.desc()).limit(FEED_SIZE)):
+            to = f"model:{model}" if role not in ("workers", "swarm") else (f"{role}:{agent_id}")
+            text = {"workers": "исполнитель", "swarm": "пчела роя"}.get(role or "", ROLE_NODE_RU.get(role or "", role)) + " → " + _short_model(model)
+            feed.append({"at": _aware(at), "agent": agent_id, "to": to, "text": text})
+    else:
+        conf, on_mission = {}, set()
+    for l in links:  # agent ↔ agent: the team's threads of flows()
+        if l["kind"] == "a2a":
+            feed_last = l.get("last")
+            if feed_last:
+                feed.append({"at": dt.datetime.fromisoformat(feed_last), "agent": int(l["a"].split(":")[1]), "to": l["b"],
+                             "text": "команда → " + l["b"]})
+    feed = sorted((f for f in feed if f["at"]), key=lambda f: f["at"], reverse=True)[:FEED_SIZE]
+
+    def fresh(last):
+        return bool(last and (stamp - last).total_seconds() <= LIVE_SECONDS)
+
+    def star_out(st):
+        return {**st, "last": _iso(st["last"]), "live": fresh(st["last"])}
+
+    order = {key: i for i, (key, *_rest) in enumerate(GROUPS)}
+    out_nodes = sorted(nodes.values(), key=lambda n: (order.get(n["group"], 99), -n["w"], n["name"]))
+    return {
+        "groups": [{"key": k, "name": n, "side": side, "hint": h} for k, n, side, h in GROUPS],
+        "nodes": [{**n, "last": _iso(n["last"]), "live": fresh(n["last"])} for n in out_nodes],
+        "uses": sorted(({**u, "last": _iso(u["last"]), "live": fresh(u["last"])} for u in uses.values()),
+                       key=lambda u: (u["a"], u["b"])),
+        "agents": {str(i): {
+            "swarm": {**(conf.get(i) or {"on": False, "cells": 0, "at": 0}),
+                      "on": bool((conf.get(i) or {}).get("on") or swarms.get(i) or i in on_mission),
+                      "bees": [star_out(b) for b in sorted(swarms.get(i, []), key=lambda b: b["id"])][:40]},
+            "subs": [star_out(b) for b in sorted(subs.get(i, []), key=lambda b: b["last"] or stamp, reverse=True)][:8],
+        } for i in ids},
+        "feed": [{**f, "at": _iso(f["at"]), "age": int((stamp - f["at"]).total_seconds())} for f in feed],
+    }
 
 
 def board(user: dict) -> dict:

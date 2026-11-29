@@ -588,3 +588,46 @@ def test_a_late_recall_for_an_old_membership_does_not_touch_a_new_mission(team):
     assert a2a.depart(team[who]["ctx"], "повтор", "recalled", member["id"])["was"] is None
     lead = a2a.poll(team[who]["ctx"], {"owner_idle": 3600})["member"]
     assert lead["role"] == "leader" and lead["mission"]["id"] == own["mission_id"]
+
+
+def test_the_constellation_shows_every_dependency(team):
+    """The map's field: every tool by name, every model, every bank and skill and folder; the swarm's bees and the
+    sub-agents of the last minutes; the feed of what just happened."""
+    from app.net import a2a, access, journal
+    from app.net.models import NetMemory, NetSpend
+    vadim, irina = team["vadim"], team["irina"]
+    for action in ("mcp.files_read", "mcp.files_read", "mcp.hub_search", "mcp.a2a_status", "mcp.denied"):
+        journal.log(action, "", {}, actor="opo-vadim", actor_kind="agent", agent_id=vadim["id"])
+    journal.log("hub.take", "skill:plc-check", {}, actor="opo-vadim", actor_kind="agent", agent_id=vadim["id"])
+    journal.log("files.put", "file:ОПО/Благовещенск/spec.xlsx", {}, actor="opo-vadim", actor_kind="agent",
+                agent_id=vadim["id"])
+    day = now().strftime("%Y-%m-%d")
+    with SessionLocal() as s:
+        s.add(NetSpend(day=day, agent_id=vadim["id"], role="", model="anthropic/claude-sonnet", cost=0.01))
+        s.add(NetSpend(day=day, agent_id=vadim["id"], role="vision", model="google/gemini-flash", cost=0.01))
+        for conv in ("a1", "a1", "b2"):
+            s.add(NetSpend(day=day, agent_id=vadim["id"], role="workers", model="qwen/qwen3", conv=conv, cost=0.001))
+        for conv in ("c1", "c2", "c3"):
+            s.add(NetSpend(day=day, agent_id=irina["id"], role="swarm", model="deepseek/v3", conv=conv, cost=0.001))
+        s.add(NetSpend(day=day, agent_id=irina["id"], role="workers", model="qwen/qwen3", conv="old", cost=0.001,
+                       at=now() - dt.timedelta(hours=3)))
+        s.add(NetMemory(agent_id=vadim["id"], bank="sysai", text="x", digest="d1"))
+        s.commit()
+    access.set_agent_swarm(irina["id"], True, 8, 4, by="test")
+    board = a2a.board({"id": vadim["user_id"], "role": "superuser", "username": "sysai"})
+    sky = board["flows"]["map"]
+    nodes = {n["id"]: n for n in sky["nodes"]}
+    assert nodes["tool:files_read"]["group"] == "files" and nodes["tool:files_read"]["w"] == 2
+    assert nodes["tool:a2a_status"]["group"] == "a2a" and "tool:denied" not in nodes
+    assert nodes["skill:plc-check"]["group"] == "skill" and nodes["folder:ОПО/Благовещенск"]["group"] == "folder"
+    assert nodes["model:anthropic/claude-sonnet"]["name"] == "claude-sonnet" and "model:google/gemini-flash" in nodes
+    assert nodes["bank:sysai"]["group"] == "bank"
+    uses = {(u["a"], u["b"]): u for u in sky["uses"]}
+    assert uses[(f"agent:{vadim['id']}", "tool:files_read")]["live"] is True
+    assert uses[(f"agent:{vadim['id']}", "model:google/gemini-flash")]["role"] == "зрение"
+    me, her = sky["agents"][str(vadim["id"])], sky["agents"][str(irina["id"])]
+    assert len(me["subs"]) == 2 and {b["w"] for b in me["subs"]} == {2, 1} and not me["swarm"]["on"]
+    assert her["swarm"]["on"] and her["swarm"]["cells"] == 8 and len(her["swarm"]["bees"]) == 3
+    assert her["subs"] == []  # the conversation of three hours ago is over
+    assert sky["feed"] and sky["feed"][0]["agent"] in (vadim["id"], irina["id"])
+    assert all(f["to"] != "tool:denied" for f in sky["feed"])

@@ -6,8 +6,8 @@
   <header class="org-map-heading org-studio-head">
     <div class="org-map-heading-main">
       <div class="org-map-heading-copy">
-        <span class="org-studio-kicker"><i class="org-studio-tile" aria-hidden="true"></i>Agent-to-Agent · живая карта взаимодействия</span>
-        <h2>A2A <em>— агенты и сервисы, все нити вживую</em></h2>
+        <span class="org-studio-kicker"><i class="org-studio-tile" aria-hidden="true"></i>Agent-to-Agent · созвездие отдела вживую</span>
+        <h2>A2A <em>— куда обращается каждый агент, прямо сейчас</em></h2>
       </div>
       <ul class="org-studio-stats" aria-label="Сводка" data-a2a-stats>
         <li><b data-stat="agents">{{ c.agents }}</b><span>{{ plural(c.agents, 'агент', 'агента', 'агентов') }}</span></li>
@@ -28,11 +28,11 @@
 
   <div class="org-map-stage" id="a2a-stage">
     <div class="org-map-scroll" id="a2a-scroll" tabindex="0" aria-label="Карта A2A: колесо — масштаб, перетаскивание пустого места — перемещение">
-      <div class="org-map-canvas a2a-canvas" id="a2a-canvas">
-        <svg class="org-map-lines" id="a2a-lines" aria-hidden="true"></svg>
-      </div>
+      <canvas class="a2a-sky" id="a2a-sky" aria-hidden="true"></canvas>
+      <div class="org-map-canvas a2a-canvas" id="a2a-canvas"></div>
     </div>
 
+    <aside class="a2a-feed" data-a2a-feed aria-live="off" hidden></aside>
     <div class="a2a-approvals" data-a2a-approvals {% if not board.approvals %}hidden{% endif %}></div>
 
     <div class="org-map-toolbar" role="toolbar" aria-label="Масштаб">
@@ -44,22 +44,18 @@
     </div>
 
     <div class="org-map-legend a2a-legend" aria-label="Обозначения">
-      <div class="a2a-lg-row" data-a2a-services></div>
       <div class="a2a-lg-row">
-        <span><i class="a2a-lg-rope"></i> толщина — обмены за сутки</span>
-        <span><i class="a2a-lg-rope live"></i> бежит искра — обмен идёт сейчас</span>
-        <span><i class="a2a-lg-rope team"></i> нить команды: задачи, статусы, отчёты</span>
-        <span><i class="a2a-lg-rope invited"></i> идёт на помощь</span>
+        <span><i class="a2a-lg-star"></i> агент отдела</span>
+        <span><i class="a2a-lg-hair"></i> нить — зависимость за сутки</span>
+        <span><i class="a2a-lg-spark"></i> искра — обмен идёт сейчас</span>
       </div>
       <div class="a2a-lg-row">
-        <span class="a2a-lg lead"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.2 8.2 7.6 12 12 4.8l4.4 7.2 4.4-3.8-1.9 10.3H5.1Z"/></svg> лидер миссии</span>
-        <span><i class="a2a-lg-dot work"></i> в миссии</span>
-        <span><i class="a2a-lg-dot free"></i> свободен</span>
-        <span><i class="a2a-lg-dot own"></i> у хозяина</span>
-        <span><i class="a2a-lg-hex"></i> рой</span>
+        <span><i class="a2a-lg-halo"></i> ореол и оранжевые лучи — рой, точки — пчёлы</span>
+        <span><i class="a2a-lg-sub"></i> голубые спутники — субагенты</span>
+        <span><i class="a2a-lg-hair team"></i> цветная нить — команда миссии</span>
       </div>
-      <details class="org-map-help"><summary>Как это работает</summary>
-        <p class="org-map-hint">Сверху — сервисы SYSAI, снизу — агенты. Каждая нить — настоящий обмен: запросы к нейросетям через шлюз, память, хаб, файлы, рой, Telegram и сервер; нити между агентами — работа команды (A2A). Агент с тяжёлой задачей зовёт свободных агентов отдела — каждый сам решает, идти ли, по своему характеру. К кому пришли, тот лидер: раздаёт задачи и спрашивает статусы. Хозяин написал своему агенту — агент сразу возвращается, его задачи уходят другим. Наведите на агента или сервис — подсветятся его нити; клик — подробности, журнал и права.</p>
+      <details class="org-map-help"><summary>Как это читать</summary>
+        <p class="org-map-hint">В центре — агенты отдела. Слева — инструменты, которые они вызывают: сервер SYSAI, команда A2A, хаб, файлы, память, рой, Telegram. Справа — модели шлюза, банки памяти, навыки хаба и папки хранилища. Каждая тонкая нить — настоящее обращение за сутки, по имени; чем чаще, тем больше волосков в пучке. Нить вспыхивает искрой, когда обмен идёт прямо сейчас. Включён рой — вокруг агента загорается оранжевый ореол, по лучам летают пчёлы и тянут свои нити к моделям. Субагенты — голубые спутники со своими нитями. Цветные нити между агентами — миссия: задачи, статусы, отчёты. Наведите на агента или зависимость — подсветятся только её нити; клик — подробности, журнал и права.</p>
       </details>
     </div>
 

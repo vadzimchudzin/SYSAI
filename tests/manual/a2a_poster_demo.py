@@ -74,49 +74,74 @@ def seed():
     rnd = random.Random(7)
     stamp = now()
     weights = {"vadim": 9, "irina": 6, "algerd": 5, "sergey": 4, "dmitry": 3, "olga": 2, "pavel": 1}
-    actions = ("mcp.files_read", "mcp.files_write", "mcp.hub_search", "mcp.hub_get", "mcp.notify_me", "mcp.whoami",
-               "mcp.departments", "mcp.a2a_status")
     from app.net.models import NetEvent
     with SessionLocal() as s:
         for key, w in weights.items():
             aid = team[key]["id"]
-            for _ in range(w * 6):
+            tools = rnd.sample(TOOLS, k=min(len(TOOLS), 5 + w * 2))
+            for _ in range(w * 10):
                 at = stamp - dt.timedelta(minutes=rnd.randint(0, 60 * 20))
-                s.add(NetEvent(action=rnd.choice(actions), actor=f"opo-{key}", actor_kind="agent", agent_id=aid, at=at))
+                s.add(NetEvent(action="mcp." + rnd.choice(tools), actor=f"opo-{key}", actor_kind="agent", agent_id=aid, at=at))
+            for skill in rnd.sample(SKILLS, k=min(len(SKILLS), 1 + w // 2)):
+                s.add(NetEvent(action="hub.take", target="skill:" + skill, actor=f"opo-{key}", actor_kind="agent", agent_id=aid,
+                               at=stamp - dt.timedelta(minutes=rnd.randint(0, 900))))
+            for folder in rnd.sample(FOLDERS, k=min(len(FOLDERS), 1 + w // 3)):
+                s.add(NetEvent(action=rnd.choice(("files.put", "files.mkdir")), target=f"file:{folder}/лист.xlsx",
+                               actor=f"opo-{key}", actor_kind="agent", agent_id=aid, at=stamp - dt.timedelta(minutes=rnd.randint(0, 900))))
             for _ in range(w * 9):
                 at = stamp - dt.timedelta(minutes=rnd.randint(0, 60 * 20))
-                s.add(NetSpend(day=at.strftime("%Y-%m-%d"), agent_id=aid, role="workers" if rnd.random() < 0.3 else "", cost=0.01, at=at))
+                role, model = rnd.choice(MODELS)
+                s.add(NetSpend(day=at.strftime("%Y-%m-%d"), agent_id=aid, role=role, model=model, cost=0.01, at=at))
             for _ in range(w):
-                s.add(NetMemory(agent_id=aid, bank="sysai", text="заметка", digest=f"{aid}-{rnd.random()}",
-                                at=stamp - dt.timedelta(minutes=rnd.randint(0, 600))))
-        # fresh traffic: the threads that move now
-        for key, action in (("vadim", "mcp.files_read"), ("irina", "mcp.hub_search"), ("algerd", "mcp.files_write"),
-                            ("sergey", "mcp.notify_me")):
-            s.add(NetEvent(action=action, actor=f"opo-{key}", actor_kind="agent", agent_id=team[key]["id"], at=stamp))
-        s.add(NetSpend(day=stamp.strftime("%Y-%m-%d"), agent_id=team["vadim"]["id"], role="", cost=0.02, at=stamp))
-        s.add(NetSpend(day=stamp.strftime("%Y-%m-%d"), agent_id=team["irina"]["id"], role="workers", cost=0.002, at=stamp))
+                s.add(NetMemory(agent_id=aid, bank=rnd.choice(("sysai", "sysai", "opo-проекты")), text="заметка",
+                                digest=f"{aid}-{rnd.random()}", at=stamp - dt.timedelta(minutes=rnd.randint(0, 600))))
         s.commit()
+    from app.net import access
+    access.set_agent_swarm(team["irina"]["id"], True, 12, 6, by="demo")
+    access.set_agent_swarm(team["vadim"]["id"], True, 8, 4, by="demo")
     journal.log("mcp.whoami", "", {}, actor="opo-pavel", actor_kind="agent", agent_id=team["pavel"]["id"])
 
 
+TOOLS = ("whoami", "departments", "people", "journal", "notify_me", "log_event", "a2a_status", "a2a_assign", "a2a_report",
+         "a2a_note", "a2a_ask_help", "hub_search", "hub_take", "hub_get", "hub_propose", "files_read", "files_write",
+         "files_list", "files_find", "memory_remember", "recall", "swarm_run", "swarm_status", "plc_check", "spec_build")
+SKILLS = ("plc-check", "spec-from-e3", "machine-expert-build", "cmt-screens", "haiwell-io", "a2a-team", "tz-review")
+FOLDERS = ("ОПО/Благовещенск", "ОПО/Родина", "ОПО/Бугры", "Общее/шаблоны", "ОПО/Достоево")
+MODELS = (("", "anthropic/claude-sonnet-4.5"), ("", "anthropic/claude-sonnet-4.5"), ("", "moonshotai/kimi-k2"),
+          ("vision", "google/gemini-2.5-flash"), ("compression", "deepseek/deepseek-v3.2"), ("lead", "openai/gpt-5-mini"),
+          ("memory", "openai/text-embedding-3-small"))
+WORKERS = "qwen/qwen3-coder"
+BEE = "deepseek/deepseek-v3.2"
+
+
 def traffic(stop):
-    """Keeps a few threads alive: every few seconds an agent of the team calls a service, as a working team does."""
+    """Keeps the field alive the way a working department does: every second or two an agent calls a tool, asks a model,
+    the bees of a swarm and the sub-agents speak."""
     from app.db import SessionLocal, now
     from app.net.models import NetAgent, NetEvent, NetSpend
     rnd = random.Random(11)
     with SessionLocal() as s:
-        ids = [(a.id, a.name) for a in s.query(NetAgent).order_by(NetAgent.id)][:5]
+        ids = [(a.id, a.name) for a in s.query(NetAgent).order_by(NetAgent.id)]
+    swarm = {ids[0][0]: 8, ids[1][0]: 12}
+    workers = [ids[0][0], ids[2][0], ids[3][0]]
     while not stop.is_set():
-        aid, name = rnd.choice(ids)
+        stamp = now()
         with SessionLocal() as s:
-            if rnd.random() < 0.5:
-                s.add(NetEvent(action=rnd.choice(("mcp.files_read", "mcp.hub_search", "mcp.notify_me", "mcp.a2a_status")),
-                               actor=name, actor_kind="agent", agent_id=aid, at=now()))
+            aid, name = rnd.choice(ids[:6])
+            if rnd.random() < 0.55:
+                s.add(NetEvent(action="mcp." + rnd.choice(TOOLS), actor=name, actor_kind="agent", agent_id=aid, at=stamp))
             else:
-                stamp = now()
-                s.add(NetSpend(day=stamp.strftime("%Y-%m-%d"), agent_id=aid, role="", cost=0.01, at=stamp))
+                role, model = rnd.choice(MODELS)
+                s.add(NetSpend(day=stamp.strftime("%Y-%m-%d"), agent_id=aid, role=role, model=model, cost=0.01, at=stamp))
+            for owner, cells in swarm.items():
+                for _ in range(rnd.randint(0, 3)):
+                    s.add(NetSpend(day=stamp.strftime("%Y-%m-%d"), agent_id=owner, role="swarm", model=BEE,
+                                   conv=f"bee{rnd.randint(1, max(2, cells - 3))}", cost=0.001, at=stamp))
+            if rnd.random() < 0.5:
+                s.add(NetSpend(day=stamp.strftime("%Y-%m-%d"), agent_id=rnd.choice(workers), role="workers", model=WORKERS,
+                               conv=f"sub{rnd.randint(1, 3)}", cost=0.002, at=stamp))
             s.commit()
-        stop.wait(6)
+        stop.wait(1.5)
 
 
 def serve(port=8765):
@@ -132,7 +157,7 @@ def serve(port=8765):
     return server
 
 
-def shot(path, port=8765, width=1600, height=1000, hover=None, click=None):
+def shot(path, port=8765, width=1600, height=1000, hover=None, click=None, wait=1800):
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
         b = p.chromium.launch()
@@ -142,7 +167,7 @@ def shot(path, port=8765, width=1600, height=1000, hover=None, click=None):
         page.fill("input[name=password]", "pw")
         page.click("button[type=submit]")
         page.goto(f"http://127.0.0.1:{port}/agents/a2a")
-        page.wait_for_timeout(1800)
+        page.wait_for_timeout(wait)
         if hover:
             page.hover(hover)
             page.wait_for_timeout(500)
@@ -164,7 +189,7 @@ if __name__ == "__main__":
         out = sys.argv[sys.argv.index("--shot") + 1]
         shot(out)
         shot(out.replace(".png", "-hover.png"), hover=".a2a-agent.is-leader")
-        shot(out.replace(".png", "-service.png"), click='.a2a-col[data-svc="files"]')
+        shot(out.replace(".png", "-node.png"), click='.a2a-node[data-node="model:anthropic/claude-sonnet-4.5"]')
         srv.should_exit = True
     else:
         print("A2A demo: http://127.0.0.1:8765/agents/a2a  (sysai / pw)")
