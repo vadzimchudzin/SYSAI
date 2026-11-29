@@ -1097,7 +1097,8 @@ def constellation(s, ids, missions, links, stamp, since) -> dict:
         return nodes.setdefault(nid, {"id": nid, "group": group, "name": name, "hint": hint, "w": 0, "last": None})
 
     def use(agent_id, nid, count, last, kind="use", extra=None):
-        key = (agent_id, nid)
+        # the agent's own calls and its workers' (bees, sub-agents) to the same model stay two rows: each its own time
+        key = (agent_id, nid, kind, (extra or {}).get("role", "") if kind == "via" else "")
         row = uses.setdefault(key, {"a": f"agent:{agent_id}", "b": nid, "kind": kind, "w": 0, "last": None, **(extra or {})})
         row["w"] += int(count or 0)
         last = _aware(last)

@@ -605,6 +605,8 @@ def test_the_constellation_shows_every_dependency(team):
     with SessionLocal() as s:
         s.add(NetSpend(day=day, agent_id=vadim["id"], role="", model="anthropic/claude-sonnet", cost=0.01))
         s.add(NetSpend(day=day, agent_id=vadim["id"], role="vision", model="google/gemini-flash", cost=0.01))
+        s.add(NetSpend(day=day, agent_id=vadim["id"], role="", model="qwen/qwen3", cost=0.01,  # his own call, long ago
+                       at=now() - dt.timedelta(hours=5)))
         for conv in ("a1", "a1", "b2"):
             s.add(NetSpend(day=day, agent_id=vadim["id"], role="workers", model="qwen/qwen3", conv=conv, cost=0.001))
         for conv in ("c1", "c2", "c3"):
@@ -629,7 +631,11 @@ def test_the_constellation_shows_every_dependency(team):
     assert len(me["subs"]) == 2 and {b["w"] for b in me["subs"]} == {2, 1} and not me["swarm"]["on"]
     assert her["swarm"]["on"] and her["swarm"]["cells"] == 8 and len(her["swarm"]["bees"]) == 3
     assert her["subs"] == []  # the conversation of three hours ago is over
-    via = uses[(f"agent:{vadim['id']}", "model:qwen/qwen3")]  # the sub-agents' model knows its caller and its time
+    vias = [u for u in sky["uses"] if u["a"] == f"agent:{vadim['id']}" and u["b"] == "model:qwen/qwen3" and u["kind"] == "via"]
+    own = [u for u in sky["uses"] if u["a"] == f"agent:{vadim['id']}" and u["b"] == "model:qwen/qwen3" and u["kind"] == "use"]
+    assert len(vias) == 1 and len(own) == 1
+    assert own[0]["w"] == 1 and own[0]["live"] is False  # his own hair stays quiet while only his sub-agents work
+    via = vias[0]  # the sub-agents' model knows its caller and its time
     assert via["kind"] == "via" and via["role"] == "исполнитель" and via["live"] is True and nodes["model:qwen/qwen3"]["live"]
     assert uses[(f"agent:{irina['id']}", "model:deepseek/v3")]["role"] == "пчела роя"
     assert sky["feed"] and sky["feed"][0]["agent"] in (vadim["id"], irina["id"])
