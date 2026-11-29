@@ -65,19 +65,33 @@ def collect(project_dir: str) -> dict:
                     continue
                 found[part].append(os.path.relpath(os.path.join(base, name), project_dir).replace(os.sep, '/'))
     for note in NOTES:
-        if os.path.isfile(os.path.join(project_dir, note)):
-            found['notes'].append(note)
-        elif os.path.isfile(os.path.join(project_dir, '_work', 'spec', note)):
+        # the working copy of a note wins: the verdict checks _work/spec/project.spec.json, so the customer gets
+        # exactly the specification that was checked
+        if os.path.isfile(os.path.join(project_dir, '_work', 'spec', note)):
             found['notes'].append('_work/spec/' + note)
+        elif os.path.isfile(os.path.join(project_dir, note)):
+            found['notes'].append(note)
     return found
 
 
-def check(project_dir: str, pipeline: dict) -> dict:
+# What the customer must find in the package for each scope: the program for a PLC project, the panel project for
+# the screens, both for the whole project. A package without them is never «готов к отправке».
+REQUIRED = {'full': ('plc', 'hmi'), 'plc': ('plc',), 'hmi': ('hmi',)}
+PART_TITLES = {'plc': 'программа ПЛК (plc/: .project, .projectarchive или .st)',
+               'hmi': 'проект панели (hmi/: .cmtp, .emtp, .cxob или .exob)'}
+
+
+def check(project_dir: str, pipeline: dict, found: dict | None = None) -> dict:
     """The verdict: what is ready, what is open, what only the engineer can confirm."""
     facts = pipeline['facts']
     skip = plcstage.skipped(facts)
     scope = facts.get('scope') or 'full'
     issues, manual = [], []
+    found = collect(project_dir) if found is None else found
+    for part in REQUIRED.get(scope, REQUIRED['full']):
+        if not found.get(part):
+            issues.append({'stage': part, 'title': STAGE_TITLES.get(part, part), 'state': 'problem',
+                           'note': f'в пакете нет результата: {PART_TITLES[part]}'})
     for key, title, _ in plcstage.STAGES:
         if key in skip:
             continue
@@ -134,7 +148,7 @@ def build(project_dir: str, name: str = '') -> dict:
     found = collect(project_dir)
     if not any(found[p] for p in ('plc', 'hmi', 'docs')):
         raise PackageError('в папках plc/, hmi/, docs/ нет результатов: собирать нечего')
-    verdict = check(project_dir, pipeline)
+    verdict = check(project_dir, pipeline, found)
     pname = _name(project_dir, name)
     out_root = os.path.join(project_dir, PACKAGE_DIR)
     out = os.path.join(out_root, pname)

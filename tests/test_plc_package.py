@@ -121,3 +121,33 @@ def test_no_results_is_an_error(tmp_path):
     root.mkdir()
     with pytest.raises(plcpackage.PackageError):
         plcpackage.build(str(root))
+
+
+def test_missing_panel_project_keeps_a_full_project_a_draft(tmp_path):
+    root = _project(tmp_path)
+    (root / "hmi" / "Панель.cmtp").unlink()
+    _spec(root)
+    _mark_all_done(root)
+    got = plcpackage.build(str(root))
+    assert got["status"] == "черновик"
+    assert any(i["stage"] == "hmi" and "проект панели" in i["note"] for i in got["issues"])
+
+
+def test_a_plc_project_does_not_need_a_panel(tmp_path):
+    root = _project(tmp_path, scope="plc")
+    (root / "hmi" / "Панель.cmtp").unlink()
+    _spec(root)
+    _mark_all_done(root)
+    assert plcpackage.build(str(root))["status"] == "готов к отправке"
+
+
+def test_the_packaged_specification_is_the_one_that_was_checked(tmp_path):
+    root = _project(tmp_path)
+    _spec(root)
+    (root / "project.spec.json").write_text('{"old": true}', encoding="utf-8")
+    _mark_all_done(root)
+    got = plcpackage.build(str(root))
+    folder = root / got["folder"]
+    packed = folder / "spec" / "project.spec.json"
+    assert packed.is_file() and '"old"' not in packed.read_text(encoding="utf-8")
+    assert not (folder / "project.spec.json").exists()
