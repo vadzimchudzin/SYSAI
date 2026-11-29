@@ -985,17 +985,21 @@ def flows(s, agent_ids, missions, stamp=None, hours: int = FLOW_HOURS) -> dict:
                     add(f"agent:{frm['agent_id']}", f"agent:{to['agent_id']}", "a2a", 1, e.at,
                         {"mission": mission["id"]})
                 continue
-            if e.kind == "note" and e.agent_id:
-                add(f"agent:{e.agent_id}", "svc:memory", "svc", 1, e.at)
+            if e.kind == "note":  # the note's row in net_memory (memory.remember) is already counted above
                 continue
             me = members.get(data.get("member_id")) if data.get("member_id") else by_agent.get(e.agent_id)
             if me is None:
                 me = next((n for n in members.values() if n["agent_id"] == e.agent_id), None)
             parent = members.get(me["parent"]) if me and me.get("parent") else None
             if e.kind == "ask_status" and e.agent_id:
+                # status(ask=True) asks the whole branch under the asker, not only its children
                 for n in members.values():
-                    parent_n = members.get(n.get("parent"))
-                    if parent_n and parent_n["agent_id"] == e.agent_id and n["state"] == "working":
+                    if n["state"] != "working" or n["agent_id"] == e.agent_id:
+                        continue
+                    up, hops = members.get(n.get("parent")), 0
+                    while up is not None and up["agent_id"] != e.agent_id and hops < 64:
+                        up, hops = members.get(up.get("parent")), hops + 1
+                    if up is not None and up["agent_id"] == e.agent_id:
                         add(f"agent:{e.agent_id}", f"agent:{n['agent_id']}", "a2a", 1, e.at, {"mission": mission["id"]})
                 continue
             if me and parent and me["agent_id"] != parent["agent_id"]:
@@ -1157,9 +1161,10 @@ def constellation(s, ids, missions, links, stamp, since) -> dict:
             star = {"id": f"{role}:{agent_id}:{conv or 'x'}", "model": _short_model(model), "w": int(count or 0),
                     "last": last}
             (swarms if role == "swarm" else subs).setdefault(agent_id, []).append(star)
-            if model:
+            if model:  # the model the bee or the sub-agent asks: its caller and its time, without a hair of the agent's
                 node(f"model:{model}", "model", _short_model(model), model)
-                nodes[f"model:{model}"]["w"] += int(count or 0)
+                use(agent_id, f"model:{model}", count, last, kind="via",
+                    extra={"role": "пчела роя" if role == "swarm" else "исполнитель"})
         conf = _swarm_conf(s, ids)
         on_mission = {n["agent_id"] for m in missions for n in m.get("nodes", []) if n.get("swarm") and n["state"] in ACTIVE}
         # the feed: what happened last, across the department — the page fires a spark along each new one

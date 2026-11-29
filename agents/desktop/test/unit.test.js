@@ -2800,3 +2800,10 @@ test('a2a: a recall during the start is retried and the member is not restarted 
   assert.equal(recalls.length, 2);
   assert.deepEqual(recalls[1][1], { why: 'хозяин написал при старте', member_id: 7 });
 });
+
+test('пчела роя называет себя первой строкой: шлюз SYSAI узнаёт её по той же строке', () => {
+  const swarmTool = require('../lib/swarm-tool');
+  assert.match(swarmTool.BEE_MARK, /^Сота роя SYSAI\b/);
+  const main = require('fs').readFileSync(require('path').join(__dirname, '..', 'main.js'), 'utf8');
+  assert.match(main, /text: beePrompt\(prompt\)/);
+});

@@ -863,6 +863,10 @@ function netJson(url, headers = {}, timeout = 15000) {
   });
 }
 
+// Первая строка задания соты называет её: шлюз SYSAI считает такие запросы пчёлами роя (role=swarm), и на вкладке
+// A2A они летают вокруг агента — у сессии Hermes нет своих заголовков.
+function beePrompt(prompt) { return `${swarmTool.BEE_MARK}\n${prompt}`; }
+
 // Одна сота — одна сессия Hermes: ответы не смешиваются с открытым разговором, а состояние каждой соты считается
 // отдельно. Рой не правит проекты: задание прямо запрещает запись.
 async function askSwarm({ prompt }) {
@@ -880,7 +884,7 @@ async function askSwarm({ prompt }) {
   if (!sid) throw new Error('Hermes не дал сессию для соты');
   swarmText.set(sid, '');
   try {
-    await client.request('session/prompt', { sessionId: sid, prompt: [{ type: 'text', text: prompt }] }, { timeout: 0 });
+    await client.request('session/prompt', { sessionId: sid, prompt: [{ type: 'text', text: beePrompt(prompt) }] }, { timeout: 0 });
   } finally {
     setTimeout(() => swarmText.delete(sid), 5000);
   }

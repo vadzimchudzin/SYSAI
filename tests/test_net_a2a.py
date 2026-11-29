@@ -629,5 +629,34 @@ def test_the_constellation_shows_every_dependency(team):
     assert len(me["subs"]) == 2 and {b["w"] for b in me["subs"]} == {2, 1} and not me["swarm"]["on"]
     assert her["swarm"]["on"] and her["swarm"]["cells"] == 8 and len(her["swarm"]["bees"]) == 3
     assert her["subs"] == []  # the conversation of three hours ago is over
+    via = uses[(f"agent:{vadim['id']}", "model:qwen/qwen3")]  # the sub-agents' model knows its caller and its time
+    assert via["kind"] == "via" and via["role"] == "исполнитель" and via["live"] is True and nodes["model:qwen/qwen3"]["live"]
+    assert uses[(f"agent:{irina['id']}", "model:deepseek/v3")]["role"] == "пчела роя"
     assert sky["feed"] and sky["feed"][0]["agent"] in (vadim["id"], irina["id"])
     assert all(f["to"] != "tool:denied" for f in sky["feed"])
+
+
+def test_a_bee_of_the_window_is_counted_as_the_swarm():
+    """A bee is a plain Hermes session without the «sysai» tag: the first line of its task names it to the gateway."""
+    from app.net import gateway
+    bee = {"model": "sysai/cheap", "messages": [{"role": "system", "content": "Ты агент"},
+                                                 {"role": "user", "content": "Сота роя SYSAI — отвечай только по своей части.\nЛист 3"}]}
+    assert gateway.draft(bee).role == "swarm"
+    plain = {"model": "sysai/cheap", "messages": [{"role": "user", "content": "Расскажи про сота роя SYSAI"}]}
+    assert gateway.draft(plain).role == ""
+    tagged = {**bee, "sysai": {"role": "workers"}}
+    assert gateway.draft(tagged).role == "workers"
+
+
+def test_a_status_request_reaches_the_whole_branch_on_the_map(team):
+    from app.net import a2a
+    a2a.ask_help(team["vadim"]["ctx"], "Ветка", count=1)
+    who, member = _invited(team)
+    a2a.join(team[who]["ctx"], member["id"])
+    a2a.ask_help(team[who]["ctx"], "Подветка", count=1)
+    deep, sub = _invited(team)
+    a2a.join(team[deep]["ctx"], sub["id"])
+    a2a.status(team["vadim"]["ctx"], ask=True)
+    board = a2a.board({"id": team["vadim"]["user_id"], "role": "superuser", "username": "sysai"})
+    links = {(l["a"], l["b"]): l for l in board["flows"]["links"]}
+    assert links[(f"agent:{team['vadim']['id']}", f"agent:{team[deep]['id']}")]["w"] >= 1  # the grandchild was asked too

@@ -75,7 +75,10 @@
       for (const n of nodes) { const k = n.parent || 0; if (!kids.has(k)) kids.set(k, []); kids.get(k).push(n); }
       const walk = (n) => {
         if (!seen.has(n.agent_id)) { seen.add(n.agent_id); order.push(n.agent_id); }
-        if (!member.has(n.agent_id) || ['leader', 'working', 'invited', 'approval'].includes(n.state)) member.set(n.agent_id, { node: n, mission: m, color });
+        // the membership the agent stands in: the work it holds wins over an approval that only waits
+        const rank = (st) => (['leader', 'working', 'invited'].includes(st) ? 2 : st === 'approval' ? 1 : 0);
+        const had = member.get(n.agent_id);
+        if (!had || rank(n.state) > rank(had.node.state)) member.set(n.agent_id, { node: n, mission: m, color });
         for (const c of kids.get(n.id) || []) walk(c);
       };
       const leader = nodes.find((n) => n.state === 'leader');
@@ -153,6 +156,7 @@
   function hairs(m, lay, sk) {
     const out = [];
     for (const u of sk.uses || []) {
+      if (u.kind === 'via') continue;   // a bee's or a sub-agent's model: its hair starts at the bee, not at the agent
       const id = agentOf(u.a); const a = lay.agents.get(id); const b = lay.nodes.get(u.b);
       if (!a || !b) continue;
       const k = Math.max(1, Math.min(5, 1 + Math.floor(Math.log2(1 + (u.w || 0)) * 0.8)));

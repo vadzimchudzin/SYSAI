@@ -152,6 +152,7 @@ def request_excerpt(body: dict) -> dict:
 
 # ----------------------------------------------------------------------------- what a request is made of
 PROJECT_LINE = re.compile(r"Папка проекта:[ \t]*([^\r\n]+)")  # the window's requests of a project (lib/projects.js)
+SWARM_LINE = re.compile(r"^Сота роя SYSAI\b", re.M)  # the first line of a bee's task (agents/desktop main.js askSwarm)
 PRICE_STEP = 272_000   # prompt tokens from which the big models cost twice as much (OpenRouter, 11.2026)
 IMAGE_PARTS = ("image_url", "input_image", "image")
 
@@ -211,6 +212,8 @@ def anatomy(body) -> dict:
         out["last_result_tool"] = max(tail)[1][:64]
     if first_user is not None:
         out["conv"] = hashlib.sha1((system_start + "\n" + first_user[:2000]).encode("utf-8", "replace")).hexdigest()[:10]
+        if SWARM_LINE.search(first_user[:400]):  # a bee runs as a plain Hermes session: its task names it
+            out["swarm"] = True
         found = PROJECT_LINE.search(first_user[:4000])
         if found:
             out["project"] = re.split(r"[\\/]+", found.group(1).strip().rstrip("\\/"))[-1].strip()[:64]
