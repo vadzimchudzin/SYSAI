@@ -318,7 +318,7 @@ def test_page_scheme_and_rights(team, client):
     from app.net import a2a
     a2a.ask_help(team["vadim"]["ctx"], "Миссия на схеме", count=1)
     r = client.get("/agents/a2a")
-    assert r.status_code == 200 and "Команда агентов" in r.text and "a2a-map.js" in r.text and 'id="a2a-board"' in r.text
+    assert r.status_code == 200 and "A2A" in r.text and "Команда агентов" not in r.text and "a2a-map.js" in r.text and 'id="a2a-board"' in r.text
     live = client.get("/agents/a2a/live").json()
     assert live["missions"][0]["title"] == "Миссия на схеме" and live["counts"]["agents"] == 5
     # the superuser edits a character and the settings
@@ -336,3 +336,182 @@ def test_page_scheme_and_rights(team, client):
     mission = client.get("/agents/a2a/live").json()["missions"][0]["id"]
     assert client.post(f"/agents/a2a/stop/{mission}", follow_redirects=False).status_code == 303
     assert client.get("/agents/a2a/live").json()["missions"] == []
+
+
+# ----------------------------------------------------------------------------- review of PR #57: regressions
+def test_caller_without_department_needs_approval_for_anyone(team):
+    """A caller without a department used to invite agents of every department directly (anywhere=true)."""
+    from app.net import a2a
+    from app.net.models import NetAgent
+    with SessionLocal() as s:
+        s.get(NetAgent, team["vadim"]["id"]).department_id = None
+        s.commit()
+    got = a2a.ask_help(team["vadim"]["ctx"], "Смета без отдела", count=3, anywhere=True)
+    assert not got["came"] and got["waiting_approval"]
+    assert a2a.poll(team["irina"]["ctx"], {"owner_idle": 3600})["member"] is None
+
+
+def test_two_teams_cannot_claim_the_same_helper(team):
+    """The claim is a compare-and-set: a team that saw the agent free before another took it does not invite it."""
+    from app.net import a2a
+    from app.net.models import NetA2APersona
+    with SessionLocal() as s:
+        row = s.query(NetA2APersona).filter(NetA2APersona.agent_id == team["irina"]["id"]).one()
+        seen = row.claim_seq or 0
+        assert a2a._claim(s, row, seen) is True
+        s.commit()
+    with SessionLocal() as s:
+        row = s.query(NetA2APersona).filter(NetA2APersona.agent_id == team["irina"]["id"]).one()
+        assert a2a._claim(s, row, seen) is False  # the second team saw the old value
+        s.rollback()
+    # end to end: whoever came to one leader is not invited by another one
+    first = a2a.ask_help(team["vadim"]["ctx"], "Первая", count=1)
+    taken = {c["agent"] for c in first["came"]}
+    caller = next(k for k in ("irina", "algerd", "dmitry") if f"opo-{k}" not in taken)
+    second = a2a.ask_help(team[caller]["ctx"], "Вторая", count=3)
+    assert taken and not (taken & {c["agent"] for c in second["came"]})
+
+
+def test_stale_claim_in_ask_help_skips_the_agent(team, monkeypatch):
+    """Between reading «free» and inviting, another team took the agent: ask_help must not invite it too."""
+    from app.net import a2a
+    real = a2a._claim
+    monkeypatch.setattr(a2a, "_claim", lambda s, row, seen: False if row.agent_id == team["irina"]["id"] else real(s, row, seen))
+    got = a2a.ask_help(team["vadim"]["ctx"], "Гонка", count=3)
+    assert "Ирина" not in {c["name"] for c in got["came"]}
+    assert "уже позвали" in {r["name"]: r["why"] for r in got["refused"]}["Ирина"]
+
+
+def test_decline_hands_given_tasks_back_to_the_parent(team):
+    from app.net import a2a
+    a2a.ask_help(team["vadim"]["ctx"], "Миссия", count=1)
+    who, member = _invited(team)
+    task = a2a.assign(team["vadim"]["ctx"], member["id"], "Лист 1")
+    a2a.decline(team[who]["ctx"], member["id"], "хозяин вернулся")
+    view = _view(team["vadim"]["ctx"])
+    t = next(t for t in view["tasks"] if t["id"] == task["task_id"])
+    leader = next(n for n in view["nodes"] if n["state"] == "leader")
+    assert t["member_id"] == leader["id"] and t["state"] == "todo" and t["handed_from"]
+
+
+def test_lend_off_recalls_a_leader_and_withdraws_approvals(team):
+    from app.net import a2a
+    me = {"id": team["vadim"]["user_id"], "role": "user", "username": "vadim"}
+    got = a2a.ask_help(team["vadim"]["ctx"], "Лидер уходит", count=1)
+    who, member = _invited(team)
+    a2a.join(team[who]["ctx"], member["id"])
+    a2a.set_lend(team["vadim"]["id"], False, me)
+    view = _view(team[who]["ctx"])
+    assert next(n for n in view["nodes"] if n["agent_id"] == team["vadim"]["id"])["state"] == "recalled"
+    assert next(n for n in view["nodes"] if n["state"] == "leader")["agent_id"] == team[who]["id"]
+    # a pending cross-department request is withdrawn when the person takes the agent back
+    for key in ("irina", "algerd", "dmitry"):
+        if key != who:
+            a2a.poll(team[key]["ctx"], {"owner_idle": 5})
+    wait = a2a.ask_help(team[who]["ctx"], "Смета", count=1, anywhere=True)["waiting_approval"]
+    assert [w["name"] for w in wait] == ["Сергей"]
+    a2a.set_lend(team["sergey"]["id"], False, {"id": team["sergey"]["user_id"], "role": "user", "username": "sergey"})
+    with pytest.raises(a2a.A2AError):
+        a2a.approve(wait[0]["member_id"], True, by="sysai")
+    assert a2a.poll(team["sergey"]["ctx"], {"owner_idle": 3600})["member"] is None
+    assert got["mission_id"]
+
+
+def test_stale_approval_does_not_take_an_agent_from_another_mission(team):
+    from app.net import a2a
+    for key in ("irina", "algerd", "dmitry"):
+        a2a.poll(team[key]["ctx"], {"owner_idle": 5})
+    wait = a2a.ask_help(team["vadim"]["ctx"], "Смета", count=1, anywhere=True)["waiting_approval"]
+    # meanwhile Сергей went to help someone else (the approval does not hold him)
+    a2a.poll(team["sergey"]["ctx"], {"owner_idle": 3600})
+    a2a.poll(team["irina"]["ctx"], {"owner_idle": 3600})
+    from app.net.models import NetAgent
+    with SessionLocal() as s:
+        s.get(NetAgent, team["irina"]["id"]).department_id = s.get(NetAgent, team["sergey"]["id"]).department_id
+        s.commit()
+    other = a2a.ask_help(team["irina"]["ctx"], "Своя задача СМР", count=1)
+    assert [c["name"] for c in other["came"]] == ["Сергей"]
+    with pytest.raises(a2a.A2AError):
+        a2a.approve(wait[0]["member_id"], True, by="sysai")
+    box = a2a.poll(team["sergey"]["ctx"], {"owner_idle": 3600})
+    assert box["member"]["mission"]["title"] == "Своя задача СМР"
+
+
+def test_join_rechecks_lend_and_other_missions(team):
+    from app.net import a2a
+    a2a.ask_help(team["vadim"]["ctx"], "Миссия", count=1)
+    who, member = _invited(team)
+    with SessionLocal() as s:
+        from app.net.models import NetA2APersona
+        s.query(NetA2APersona).filter(NetA2APersona.agent_id == team[who]["id"]).one().lend = False
+        s.commit()
+    with pytest.raises(a2a.A2AError):
+        a2a.join(team[who]["ctx"], member["id"])
+    assert a2a.poll(team[who]["ctx"], {"owner_idle": 3600})["member"] is None
+
+
+def test_departing_branch_leader_reparents_pending_approvals(team):
+    from app.net import a2a
+    a2a.ask_help(team["vadim"]["ctx"], "Объект", count=1)
+    who, member = _invited(team)
+    a2a.join(team[who]["ctx"], member["id"])
+    for key in ("irina", "algerd", "dmitry"):
+        if key != who:
+            a2a.poll(team[key]["ctx"], {"owner_idle": 5})
+    wait = a2a.ask_help(team[who]["ctx"], "Ветка", count=1, anywhere=True)["waiting_approval"]
+    a2a.depart(team[who]["ctx"], "хозяин вернулся", "recalled")
+    view = _view(team["vadim"]["ctx"])
+    root = next(n for n in view["nodes"] if n["state"] == "leader")
+    pending = next(n for n in view["nodes"] if n["id"] == wait[0]["member_id"])
+    assert pending["parent"] == root["id"] and pending["state"] == "approval"
+    a2a.approve(wait[0]["member_id"], True, by="sysai")
+    assert any(n["id"] == wait[0]["member_id"] for n in
+               [n for n in _view(team["vadim"]["ctx"])["nodes"] if n["parent"] == root["id"]])
+
+
+def test_recent_missions_are_filtered_before_the_limit(team):
+    from app.net import a2a
+    from app.net.models import NetA2AMission
+    with SessionLocal() as s:
+        other = team["sergey"]["id"]
+        from app.net.models import NetAgent
+        dept = s.get(NetAgent, other).department_id
+        mine = NetA2AMission(title="Моя старая", department_id=s.get(NetAgent, team["vadim"]["id"]).department_id,
+                             origin_agent_id=team["vadim"]["id"], status="done", closed_at=now() - dt.timedelta(days=2))
+        s.add(mine)
+        for i in range(10):
+            s.add(NetA2AMission(title=f"Чужая {i}", department_id=dept, origin_agent_id=other, status="done",
+                                closed_at=now() - dt.timedelta(hours=i)))
+        s.commit()
+    board = a2a.board({"id": team["vadim"]["user_id"], "role": "user", "username": "vadim"})
+    assert [m["title"] for m in board["recent"]] == ["Моя старая"]
+
+
+def test_threads_between_agents_and_services(team):
+    """The page's threads: agent → service by the journal, the gateway and the memory; agent → agent by the mission."""
+    from app.net import a2a, journal
+    from app.net.models import NetSpend
+    vadim = team["vadim"]
+    for action in ("mcp.files_read", "mcp.files_read", "mcp.hub_search", "mcp.notify_me", "mcp.whoami"):
+        journal.log(action, "", {}, actor="opo-vadim", actor_kind="agent", agent_id=vadim["id"])
+    with SessionLocal() as s:
+        s.add(NetSpend(day=now().strftime("%Y-%m-%d"), agent_id=vadim["id"], role="", cost=0.01))
+        s.add(NetSpend(day=now().strftime("%Y-%m-%d"), agent_id=vadim["id"], role="workers", cost=0.001))
+        s.commit()
+    a2a.ask_help(vadim["ctx"], "Нити", count=1)
+    who, member = _invited(team)
+    a2a.join(team[who]["ctx"], member["id"])
+    task = a2a.assign(vadim["ctx"], member["id"], "Лист 2")
+    a2a.report(team[who]["ctx"], task["task_id"], "work", "читаю")
+    a2a.note(team[who]["ctx"], "датчики 4–20 мА")
+    board = a2a.board({"id": vadim["user_id"], "role": "superuser", "username": "sysai"})
+    f = board["flows"]
+    svc = {s_["key"]: s_ for s_ in f["services"]}
+    assert svc["files"]["w"] == 2 and svc["hub"]["w"] == 1 and svc["telegram"]["w"] == 1
+    assert svc["gateway"]["w"] == 1 and svc["swarm"]["w"] == 1 and svc["memory"]["w"] >= 1
+    links = {(l["a"], l["b"]): l for l in f["links"]}
+    files = links[(f"agent:{vadim['id']}", "svc:files")]
+    assert files["w"] == 2 and files["live"] is True
+    team_thread = links[(f"agent:{vadim['id']}", f"agent:{team[who]['id']}")]
+    assert team_thread["kind"] == "a2a" and team_thread["w"] >= 3 and team_thread["live"] is True
+    assert (f"agent:{team[who]['id']}", "svc:memory") in links

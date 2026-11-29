@@ -47,7 +47,7 @@
     {% if net_on %}
     {% call group('net', 'Сеть агентов', on_net, nav_open) %}
       {{ nav('/agents', 'bot', 'Агенты' if boss else 'Мой агент', path.startswith('/agents') and not path.startswith('/agents/access') and not path.startswith('/agents/spend') and not path.startswith('/agents/swarm') and not path.startswith('/agents/a2a')) }}
-      {{ nav('/agents/a2a', 'team', 'Команда агентов', path.startswith('/agents/a2a'), 'Команда агентов: кто кому помогает, дерево миссий, журнал и права') }}
+      {{ nav('/agents/a2a', 'team', 'A2A', path.startswith('/agents/a2a'), 'A2A: живая карта — агенты и сервисы, кто кому помогает, миссии, журнал и права') }}
       {% if boss %}{{ nav('/agents/swarm', 'comb', 'Рой агентов', path.startswith('/agents/swarm'), 'Рой агентов: кому включён и сколько агентов работают разом') }}{% endif %}
       {{ nav('/agents/spend', 'coins', 'Расходы', path.startswith('/agents/spend'), 'Сколько стоили нейронки агентов и на что') }}
       {{ nav('/hub', 'box', 'Хаб', path.startswith('/hub'), 'SYSAI_Hub: навыки и инструменты, которые берут агенты') }}

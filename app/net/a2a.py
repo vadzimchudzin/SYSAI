@@ -12,10 +12,13 @@ import hashlib
 import random
 import re
 
+from sqlalchemy import func, update
+
 from .. import settings_store
 from ..db import Department, Employee, SessionLocal, User, now
 from . import journal as net_journal
-from .models import NetA2AEvent, NetA2AMember, NetA2AMission, NetA2APersona, NetA2ATask, NetAgent
+from .models import (NetA2AEvent, NetA2AMember, NetA2AMission, NetA2APersona, NetA2ATask, NetAgent, NetEvent,
+                     NetMemory, NetSpend)
 
 TRAITS = ("helpful", "curious", "careful", "social", "stamina")
 TRAIT_RU = {"helpful": "отзывчивость", "curious": "любопытство", "careful": "осторожность", "social": "общительность",
@@ -174,6 +177,37 @@ def _free(s, agent: NetAgent, row: NetA2APersona, stamp) -> tuple:
     if _holding(s, agent.id):
         return False, "уже в другой миссии"
     return True, "свободен"
+
+
+def _held_elsewhere(s, agent_id: int, member_id: int) -> bool:
+    """The agent holds another open mission than the member `member_id` (an invitation counts)."""
+    return (s.query(NetA2AMember).join(NetA2AMission, NetA2AMission.id == NetA2AMember.mission_id)
+            .filter(NetA2AMember.agent_id == agent_id, NetA2AMember.id != member_id,
+                    NetA2AMember.state.in_(HOLDS), NetA2AMission.status == "open").count() > 0)
+
+
+def _claim(s, row: NetA2APersona, seen: int) -> bool:
+    """Take the agent for one mission atomically: compare-and-set of its `claim_seq`. Two teams that saw the agent
+    free at the same time — only the first one's update matches; the other gets 0 rows and does not invite it.
+    On PostgreSQL the second UPDATE waits for the first transaction's row lock and then sees the new value."""
+    got = s.execute(update(NetA2APersona).where(NetA2APersona.id == row.id, NetA2APersona.claim_seq == seen)
+                    .values(claim_seq=seen + 1).execution_options(synchronize_session=False))
+    if got.rowcount == 1:
+        row.claim_seq = seen + 1
+        return True
+    return False
+
+
+def _available(s, agent: NetAgent, member_id: int) -> str:
+    """Why the agent may not take (or keep) the invitation `member_id` now: "" — it may."""
+    row = persona(s, agent)
+    if agent.status != "active":
+        return "агент выключен"
+    if not row.lend:
+        return "хозяин не отпускает в команду"
+    if _held_elsewhere(s, agent.id, member_id):
+        return "уже в другой миссии"
+    return ""
 
 
 # ----------------------------------------------------------------------------- the will
@@ -426,10 +460,10 @@ def ask_help(ctx, title: str, goal: str = "", skills=None, count: int = 2, anywh
             traits = clean_traits(row.traits, default_traits(agent.id))
             score, reasons = willingness(traits, skills=skills, agent_skills=_skills_of(agent), text=text,
                                          helped_today=_helped_today(s, agent.id, stamp), seed=f"{mission.id}:{agent.id}")
-            scored.append((score, agent, name, reasons))
+            scored.append((score, agent, name, reasons, row.claim_seq or 0))
         scored.sort(key=lambda x: (-x[0], x[1].id))
         came, wait = [], []
-        for score, agent, name, reasons in scored:
+        for score, agent, name, reasons, seq in scored:
             yes = score >= WILL_AT and len(came) + len(wait) < min(count, room)
             if not yes:
                 said = _say(name, False, reasons if score < WILL_AT else ["команда уже набрана"])
@@ -437,7 +471,12 @@ def ask_help(ctx, title: str, goal: str = "", skills=None, count: int = 2, anywh
                 if score < WILL_AT:
                     _event(s, mission.id, "decline", said, agent.id, {"will": score})
                 continue
-            other = bool(me.department_id and agent.department_id != me.department_id)
+            # another department — or a caller without a department at all — waits for a superuser's approval
+            other = me.department_id is None or agent.department_id != me.department_id
+            if not other and not _claim(s, persona(s, agent), seq):
+                refused.append({"agent": agent.name, "name": name, "will": score,
+                                "why": _say(name, False, [], "уже позвали в другую миссию")})
+                continue
             member = NetA2AMember(mission_id=mission.id, agent_id=agent.id, parent_id=mine.id,
                                   state="approval" if other else "invited", will=score, why=_say(name, True, reasons))
             s.add(member)
@@ -474,6 +513,12 @@ def join(ctx, member_id: int) -> dict:
             m.state = "released"
             s.commit()
             raise A2AError("Миссия уже закрыта")
+        agent = s.get(NetAgent, ctx.agent_id)
+        busy = _available(s, agent, m.id)
+        if busy:
+            _decline_member(s, m, f"не могу — {busy}")
+            s.commit()
+            raise A2AError(f"Приглашение снято: {busy}")
         m.state, m.joined_at = "working", now()
         _event(s, m.mission_id, "join", f"{_name_of(s, ctx.agent_id)} пришёл на помощь", ctx.agent_id,
                {"member_id": m.id})
@@ -488,13 +533,29 @@ def decline(ctx, member_id: int, why: str = "") -> dict:
         m = s.get(NetA2AMember, int(member_id))
         if m is None or m.agent_id != ctx.agent_id or m.state not in ("invited", "approval"):
             raise A2AError("Приглашения нет или оно уже не действует")
-        m.state, m.left_at, m.why = "declined", now(), str(why or "отказался")[:300]
-        name = _name_of(s, ctx.agent_id)
-        _event(s, m.mission_id, "decline", f"{name}: {m.why}", ctx.agent_id, {"member_id": m.id})
-        parent = s.get(NetA2AMember, m.parent_id)
+        poke = _decline_member(s, m, str(why or "отказался"))
         s.commit()
-        _poke([parent.agent_id if parent else None])
+        _poke(poke)
         return {"ok": True}
+
+
+def _decline_member(s, m: NetA2AMember, why: str) -> list:
+    """An invitation (or a pending approval) is off: the member is declined and the tasks the leader already gave it go
+    back to its parent — nobody else could report them. Returns the agents to poke."""
+    stamp = now()
+    m.state, m.left_at, m.why, m.status_asked_at = "declined", stamp, why[:300], None
+    name = _name_of(s, m.agent_id)
+    parent = s.get(NetA2AMember, m.parent_id) if m.parent_id else None
+    handed = []
+    if parent is not None:
+        for task in s.query(NetA2ATask).filter(NetA2ATask.member_id == m.id,
+                                               NetA2ATask.state.in_(("todo", "work", "blocked"))):
+            task.member_id, task.handed_from, task.seen, task.updated_at = parent.id, name, False, stamp
+            task.state = "blocked" if task.state == "blocked" else "todo"
+            handed.append({"task_id": task.id, "title": task.title, "to": _name_of(s, parent.agent_id)})
+    said = f"{name}: {m.why}" + ("; задачи → " + ", ".join(f"«{h['title']}» — {h['to']}" for h in handed) if handed else "")
+    _event(s, m.mission_id, "decline", said, m.agent_id, {"member_id": m.id, "handed": handed})
+    return [parent.agent_id if parent else None]
 
 
 def _target(s, mine: NetA2AMember, who) -> NetA2AMember:
@@ -616,7 +677,7 @@ def _depart(s, m: NetA2AMember, kind: str, why: str) -> dict:
     was_state = m.state
     m.state, m.left_at, m.why, m.status_asked_at = kind, stamp, (why or STATE_RU[kind])[:300], None
     poke = []
-    children = _children(s, m.id, ("working", "invited"))
+    children = _children(s, m.id, ("working", "invited", "approval"))
     parent = s.get(NetA2AMember, m.parent_id) if m.parent_id else None
     heir = None
     if parent is None:  # the leader goes: the branch is led by the one who came first
@@ -624,7 +685,7 @@ def _depart(s, m: NetA2AMember, kind: str, why: str) -> dict:
         if heir is None:
             mission.status, mission.closed_at, mission.closed_by = "stopped", stamp, f"{name} ({STATE_RU[kind]})"
             for c in children:
-                c.state, c.left_at = "released", stamp
+                c.state, c.left_at = ("declined" if c.state == "approval" else "released"), stamp
                 poke.append(c.agent_id)
             _event(s, mission.id, "stop", f"{name} {STATE_RU[kind]} — помощников нет, миссия остановлена", m.agent_id)
             return {"ok": True, "was": was_state, "mission_id": mission.id, "handed": [], "_poke": poke}
@@ -702,14 +763,27 @@ def approve(mission_member_id: int, yes: bool, by: str) -> dict:
         if m is None or m.state != "approval":
             raise A2AError("Нечего одобрять: вызов уже решён")
         name = _name_of(s, m.agent_id)
+        mission = s.get(NetA2AMission, m.mission_id)
+        agent = s.get(NetAgent, m.agent_id)
+        parent = s.get(NetA2AMember, m.parent_id) if m.parent_id else None
+        agent_id = m.agent_id
         if yes:
+            # the request may be old: the agent may have gone to another mission or its person took it back since
+            busy = "миссия уже закрыта" if mission is None or mission.status != "open" else (
+                "тот, кто звал, уже не в миссии" if parent is None or parent.state not in ("leader", "working") else
+                _available(s, agent, m.id) if agent is not None else "агента нет")
+            row = persona(s, agent) if agent is not None else None
+            if not busy and not _claim(s, row, row.claim_seq or 0):
+                busy = "агента только что позвали в другую миссию"
+            if busy:
+                poke = _decline_member(s, m, f"одобрение опоздало — {busy}")
+                s.commit()
+                _poke(poke)
+                raise A2AError(f"Не одобрено: {name} — {busy}")
             m.state = "invited"
             _event(s, m.mission_id, "approved", f"{by} одобрил: {name} идёт на помощь из другого отдела", m.agent_id)
         else:
-            m.state, m.left_at = "declined", now()
-            _event(s, m.mission_id, "decline", f"{by} не одобрил вызов {name}", m.agent_id)
-        parent = s.get(NetA2AMember, m.parent_id)
-        agent_id = m.agent_id
+            _decline_member(s, m, f"{by} не одобрил вызов")
         s.commit()
     _poke([agent_id] if yes else [parent.agent_id if parent else None])
     return {"ok": True}
@@ -750,9 +824,16 @@ def set_lend(agent_id: int, lend: bool, user: dict) -> dict:
         s.commit()
     net_journal.log("a2a.lend", f"agent:{agent_id}", {"lend": bool(lend)}, actor=user.get("username", ""))
     if not lend:
+        poke = []
         with SessionLocal() as s:
-            agent = s.get(NetAgent, int(agent_id))
-            m = _member_of(s, agent.id, ("working", "invited", "approval"))
+            # pending approvals are withdrawn: a later «Одобрить» must not bring the agent the person took back
+            for m in (s.query(NetA2AMember).join(NetA2AMission, NetA2AMission.id == NetA2AMember.mission_id)
+                      .filter(NetA2AMember.agent_id == int(agent_id), NetA2AMember.state == "approval",
+                              NetA2AMission.status == "open")):
+                poke += _decline_member(s, m, f"хозяин ({user.get('username', '')}) не отпускает в команду")
+            m = _member_of(s, int(agent_id), ("leader", "working", "invited"))
+            s.commit()
+        _poke(poke)
         if m is not None:
             recall_by_person(int(agent_id), user.get("username", ""))
     return {"ok": True}
@@ -812,8 +893,129 @@ def mission_view(s, mission: NetA2AMission, events: int = 60) -> dict:
                         "who": _name_of(s, e.agent_id) if e.agent_id else ""} for e in ev]}
 
 
+# ----------------------------------------------------------------------------- the threads: who talks to whom
+# The services of SYSAI an agent works through. The page draws them on top as coloured bars and every agent's traffic
+# to them as a thread — thicker the more calls, moving while it is fresh (docs/opo/A2A.md, «Нити»).
+SERVICES = (
+    ("gateway", "Нейросети", "шлюз моделей: запросы агента к нейронкам"),
+    ("memory", "Память", "общая память Hindsight: что агенты запомнили"),
+    ("hub", "Хаб", "SYSAI_Hub: навыки и инструменты"),
+    ("files", "Хранилище", "файлы SYSAI: чтение и запись"),
+    ("swarm", "Рой", "рой агента: работники на дешёвых моделях"),
+    ("telegram", "Telegram", "сообщения агента своему человеку"),
+    ("sysai", "Сервер SYSAI", "MCP SYSAI: кто я, отделы, люди, журнал, команда"),
+)
+FLOW_HOURS = 24
+LIVE_SECONDS = 120           # a thread with traffic this fresh moves on the page
+A2A_FLOW_KINDS = ("invite", "join", "assign", "report", "ask_status", "note", "decline", "approved", "recalled", "left")
+
+
+def _service_of_mcp(action: str) -> str:
+    name = action[4:] if action.startswith("mcp.") else action
+    if name.startswith("hub_") or action.startswith("hub."):
+        return "hub"
+    if name.startswith("files_"):
+        return "files"
+    if name.startswith("memory_") or name.startswith("recall"):
+        return "memory"
+    if name.startswith("swarm_"):
+        return "swarm"
+    if name == "notify_me":
+        return "telegram"
+    return "sysai"
+
+
+def flows(s, agent_ids, missions, stamp=None, hours: int = FLOW_HOURS) -> dict:
+    """The threads of the page: agent → service (by the journal, the gateway's requests and the memory) and agent →
+    agent (by the journal of every open mission). Each thread: its weight (how many exchanges in `hours`), the time of
+    the last one and `live` when that time is fresher than LIVE_SECONDS."""
+    stamp = stamp or now()
+    since = stamp - dt.timedelta(hours=hours)
+    ids = sorted({int(i) for i in agent_ids})
+    links = {}
+
+    def add(a, b, kind, count, last, extra=None):
+        key = (a, b)
+        row = links.setdefault(key, {"a": a, "b": b, "kind": kind, "w": 0, "last": None, **(extra or {})})
+        row["w"] += int(count or 0)
+        last = _aware(last)
+        if last and (row["last"] is None or last > row["last"]):
+            row["last"] = last
+
+    if ids:
+        for agent_id, action, count, last in (
+                s.query(NetEvent.agent_id, NetEvent.action, func.count(NetEvent.id), func.max(NetEvent.at))
+                .filter(NetEvent.agent_id.in_(ids), NetEvent.at >= since,
+                        (NetEvent.action.like("mcp.%")) | (NetEvent.action.like("hub.%")))
+                .group_by(NetEvent.agent_id, NetEvent.action)):
+            add(f"agent:{agent_id}", "svc:" + _service_of_mcp(action), "svc", count, last)
+        for agent_id, role, count, last in (
+                s.query(NetSpend.agent_id, NetSpend.role, func.count(NetSpend.id), func.max(NetSpend.at))
+                .filter(NetSpend.agent_id.in_(ids), NetSpend.at >= since)
+                .group_by(NetSpend.agent_id, NetSpend.role)):
+            add(f"agent:{agent_id}", "svc:swarm" if role == "workers" else "svc:gateway", "svc", count, last)
+        for agent_id, count, last in (
+                s.query(NetMemory.agent_id, func.count(NetMemory.id), func.max(NetMemory.at))
+                .filter(NetMemory.agent_id.in_(ids), NetMemory.at >= since).group_by(NetMemory.agent_id)):
+            add(f"agent:{agent_id}", "svc:memory", "svc", count, last)
+    # agent ↔ agent: every exchange of a mission on the edge it went along (the leader's task down, the report up)
+    for mission in missions:
+        members = {n["id"]: n for n in mission.get("nodes", [])}
+        by_agent = {}
+        for n in members.values():
+            if n["state"] in ACTIVE:
+                by_agent[n["agent_id"]] = n
+        evs = (s.query(NetA2AEvent).filter(NetA2AEvent.mission_id == mission["id"],
+                                           NetA2AEvent.kind.in_(A2A_FLOW_KINDS)).all())
+        for e in evs:
+            data = e.data if isinstance(e.data, dict) else {}
+            if e.kind == "assign":
+                frm, to = members.get(data.get("from")), members.get(data.get("to"))
+                if frm and to and frm["agent_id"] != to["agent_id"]:
+                    add(f"agent:{frm['agent_id']}", f"agent:{to['agent_id']}", "a2a", 1, e.at,
+                        {"mission": mission["id"]})
+                continue
+            if e.kind == "note" and e.agent_id:
+                add(f"agent:{e.agent_id}", "svc:memory", "svc", 1, e.at)
+                continue
+            me = members.get(data.get("member_id")) if data.get("member_id") else by_agent.get(e.agent_id)
+            if me is None:
+                me = next((n for n in members.values() if n["agent_id"] == e.agent_id), None)
+            parent = members.get(me["parent"]) if me and me.get("parent") else None
+            if e.kind == "ask_status" and e.agent_id:
+                for n in members.values():
+                    parent_n = members.get(n.get("parent"))
+                    if parent_n and parent_n["agent_id"] == e.agent_id and n["state"] == "working":
+                        add(f"agent:{e.agent_id}", f"agent:{n['agent_id']}", "a2a", 1, e.at, {"mission": mission["id"]})
+                continue
+            if me and parent and me["agent_id"] != parent["agent_id"]:
+                add(f"agent:{parent['agent_id']}", f"agent:{me['agent_id']}", "a2a", 1, e.at, {"mission": mission["id"]})
+        # a member always hangs on a thread to its parent, even before its first word
+        for n in members.values():
+            parent = members.get(n.get("parent"))
+            if parent and n["state"] in ACTIVE and parent["agent_id"] != n["agent_id"]:
+                add(f"agent:{parent['agent_id']}", f"agent:{n['agent_id']}", "a2a", 0, None, {"mission": mission["id"]})
+    out_links, totals = [], {key: {"w": 0, "last": None} for key, _, _ in SERVICES}
+    for row in links.values():
+        last = row["last"]
+        if row["kind"] == "svc":
+            t = totals[row["b"][4:]]
+            t["w"] += row["w"]
+            if last and (t["last"] is None or last > t["last"]):
+                t["last"] = last
+        out_links.append({**row, "last": _iso(last),
+                          "live": bool(last and (stamp - last).total_seconds() <= LIVE_SECONDS),
+                          "age": int((stamp - last).total_seconds()) if last else None})
+    out_links.sort(key=lambda r: (r["kind"], r["a"], r["b"]))
+    return {"hours": hours, "live_seconds": LIVE_SECONDS,
+            "services": [{"key": key, "name": name, "hint": hint, "w": totals[key]["w"], "last": _iso(totals[key]["last"]),
+                          "live": bool(totals[key]["last"] and (stamp - totals[key]["last"]).total_seconds() <= LIVE_SECONDS)}
+                         for key, name, hint in SERVICES],
+            "links": out_links}
+
+
 def board(user: dict) -> dict:
-    """The page «Команда агентов»: a superuser sees every department, a person — the departments of his agents."""
+    """The page «A2A»: a superuser sees every department, a person — the departments of his agents."""
     stamp = now()
     boss = user.get("role") == "superuser"
     with SessionLocal() as s:
@@ -830,11 +1032,14 @@ def board(user: dict) -> dict:
         s.commit()  # the personas created for the view
         visible = {a.id for a in seen_agents}
         open_m = s.query(NetA2AMission).filter(NetA2AMission.status == "open").order_by(NetA2AMission.id.desc()).all()
-        recent = (s.query(NetA2AMission).filter(NetA2AMission.status != "open")
-                  .order_by(NetA2AMission.closed_at.desc(), NetA2AMission.id.desc()).limit(8).all())
-
         def shown(m):
             return boss or m.department_id in mine_depts or m.origin_agent_id in visible
+
+        closed = s.query(NetA2AMission).filter(NetA2AMission.status != "open")
+        if not boss:  # the visibility before the limit: other departments' missions do not take a person's 8 places
+            closed = closed.filter((NetA2AMission.department_id.in_(mine_depts or {-1}))
+                                   | (NetA2AMission.origin_agent_id.in_(visible or {-1})))
+        recent = closed.order_by(NetA2AMission.closed_at.desc(), NetA2AMission.id.desc()).limit(8).all()
         missions = [mission_view(s, m) for m in open_m if shown(m)]
         approvals = []
         if boss:
@@ -847,8 +1052,9 @@ def board(user: dict) -> dict:
         groups = {}
         for p in people:
             groups.setdefault(p["department"], []).append(p)
-        return {"boss": boss, "groups": groups, "missions": missions,
-                "recent": [mission_view(s, m, events=10) for m in recent if shown(m)], "approvals": approvals,
+        flow = flows(s, visible, missions, stamp)
+        return {"boss": boss, "groups": groups, "missions": missions, "flows": flow,
+                "recent": [mission_view(s, m, events=10) for m in recent], "approvals": approvals,
                 "settings": {"on": enabled(), "idle_minutes": idle_minutes(), "max_members": max_members(),
                              "max_depth": max_depth()},
                 "counts": {"agents": len(people), "free": sum(1 for p in people if p["free"]),

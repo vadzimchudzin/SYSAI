@@ -148,5 +148,11 @@ export function initTeam(api) {
     const now = Date.now();
     if (now - last > 20000) { last = now; api.a2a.owner(null).catch(() => {}); }
   }, true);
-  return { banner, aside, helping: () => Boolean(banner.state && banner.state.helping) };
+  // «помогает» — и пока сессия помощника только поднимается (приглашён или уже вошёл): recall нужен и тогда
+  const helping = () => {
+    const st = banner.state;
+    const m = st && st.member;
+    return Boolean(st && (st.helping || (m && m.role === 'helper' && ['invited', 'working'].includes(m.state))));
+  };
+  return { banner, aside, helping };
 }

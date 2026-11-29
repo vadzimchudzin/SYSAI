@@ -70,6 +70,13 @@ const saveTimers = new Map();
 let composer;
 let swarmPanel = null;
 let team = null; // команда отдела (A2A): плашка «Агент занят задачей» и помощники сбоку
+// Сколько отправок хозяина сейчас в работе (во всех разговорах). Агент «занят хозяином», пока это число > 0:
+// флаг снимается на любом выходе из send — и при ошибке загрузки разговора или вложений тоже.
+let ownerRuns = 0;
+function ownerRun(delta) {
+  ownerRuns = Math.max(0, ownerRuns + delta);
+  if (api.a2a) api.a2a.owner(ownerRuns > 0).catch(() => {});
+}
 let pane;
 
 const SUGGEST = [
@@ -428,8 +435,16 @@ async function send({ text, files }, target = null) {
     if (team.helping()) {
       try { await api.a2a.recall('хозяин написал своему агенту'); } catch { /* сообщение важнее: уходит всё равно */ }
     }
-    api.a2a.owner(true).catch(() => {});
   }
+  ownerRun(+1);
+  try {
+    return await sendOwned({ text, files }, conv);
+  } finally {
+    ownerRun(-1);
+  }
+}
+
+async function sendOwned({ text, files }, conv) {
   try {
     if (!conv) conv = await newDraft();
   } catch (err) {
@@ -500,7 +515,6 @@ async function send({ text, files }, target = null) {
     }
     touch(conv.id);
     saveConv(conv, true);
-    if (api.a2a) api.a2a.owner(false).catch(() => {});
     drainQueue(conv, stopReason);
     return true;
   } catch (err) {

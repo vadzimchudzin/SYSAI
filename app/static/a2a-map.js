@@ -1,9 +1,11 @@
-/* SYSAI · «Команда агентов»: the team of a department as a living top-down scheme, in the style of the organisation
-   map. On top — the team; under it every open mission is a tree (the leader with a crown, the helpers who came, their
-   own helpers, the swarm as a comb under a card); aside — the bench: agents that are free, with their person, or not
-   lent. The lines carry the work: a flowing line — works for the leader, dashed — on its way, faint — went back to
-   its person. Click a card — the inspector: the character, what it does now, its tasks, the journal and the rights.
-   The board repaints itself from /agents/a2a/live every few seconds. */
+/* SYSAI · A2A — the living portrait of how the agents and the services of SYSAI talk to each other, in the style of
+   the poster «Portrait ethnique du Canada» (UQAM): on a dark field the services stand on top as columns (the gateway of
+   the neural networks, the shared memory, the hub, the storage, the swarm, Telegram, the server itself), the agents
+   stand below like provinces, and every exchange is a bundle of coloured hairs between them — thicker the more calls
+   in 24 hours, moving while the exchange is fresh. The team's threads (leader → helper: tasks, statuses, reports) hang
+   under the agents in the colour of their mission. Hover — one agent or one service lights its threads; click — the
+   inspector: the character, what it does now, its tasks, the journal and the rights. The board repaints itself from
+   /agents/a2a/live every few seconds. */
 (() => {
   'use strict';
   const scroll = document.getElementById('a2a-scroll');
@@ -20,7 +22,6 @@
   const accentOf = (id) => ACCENTS[Math.abs(Number(id) || 0) % ACCENTS.length];
   const initials = (name) => String(name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]).join('').toUpperCase();
   const CROWN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.2 8.2 7.6 12 12 4.8l4.4 7.2 4.4-3.8-1.9 10.3H5.1Z"/></svg>';
-  const W = 236; const H = 128; const GAP_X = 34; const GAP_Y = 86;
   const KIND_RU = { ask: 'зовёт помощь', invite: 'идёт', join: 'пришёл', decline: 'отказ', assign: 'задача', report: 'отчёт',
     note: 'заметка', ask_status: 'статус?', recalled: 'вернулся', left: 'ушёл', leader: 'лидер', done: 'итог', stop: 'стоп',
     approval: 'одобрение', approved: 'одобрено' };
@@ -38,59 +39,196 @@
     toast.t = setTimeout(() => toastEl.classList.remove('is-on'), bad ? 6000 : 3500);
   }
 
-  /* ---------------- the model: people by id, the tree to draw ---------------- */
+  /* ---------------- the model: people by id, who is in which mission ---------------- */
   function people() {
     const out = new Map();
     for (const [dept, list] of Object.entries(board.groups || {})) for (const p of list) out.set(p.agent_id, { ...p, department: dept });
     return out;
   }
 
-  function build() {
+  // Every open mission gets its own thread colour; the services keep the warm scale of the poster (red → white).
+  const MISSION_COLORS = ['#ff6f7d', '#c98bff', '#6fc3ff', '#5fe0b8', '#ffb36b', '#f78fd0', '#9fd36a', '#7fa8ff'];
+  const SERVICE_COLORS = { gateway: '#e8553f', memory: '#f07b4f', hub: '#f39d58', files: '#f5bd6e', swarm: '#f2d98f', telegram: '#e9edc4', sysai: '#f6f3ec' };
+  const svcColor = (key) => SERVICE_COLORS[key] || '#f4efe6';
+  const hash = (v) => { let h = 2166136261; for (const ch of String(v)) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967295; };
+
+  // Who stands on the map: every agent of the board, ordered so that a mission's team stands together (the leader
+  // first, then its branch, depth first) and the free ones after — the threads between helpers stay short.
+  function model() {
     const who = people();
-    const depts = Object.keys(board.groups || {});
-    const root = { key: 'root', kind: 'root', title: depts.length === 1 ? depts[0] : 'Команды отделов', depts, children: [] };
-    const inMission = new Set();
-    for (const m of board.missions || []) {
-      const nodes = (m.nodes || []).filter((n) => !['declined'].includes(n.state));
-      const byId = new Map(nodes.map((n) => [n.id, { key: `m${n.id}`, kind: 'member', mission: m, node: n, person: who.get(n.agent_id), children: [] }]));
-      let top = null;
-      for (const item of byId.values()) {
-        const parent = item.node.parent && byId.get(item.node.parent);
-        if (parent) parent.children.push(item);
-        else if (item.node.state === 'leader') top = item;
-      }
-      // a member whose parent went away earlier (re-parented on the server) — under the leader, never lost
-      for (const item of byId.values()) {
-        if (item !== top && !(item.node.parent && byId.get(item.node.parent)) && top) top.children.push(item);
-        if (['leader', 'working', 'invited', 'approval'].includes(item.node.state)) inMission.add(item.node.agent_id);
-      }
-      if (top) root.children.push({ ...top, missionTop: true });
+    const order = [];
+    const member = new Map();       // agent_id → { node, mission, color }
+    const seen = new Set();
+    (board.missions || []).forEach((m, i) => {
+      const color = MISSION_COLORS[i % MISSION_COLORS.length];
+      const nodes = (m.nodes || []).filter((n) => n.state !== 'declined');
+      const kids = new Map();
+      for (const n of nodes) { const k = n.parent || 0; if (!kids.has(k)) kids.set(k, []); kids.get(k).push(n); }
+      const walk = (n) => {
+        if (!seen.has(n.agent_id)) { seen.add(n.agent_id); order.push(n.agent_id); }
+        if (!member.has(n.agent_id) || ['leader', 'working', 'invited', 'approval'].includes(n.state)) member.set(n.agent_id, { node: n, mission: m, color });
+        for (const c of kids.get(n.id) || []) walk(c);
+      };
+      const leader = nodes.find((n) => n.state === 'leader');
+      if (leader) walk(leader);
+      for (const n of nodes) if (!seen.has(n.agent_id)) walk(n);
+    });
+    const rest = [...who.values()].filter((p) => !seen.has(p.agent_id))
+      .sort((a, b) => (a.department || '').localeCompare(b.department || '') || (b.free - a.free) || a.name.localeCompare(b.name));
+    for (const p of rest) order.push(p.agent_id);
+    for (const id of order) if (!who.has(id)) {
+      const mm = member.get(id);
+      if (mm) who.set(id, { agent_id: id, name: mm.node.name, agent: mm.node.agent, person: '', traits: {}, department: mm.mission.department || '', lend: true, window: true });
     }
-    const bench = [...who.values()].filter((p) => !inMission.has(p.agent_id));
-    if (bench.length) root.children.push({ key: 'bench', kind: 'bench', list: bench, children: [] });
-    return root;
+    return { who, order, member };
   }
 
-  /* ---------------- layout: a tidy top-down tree ---------------- */
-  function size(n) {
-    if (n.kind === 'bench') { n.w = W + 24; n.h = 62 + Math.min(n.list.length, 12) * 34; } else if (n.kind === 'root') { n.w = 320; n.h = 88; } else { n.w = W; n.h = H + (n.node.swarm ? 26 : 0); }
-    for (const c of n.children) size(c);
-    const kids = n.children.reduce((s, c) => s + c.span, 0) + Math.max(0, n.children.length - 1) * GAP_X;
-    n.span = Math.max(n.w, kids);
+  /* ---------------- layout: services on top like the columns of the poster, agents below like its provinces ---------------- */
+  const TOP = 340;           // the bottom of the service columns (their names stand above, the title above them)
+  const COL_H = 70;          // a column fades down this far
+  const ROW0 = 640;          // the first row of agents (their ports)
+  const ROW_GAP = 210;
+  const NODE_W = 200;
+
+  function layout(m) {
+    const flows = board.flows || { services: [], links: [] };
+    const n = m.order.length;
+    const perRow = Math.max(3, Math.min(8, Math.ceil(Math.sqrt(n * 2.2))));
+    const rows = Math.max(1, Math.ceil(n / perRow));
+    const width = Math.max(1280, perRow * 205 + 260);
+    const agents = new Map();
+    m.order.forEach((id, i) => {
+      const row = Math.floor(i / perRow);
+      const inRow = Math.min(perRow, n - row * perRow);
+      const step = (width - 260) / inRow;
+      const jx = (hash(`x${id}`) - 0.5) * Math.min(70, step * 0.35);
+      const jy = (hash(`y${id}`) - 0.5) * 90 + (i % 2 ? 36 : -16);
+      const x = 130 + step * ((i - row * perRow) + 0.5) + (row % 2 ? step * 0.18 : -step * 0.12) + jx;
+      agents.set(id, { x: Math.round(x), y: Math.round(ROW0 + row * ROW_GAP + jy) });
+    });
+    // the columns: a width by the square root of the traffic, never thinner than a thread bundle needs
+    const svcs = flows.services || [];
+    const room = width - 220 - (svcs.length - 1) * 30;
+    const weights = svcs.map((sv) => Math.sqrt(sv.w || 0) + 1.6);
+    const total = weights.reduce((a, b) => a + b, 0) || 1;
+    const columns = new Map();
+    let x = 110;
+    svcs.forEach((sv, i) => {
+      const w = Math.max(26, Math.min(220, (weights[i] / total) * room));
+      columns.set(sv.key, { ...sv, n: sv.w || 0, x, w, color: svcColor(sv.key) });
+      x += w + 30;
+    });
+    const shift = (width - (x - 30) - 110) / 2;
+    for (const c of columns.values()) c.x += shift;
+    const height = ROW0 + (rows - 1) * ROW_GAP + 250;
+    return { width, height, agents, columns };
   }
 
-  function place(n, left, top) {
-    n.y = top;
-    if (!n.children.length) { n.x = left + (n.span - n.w) / 2; return; }
-    let cur = left + (n.span - (n.children.reduce((s, c) => s + c.span, 0) + (n.children.length - 1) * GAP_X)) / 2;
-    for (const c of n.children) { place(c, cur, top + n.h + GAP_Y); cur += c.span + GAP_X; }
-    const first = n.children[0]; const last = n.children[n.children.length - 1];
-    n.x = (first.x + first.w / 2 + last.x + last.w / 2) / 2 - n.w / 2;
+  /* ---------------- the threads ---------------- */
+  // The links the map draws: the traffic from the server and what the page knows itself — an open window polls
+  // SYSAI every few seconds (a living hair to the server), a member with the swarm on works through the swarm.
+  function threads(m) {
+    const flows = board.flows || { links: [] };
+    const out = [];
+    const have = new Set();
+    for (const l of flows.links || []) {
+      const a = Number(String(l.a).split(':')[1]);
+      if (!m.who.has(a)) continue;
+      if (l.kind === 'a2a') {
+        const b = Number(String(l.b).split(':')[1]);
+        if (!m.who.has(b)) continue;
+        out.push({ ...l, from: a, to: b });
+      } else {
+        out.push({ ...l, from: a, svc: String(l.b).slice(4) });
+      }
+      have.add(`${l.a}>${l.b}`);
+    }
+    for (const p of m.who.values()) {
+      if (p.window && !have.has(`agent:${p.agent_id}>svc:sysai`)) out.push({ kind: 'svc', from: p.agent_id, svc: 'sysai', w: 0, live: true, presence: true });
+      const mm = m.member.get(p.agent_id);
+      if (mm && mm.node.swarm) {
+        const own = out.find((t) => t.kind === 'svc' && t.from === p.agent_id && t.svc === 'swarm');
+        if (own) own.live = true; else out.push({ kind: 'svc', from: p.agent_id, svc: 'swarm', w: 0, live: true });
+      }
+    }
+    return out;
   }
 
-  function flat(n, out = []) { out.push(n); for (const c of n.children) flat(c, out); return out; }
+  const thick = (w) => (w > 0 ? Math.min(30, 1.4 + Math.sqrt(w) * 2.2) : 0.8);
 
-  /* ---------------- drawing ---------------- */
+  // One link is a bundle of strands, like the poster's ropes of hairs: more traffic — more and thicker strands.
+  function strands(d, id, w, cls, color, live, extra = '') {
+    const k = w > 0 ? Math.max(2, Math.min(9, Math.round(1.5 + Math.log2(1 + w) * 1.4))) : 1;
+    const t = thick(w);
+    let out = '';
+    for (let i = 0; i < k; i += 1) {
+      const sw = k === 1 ? t : Math.max(0.55, (t / k) * 1.7);
+      out += `<path class="a2a-strand ${cls}" d="${d(i, k)}" stroke="${color}" stroke-width="${sw.toFixed(2)}" style="--o:${(0.16 + 0.5 / k).toFixed(2)}"/>`;
+    }
+    if (live) {
+      // the pulse: a bright dash runs down the bundle and two sparks ride it — the exchange is happening now
+      out += `<path id="${id}" class="a2a-pulse ${cls}" d="${d((k - 1) / 2, k)}" stroke="${color}" stroke-width="${Math.max(1.4, t * 0.45).toFixed(2)}"/>`;
+      const dur = (2.4 + hash(id) * 1.8).toFixed(2);
+      out += `<circle class="a2a-spark" r="${Math.max(2.2, Math.min(5, t * 0.3)).toFixed(1)}" fill="${color}"><animateMotion dur="${dur}s" repeatCount="indefinite" rotate="auto"${extra}><mpath href="#${id}"/></animateMotion></circle>`;
+      out += `<circle class="a2a-spark dim" r="1.8" fill="${color}"><animateMotion dur="${dur}s" begin="${(dur / 2).toFixed(2)}s" repeatCount="indefinite"${extra}><mpath href="#${id}"/></animateMotion></circle>`;
+    }
+    return out;
+  }
+
+  function drawThreads(m, lay, list) {
+    // service → agent: each column hands out its bottom edge to its links in the order of their targets (no crossing
+    // at the root), every link gets a slot as wide as its share of the column's traffic
+    const bySvc = new Map();
+    for (const t of list) if (t.kind === 'svc' && lay.columns.has(t.svc)) { if (!bySvc.has(t.svc)) bySvc.set(t.svc, []); bySvc.get(t.svc).push(t); }
+    const svcPaths = [];
+    for (const [key, links] of bySvc) {
+      const col = lay.columns.get(key);
+      links.sort((a, b) => lay.agents.get(a.from).x - lay.agents.get(b.from).x);
+      const sum = links.reduce((s, l) => s + Math.max(l.w, 0.4), 0);
+      let cur = col.x;
+      for (const l of links) {
+        const share = (Math.max(l.w, 0.4) / sum) * col.w;
+        const sx0 = cur; cur += share;
+        const to = lay.agents.get(l.from);
+        const tx = to.x; const ty = to.y - 6;
+        const id = `t-${key}-${l.from}`;
+        const sy = TOP;
+        const d = (i, k) => {
+          const f = k === 1 ? 0.5 : i / (k - 1);
+          const sx = sx0 + share * (0.15 + 0.7 * f);
+          const jit = (hash(`${id}:${i}`) - 0.5) * 46;
+          const span = ty - sy;
+          return `M${sx.toFixed(1)},${sy} C${(sx + jit * 0.3).toFixed(1)},${(sy + span * 0.5).toFixed(1)} ${(tx + jit).toFixed(1)},${(ty - span * 0.42).toFixed(1)} ${(tx + (f - 0.5) * 6).toFixed(1)},${ty}`;
+        };
+        const cls = `svc s-${key}${l.presence ? ' is-presence' : ''}${l.live ? ' is-live' : ''}`;
+        svcPaths.push(`<g class="a2a-thread" data-from="${l.from}" data-svc="${key}" style="--age:${l.age == null ? 9999 : l.age}">${strands(d, id, l.w, cls, col.color, l.live)}</g>`);
+      }
+    }
+    // agent ↔ agent: the team's threads hang under the agents, like the poster's ropes that fall to the lowest provinces
+    const teamPaths = [];
+    for (const l of list) {
+      if (l.kind !== 'a2a') continue;
+      const a = lay.agents.get(l.from); const b = lay.agents.get(l.to);
+      if (!a || !b) continue;
+      const mm = m.member.get(l.to) || m.member.get(l.from);
+      const color = mm ? mm.color : '#ff6f7d';
+      const ay = a.y + 64; const by = b.y + 64;
+      const drop = 70 + Math.abs(a.x - b.x) * 0.2 + Math.abs(a.y - b.y) * 0.15;
+      const id = `a-${l.from}-${l.to}`;
+      const d = (i, k) => {
+        const f = k === 1 ? 0 : i / (k - 1) - 0.5;
+        const sag = drop + f * 26 + (hash(`${id}:${i}`) - 0.5) * 18;
+        return `M${(a.x + f * 8).toFixed(1)},${ay} C${(a.x + f * 14).toFixed(1)},${(ay + sag).toFixed(1)} ${(b.x - f * 14).toFixed(1)},${(by + sag).toFixed(1)} ${(b.x - f * 8).toFixed(1)},${by}`;
+      };
+      const tgt = mm && mm.node.agent_id === l.to ? mm.node : (m.member.get(l.to) || {}).node;
+      const st = tgt ? tgt.state : 'working';
+      const cls = `team st-${st}${l.live ? ' is-live' : ''}`;
+      teamPaths.push(`<g class="a2a-thread" data-from="${l.from}" data-to="${l.to}">${strands(d, id, l.w, cls, color, l.live || st === 'invited')}</g>`);
+    }
+    return `<g class="a2a-layer svc">${svcPaths.join('')}</g><g class="a2a-layer team">${teamPaths.join('')}</g>`;
+  }
+
+  /* ---------------- the nodes ---------------- */
   const STATE_CLS = { leader: 'lead', working: 'work', invited: 'invited', approval: 'approval', recalled: 'gone', left: 'gone', released: 'gone' };
 
   function personLine(p) {
@@ -109,74 +247,123 @@
     return 'off';
   }
 
-  function memberCard(it) {
-    const n = it.node; const p = it.person || {};
-    const cls = STATE_CLS[n.state] || 'gone';
-    const lead = n.state === 'leader';
-    const tasks = n.tasks && n.tasks.all ? `<span class="a2a-tasks" title="задачи: готово из всех">${n.tasks.done}/${n.tasks.all}</span>` : '';
-    const comb = n.swarm ? `<div class="a2a-comb" title="Включил рой">${'<i></i>'.repeat(7)}<span>рой</span></div>` : '';
-    const doing = n.doing || (n.state === 'invited' ? 'идёт на помощь…' : n.state === 'approval' ? 'ждёт одобрения суперпользователя' : n.why || '');
-    return `<div class="a2a-node org-map-node is-${cls}${lead ? ' is-leader' : ''}${it.missionTop ? ' is-top' : ''}" data-key="${it.key}" data-member="${n.id}" data-agent="${n.agent_id}" data-mission="${it.mission.id}" style="--accent:${accentOf(n.agent_id)};left:${it.x}px;top:${it.y}px;width:${it.w}px;min-height:${it.h}px" tabindex="0" role="button" aria-label="${esc(n.name)} — ${esc(n.state_ru)}">
-      ${it.missionTop ? `<div class="a2a-mission-tag" title="${esc(it.mission.goal || it.mission.title)}"><b>Миссия</b> ${esc(it.mission.title)}</div>` : ''}
-      <div class="a2a-node-head">
-        <span class="a2a-ava">${esc(initials(n.name))}${lead ? `<i class="a2a-crown">${CROWN}</i>` : ''}</span>
-        <div class="a2a-id"><strong>${esc(n.name)}</strong><small>${esc(n.agent)}${p.person ? ' · ' + esc(p.person) : ''}</small></div>
-        ${tasks}
-      </div>
-      <div class="a2a-state"><i class="a2a-dot ${cls}"></i>${esc(lead ? 'лидер' : n.state_ru)}${n.status_asked ? '<em class="a2a-asked">статус?</em>' : ''}</div>
-      <div class="a2a-doing" title="${esc(doing)}">${esc(doing)}</div>
-      ${comb}
+  function columnHtml(c) {
+    const live = c.live ? ' is-live' : '';
+    return `<button type="button" class="a2a-col${live}" data-svc="${c.key}" style="--c:${c.color};left:${c.x}px;top:${TOP - COL_H}px;width:${c.w}px;height:${COL_H}px" title="${esc(c.hint)}">
+      <span class="a2a-col-label"><b>${esc(c.name)}</b><small>${c.n}</small></span></button>`;
+  }
+
+  function agentHtml(m, lay, id, list) {
+    const p = m.who.get(id); const at = lay.agents.get(id);
+    const mm = m.member.get(id);
+    const n = mm && mm.node;
+    const cls = n ? (STATE_CLS[n.state] || 'gone') : dotOf(p);
+    const lead = n && n.state === 'leader';
+    // the row of squares under the name: its traffic to every service, the poster's little histogram
+    const mine = list.filter((t) => t.from === id && t.kind === 'svc' && t.w > 0).sort((a, b) => b.w - a.w);
+    const team = list.filter((t) => t.kind === 'a2a' && (t.from === id || t.to === id)).reduce((s, t) => s + t.w, 0);
+    const sq = mine.map((t) => `<i style="--c:${svcColor(t.svc)};--s:${Math.min(24, 5 + Math.sqrt(t.w) * 2.4).toFixed(1)}px" title="${esc((lay.columns.get(t.svc) || {}).name || t.svc)}: ${t.w}"></i>`).join('')
+      + (team ? `<i class="team" style="--c:${mm ? mm.color : '#ff6f7d'};--s:${Math.min(24, 6 + Math.sqrt(team) * 2.6).toFixed(1)}px" title="обмены в команде: ${team}"></i>` : '');
+    const doing = n ? (n.doing || (n.state === 'invited' ? 'идёт на помощь…' : n.state === 'approval' ? 'ждёт одобрения' : n.state_ru || '')) : personLine(p);
+    const tag = lead ? `<span class="a2a-mtag" style="--c:${mm.color}" title="${esc(mm.mission.goal || mm.mission.title)}"><b>миссия</b>${esc(mm.mission.title)}</span>` : '';
+    const comb = n && n.swarm ? `<span class="a2a-comb" title="Включил рой">${'<i></i>'.repeat(5)}</span>` : '';
+    const tasks = n && n.tasks && n.tasks.all ? `<em class="a2a-tasks" title="задачи: готово из всех">${n.tasks.done}/${n.tasks.all}</em>` : '';
+    const asked = n && n.status_asked ? '<em class="a2a-asked">статус?</em>' : '';
+    const key = n ? `data-member="${n.id}" data-mission="${mm.mission.id}"` : '';
+    return `<div class="a2a-agent is-${cls}${lead ? ' is-leader' : ''}" data-agent="${id}" ${key} style="left:${at.x - NODE_W / 2}px;top:${at.y - 4}px;width:${NODE_W}px;--m:${mm ? mm.color : 'transparent'}" tabindex="0" role="button" aria-label="${esc(p.name)} — ${esc(doing)}">
+      ${tag}<div class="a2a-sq">${sq || '<i class="none"></i>'}</div>
+      <div class="a2a-name">${lead ? `<i class="a2a-crown">${CROWN}</i>` : ''}<i class="a2a-dot ${cls}"></i><b>${esc(p.name)}</b>${tasks}${asked}</div>
+      <div class="a2a-sub">${esc(p.department || '')}${p.person ? ' · ' + esc(p.person) : ''}</div>
+      <div class="a2a-doing" title="${esc(doing)}">${esc(doing)}</div>${comb}
     </div>`;
   }
 
-  function rootCard(n) {
-    const c = board.counts || {};
-    return `<div class="a2a-root org-map-root" data-key="root" style="left:${n.x}px;top:${n.y}px;width:${n.w}px">
-      <i class="org-studio-tile is-root" aria-hidden="true"></i>
-      <div class="org-map-root-copy"><span class="org-map-root-kicker">Команда агентов</span><strong>${esc(n.title)}</strong>
-      <span class="a2a-root-stats">${c.agents || 0} агентов · ${c.free || 0} свободны · ${c.missions || 0} в работе</span></div></div>`;
-  }
-
-  function benchCard(n) {
-    const rows = n.list.slice(0, 12).map((p) => `<button type="button" class="a2a-bench-row" data-agent="${p.agent_id}" style="--accent:${accentOf(p.agent_id)}">
-      <span class="a2a-ava sm">${esc(initials(p.name))}</span><span class="main"><b>${esc(p.name)}</b><small>${esc(personLine(p))}</small></span><i class="a2a-dot ${dotOf(p)}"></i></button>`).join('');
-    const more = n.list.length > 12 ? `<div class="a2a-more">и ещё ${n.list.length - 12}</div>` : '';
-    return `<div class="a2a-bench org-map-node" data-key="bench" style="left:${n.x}px;top:${n.y}px;width:${n.w}px">
-      <div class="a2a-bench-head"><span class="org-map-node-kicker">Не в миссиях</span><b>${n.list.length}</b></div>${rows}${more}</div>`;
-  }
-
-  function edge(a, b, cls) {
-    const x1 = a.x + a.w / 2; const y1 = a.y + a.h; const x2 = b.x + b.w / 2; const y2 = b.y;
-    const my = (y1 + y2) / 2;
-    return `<path class="a2a-edge ${cls}" d="M${x1},${y1} C${x1},${my} ${x2},${my} ${x2},${y2}"/>`;
-  }
-
   function draw() {
-    const root = build();
-    size(root);
-    place(root, 0, 0);
-    const all = flat(root);
-    const html = all.map((n) => (n.kind === 'root' ? rootCard(n) : n.kind === 'bench' ? benchCard(n) : memberCard(n))).join('');
-    const paths = [];
-    for (const n of all) {
-      for (const c of n.children) {
-        const cls = c.kind === 'bench' ? 'bench' : n.kind === 'root' ? 'mission' : (STATE_CLS[c.node.state] || 'gone');
-        paths.push(edge(n, c, cls));
-      }
-    }
-    const maxX = Math.max(...all.map((n) => n.x + n.w)) + 60; const maxY = Math.max(...all.map((n) => n.y + n.h)) + 60;
-    canvas.querySelectorAll('.a2a-node,.a2a-root,.a2a-bench').forEach((el) => el.remove());
-    canvas.insertAdjacentHTML('beforeend', html);
-    lines.setAttribute('width', maxX); lines.setAttribute('height', maxY);
-    lines.style.width = `${maxX}px`; lines.style.height = `${maxY}px`;
-    lines.innerHTML = paths.join('');
-    canvas.style.width = `${maxX}px`; canvas.style.height = `${maxY}px`;
-    canvas.dataset.w = maxX; canvas.dataset.h = maxY;
+    const m = model();
+    const lay = layout(m);
+    const list = threads(m);
+    const flows = board.flows || { services: [] };
+    const totalW = (flows.services || []).reduce((s, sv) => s + (sv.w || 0), 0);
+    const teamW = list.filter((t) => t.kind === 'a2a').reduce((s, t) => s + t.w, 0);
+    const liveN = list.filter((t) => t.live).length;
+    const title = `<div class="a2a-poster-title" style="left:110px;top:0"><h3>Портрет взаимодействия</h3>
+      <p>Агенты ${esc(Object.keys(board.groups || {}).join(', ') || 'SYSAI')} и сервисы SYSAI за ${flows.hours || 24} ч: толщина нити — сколько обменов, движется — обмен идёт прямо сейчас.</p>
+      <p class="nums"><b>${totalW}</b> обращений к сервисам · <b>${teamW}</b> обменов в командах · <b>${liveN}</b> ${plural(liveN, 'живая нить', 'живые нити', 'живых нитей')}</p></div>`;
+    const cols = [...lay.columns.values()].map(columnHtml).join('');
+    const nodes = m.order.map((id) => agentHtml(m, lay, id, list)).join('');
+    canvas.querySelectorAll('.a2a-agent,.a2a-col,.a2a-poster-title,.a2a-empty').forEach((el) => el.remove());
+    const empty = m.order.length ? '' : `<div class="a2a-empty" style="left:${lay.width / 2 - 200}px;top:${ROW0 - 60}px">Агентов пока нет: подключите агента на странице «Агенты» — он появится здесь со своими нитями.</div>`;
+    canvas.insertAdjacentHTML('beforeend', title + cols + nodes + empty);
+    lines.setAttribute('width', lay.width); lines.setAttribute('height', lay.height);
+    lines.setAttribute('viewBox', `0 0 ${lay.width} ${lay.height}`);
+    lines.style.width = `${lay.width}px`; lines.style.height = `${lay.height}px`;
+    lines.innerHTML = drawThreads(m, lay, list);
+    // every CSS animation of the threads runs on one clock: a repaint keeps each pulse where it was (the sparks ride
+    // the SVG document's own timeline, which a repaint does not restart either)
+    const t0 = `${(-(performance.now() / 1000)).toFixed(2)}s`;
+    lines.style.setProperty('--t0', t0); canvas.style.setProperty('--t0', t0);
+    canvas.style.width = `${lay.width}px`; canvas.style.height = `${lay.height}px`;
+    canvas.dataset.w = lay.width; canvas.dataset.h = lay.height;
     canvas.classList.add('is-ready');
+    legend(lay);
     markSelected();
+    if (focusOn) focus(focusOn);
     stats();
     approvals();
     if (!fitted) { fit(); fitted = true; }
+  }
+
+  function plural(n, one, few, many) {
+    const a = Math.abs(n) % 100; const b = a % 10;
+    if (a > 10 && a < 20) return many;
+    if (b > 1 && b < 5) return few;
+    return b === 1 ? one : many;
+  }
+
+  function legend(lay) {
+    const box = document.querySelector('[data-a2a-services]');
+    if (!box) return;
+    box.innerHTML = [...lay.columns.values()].map((c) => `<span class="a2a-lg-svc" style="--c:${c.color}"><i></i>${esc(c.name)}</span>`).join('');
+  }
+
+  /* ---------------- hover: one agent or one service lights its threads, the rest goes dim ---------------- */
+  let focusOn = null;
+  function focus(target) {
+    focusOn = target;
+    lines.classList.toggle('has-focus', Boolean(target));
+    canvas.classList.toggle('has-focus', Boolean(target));
+    lines.querySelectorAll('.a2a-thread').forEach((g) => {
+      const lit = !target || (target.agent != null && (g.dataset.from === String(target.agent) || g.dataset.to === String(target.agent)))
+        || (target.svc && g.dataset.svc === target.svc);
+      g.classList.toggle('is-lit', Boolean(target) && lit);
+    });
+    canvas.querySelectorAll('.a2a-agent,.a2a-col').forEach((el) => {
+      let lit = !target;
+      if (target && target.agent != null) {
+        lit = el.dataset.agent === String(target.agent)
+          || Boolean(el.dataset.svc && lines.querySelector(`.a2a-thread.is-lit[data-svc="${el.dataset.svc}"]`))
+          || Boolean(el.dataset.agent && lines.querySelector(`.a2a-thread.is-lit[data-from="${el.dataset.agent}"],.a2a-thread.is-lit[data-to="${el.dataset.agent}"]`));
+      } else if (target && target.svc) {
+        lit = el.dataset.svc === target.svc || Boolean(el.dataset.agent && lines.querySelector(`.a2a-thread.is-lit[data-svc="${target.svc}"][data-from="${el.dataset.agent}"]`));
+      }
+      el.classList.toggle('is-lit', Boolean(target) && lit);
+    });
+  }
+  canvas.addEventListener('pointerover', (e) => {
+    const a = e.target.closest('.a2a-agent'); const c = e.target.closest('.a2a-col');
+    if (a) focus({ agent: Number(a.dataset.agent) }); else if (c) focus({ svc: c.dataset.svc });
+  });
+  canvas.addEventListener('pointerout', (e) => {
+    const from = e.target.closest('.a2a-agent,.a2a-col');
+    if (from && !(e.relatedTarget && from.contains(e.relatedTarget))) focus(pinned());
+  });
+  // what the inspector shows stays lit while the mouse is elsewhere
+  function pinned() {
+    if (!selected || insp.hidden) return null;
+    if (selected.kind === 'service') return { svc: selected.id };
+    if (selected.kind === 'agent') return { agent: Number(selected.id) };
+    const el = canvas.querySelector(selected.kind === 'member' ? `[data-member="${selected.id}"]` : `.is-leader[data-mission="${selected.id}"]`);
+    return el ? { agent: Number(el.dataset.agent) } : null;
   }
 
   function stats() {
@@ -209,9 +396,9 @@
   function fit() {
     const w = Number(canvas.dataset.w) || 800; const h = Number(canvas.dataset.h) || 600;
     const r = scroll.getBoundingClientRect();
-    const room = r.width - (insp.hidden ? 0 : 430);
-    const k = Math.max(0.35, Math.min(1.15, Math.min((room - 60) / w, (r.height - 120) / h)));
-    view = { k, x: Math.max(20, (room - w * k) / 2), y: 40 };
+    const room = r.width - (insp.hidden ? 370 : 430);   // the legend (or the inspector) stands on the right
+    const k = Math.max(0.3, Math.min(1.15, Math.min((room - 40) / w, (r.height - 70) / h)));
+    view = { k, x: Math.max(16, (room - w * k) / 2), y: Math.max(16, (r.height - h * k) / 2 - 10) };
     apply();
   }
 
@@ -222,7 +409,7 @@
   }, { passive: false });
   let pan = null;
   scroll.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('.a2a-node,.a2a-bench-row,.a2a-root,button,a,form')) return;
+    if (e.target.closest('.a2a-agent,.a2a-col,button,a,form')) return;
     pan = { x: e.clientX - view.x, y: e.clientY - view.y }; scroll.classList.add('is-panning'); scroll.setPointerCapture(e.pointerId);
   });
   scroll.addEventListener('pointermove', (e) => { if (pan) { view.x = e.clientX - pan.x; view.y = e.clientY - pan.y; apply(); } });
@@ -241,11 +428,12 @@
   function markSelected() {
     canvas.querySelectorAll('.is-selected').forEach((el) => el.classList.remove('is-selected'));
     if (!selected) return;
-    const sel = selected.kind === 'member' ? `[data-member="${selected.id}"]` : selected.kind === 'mission' ? `.is-top[data-mission="${selected.id}"]` : `[data-agent="${selected.id}"]`;
+    const sel = selected.kind === 'member' ? `[data-member="${selected.id}"]` : selected.kind === 'mission' ? `.is-leader[data-mission="${selected.id}"]`
+      : selected.kind === 'service' ? `.a2a-col[data-svc="${selected.id}"]` : `[data-agent="${selected.id}"]`;
     canvas.querySelectorAll(sel).forEach((el) => el.classList.add('is-selected'));
   }
 
-  function close() { selected = null; insp.hidden = true; markSelected(); }
+  function close() { selected = null; insp.hidden = true; delete insp.dataset.dirty; markSelected(); focus(null); }
 
   const missionOf = (id) => (board.missions || []).concat(board.recent || []).find((m) => String(m.id) === String(id));
 
@@ -286,7 +474,18 @@
     selected = sel;
     const who = people();
     let html = '';
-    if (sel.kind === 'agent') {
+    if (sel.kind === 'service') {
+      const sv = ((board.flows || {}).services || []).find((x) => x.key === sel.id);
+      if (!sv) return close();
+      const links = ((board.flows || {}).links || []).filter((l) => l.b === `svc:${sv.key}` && l.w > 0).sort((a, b) => b.w - a.w);
+      const rows = links.length ? `<div class="org-insp-list">${links.map((l) => {
+        const p = who.get(Number(String(l.a).split(':')[1])) || {};
+        return `<div class="org-insp-row"><i class="dot" style="background:${svcColor(sv.key)}"></i><div class="main"><b>${esc(p.name || l.a)}</b>
+          <small>${l.w} ${plural(l.w, 'обмен', 'обмена', 'обменов')}${l.live ? ' · идёт сейчас' : l.last ? ' · последний в ' + esc(String(l.last).slice(11, 16)) : ''}</small></div></div>`;
+      }).join('')}</div>` : '<div class="org-insp-empty">за сутки обращений не было</div>';
+      html = head(sv.name, sv.hint, 3, [[sv.live ? 'ok' : '', sv.live ? 'обмен идёт сейчас' : 'тихо'], ['', `${sv.w} за ${(board.flows || {}).hours || 24} ч`]], svcColor(sv.key))
+        + `<div class="org-insp-body"><section class="org-insp-section"><h4>Кто работает через сервис <span>за сутки</span></h4>${rows}</section></div>`;
+    } else if (sel.kind === 'agent') {
       const p = who.get(Number(sel.id));
       if (!p) return close();
       html = head(p.name, `${p.agent} · ${p.person} · ${p.department}`, p.agent_id, [p.free ? ['ok', 'свободен'] : ['', p.why]]) + `<div class="org-insp-body">${personSection(p)}</div>`;
@@ -313,25 +512,31 @@
         </div><div class="org-insp-foot">${recall}${stop}</div>`;
     }
     insp.innerHTML = html;
+    delete insp.dataset.dirty;
     insp.hidden = false;
     insp.querySelector('.org-insp-close').addEventListener('click', close);
     markSelected();
+    focus(pinned());
   }
 
-  function head(title, sub, id, badges) {
-    return `<div class="org-insp-head" style="--accent:${accentOf(id)}"><button type="button" class="org-insp-close" aria-label="Закрыть">×</button>
-      <div class="org-insp-id"><span class="a2a-ava lg">${esc(initials(title))}</span><div><span class="org-map-node-kicker">Команда агентов</span><h3>${esc(title)}</h3><p>${esc(sub)}</p></div></div>
+  function head(title, sub, id, badges, color) {
+    return `<div class="org-insp-head" style="--accent:${color || accentOf(id)}"><button type="button" class="org-insp-close" aria-label="Закрыть">×</button>
+      <div class="org-insp-id"><span class="a2a-ava lg">${esc(initials(title))}</span><div><span class="org-map-node-kicker">A2A</span><h3>${esc(title)}</h3><p>${esc(sub)}</p></div></div>
       <div class="org-insp-badges">${badges.filter((b) => b[1]).map(([c, t]) => `<span class="org-insp-badge ${c}">${esc(t)}</span>`).join('')}</div></div>`;
   }
 
   canvas.addEventListener('click', (e) => {
-    const row = e.target.closest('.a2a-bench-row');
-    if (row) return open({ kind: 'agent', id: Number(row.dataset.agent) });
-    const node = e.target.closest('.a2a-node');
-    if (node) return open({ kind: 'member', id: Number(node.dataset.member), mission: Number(node.dataset.mission) });
-    return undefined;
+    const col = e.target.closest('.a2a-col');
+    if (col) return open({ kind: 'service', id: col.dataset.svc });
+    const node = e.target.closest('.a2a-agent');
+    if (!node) return undefined;
+    if (node.dataset.member) return open({ kind: 'member', id: Number(node.dataset.member), mission: Number(node.dataset.mission) });
+    return open({ kind: 'agent', id: Number(node.dataset.agent) });
   });
-  canvas.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.classList.contains('a2a-node')) e.target.click(); });
+  canvas.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.classList.contains('a2a-agent')) e.target.click(); });
+
+  insp.addEventListener('input', (e) => { if (e.target.closest('form')) insp.dataset.dirty = '1'; });
+  insp.addEventListener('toggle', (e) => { if (e.target.matches('details.a2a-edit') && e.target.open) insp.dataset.dirty = '1'; }, true);
 
   /* ---------------- settings (superuser) ---------------- */
   const settingsBtn = document.querySelector('[data-a2a-settings]');
@@ -358,14 +563,18 @@
       const r = await fetch('/agents/a2a/live', { headers: { Accept: 'application/json' }, cache: 'no-store' });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const next = await r.json();
-      const changed = JSON.stringify(next) !== JSON.stringify(board);
+      // the age of a thread grows every second — it is not a change worth repainting (and restarting the sparks)
+      const sig = (b) => JSON.stringify(b, (k, v) => (k === 'age' ? undefined : v));
+      const changed = sig(next) !== sig(board);
       board = next;
       if (liveChip) liveChip.classList.remove('is-off');
       if (changed) {
         const keep = { ...view };
         draw();
         view = keep; apply();
-        if (selected && !insp.hidden && !insp.contains(document.activeElement)) open(selected);
+        // the inspector is rebuilt only when nobody is editing in it: an open «Изменить личность» or settings form
+        // with changes keeps what the person typed
+        if (selected && !insp.hidden && !insp.contains(document.activeElement) && !insp.dataset.dirty) open(selected);
       }
     } catch (err) {
       if (liveChip) { liveChip.classList.add('is-off'); liveChip.title = `Связь со схемой потеряна: ${err.message}`; }

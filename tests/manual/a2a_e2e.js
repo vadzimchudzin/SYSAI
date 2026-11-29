@@ -149,7 +149,7 @@ async function login() {
   const t0 = Date.now();
   const liveRes = await fetch(`${BASE}/agents/a2a/live`, { headers: { Cookie: cookie } });
   const live = await liveRes.json();
-  trace({ kind: 'http', who: 'человек sysai', via: 'вкладка «Команда агентов»', method: 'GET', url: `${BASE}/agents/a2a/live`,
+  trace({ kind: 'http', who: 'человек sysai', via: 'вкладка «A2A»', method: 'GET', url: `${BASE}/agents/a2a/live`,
     what: 'живая схема', status: liveRes.status, ms: Date.now() - t0, note: `миссий в работе: ${live.missions.length}` });
   check(!live.missions.some((m) => m.id === ask.mission_id), 'в живом состоянии страницы миссии больше нет');
 

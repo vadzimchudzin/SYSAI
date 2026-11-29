@@ -443,7 +443,7 @@ async def swarm_save(request: Request, agent_id: int):
 # ============================================================================= pages: the team of agents (A2A)
 @router.get("/agents/a2a", response_class=HTMLResponse)
 def a2a_page(request: Request, msg: str = "", error: str = "", m: str = ""):
-    """«Команда агентов»: схема отдела — кто свободен, кто кому помогает, дерево миссий, журнал, права."""
+    """«A2A»: живая карта — агенты и сервисы SYSAI, нити обменов, миссии отдела, журнал, права."""
     me = _person(request)
     data = a2a.board(me)
     chosen = next((x for x in data["missions"] + data["recent"] if str(x["id"]) == m), None)

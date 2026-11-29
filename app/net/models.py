@@ -278,6 +278,7 @@ class NetA2APersona(Base):
     ready = Column(Boolean, default=False)                             # Hermes of the window is ready
     own_busy = Column(Boolean, default=False)                          # working on its person's task right now
     owner_seen_at = Column(DateTime(timezone=True), nullable=True)     # the person wrote to it the last time
+    claim_seq = Column(Integer, default=0, nullable=False)             # compare-and-set: one team takes the agent
     updated_at = Column(DateTime(timezone=True), default=now)
     updated_by = Column(String(64), default="")
 
