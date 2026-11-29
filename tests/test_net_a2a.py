@@ -515,3 +515,63 @@ def test_threads_between_agents_and_services(team):
     team_thread = links[(f"agent:{vadim['id']}", f"agent:{team[who]['id']}")]
     assert team_thread["kind"] == "a2a" and team_thread["w"] >= 3 and team_thread["live"] is True
     assert (f"agent:{team[who]['id']}", "svc:memory") in links
+
+
+def test_approval_rechecks_the_window_and_hermes(team):
+    """An approval comes later than the request: a closed window or a stopped Hermes declines it."""
+    from app.net import a2a
+    from app.net.models import NetA2APersona
+    for key in ("irina", "algerd", "dmitry"):
+        a2a.poll(team[key]["ctx"], {"owner_idle": 5})
+    wait = a2a.ask_help(team["vadim"]["ctx"], "Смета", count=1, anywhere=True)["waiting_approval"]
+    with SessionLocal() as s:
+        row = s.query(NetA2APersona).filter(NetA2APersona.agent_id == team["sergey"]["id"]).one()
+        row.polled_at = now() - dt.timedelta(hours=1)  # the window of Сергей closed after the request
+        s.commit()
+    with pytest.raises(a2a.A2AError):
+        a2a.approve(wait[0]["member_id"], True, by="sysai")
+    a2a.poll(team["sergey"]["ctx"], {"ready": False, "owner_idle": 3600})
+    assert a2a.poll(team["sergey"]["ctx"], {"ready": True, "owner_idle": 3600})["member"] is None
+
+
+def test_owner_of_a_department_less_agent_sees_only_his_own(team):
+    from app.net import a2a
+    from app.net.models import NetAgent
+    with SessionLocal() as s:
+        s.get(NetAgent, team["vadim"]["id"]).department_id = None
+        s.get(NetAgent, team["sergey"]["id"]).department_id = None
+        s.commit()
+    a2a.ask_help(team["sergey"]["ctx"], "Чужая миссия без отдела", count=1)
+    board = a2a.board({"id": team["vadim"]["user_id"], "role": "user", "username": "vadim"})
+    names = {p["agent"] for g in board["groups"].values() for p in g}
+    assert names == {"opo-vadim"}
+    assert not any(m["title"] == "Чужая миссия без отдела" for m in board["missions"])
+
+
+def test_team_threads_count_only_the_window(team):
+    from app.net import a2a
+    from app.net.models import NetA2AEvent
+    a2a.ask_help(team["vadim"]["ctx"], "Старая миссия", count=1)
+    who, member = _invited(team)
+    a2a.join(team[who]["ctx"], member["id"])
+    a2a.assign(team["vadim"]["ctx"], member["id"], "Лист 1")
+    with SessionLocal() as s:
+        for e in s.query(NetA2AEvent):
+            e.at = now() - dt.timedelta(days=3)
+        s.commit()
+    board = a2a.board({"id": team["vadim"]["user_id"], "role": "superuser", "username": "sysai"})
+    team_links = [l for l in board["flows"]["links"] if l["kind"] == "a2a"]
+    # the member still hangs on its thread to the leader, but the old exchanges do not weigh on it
+    assert team_links and all(l["w"] == 0 and not l["live"] for l in team_links)
+
+
+def test_a_promoted_leader_is_marked_in_the_poll(team):
+    from app.net import a2a
+    me = {"id": team["vadim"]["user_id"], "role": "user", "username": "vadim"}
+    a2a.ask_help(team["vadim"]["ctx"], "Повышение", count=1)
+    who, member = _invited(team)
+    a2a.join(team[who]["ctx"], member["id"])
+    assert a2a.poll(team["vadim"]["ctx"], {"owner_idle": 3600})["member"]["promoted"] is False
+    a2a.set_lend(team["vadim"]["id"], False, me)
+    got = a2a.poll(team[who]["ctx"], {"ready": True, "owner_idle": 3600})["member"]
+    assert got["role"] == "leader" and got["promoted"] is True

@@ -208,12 +208,18 @@ class A2A extends EventEmitter {
       return;
     }
     this.sid = sid;
-    this.promoted = false;
+    this.promoted = Boolean(m.promoted && m.role === 'leader');
     this.memberId = m.id;
     this.since = this.now();
     this.lines = [];
     this.queue = [];
     this.handed = new Set((m.tasks || []).map((t) => t.id));
+    if (this.promoted) {
+      this.log(`A2A: веду миссию «${m.mission.title}» (сессия ${this.sid})`);
+      this.addLine(`снова веду миссию «${m.mission.title}»`);
+      this.enqueue(leaderPrompt(inbox), (m.tasks || []).map((t) => t.id));
+      return;
+    }
     this.log(`A2A: помогаю ${m.parent || m.leader} в «${m.mission.title}» (сессия ${this.sid})`);
     this.addLine(`пришёл на помощь к ${m.parent || m.leader}: «${m.mission.title}»`);
     this.enqueue(helperPrompt(inbox), (m.tasks || []).map((t) => t.id));
@@ -267,16 +273,12 @@ class A2A extends EventEmitter {
     this.ownerActive();
     if (this.starting) { this.recallPending = why; return true; } // старт помощи сам вернёт агента домой
     if (!this.helping() && !this.sid) return false;
-    let got = null;
-    try {
-      got = await this.request('recall', { why });
-    } catch (err) {
-      this.log('A2A: recall не дошёл до сервера:', err.message || err);
-    }
+    // сначала остановить сессию помощника здесь: хозяин не ждёт ответа сервера, а помощник не работает лишнюю секунду
+    this.request('recall', { why }).catch((err) => { this.log('A2A: recall не дошёл до сервера:', err.message || err); return null; });
     if (this.inbox) this.inbox.member = null;
     await this.endHelping(why);
     this.emitState();
-    return got || true;
+    return true;
   }
 
   // ----------------------------------------------------------------- the beat
@@ -294,7 +296,9 @@ class A2A extends EventEmitter {
     const m = inbox.member;
     // помощника повысили до лидера миссии (прежний ушёл): та же сессия работает дальше и узнаёт о новой роли
     const promoted = Boolean(m && this.sid && m.id === this.memberId && m.role === 'leader' && m.state === 'leader');
-    const helper = Boolean(m && ((m.role === 'helper' && ['invited', 'working'].includes(m.state)) || promoted));
+    // повышенный лидер без сессии (Hermes перезапустился, окно открыли заново) — сессия поднимается снова
+    const raised = Boolean(m && m.promoted && m.role === 'leader' && m.state === 'leader');
+    const helper = Boolean(m && ((m.role === 'helper' && ['invited', 'working'].includes(m.state)) || promoted || raised));
     if (promoted && !this.promoted) {
       this.promoted = true;
       this.addLine(`стал лидером миссии «${(m.mission && m.mission.title) || ''}»`);
@@ -304,7 +308,7 @@ class A2A extends EventEmitter {
       // миссия закрыта, отпустили со страницы или лидер отпустил — сессия помощника больше не нужна
       await this.endHelping(was && !m ? 'миссия закончилась или агента отпустили' : 'миссия сменилась');
     }
-    if (helper && !this.sid && this.ready && !promoted && m.role === 'helper') {
+    if (helper && !this.sid && this.ready && !promoted && (m.role === 'helper' || raised)) {
       try { await this.startHelping(inbox); } catch (err) { this.log('A2A: не удалось начать помощь:', err.message || err); }
     } else if (helper && this.sid) {
       for (const order of inbox.orders || []) {

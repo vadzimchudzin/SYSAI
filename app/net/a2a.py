@@ -198,13 +198,18 @@ def _claim(s, row: NetA2APersona, seen: int) -> bool:
     return False
 
 
-def _available(s, agent: NetAgent, member_id: int) -> str:
-    """Why the agent may not take (or keep) the invitation `member_id` now: "" — it may."""
+def _available(s, agent: NetAgent, member_id: int, window: bool = False) -> str:
+    """Why the agent may not take (or keep) the invitation `member_id` now: "" — it may. `window` — also its window
+    must be open and Hermes running (an approval comes later than the request: the window may have closed since)."""
     row = persona(s, agent)
     if agent.status != "active":
         return "агент выключен"
     if not row.lend:
         return "хозяин не отпускает в команду"
+    if window and not _window_open(row, now()):
+        return "окно агента закрыто"
+    if window and not row.ready:
+        return "Hermes не запущен"
     if _held_elsewhere(s, agent.id, member_id):
         return "уже в другой миссии"
     return ""
@@ -369,6 +374,10 @@ def inbox(s, agent: NetAgent, stamp=None) -> dict:
         mission = s.get(NetA2AMission, m.mission_id)
         view = mission_view(s, mission)
         out["member"] = {"id": m.id, "state": m.state, "role": "leader" if m.parent_id is None else "helper",
+                         # a helper raised to lead the mission (the first leader left): its window keeps a session
+                         # for it — the mission is not the owner's own conversation
+                         "promoted": m.parent_id is None and s.query(NetA2AMember.id).filter(
+                             NetA2AMember.mission_id == m.mission_id, NetA2AMember.id < m.id).first() is not None,
                          "mission": {"id": mission.id, "title": mission.title, "goal": mission.goal},
                          "leader": _name_of(s, mission.origin_agent_id) if m.parent_id else out["me"]["name"],
                          "parent": _name_of(s, s.get(NetA2AMember, m.parent_id).agent_id) if m.parent_id else "",
@@ -771,7 +780,7 @@ def approve(mission_member_id: int, yes: bool, by: str) -> dict:
             # the request may be old: the agent may have gone to another mission or its person took it back since
             busy = "миссия уже закрыта" if mission is None or mission.status != "open" else (
                 "тот, кто звал, уже не в миссии" if parent is None or parent.state not in ("leader", "working") else
-                _available(s, agent, m.id) if agent is not None else "агента нет")
+                _available(s, agent, m.id, window=True) if agent is not None else "агента нет")
             row = persona(s, agent) if agent is not None else None
             if not busy and not _claim(s, row, row.claim_seq or 0):
                 busy = "агента только что позвали в другую миссию"
@@ -965,7 +974,7 @@ def flows(s, agent_ids, missions, stamp=None, hours: int = FLOW_HOURS) -> dict:
         for n in members.values():
             if n["state"] in ACTIVE:
                 by_agent[n["agent_id"]] = n
-        evs = (s.query(NetA2AEvent).filter(NetA2AEvent.mission_id == mission["id"],
+        evs = (s.query(NetA2AEvent).filter(NetA2AEvent.mission_id == mission["id"], NetA2AEvent.at >= since,
                                            NetA2AEvent.kind.in_(A2A_FLOW_KINDS)).all())
         for e in evs:
             data = e.data if isinstance(e.data, dict) else {}
@@ -1020,7 +1029,8 @@ def board(user: dict) -> dict:
     boss = user.get("role") == "superuser"
     with SessionLocal() as s:
         agents = s.query(NetAgent).filter(NetAgent.status != "disabled").order_by(NetAgent.name).all()
-        mine_depts = {a.department_id for a in agents if a.user_id == user.get("id")}
+        # an agent without a department opens no department: the other department-less agents stay hidden
+        mine_depts = {a.department_id for a in agents if a.user_id == user.get("id") and a.department_id is not None}
         seen_agents = [a for a in agents if boss or a.department_id in mine_depts or a.user_id == user.get("id")]
         depts = {d.id: d.name for d in s.query(Department).all()}
         people = []

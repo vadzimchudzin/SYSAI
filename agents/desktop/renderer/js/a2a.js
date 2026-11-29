@@ -85,7 +85,20 @@ export class TeamAside {
   apply(state) {
     const lead = (state && state.lead) || [];
     const mission = lead[0];
-    const helpers = mission ? mission.nodes.filter((n) => n.state !== 'leader' && n.state !== 'declined') : [];
+    // лидер видит всю команду; помощник с собственными помощниками — только свою ветку (её потомков)
+    const me = (state && state.member) || {};
+    const branch = new Set();
+    if (mission && me.role !== 'leader' && me.id) {
+      branch.add(me.id);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const n of mission.nodes) if (!branch.has(n.id) && branch.has(n.parent)) { branch.add(n.id); grew = true; }
+      }
+      branch.delete(me.id);
+    }
+    const helpers = mission ? mission.nodes.filter((n) => n.state !== 'leader' && n.state !== 'declined'
+      && (me.role === 'leader' || !me.id || branch.has(n.id))) : [];
     this.el.hidden = !mission || !helpers.length;
     if (this.el.hidden) { this.seen.clear(); return; }
     this.draw(mission, helpers, state);

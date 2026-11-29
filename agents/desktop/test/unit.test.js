@@ -2579,7 +2579,7 @@ test('a2a: the person writes — recall: the session stops at once and the agent
   let back = null;
   client.on('back', (b) => { back = b; });
   const got = await client.recall('Ирина написала своему агенту');
-  assert.equal(got.handed[0].to, 'Альгерд');
+  assert.equal(got, true); // the session stops before the server answers (who took the work — the server's business)
   assert.deepEqual(calls.filter(([a]) => a === 'recall'), [['recall', { why: 'Ирина написала своему агенту' }]]);
   assert.deepEqual(sessions.cancelled, ['s1']);
   assert.equal(client.snapshot().helping, false);
@@ -2731,4 +2731,30 @@ test('a2a: a stuck prompt of the old session does not block the new one', async 
   await client.tick();
   await new Promise((r) => setTimeout(r, 10));
   assert.ok(sessions.prompts.some(([sid, x]) => sid === 's2' && /Другая миссия/.test(x)));
+});
+
+test('a2a: a promoted leader gets a new session after Hermes restarts; the owner leading his own mission does not', async () => {
+  const raised = invited({ state: 'leader', role: 'leader', promoted: true, parent: '' });
+  const { client, sessions } = fakeTeam({ inboxes: [raised] });
+  await client.tick();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(sessions.started, ['s1']);
+  assert.match(sessions.prompts[0][1], /Ты теперь лидер миссии/);
+  assert.equal(client.snapshot().helping, true);
+  const own = fakeTeam({ inboxes: [invited({ state: 'leader', role: 'leader', promoted: false, parent: '' })] });
+  await own.client.tick();
+  assert.deepEqual(own.sessions.started, []);
+});
+
+test('a2a: recall stops the helper session at once, without waiting for the server', async () => {
+  const { client, sessions, calls } = fakeTeam({ inboxes: [invited({ state: 'working' })] });
+  await client.tick();
+  await new Promise((r) => setTimeout(r, 5));
+  let answer;
+  client.request = (action, body) => { calls.push([action, body]); return new Promise((r) => { answer = r; }); };
+  assert.equal(await client.recall('хозяин написал'), true); // returns although the server has not answered
+  assert.deepEqual(sessions.cancelled, ['s1']);
+  assert.equal(client.snapshot().helping, false);
+  assert.ok(calls.some(([a]) => a === 'recall'));
+  answer({ ok: true });
 });
