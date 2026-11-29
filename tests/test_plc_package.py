@@ -151,3 +151,11 @@ def test_the_packaged_specification_is_the_one_that_was_checked(tmp_path):
     packed = folder / "spec" / "project.spec.json"
     assert packed.is_file() and '"old"' not in packed.read_text(encoding="utf-8")
     assert not (folder / "project.spec.json").exists()
+
+
+def test_a_zip_suffix_is_not_part_of_the_name(tmp_path):
+    root = _project(tmp_path)
+    _spec(root)
+    first = plcpackage.build(str(root), name="release.zip")
+    second = plcpackage.build(str(root), name="release")
+    assert first["archive"] == second["archive"] == "_package/release.zip"

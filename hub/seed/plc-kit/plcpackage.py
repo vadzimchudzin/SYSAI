@@ -40,6 +40,8 @@ class PackageError(ValueError):
 def _name(project_dir: str, name: str) -> str:
     base = name or os.path.basename(os.path.normpath(project_dir)) or 'project'
     safe = re.sub(r'[^0-9A-Za-zА-Яа-яЁё._-]+', '_', base).strip('._') or 'project'
+    # «release.zip» and «release» would share one archive: the suffix is not part of the name
+    safe = re.sub(r'\.zip$', '', safe, flags=re.IGNORECASE).strip('._') or 'project'
     return safe[:80]
 
 
