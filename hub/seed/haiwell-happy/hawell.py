@@ -297,8 +297,9 @@ def build(spec: dict) -> dict:
             continue
         chain = [str(x) for x in r.get("mechanisms") or [] if str(x) in known]
         lost = [str(x) for x in r.get("mechanisms") or [] if str(x) not in known]
-        if lost:
-            notes.append(f"маршрут {r['id']}: механизмов {', '.join(lost)} нет в спецификации — пропущены")
+        if lost:   # короче цепочка — механизм пошёл бы, не дождавшись того, кто ниже по потоку
+            raise HawellError(f"маршрут {r['id']}: механизмов {', '.join(lost)} нет в спецификации — исправьте "
+                              "маршрут или добавьте механизм")
         if not chain:
             continue
         rid = _norm(r["id"])
@@ -402,8 +403,9 @@ def build(spec: dict) -> dict:
             if y:
                 run_lines.append(_line("AND", y, f"блокировка: работает {other}"))
                 ladder.append(("AND", y, f"блокировка: работает {other}"))
-            else:
-                notes.append(f"{mid}: блокировка по {other} — у {other} нет выходов, не собрана")
+            else:   # без блокировки механизм пошёл бы, не дождавшись того, от кого зависит
+                raise HawellError(f"{mid}: блокировка по {other} — механизма {other} нет или у него нет выходов; "
+                                  "исправьте interlocks.requires_running")
         for ins_, a, why in _estop_lines():
             run_lines.append(_line(ins_, a, why))
             ladder.append((ins_, a, why))
@@ -466,11 +468,11 @@ def build(spec: dict) -> dict:
                  ("ANI", r["stop"], "стоп маршрута с панели")] + _estop_lines()
         for mid in r["chain"]:
             m = next(x for x in mechs if str(x["id"]) == mid)
-            for k in (m.get("in") or {}):
-                if _norm(k) in _faults(spec, m):
+            for k in (m.get("in") or {}):   # авария или стоп любого механизма снимает маршрут: без нового пуска
+                if _norm(k) in _faults(spec, m) or k in ("stop", "local_stop"):
                     key = f"in:{mid}:{_norm(k)}"
                     lines.append(("AND" if key in nc else "ANI", addr.by_signal[key],
-                                  _signal_title(spec, m, k, fault=True)))
+                                  _signal_title(spec, m, k, fault=_norm(k) in _faults(spec, m))))
         lines.append(("OUT", r["active"], f"{title}: запущен"))
         rungs.append({"n": len(rungs) + 1, "block": "Маршруты", "title": f"{title} — пуск/стоп, аварии механизмов",
                       "il": [_line(*x) for x in lines], "ladder": lines, "comment": "команды пишет панель"})

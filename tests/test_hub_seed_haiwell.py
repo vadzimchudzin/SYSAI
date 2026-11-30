@@ -596,3 +596,33 @@ def test_a_route_follows_the_output_a_mechanism_really_has():
     spec["mechanisms"][2]["out"] = {}
     with pytest.raises(hawell.HawellError, match="N8 нет выходов"):
         hawell.build(spec)
+
+
+def test_a_stop_button_ends_the_route_and_broken_references_are_refused():
+    """Releasing a stop must not restart the route; a route or an interlock naming what is not there is refused — a
+    shorter chain or a missing AND would run a motor without what it depends on."""
+    spec = json.loads(json.dumps(ROUTE_ONLY))
+    spec["types"]["noria"]["in"] += ["stop"]
+    spec["mechanisms"][1]["in"]["stop"] = "DI.I6"
+    prog = hawell.build(spec)
+    nets, addr = _nets(prog), prog["addresses"]
+    mem = {addr["route:R1:start"]: 1}
+    _scan(nets, mem)
+    mem[addr["route:R1:start"]] = 0
+    for _ in range(4):
+        _scan(nets, mem)
+    assert mem.get(addr["out:C2:run"])
+    mem[addr["in:N4:stop"]] = 1
+    _scan(nets, mem)
+    mem[addr["in:N4:stop"]] = 0
+    for _ in range(3):
+        _scan(nets, mem)
+    assert not mem.get(addr["route:R1:active"]) and not mem.get(addr["out:N4:run"])
+    lost = json.loads(json.dumps(ROUTE_ONLY))
+    lost["routes"][0]["mechanisms"].append("N99")
+    with pytest.raises(hawell.HawellError, match="N99"):
+        hawell.build(lost)
+    dep = json.loads(json.dumps(ROUTE_ONLY))
+    dep["mechanisms"][2]["interlocks"] = {"requires_running": ["N99"]}
+    with pytest.raises(hawell.HawellError, match="requires_running"):
+        hawell.build(dep)
