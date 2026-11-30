@@ -393,7 +393,7 @@ def test_server_reads_checks_and_builds(tmp_path):
         ("plc_build", {"src_dir": str(out / "st"), "out_file": str(out / "plc.xml")}), ("plc_info", {"path": str(out / "st")}),
         ("plc_info", {"path": str(tmp_path / "x.project")}), ("plc_pou", {"path": exp, "name": "Nope"}),
     ])
-    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.4.0"}
+    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.6.1"}
     assert [t["name"] for t in replies[1]["result"]["tools"]] == TOOLS
     r = [x["result"] for x in replies[2:]]
     assert json.loads(r[0]["content"][0]["text"])["pous"] == 3
@@ -832,3 +832,20 @@ def test_modules_are_picked_economically_and_the_limit_is_kept():
     assert cmp["saved_channels"] > 0 and cmp["notes"][0].startswith("экономнее")
     short = hwcat.compare_config("T60S0T + H40DI", {"di": 150})
     assert "не хватает" in short["notes"][0]
+
+
+def test_every_seed_server_reports_the_version_of_its_tool_md():
+    """Review sync: plc-kit TOOL.md said 2.5.0 while its server answered 2.4.0 (haiwell-happy 1.9.0 / 1.8.0)."""
+    import re
+    from pathlib import Path
+    seeds = Path(__file__).resolve().parent.parent / "hub" / "seed"
+    off = []
+    for d in sorted(seeds.iterdir()):
+        tool, server = d / "TOOL.md", d / "server.py"
+        if not tool.exists() or not server.exists():
+            continue
+        t = re.search(r"^version:\s*(\S+)", tool.read_text(encoding="utf-8"), re.M)
+        s = re.search(r'^VERSION\s*=\s*"([^"]+)"', server.read_text(encoding="utf-8"), re.M)
+        if t and s and t.group(1) != s.group(1):
+            off.append(f"{d.name}: TOOL.md {t.group(1)}, server.py {s.group(1)}")
+    assert not off, off
