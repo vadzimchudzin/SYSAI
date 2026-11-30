@@ -138,10 +138,10 @@ async function login() {
   const rec = await api(helper, 'recall', { why: 'хозяин написал агенту' });
   check(rec.was === 'working', 'отзыв: помощник был в работе');
   const st3 = await mcp(leader, 'a2a_status', {});
-  check(st3.nodes.find((n) => n.agent === helper).state === 'recalled', 'на схеме помощник — «вернулся к хозяину»');
+  check(st3.nodes.find((n) => n.agent === helper).state === 'recalled', 'на схеме помощник — «отозван владельцем»');
   box = await api(helper, 'poll', { ready: true, busy: true, owner_idle: 0 });
   check(box.member === null, 'после отзыва миссии в опросе нет');
-  check(box.me.free === false && /занят задачей хозяина/.test(box.me.why), 'агент снова у хозяина и не свободен');
+  check(box.me.free === false && /занят задачей владельца/.test(box.me.why), 'агент снова у хозяина и не свободен');
 
   const closed = await mcp(leader, 'a2a_close', { summary: 'Проверка: экран собран' });
   check(closed.ok && closed.mission_id === ask.mission_id, 'миссия закрыта лидером');

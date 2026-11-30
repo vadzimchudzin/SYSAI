@@ -1,33 +1,31 @@
-/* SYSAI · A2A — the constellation of the department. A black field; every agent of the department is a star in the
-   middle, and from it the finest hairs go to everything it depends on, by name: each MCP tool it called (the server,
-   the team, the hub, the files, the memory, Telegram) on the left, each model of the gateway, each bank of the memory,
-   each skill of the hub, each folder of the storage on the right; the team's threads (leader → helper: tasks, statuses,
-   reports) join the stars in the colour of their mission. An agent that runs its swarm wears an orange halo, its bees
-   orbit in it on glowing orange rays and hang on their own hairs to the model they ask; the sub-agents (Hermes
-   delegate_task) are small blue satellites with hairs of their own. Every hair breathes; a spark runs along it each
-   time the exchange happens (the feed of the server), so the field shows what the department does right now.
-   Hover — one agent or one dependency lights its hairs; click — the inspector. Repaints from /agents/a2a/live. */
+/* SYSAI · A2A — the live map of the department. A black field; every agent of the department stands in the middle, and
+   from it the finest hairlines go to everything it depends on, by name: each MCP tool it called (the server, the team,
+   the hub, the files, the memory, Telegram) on the left; each model of the gateway, each bank of the memory, each skill
+   of the hub, each folder of the storage on the right; agent ↔ agent threads (tasks, statuses, reports) join the agents
+   in red. An agent that runs its swarm wears an orange contour, its parallel streams sit on thin orange rays and hang on
+   their own lines to the model they ask; the sub-agents (Hermes delegate_task) are small satellites with lines of their
+   own. A thread pulses each time the exchange happens: the page asks /agents/a2a/pulse every second for the new lines
+   of the journal, and repaints the whole field from /agents/a2a/live every few seconds.
+   Hover an agent — its threads brighten, the rest dims, and its log opens; click — the inspector. */
 (() => {
   'use strict';
   const scroll = document.getElementById('a2a-scroll');
   const canvas = document.getElementById('a2a-canvas');      // the HTML layer: names, labels (zoomed by CSS)
-  const sky = document.getElementById('a2a-sky');            // the hairs, the stars, the sparks (drawn in screen space)
+  const sky = document.getElementById('a2a-sky');            // the lines, the agents, the pulses (drawn in screen space)
   const insp = document.getElementById('a2a-inspector');
   const toastEl = document.getElementById('a2a-toast');
   const feedEl = document.querySelector('[data-a2a-feed]');
+  const logEl = document.querySelector('[data-a2a-hover-log]');
   if (!scroll || !canvas || !sky) return;
   const ctx = sky.getContext('2d');
   const meta = JSON.parse(document.getElementById('a2a-meta').textContent || '{}');
   let board = JSON.parse(document.getElementById('a2a-board').textContent || '{}');
   const ME = meta.me || {};
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
-  const ACCENTS = ['#d98e8a', '#8fa8d8', '#7fb7a4', '#e0a85a', '#b59ad9', '#d7b46a', '#e39bb7', '#86b6cf'];
-  const accentOf = (id) => ACCENTS[Math.abs(Number(id) || 0) % ACCENTS.length];
   const initials = (name) => String(name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]).join('').toUpperCase();
-  const CROWN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.2 8.2 7.6 12 12 4.8l4.4 7.2 4.4-3.8-1.9 10.3H5.1Z"/></svg>';
-  const KIND_RU = { ask: 'зовёт помощь', invite: 'идёт', join: 'пришёл', decline: 'отказ', assign: 'задача', report: 'отчёт',
-    note: 'заметка', ask_status: 'статус?', recalled: 'вернулся', left: 'ушёл', leader: 'лидер', done: 'итог', stop: 'стоп',
-    approval: 'одобрение', approved: 'одобрено' };
+  const KIND_RU = { ask: 'запрос помощи', invite: 'приглашение', join: 'подключение', decline: 'отказ', assign: 'поручение', report: 'отчёт',
+    note: 'заметка', ask_status: 'запрос статуса', recalled: 'отозван', left: 'выход', leave: 'выход', leader: 'ведущий', done: 'завершено',
+    stop: 'остановка', approval: 'одобрение', approved: 'одобрено' };
   const STILL = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   let view = { x: 40, y: 30, k: 1 };
@@ -43,33 +41,49 @@
     toast.t = setTimeout(() => toastEl.classList.remove('is-on'), bad ? 6000 : 3500);
   }
 
-  /* ---------------- the model: people by id, who is in which mission ---------------- */
+  /* ---------------- the palette: signal colours, one per kind of dependency ---------------- */
+  const COLOR = { sysai: [168, 172, 178], a2a: [255, 59, 48], hub: [52, 199, 89], skill: [52, 199, 89], files: [10, 132, 255],
+    folder: [10, 132, 255], memory: [255, 214, 10], bank: [255, 214, 10], swarm: [255, 122, 0], telegram: [42, 171, 238],
+    model: [228, 230, 235], sub: [200, 200, 200] };
+  const RED = COLOR.a2a; const ORANGE = COLOR.swarm; const SUBC = COLOR.sub;
+  const colorOf = (g) => COLOR[g] || [220, 220, 220];
+  const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${Math.max(0, Math.min(1, a)).toFixed(3)})`;
+  const css = (g) => rgba(colorOf(g), 1);
+  const hash = (v) => { let h = 2166136261; for (const ch of String(v)) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967295; };
+  const skyOf = () => (board.flows || {}).map || { groups: [], nodes: [], uses: [], agents: {}, feed: [], logs: {} };
+
+  /* ---------------- the marks: minimal line icons (16×16, stroke) ---------------- */
+  const ICON_PATH = {
+    sysai: '<rect x="2.5" y="2.5" width="11" height="4.5" rx="1"/><rect x="2.5" y="9" width="11" height="4.5" rx="1"/><path d="M5 4.75h.01M5 11.25h.01"/>',
+    a2a: '<circle cx="4" cy="8" r="2.2"/><circle cx="12" cy="8" r="2.2"/><path d="M6.2 8h3.6"/>',
+    hub: '<rect x="2.5" y="2.5" width="4.5" height="4.5"/><rect x="9" y="2.5" width="4.5" height="4.5"/><rect x="2.5" y="9" width="4.5" height="4.5"/><rect x="9" y="9" width="4.5" height="4.5"/>',
+    skill: '<path d="M9.2 1.8 4 9h4l-1.2 5.2L12 7H8z"/>',
+    files: '<path d="M4 1.8h5l3 3v9.4H4z"/><path d="M9 1.8v3h3"/>',
+    folder: '<path d="M1.8 4h4.6l1.5 1.6h6.3v7.6H1.8z"/>',
+    memory: '<ellipse cx="8" cy="3.6" rx="5" ry="1.8"/><path d="M3 3.6v8.8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8V3.6"/><path d="M3 8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8"/>',
+    bank: '<ellipse cx="8" cy="3.6" rx="5" ry="1.8"/><path d="M3 3.6v8.8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8V3.6"/><path d="M3 8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8"/>',
+    swarm: '<path d="M8 1.8l5.4 3.1v6.2L8 14.2l-5.4-3.1V4.9z"/><circle cx="8" cy="8" r="1.4"/>',
+    telegram: '<path d="M14.2 2.2 1.8 7.1l4.3 1.6 6.1-4.3-4.8 5.3.3 4.1 2.1-2.8 3 2.2z"/>',
+    model: '<rect x="4" y="4" width="8" height="8" rx="1"/><path d="M6.3 1.8V4M9.7 1.8V4M6.3 12v2.2M9.7 12v2.2M1.8 6.3H4M1.8 9.7H4M12 6.3h2.2M12 9.7h2.2"/>',
+    sub: '<rect x="5.3" y="5.3" width="5.4" height="5.4"/><path d="M8 1.8v3.5M8 10.7v3.5"/>',
+  };
+  const icon = (g, cls = 'a2a-ico') => `<svg class="${cls}" viewBox="0 0 16 16" style="color:${css(g)}" aria-hidden="true">${ICON_PATH[g] || ICON_PATH.sysai}</svg>`;
+  const groupOfNode = (id) => { const n = scene && scene.lay.nodes.get(id); return n ? n.group : null; };
+
+  /* ---------------- the model: people by id, who works with whom ---------------- */
   function people() {
     const out = new Map();
     for (const [dept, list] of Object.entries(board.groups || {})) for (const p of list) out.set(p.agent_id, { ...p, department: dept });
     return out;
   }
 
-  const MISSION_COLORS = ['#ff5d73', '#c98bff', '#58c4ff', '#4fe0b0', '#ffd166', '#f78fd0', '#9fd36a', '#7fa8ff'];
-  // the hairs are white like the posters; each kind of dependency keeps a faint tint of its own
-  const TINT = { sysai: [244, 241, 234], a2a: [255, 150, 160], hub: [255, 222, 160], files: [180, 222, 255], memory: [214, 190, 255],
-    swarm: [255, 160, 80], telegram: [170, 230, 255], model: [255, 255, 255], bank: [214, 190, 255], skill: [255, 222, 160], folder: [180, 222, 255] };
-  const ORANGE = [255, 138, 31];
-  const BLUE = [110, 214, 255];
-  const tintOf = (g) => TINT[g] || [240, 236, 228];
-  const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${Math.max(0, Math.min(1, a)).toFixed(3)})`;
-  const hex = (h) => { const v = parseInt(String(h).slice(1), 16); return [(v >> 16) & 255, (v >> 8) & 255, v & 255]; };
-  const hash = (v) => { let h = 2166136261; for (const ch of String(v)) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967295; };
-  const skyOf = () => (board.flows || {}).map || { groups: [], nodes: [], uses: [], agents: {}, feed: [] };
-
-  // Who stands on the field: every agent of the board, a mission's team together (the leader first, then its branch)
+  // Who stands on the field: every agent of the board, a team together (the leading agent first, then its branch)
   function model() {
     const who = people();
     const order = [];
-    const member = new Map();       // agent_id → { node, mission, color }
+    const member = new Map();       // agent_id → { node, mission }
     const seen = new Set();
-    (board.missions || []).forEach((m, i) => {
-      const color = MISSION_COLORS[i % MISSION_COLORS.length];
+    (board.missions || []).forEach((m) => {
       const nodes = (m.nodes || []).filter((n) => n.state !== 'declined');
       const kids = new Map();
       for (const n of nodes) { const k = n.parent || 0; if (!kids.has(k)) kids.set(k, []); kids.get(k).push(n); }
@@ -78,7 +92,7 @@
         // the membership the agent stands in: the work it holds wins over an approval that only waits
         const rank = (st) => (['leader', 'working', 'invited'].includes(st) ? 2 : st === 'approval' ? 1 : 0);
         const had = member.get(n.agent_id);
-        if (!had || rank(n.state) > rank(had.node.state)) member.set(n.agent_id, { node: n, mission: m, color });
+        if (!had || rank(n.state) > rank(had.node.state)) member.set(n.agent_id, { node: n, mission: m });
         for (const c of kids.get(n.id) || []) walk(c);
       };
       const leader = nodes.find((n) => n.state === 'leader');
@@ -95,21 +109,21 @@
     return { who, order, member };
   }
 
-  /* ---------------- layout: the dependencies in columns of dots on both sides, the agents in the middle ---------------- */
+  /* ---------------- layout: the dependencies in columns on both sides, the agents in the middle ---------------- */
   const W = 2600;
-  const TOP = 230;           // under the title
+  const TOP = 70;
   const ROW = 20;            // one dependency
-  const HEAD = 28;           // a group's name
-  const GAP = 26;
-  const NODE_X = 560;        // the dots of the inner columns, from the edge
-  const TALL = 980;          // a column longer than this splits in two
+  const HEAD = 30;           // a group's name
+  const GAP = 24;
+  const NODE_X = 560;        // the marks of the inner columns, from the edge
+  const TALL = 1000;         // a column longer than this splits in two
 
   function layout(m, sk) {
     const byGroup = new Map();
     for (const n of sk.nodes || []) { if (!byGroup.has(n.group)) byGroup.set(n.group, []); byGroup.get(n.group).push(n); }
     const sides = { left: [], right: [] };
     for (const g of sk.groups || []) { const list = byGroup.get(g.key); if (list && list.length) sides[g.side === 'right' ? 'right' : 'left'].push({ ...g, list }); }
-    const nodes = new Map(); const heads = []; let bottom = TOP + 600;
+    const nodes = new Map(); const heads = []; let bottom = TOP + 640;
     for (const side of ['left', 'right']) {
       const need = sides[side].reduce((s, g) => s + HEAD + g.list.length * ROW + GAP, 0);
       const cols = Math.min(3, Math.max(1, Math.ceil(need / TALL)));
@@ -125,73 +139,71 @@
         bottom = Math.max(bottom, y);
       }
     }
-    // the agents: a scattered field between the two lists, a mission's team side by side
+    // the agents: a calm grid between the two lists, a team side by side
     const n = m.order.length;
-    const left = NODE_X + 300; const right = W - NODE_X - 300;
-    const cols = Math.max(1, Math.min(5, Math.round(Math.sqrt(n * 1.1))));
+    const left = NODE_X + 320; const right = W - NODE_X - 320;
+    const cols = Math.max(1, Math.min(4, Math.round(Math.sqrt(n * 0.9))));
     const rows = Math.max(1, Math.ceil(n / cols));
     const cw = (right - left) / cols;
-    const rh = Math.max(190, Math.min(300, (bottom - TOP - 60) / rows));
-    const top = TOP + 40 + Math.max(0, (bottom - TOP - 60 - rh * rows) / 2) + rh / 2;
+    const rh = Math.max(200, Math.min(300, (bottom - TOP - 40) / rows));
+    const top = TOP + Math.max(20, (bottom - TOP - rh * rows) / 2) + rh / 2;
     const agents = new Map();
     m.order.forEach((id, i) => {
       const r = Math.floor(i / cols); const c = r % 2 ? cols - 1 - (i % cols) : i % cols;   // a snake: the team stays together
-      const shift = rows > 1 && r % 2 ? cw * 0.25 : -cw * 0.1;
-      const x = left + cw * (c + 0.5) + shift + (hash(`x${id}`) - 0.5) * cw * 0.3;
-      const y = top + r * rh + (hash(`y${id}`) - 0.5) * rh * 0.35;
+      const shift = rows > 1 && r % 2 ? cw * 0.18 : 0;
+      const x = left + cw * (c + 0.5) + shift + (hash(`x${id}`) - 0.5) * cw * 0.16;
+      const y = top + r * rh + (hash(`y${id}`) - 0.5) * rh * 0.18;
       agents.set(id, { x: Math.round(x), y: Math.round(y) });
     });
     const height = Math.max(bottom + 40, top + rh * (rows - 1) + 200);
     return { width: W, height, agents, nodes, heads };
   }
 
-  /* ---------------- the hairs ---------------- */
-  // A cubic curve, as 8 numbers, and a point on it
+  /* ---------------- the lines ---------------- */
   function pointOn(p, u) {
     const v = 1 - u; const a = v * v * v; const b = 3 * v * v * u; const c = 3 * v * u * u; const d = u * u * u;
     return [a * p[0] + b * p[2] + c * p[4] + d * p[6], a * p[1] + b * p[3] + c * p[5] + d * p[7]];
   }
   const agentOf = (key) => Number(String(key).split(':')[1]);
+  const pairKey = (a, b) => `${a}|${b}`;
 
+  // One dependency is a bundle of hairlines: they leave the agent as one, part in the middle and arrive level into the
+  // list — the more exchanges, the more hairs (1…6).
   function hairs(m, lay, sk) {
     const out = [];
     for (const u of sk.uses || []) {
-      if (u.kind === 'via') continue;   // a bee's or a sub-agent's model: its hair starts at the bee, not at the agent
+      if (u.kind === 'via') continue;   // a stream's or a sub-agent's model: its line starts at it, not at the agent
       const id = agentOf(u.a); const a = lay.agents.get(id); const b = lay.nodes.get(u.b);
       if (!a || !b) continue;
-      const k = Math.max(1, Math.min(5, 1 + Math.floor(Math.log2(1 + (u.w || 0)) * 0.8)));
-      const tint = tintOf(b.group);
-      const strength = Math.min(0.32, 0.09 + Math.log2(1 + (u.w || 0)) * 0.035);
+      const k = Math.max(1, Math.min(5, 1 + Math.floor(Math.log2(1 + (u.w || 0)) * 0.7)));
+      const color = colorOf(b.group);
+      const base = Math.min(0.3, 0.11 + Math.log2(1 + (u.w || 0)) * 0.03) * (b.group === 'model' ? 0.75 : 1);   // white adds up fastest
       const dx = b.x - a.x; const dy = b.y - a.y;
+      const into = b.side === 'left' ? 1 : -1;     // the hair arrives level from the field's side
       for (let i = 0; i < k; i += 1) {
         const f = k === 1 ? 0 : i / (k - 1) - 0.5;
-        const ax = a.x; const ay = a.y;
-        const by = b.y + f * Math.min(6, k * 1.1);
-        const jit = (hash(`${u.a}${u.b}${i}`) - 0.5) * 70;
-        // out of the star straight towards the target, into the dot level — a fan, not a rope along the row
-        out.push({ kind: 'use', agent: id, node: u.b, live: !!u.live, age: u.age, w: u.w || 0, tint, base: strength / Math.sqrt(k) * 1.25,
-          main: i === Math.floor((k - 1) / 2), phase: hash(`${u.b}${id}`) * 6.28,
-          p: [ax, ay, ax + dx * 0.32 + f * 14, ay + dy * 0.32 + jit * 0.5, b.x - dx * 0.38, by + jit * 0.25, b.x, by] });
+        const spread = f * Math.min(26, 6 + k * 3.5) + (hash(`${u.a}${u.b}${i}`) - 0.5) * 8;
+        out.push({ kind: 'use', agent: id, node: u.b, key: pairKey(id, u.b), live: !!u.live, w: u.w || 0, color, base: base / Math.sqrt(k) * 1.15,
+          main: i === Math.floor((k - 1) / 2), phase: hash(`${u.b}${id}${i}`) * 6.28,
+          p: [a.x, a.y, a.x + dx * 0.42, a.y + dy * 0.12 + spread, b.x + into * Math.max(60, Math.abs(dx) * 0.38), b.y + f * 1.2, b.x, b.y + f * 1.2] });
       }
     }
-    // agent ↔ agent: the team's threads, bending out of the column in the mission's colour
+    // agent ↔ agent: the team's threads, a gentle arc in red
     for (const l of (board.flows || {}).links || []) {
       if (l.kind !== 'a2a') continue;
       const from = agentOf(l.a); const to = agentOf(l.b);
       const a = lay.agents.get(from); const b = lay.agents.get(to);
       if (!a || !b) continue;
-      const mm = m.member.get(to) || m.member.get(from);
-      const color = hex(mm ? mm.color : '#ff5d73');
       const dx = b.x - a.x; const dy = b.y - a.y; const len = Math.hypot(dx, dy) || 1;
-      const side = (hash(`side${mm ? mm.mission.id : 0}`) > 0.5 ? 1 : -1);
-      const nx = (-dy / len) * side; const ny = (dx / len) * side;
-      const bend = 60 + len * 0.35;
+      const nx = -dy / len; const ny = dx / len;
+      const bend = 30 + len * 0.18;
       const st = (m.member.get(to) || {}).node ? m.member.get(to).node.state : 'working';
-      for (let i = 0; i < 3; i += 1) {
-        const f = i - 1; const bb = bend + f * 9;
-        out.push({ kind: 'team', agent: from, other: to, live: !!l.live || st === 'invited', age: l.age, w: l.w || 0, tint: color,
-          base: 0.42, main: i === 1, invited: st === 'invited', phase: hash(`${from}-${to}`) * 6.28,
-          p: [a.x, a.y, a.x + nx * bb, a.y + ny * bb, b.x + nx * bb, b.y + ny * bb, b.x, b.y] });
+      const k = Math.max(2, Math.min(4, 1 + Math.floor(Math.log2(1 + (l.w || 0)))));
+      for (let i = 0; i < k; i += 1) {
+        const f = i / (k - 1) - 0.5; const bb = bend + f * 10;
+        out.push({ kind: 'team', agent: from, other: to, key: pairKey(from, `agent:${to}`), live: !!l.live || st === 'invited', w: l.w || 0,
+          color: RED, base: 0.34, main: i === Math.floor((k - 1) / 2), invited: st === 'invited', phase: hash(`${from}-${to}${i}`) * 6.28,
+          p: [a.x, a.y, a.x + dx * 0.25 + nx * bb, a.y + dy * 0.25 + ny * bb, b.x - dx * 0.25 + nx * bb, b.y - dy * 0.25 + ny * bb, b.x, b.y] });
       }
     }
     return out;
@@ -199,11 +211,11 @@
 
   /* ---------------- the HTML layer: the names ---------------- */
   const STATE_CLS = { leader: 'lead', working: 'work', invited: 'invited', approval: 'approval', recalled: 'gone', left: 'gone', released: 'gone' };
-  const STATE_RGB = { lead: [226, 194, 122], work: [127, 214, 170], invited: [143, 168, 216], approval: [224, 168, 90] };
+  const STATE_RGB = { lead: [255, 255, 255], work: [52, 199, 89], invited: [255, 255, 255], approval: [255, 159, 10], free: [52, 199, 89] };
 
   function personLine(p) {
     if (!p) return '';
-    if (p.mission) return 'в миссии';
+    if (p.mission) return 'в совместной работе';
     if (p.free) return 'свободен';
     return p.why || '';
   }
@@ -212,9 +224,18 @@
     if (!p) return 'off';
     if (p.mission) return 'work';
     if (p.free) return 'free';
-    if (p.own_busy || /хозяин/.test(p.why || '')) return 'own';
+    if (p.own_busy || /владел/.test(p.why || '')) return 'own';
     if (!p.lend) return 'nolend';
     return 'off';
+  }
+
+  // What the agent does now: the line of its team, or the last line of its log
+  function doingOf(id, n, p) {
+    if (n && n.doing) return n.doing;
+    const last = (logs.get(id) || []).find((f) => !STREAM.has(f.group));
+    if (last && ageNow(last) < 300) return last.text;
+    if (n) return n.state === 'invited' ? 'приглашён' : n.state === 'approval' ? 'ждёт одобрения' : (n.state_ru || '');
+    return personLine(p);
   }
 
   function agentHtml(m, lay, id, sk) {
@@ -225,75 +246,100 @@
     const lead = n && n.state === 'leader';
     const own = (sk.agents || {})[String(id)] || {};
     const sw = own.swarm || {};
-    const doing = n ? (n.doing || (n.state === 'invited' ? 'идёт на помощь…' : n.state === 'approval' ? 'ждёт одобрения' : n.state_ru || '')) : personLine(p);
-    const tag = lead ? `<span class="a2a-mtag" style="--c:${mm.color}" title="${esc(mm.mission.goal || mm.mission.title)}"><b>миссия</b>${esc(mm.mission.title)}</span>` : '';
-    const tasks = n && n.tasks && n.tasks.all ? `<em class="a2a-tasks" title="задачи: готово из всех">${n.tasks.done}/${n.tasks.all}</em>` : '';
-    const asked = n && n.status_asked ? '<em class="a2a-asked">статус?</em>' : '';
-    const bees = (sw.bees || []).filter((b) => b.live).length;
-    const extra = [sw.on ? `<span class="a2a-k swarm" title="рой: сот ${sw.cells || 0}, разом ${sw.at || 0}">рой ${bees}/${sw.cells || 0}</span>` : '',
-      (own.subs || []).length ? `<span class="a2a-k subs" title="субагенты за последние полчаса">субагенты ${(own.subs || []).length}</span>` : ''].join('');
+    const doing = doingOf(id, n, p);
+    const tasks = n && n.tasks && n.tasks.all ? `<em class="a2a-k" title="задачи: выполнено из всех">задачи ${n.tasks.done}/${n.tasks.all}</em>` : '';
+    const asked = n && n.status_asked ? '<em class="a2a-k warn">запрос статуса</em>' : '';
+    const streams = (sw.bees || []).filter((b) => b.live).length;
+    const extra = [lead ? '<em class="a2a-k">ведущий</em>' : '', tasks, asked,
+      sw.on ? `<em class="a2a-k swarm" title="рой: потоков сейчас / ячеек, одновременно ${sw.at || 0}">рой ${streams}/${sw.cells || 0}</em>` : '',
+      (own.subs || []).length ? `<em class="a2a-k" title="субагенты за последние 30 минут">субагенты ${(own.subs || []).length}</em>` : ''].join('');
     const key = n ? `data-member="${n.id}" data-mission="${mm.mission.id}"` : '';
-    return `<div class="a2a-agent is-${cls}${lead ? ' is-leader' : ''}${sw.on ? ' is-swarm' : ''}" data-agent="${id}" ${key} style="left:${at.x - 130}px;top:${at.y - 18}px;--m:${mm ? mm.color : 'transparent'}" tabindex="0" role="button" aria-label="${esc(p.name)} — ${esc(doing)}">
-      ${tag}<div class="a2a-name">${lead ? `<i class="a2a-crown">${CROWN}</i>` : ''}<b>${esc(p.name)}</b>${tasks}${asked}</div>
+    return `<div class="a2a-agent is-${cls}${lead ? ' is-leader' : ''}${sw.on ? ' is-swarm' : ''}" data-agent="${id}" ${key} style="left:${at.x - 130}px;top:${at.y - 18}px" tabindex="0" role="button" aria-label="${esc(p.name)}: ${esc(doing)}">
+      <div class="a2a-name"><b>${esc(p.name)}</b></div>
       <div class="a2a-sub">${esc(p.department || '')}${p.person ? ' · ' + esc(p.person) : ''}</div>
-      <div class="a2a-doing" title="${esc(doing)}">${esc(doing)}</div>${extra ? `<div class="a2a-ks">${extra}</div>` : ''}
+      <div class="a2a-doing" data-doing title="${esc(doing)}">${esc(doing)}</div>${extra ? `<div class="a2a-ks">${extra}</div>` : ''}
     </div>`;
   }
 
   function nodeHtml(n) {
-    const pos = n.side === 'left' ? `left:${n.x - 236}px;text-align:right` : `left:${n.x + 10}px`;
-    const role = n.group === 'model' && n.hint ? ` title="${esc(n.hint)}"` : ` title="${esc(n.name)}"`;
-    return `<button type="button" class="a2a-node g-${n.group}${n.live ? ' is-live' : ''} s-${n.side}" data-node="${esc(n.id)}" style="${pos};top:${n.y - 9}px"${role}><span>${esc(n.name)}</span><small>${n.w}</small></button>`;
+    const left = n.side === 'left';
+    const pos = left ? `left:${n.x - 240}px` : `left:${n.x + 8}px`;
+    const title = n.group === 'model' && n.hint ? n.hint : n.name;
+    return `<button type="button" class="a2a-node g-${n.group}${n.live ? ' is-live' : ''} s-${n.side}" data-node="${esc(n.id)}" style="${pos};top:${n.y - 9}px;--c:${css(n.group)}" title="${esc(title)}">${left ? `<small>${n.w}</small><span>${esc(n.name)}</span>${icon(n.group)}` : `${icon(n.group)}<span>${esc(n.name)}</span><small>${n.w}</small>`}</button>`;
   }
 
   function headHtml(h) {
-    const pos = h.side === 'left' ? `left:${h.x - 236}px;text-align:right` : `left:${h.x + 10}px`;
-    return `<div class="a2a-ghead g-${h.key}" style="${pos};top:${h.y - 10}px" title="${esc(h.hint)}">${esc(h.name)} <small>${h.n}</small></div>`;
+    const left = h.side === 'left';
+    const pos = left ? `left:${h.x - 240}px;justify-content:flex-end` : `left:${h.x + 8}px`;
+    return `<div class="a2a-ghead g-${h.key}" style="${pos};top:${h.y - 12}px;--c:${css(h.key)}" title="${esc(h.hint)}">${left ? `<small>${h.n}</small>${esc(h.name)}${icon(h.key)}` : `${icon(h.key)}${esc(h.name)}<small>${h.n}</small>`}</div>`;
+  }
+
+  /* ---------------- the activity: the logs of the agents, kept between the repaints ---------------- */
+  const logs = new Map();            // agent_id → [item] newest first
+  const seenItems = new Set();
+  let cursor = null;
+  let fetchedAt = performance.now();
+  const STREAM = new Set(['swarm', 'sub']);
+  // the streams of a swarm and the sub-agents speak many times a second: one row each, with how many times
+  function collapse(list, n) {
+    const out = []; const at = new Map();
+    for (const f of list) {
+      if (STREAM.has(f.group)) {
+        const k = `${f.agent}|${f.group}|${f.to}|${f.text}`;
+        if (at.has(k)) { at.get(k).n += 1; continue; }
+        const row = { ...f, n: 1 }; at.set(k, row); out.push(row);
+      } else out.push({ ...f, n: 1 });
+      if (out.length >= n) break;
+    }
+    return out;
+  }
+  const times = (f) => (f.n > 1 ? ` ×${f.n}` : '');
+  const ageNow = (it) => (it.age || 0) + (performance.now() - (it.seen || fetchedAt)) / 1000;
+
+  function takeLogs(sk) {
+    for (const [id, list] of Object.entries(sk.logs || {})) {
+      const mine = logs.get(Number(id)) || [];
+      const keys = new Set(mine.map((x) => x.key));
+      const merged = list.filter((x) => !keys.has(x.key)).map((x) => ({ ...x, seen: performance.now() })).concat(mine)
+        .sort((a, b) => String(b.at).localeCompare(String(a.at)) || String(b.key).localeCompare(String(a.key))).slice(0, 48);
+      logs.set(Number(id), merged);
+      for (const x of list) seenItems.add(x.key);
+    }
   }
 
   /* ---------------- the scene ---------------- */
   let scene = null;
-  const seenFeed = new Set();
-  let sparks = [];
+  const pulses = new Map();          // key of a bundle (agent|node) → the time of its last pulse
+  const agentPulse = new Map();      // agent_id → the time of its last exchange
+  let rayPulses = [];                // a stream's or a sub-agent's line: { agent, swarm, pick, start }
 
   function draw() {
     const m = model();
     const sk = skyOf();
+    takeLogs(sk);
+    if (!cursor && sk.cursor) cursor = sk.cursor;
     const lay = layout(m, sk);
     const list = hairs(m, lay, sk);
-    const nowS = performance.now() / 1000;
-    for (const h of list) h.next = nowS + hash(h.phase) * 3;   // the first sparks come in their own time
-    const flows = board.flows || {};
-    const uses = (sk.uses || []).length; const nodesN = (sk.nodes || []).length;
-    const liveN = (sk.uses || []).filter((u) => u.live).length + ((flows.links || []).filter((l) => l.kind === 'a2a' && l.live).length);
-    const bees = Object.values(sk.agents || {}).reduce((s, a) => s + ((a.swarm || {}).bees || []).filter((b) => b.live).length, 0);
-    const title = `<div class="a2a-poster-title" style="left:${W / 2 - 360}px;top:16px"><h3>Созвездие отдела</h3>
-      <p>Каждая нить — настоящая зависимость за ${flows.hours || 24} ч: инструмент, модель, память, навык, папка, другой агент. Искра бежит, когда обмен идёт.</p>
-      <p class="nums"><b>${m.order.length}</b> ${plural(m.order.length, 'агент', 'агента', 'агентов')} · <b>${nodesN}</b> ${plural(nodesN, 'зависимость', 'зависимости', 'зависимостей')} · <b>${uses}</b> ${plural(uses, 'нить', 'нити', 'нитей')} · <b>${liveN}</b> вживую · <b>${bees}</b> ${plural(bees, 'пчела', 'пчелы', 'пчёл')} роя</p></div>`;
-    canvas.querySelectorAll('.a2a-agent,.a2a-node,.a2a-ghead,.a2a-poster-title,.a2a-empty').forEach((el) => el.remove());
-    const empty = m.order.length ? '' : `<div class="a2a-empty" style="left:${W / 2 - 200}px;top:${TOP + 80}px">Агентов пока нет: подключите агента на странице «Агенты» — он загорится здесь со всеми своими нитями.</div>`;
-    canvas.insertAdjacentHTML('beforeend', title + lay.heads.map(headHtml).join('') + [...lay.nodes.values()].map(nodeHtml).join('')
+    canvas.querySelectorAll('.a2a-agent,.a2a-node,.a2a-ghead,.a2a-empty').forEach((el) => el.remove());
+    const empty = m.order.length ? '' : `<div class="a2a-empty" style="left:${W / 2 - 200}px;top:${TOP + 200}px">Агентов пока нет. Подключите агента на странице «Агенты», и он появится здесь со всеми своими связями.</div>`;
+    canvas.insertAdjacentHTML('beforeend', lay.heads.map(headHtml).join('') + [...lay.nodes.values()].map(nodeHtml).join('')
       + m.order.map((id) => agentHtml(m, lay, id, sk)).join('') + empty);
     canvas.style.width = `${lay.width}px`; canvas.style.height = `${lay.height}px`;
     canvas.dataset.w = lay.width; canvas.dataset.h = lay.height;
     canvas.classList.add('is-ready');
-    scene = { m, sk, lay, list, byAgent: new Map(), modelByName: new Map() };
+    scene = { m, sk, lay, list, modelByName: new Map() };
     for (const n of lay.nodes.values()) if (n.group === 'model') scene.modelByName.set(n.name, n);
-    // the feed: a spark for every exchange the page has not seen yet (on the first paint — the last minute and a half)
-    const first = !seenFeed.size;
-    (sk.feed || []).slice().reverse().forEach((f, i) => {
-      const key = `${f.at}|${f.agent}|${f.to}`;
-      if (seenFeed.has(key)) return;
-      seenFeed.add(key);
-      if (!first || (f.age != null && f.age < 90)) spark(f, first ? i * 0.25 : i * 0.12);
-    });
-    if (seenFeed.size > 2000) { const keep = [...seenFeed].slice(-800); seenFeed.clear(); keep.forEach((k) => seenFeed.add(k)); }
-    feed(m, sk);
+    if (!draw.once) {   // the first paint: the exchanges of the last seconds pulse at once
+      draw.once = true;
+      (sk.feed || []).filter((f) => f.age != null && f.age < 8).reverse().forEach((f, i) => setTimeout(() => pulseOf(f), i * 120));
+    }
+    feed();
     markSelected();
     focus(focusOn);
     stats();
     approvals();
     if (!fitted) { fit(); fitted = true; }
+    if (logFor != null) showLog(logFor);
     paint(performance.now());
   }
 
@@ -304,21 +350,22 @@
     return b === 1 ? one : many;
   }
 
-  /* ---------------- the swarm and the sub-agents: positions that move with the time ---------------- */
-  const HALO = 22;
-  function bees(id, t) {
+  /* ---------------- the swarm and the sub-agents: fixed places around the agent ---------------- */
+  const HALO = 20;
+  function streams(id) {
     const sw = (((scene.sk.agents || {})[String(id)] || {}).swarm) || {};
     if (!sw.on) return [];
     const live = (sw.bees || []);
     const cells = Math.max(sw.cells || 0, live.length, 6);
     const at = scene.lay.agents.get(id);
     const out = [];
+    const turn = hash(`b${id}`) * 6.28;
     for (let j = 0; j < cells; j += 1) {
-      const ang = (j / cells) * Math.PI * 2 + t * 0.14 + hash(`b${id}`) * 6.28;
-      const r = 40 + (j % 3) * 8;
-      const bee = live[j];
+      const ang = (j / cells) * Math.PI * 2 + turn;
+      const r = 38 + (j % 2) * 7;
+      const s = live[j];
       out.push({ x: at.x + Math.cos(ang) * r, y: at.y + Math.sin(ang) * r, ix: at.x + Math.cos(ang) * HALO, iy: at.y + Math.sin(ang) * HALO,
-        bee, live: bee && bee.live, j });
+        s, live: s && s.live, j });
     }
     return out;
   }
@@ -326,41 +373,48 @@
     const list = (((scene.sk.agents || {})[String(id)] || {}).subs) || [];
     const at = scene.lay.agents.get(id);
     return list.map((s, j) => {
-      const ang = -Math.PI / 2 + (j - (list.length - 1) / 2) * 0.55;
-      const r = 50 + (j % 2) * 12;
+      const ang = -Math.PI / 2 + (j - (list.length - 1) / 2) * 0.5;
+      const r = 52 + (j % 2) * 10;
       return { ...s, x: at.x + Math.cos(ang) * r, y: at.y + Math.sin(ang) * r, j };
     });
   }
 
-  /* ---------------- the sparks ---------------- */
-  function spark(f, delay = 0, faint = false) {
-    if (STILL || !scene) return;
-    const start = performance.now() / 1000 + delay;
+  /* ---------------- a pulse: the thread of an exchange lights up and fades ---------------- */
+  function pulseOf(f) {
+    if (!scene) return;
+    const t = performance.now() / 1000;
     const id = Number(f.agent);
-    let path = null; let tint = [255, 255, 255];
-    if (String(f.to).startsWith('agent:')) {
-      const other = agentOf(f.to);
-      const h = scene.list.find((x) => x.kind === 'team' && x.main && ((x.agent === id && x.other === other) || (x.agent === other && x.other === id)));
-      if (h) { path = () => h.p; tint = h.tint; }
-    } else if (/^(swarm|workers):/.test(String(f.to))) {
-      const swarm = String(f.to).startsWith('swarm');
-      tint = swarm ? ORANGE : BLUE;
-      const pick = hash(`${f.at}${f.to}`);
-      path = (t) => {
-        const at = scene.lay.agents.get(id); if (!at) return null;
-        const list = swarm ? bees(id, t).filter((b) => b.bee) : subs(id);
-        const b = list.length ? list[Math.floor(pick * list.length) % list.length] : null;
-        if (!b) return null;
-        return [at.x, at.y, at.x + (b.x - at.x) * 0.3, at.y + (b.y - at.y) * 0.3, at.x + (b.x - at.x) * 0.7, at.y + (b.y - at.y) * 0.7, b.x, b.y];
-      };
-    } else {
-      const h = scene.list.find((x) => x.kind === 'use' && x.main && x.agent === id && x.node === f.to);
-      if (h) { path = () => h.p; tint = h.tint; }
+    agentPulse.set(id, t);
+    const to = String(f.to || '');
+    if (/^(swarm|workers):/.test(to)) rayPulses.push({ agent: id, swarm: to.startsWith('swarm'), pick: hash(f.key || f.at), start: t });
+    else if (to) {
+      pulses.set(pairKey(id, to), t);
+      if (to.startsWith('agent:')) pulses.set(pairKey(agentOf(to), `agent:${id}`), t);
     }
-    if (!path) return;
-    if (sparks.length > 500) sparks.shift();
-    sparks.push({ path, tint, start, dur: faint ? 2.6 : 1.5 + hash(f.at) * 0.6, faint, back: !!f.back });
+    if (rayPulses.length > 200) rayPulses = rayPulses.slice(-120);
+    pop(id, f.group || groupOfNode(to));
   }
+
+  // the mark of what the agent reached for, next to it, for a moment
+  function pop(id, group) {
+    if (STILL || !scene || !group) return;
+    const at = scene.lay.agents.get(id); if (!at) return;
+    const busy = canvas.querySelectorAll(`.a2a-pop[data-a="${id}"]`).length;
+    if (busy > 3) return;
+    const el = document.createElement('div');
+    el.className = 'a2a-pop'; el.dataset.a = id;
+    el.style.left = `${at.x + 16 + busy * 17}px`; el.style.top = `${at.y - 26}px`;
+    el.innerHTML = icon(group === 'sub' ? 'sub' : group);
+    canvas.appendChild(el);
+    setTimeout(() => el.remove(), 1800);
+  }
+
+  const decay = (start, t, len = 2.4) => {
+    if (start == null) return 0;
+    const d = t - start;
+    if (d < 0 || d > len) return 0;
+    return Math.exp(-d * 2.2) * (0.7 + 0.3 * Math.cos(d * 9));   // a beat: bright, a second smaller beat, gone
+  };
 
   /* ---------------- painting ---------------- */
   let focusOn = null; let litAgents = null; let litNodes = null;
@@ -384,6 +438,8 @@
 
   function dot(x, y, r, c, a) { ctx.fillStyle = rgba(c, a); ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); }
 
+  function ring(x, y, r, c, a, w) { ctx.strokeStyle = rgba(c, a); ctx.lineWidth = w; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke(); }
+
   function paint(ms) {
     if (!scene) return;
     const dpr = window.devicePixelRatio || 1;
@@ -400,126 +456,110 @@
     ctx.lineCap = 'round';
     const { lay, list, m } = scene;
     const focused = Boolean(focusOn);
+    const HAIR = 0.55 * px;                                 // a hairline on any zoom
 
-    // 1. the hairs: every dependency, breathing; the fresh ones brighter and pulsing
+    // 1. the threads: every dependency, still; a pulse runs through the whole bundle when the exchange happens
     for (const hr of list) {
       const lit = hairLit(hr);
-      const breathe = 0.78 + 0.22 * Math.sin(t * 0.7 + hr.phase);
-      let a = hr.base * breathe;
-      if (hr.live) a = Math.max(a, 0.36 + 0.22 * Math.sin(t * 3.1 + hr.phase));
-      if (focused) a = lit ? Math.min(0.95, a * 2.4 + 0.12) : a * 0.1;
-      if (hr.kind === 'team') {
-        if (hr.invited) { ctx.setLineDash([5 * px, 7 * px]); ctx.lineDashOffset = -t * 24 * px; }
-        stroke(hr.p, rgba(hr.tint, a), (hr.main ? 1.3 : 0.7) * px);
-        if (hr.invited) ctx.setLineDash([]);
-      } else {
-        stroke(hr.p, rgba(hr.tint, a), (hr.live ? 0.85 : 0.6) * px);
-      }
-      // the living hairs fire a spark of their own every few seconds; the quieter ones of the day — now and then
-      if (!STILL && hr.main && t >= hr.next) {
-        const fresh = hr.live; const day = hr.age != null && hr.age < 3600;
-        if (fresh || day) sparks.push({ path: () => hr.p, tint: hr.tint, start: t, dur: hr.kind === 'team' ? 2.2 : 1.6 + hash(hr.phase) * 0.8,
-          faint: !fresh, back: hr.kind === 'team' && hash(t) > 0.5 });
-        hr.next = t + (fresh ? 2.2 + hash(hr.phase + t) * 2.6 : 12 + hash(hr.phase + t) * 18);
-        if (!fresh && !day) hr.next = Infinity;
+      let a = hr.base * (hr.live ? 1.35 : 1);
+      const beat = decay(pulses.get(hr.key), t);
+      a += beat * 0.85;
+      if (focused) a = lit ? Math.min(1, a * 2.1 + 0.14) : a * 0.32;
+      const width = HAIR * (1 + beat * 1.6) * (hr.kind === 'team' && hr.main ? 1.25 : 1);
+      if (hr.invited) { ctx.setLineDash([4 * px, 6 * px]); ctx.lineDashOffset = -t * 18 * px; }
+      stroke(hr.p, rgba(hr.color, a), width);
+      if (hr.invited) ctx.setLineDash([]);
+      if (beat > 0.05 && hr.main) {   // where it arrives: a short ring on the mark of the dependency
+        const end = pointOn(hr.p, 1);
+        ring(end[0], end[1], (3 + (1 - beat) * 9) * px, hr.color, beat * 0.8, 0.8 * px);
       }
     }
 
-    // 4. the sparks: a bright head and a fading tail running down the hair
-    const now = t;
-    sparks = sparks.filter((s) => now < s.start + s.dur);
-    for (const s of sparks) {
-      if (now < s.start) continue;
-      const p = s.path(now); if (!p) continue;
-      let u = (now - s.start) / s.dur; if (s.back) u = 1 - u;
-      const head = pointOn(p, u);
-      const a = s.faint ? 0.5 : 1;
-      for (let j = 6; j >= 1; j -= 1) {
-        const q = pointOn(p, Math.max(0, Math.min(1, u - (s.back ? -1 : 1) * j * 0.012)));
-        dot(q[0], q[1], (1.6 - j * 0.15) * px, s.tint, a * (0.5 - j * 0.07));
-      }
-      glow(head[0], head[1], 7 * px, s.tint, 0.55 * a);
-      dot(head[0], head[1], 1.7 * px, [255, 255, 255], 0.95 * a);
-    }
-
-    // a clear sky around every star, as on the posters: the hairs fade before they reach it
+    // a clear field around every agent: the lines fade before they reach it
     ctx.globalCompositeOperation = 'source-over';
     for (const id of m.order) {
       const at = lay.agents.get(id); if (!at) continue;
-      const g = ctx.createRadialGradient(at.x, at.y, 0, at.x, at.y, 30);
-      g.addColorStop(0, 'rgba(0,0,0,.92)'); g.addColorStop(0.55, 'rgba(0,0,0,.7)'); g.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(at.x, at.y, 30, 0, Math.PI * 2); ctx.fill();
+      const g = ctx.createRadialGradient(at.x, at.y, 0, at.x, at.y, 24);
+      g.addColorStop(0, 'rgba(0,0,0,.95)'); g.addColorStop(0.6, 'rgba(0,0,0,.6)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(at.x, at.y, 24, 0, Math.PI * 2); ctx.fill();
     }
     ctx.globalCompositeOperation = 'lighter';
+    rayPulses = rayPulses.filter((r) => t - r.start < 2.6);
 
-    // 2. the sub-agents: small blue satellites, a dashed hair to their agent and a hair of their own to their model
+    // 2. the sub-agents: small squares above the agent, a dashed line to it and a line of their own to their model
     for (const id of m.order) {
       const at = lay.agents.get(id); if (!at) continue;
       const lit = !focused || (focusOn.agent === id);
-      for (const s of subs(id)) {
-        const pulse = s.live ? 0.6 + 0.4 * Math.sin(t * 4 + s.j) : 0.45;
+      const list2 = subs(id); if (!list2.length) continue;
+      const beats = rayPulses.filter((r) => r.agent === id && !r.swarm);
+      for (const s of list2) {
+        const beat = beats.reduce((mx, r) => (Math.floor(r.pick * list2.length) % list2.length === s.j ? Math.max(mx, decay(r.start, t)) : mx), 0);
+        const base = (s.live ? 0.5 : 0.28) + beat * 0.6;
+        const dim = lit ? 1 : 0.3;
         ctx.setLineDash([2 * px, 3 * px]);
-        stroke([at.x, at.y, at.x, at.y, s.x, s.y, s.x, s.y], rgba(BLUE, (lit ? 0.55 : 0.08) * pulse), 0.8 * px);
+        stroke([at.x, at.y, at.x, at.y, s.x, s.y, s.x, s.y], rgba(SUBC, base * dim), HAIR * (1 + beat));
         ctx.setLineDash([]);
         const mdl = scene.modelByName.get(s.model);
-        if (mdl) stroke([s.x, s.y, s.x + (mdl.x - s.x) * 0.5, s.y, mdl.x + (s.x - mdl.x) * 0.3, mdl.y, mdl.x, mdl.y], rgba(BLUE, (lit ? 0.22 : 0.04) * pulse), 0.6 * px);
-        glow(s.x, s.y, 9, BLUE, (lit ? 0.35 : 0.06) * pulse);
-        ctx.save(); ctx.translate(s.x, s.y); ctx.rotate(Math.PI / 4);
-        ctx.fillStyle = rgba(BLUE, lit ? 0.95 : 0.25); ctx.fillRect(-2.2, -2.2, 4.4, 4.4); ctx.restore();
+        if (mdl) stroke([s.x, s.y, s.x + (mdl.x - s.x) * 0.45, s.y, mdl.x - Math.max(60, Math.abs(mdl.x - s.x) * 0.38), mdl.y, mdl.x, mdl.y], rgba(SUBC, (0.12 + beat * 0.6) * dim), HAIR * (1 + beat));
+        ctx.fillStyle = rgba(SUBC, (0.8 + beat * 0.2) * dim); ctx.fillRect(s.x - 2, s.y - 2, 4, 4);
       }
     }
 
-    // 3. the swarm: an orange halo, rays to every cell, the bees on them, each bee's hair to the model it asks
+    // 3. the swarm: an orange contour that breathes, thin rays to every cell, a line from each working stream to its model
     for (const id of m.order) {
       const at = lay.agents.get(id); if (!at) continue;
-      const list2 = bees(id, t); if (!list2.length) continue;
+      const cells = streams(id); if (!cells.length) continue;
       const lit = !focused || focusOn.agent === id;
-      const dim = lit ? 1 : 0.12;
-      const beat = 0.65 + 0.35 * Math.sin(t * 2.4 + id);
-      glow(at.x, at.y, HALO + 22, ORANGE, 0.26 * beat * dim);
-      ctx.strokeStyle = rgba(ORANGE, 0.75 * beat * dim); ctx.lineWidth = 1.3 * px;
-      ctx.beginPath(); ctx.arc(at.x, at.y, HALO, 0, Math.PI * 2); ctx.stroke();
-      ctx.strokeStyle = rgba(ORANGE, 0.3 * beat * dim); ctx.lineWidth = 0.7 * px;
-      ctx.beginPath(); ctx.arc(at.x, at.y, HALO + 5, 0, Math.PI * 2); ctx.stroke();
-      for (const b of list2) {
-        const ray = b.bee ? (b.live ? 0.55 + 0.4 * Math.sin(t * 5 + b.j * 1.7) : 0.4) : 0.13;
-        ctx.strokeStyle = rgba(ORANGE, ray * dim); ctx.lineWidth = (b.bee ? 0.9 : 0.6) * px;
-        ctx.beginPath(); ctx.moveTo(b.ix, b.iy); ctx.lineTo(b.x, b.y); ctx.stroke();
-        if (b.bee) {
-          glow(b.x, b.y, 8, ORANGE, 0.5 * ray * dim);
-          dot(b.x, b.y, 2.1, [255, 196, 120], dim);
-          const mdl = scene.modelByName.get(b.bee.model);
-          if (mdl) stroke([b.x, b.y, b.x + (mdl.x - b.x) * 0.5, b.y - 20, mdl.x + (b.x - mdl.x) * 0.3, mdl.y, mdl.x, mdl.y], rgba(ORANGE, (b.live ? 0.2 : 0.08) * dim), 0.55 * px);
-        } else dot(b.x, b.y, 1.1, ORANGE, 0.35 * dim);
+      const dim = lit ? 1 : 0.3;
+      const breathe = 0.7 + 0.3 * Math.sin(t * 2.2 + id);
+      const beats = rayPulses.filter((r) => r.agent === id && r.swarm);
+      glow(at.x, at.y, HALO + 18, ORANGE, 0.22 * breathe * dim);
+      ring(at.x, at.y, HALO, ORANGE, 0.85 * breathe * dim, 0.9 * px);
+      ring(at.x, at.y, HALO + 4, ORANGE, 0.25 * breathe * dim, 0.5 * px);
+      const working = cells.filter((c) => c.s);
+      for (const c of cells) {
+        const beat = c.s ? beats.reduce((mx, r) => (working.length && working[Math.floor(r.pick * working.length) % working.length] === c ? Math.max(mx, decay(r.start, t)) : mx), 0) : 0;
+        const ray = c.s ? (c.live ? 0.5 + 0.25 * Math.sin(t * 3 + c.j) : 0.32) + beat * 0.5 : 0.12;
+        ctx.strokeStyle = rgba(ORANGE, ray * dim); ctx.lineWidth = HAIR * (1 + beat * 1.4);
+        ctx.beginPath(); ctx.moveTo(c.ix, c.iy); ctx.lineTo(c.x, c.y); ctx.stroke();
+        if (c.s) {
+          glow(c.x, c.y, 6, ORANGE, (0.35 + beat * 0.5) * dim);
+          dot(c.x, c.y, 1.8, [255, 190, 120], dim);
+          const mdl = scene.modelByName.get(c.s.model);
+          if (mdl) stroke([c.x, c.y, c.x + (mdl.x - c.x) * 0.45, c.y, mdl.x - Math.max(60, Math.abs(mdl.x - c.x) * 0.38), mdl.y, mdl.x, mdl.y],
+            rgba(ORANGE, ((c.live ? 0.2 : 0.08) + beat * 0.6) * dim), HAIR * (1 + beat));
+        } else dot(c.x, c.y, 1, ORANGE, 0.3 * dim);
       }
     }
 
-    // 5. the dependencies: a dot each, the bigger the more it is used, a heartbeat while it is used now
+    // 4. the dependencies: a mark each, a short glow while it is used now
     for (const n of lay.nodes.values()) {
       const lit = !focused || (litNodes && litNodes.has(n.id));
-      const r = Math.min(4.2, 1.7 + Math.sqrt(n.w || 0) * 0.16);
-      const c = tintOf(n.group);
-      if (n.live) glow(n.x, n.y, 10 + 3 * Math.sin(t * 3 + n.x), c, lit ? 0.4 : 0.05);
-      dot(n.x, n.y, r, c, lit ? 0.95 : 0.2);
+      const c = colorOf(n.group);
+      const r = Math.min(3.2, 1.5 + Math.sqrt(n.w || 0) * 0.12);
+      if (n.live) glow(n.x, n.y, 7, c, lit ? 0.35 : 0.06);
+      dot(n.x, n.y, r, c, lit ? 0.95 : 0.3);
     }
 
-    // 6. the agents: a white star with its glow, the colour of its state around it
+    // 5. the agents: a white point with a soft glow, the state as a thin ring, a beat when it exchanges
     for (const id of m.order) {
       const at = lay.agents.get(id); if (!at) continue;
       const lit = !focused || (litAgents && litAgents.has(id));
       const p = m.who.get(id); const mm = m.member.get(id);
       const cls = mm ? (STATE_CLS[mm.node.state] || 'gone') : dotOf(p);
       const gone = ['gone', 'off', 'nolend'].includes(cls);
-      const dim = lit ? (gone ? 0.5 : 1) : 0.15;
-      glow(at.x, at.y, 22, [255, 255, 255], 0.28 * dim * (p && p.window ? 1 : 0.6));
-      dot(at.x, at.y, 4, [255, 255, 255], dim);
-      const sc = STATE_RGB[cls] || (cls === 'free' ? [120, 220, 140] : cls === 'own' ? [143, 168, 216] : null);
-      if (sc) {
-        const blink = cls === 'invited' ? 0.4 + 0.6 * Math.abs(Math.sin(t * 3)) : 0.9;
-        ctx.strokeStyle = rgba(sc, blink * dim); ctx.lineWidth = 1.2 * px;
-        ctx.beginPath(); ctx.arc(at.x, at.y, 8, 0, Math.PI * 2); ctx.stroke();
+      const dim = lit ? (gone ? 0.5 : 1) : 0.3;
+      const beat = decay(agentPulse.get(id), t);
+      glow(at.x, at.y, 16 + beat * 10, [255, 255, 255], (0.22 + beat * 0.35) * dim * (p && p.window ? 1 : 0.6));
+      dot(at.x, at.y, 3.2, [255, 255, 255], dim);
+      const sc = STATE_RGB[cls];
+      if (sc && cls !== 'free') {
+        if (cls === 'invited') { ctx.setLineDash([2 * px, 2.5 * px]); }
+        ring(at.x, at.y, 7.5, sc, 0.85 * dim, 0.8 * px);
+        ctx.setLineDash([]);
+        if (cls === 'lead') ring(at.x, at.y, 10.5, sc, 0.4 * dim, 0.6 * px);
       }
-      if (mm) { ctx.strokeStyle = rgba(hex(mm.color), 0.6 * dim); ctx.lineWidth = 0.8 * px; ctx.beginPath(); ctx.arc(at.x, at.y, 12, 0, Math.PI * 2); ctx.stroke(); }
+      if (beat > 0.05) ring(at.x, at.y, 8 + (1 - beat) * 14, [255, 255, 255], beat * 0.6, 0.7 * px);
     }
     ctx.globalCompositeOperation = 'source-over';
   }
@@ -530,21 +570,26 @@
     if (!STILL) requestAnimationFrame(loop);
   }
 
-  /* ---------------- the feed: what the department does right now ---------------- */
+  /* ---------------- the feed: the last exchanges of the department ---------------- */
   function ago(s) {
     if (s == null) return '';
-    if (s < 60) return `${Math.max(1, s)} с`;
+    if (s < 60) return `${Math.max(1, Math.round(s))} с`;
     if (s < 3600) return `${Math.floor(s / 60)} мин`;
     return `${Math.floor(s / 3600)} ч`;
   }
-  function feed(m, sk) {
+  const nameOf = (id) => ((scene && scene.m.who.get(Number(id))) || {}).name || `агент ${id}`;
+  function lastItems(n) {
+    const all = [];
+    for (const list of logs.values()) all.push(...list);
+    return all.sort((a, b) => String(b.at).localeCompare(String(a.at)) || String(b.key).localeCompare(String(a.key))).slice(0, n);
+  }
+  function feed() {
     if (!feedEl) return;
-    const list = (sk.feed || []).slice(0, 8);
-    const name = (id) => ((m.who.get(Number(id)) || {}).name || `агент ${id}`);
-    feedEl.innerHTML = list.length ? `<b>Сейчас в отделе</b><ol>${list.map((f) => {
-      const text = String(f.to).startsWith('agent:') ? `команда → ${name(agentOf(f.to))}` : f.text;
-      return `<li data-agent="${f.agent}" class="${f.age != null && f.age < 120 ? 'is-fresh' : ''}"><time>${ago(f.age)}</time><span><em>${esc(name(f.agent))}</em> → ${esc(text)}</span></li>`;
-    }).join('')}</ol>` : '<b>Сейчас в отделе</b><p>за сутки тихо</p>';
+    const list = collapse(lastItems(60), 7);
+    feedEl.innerHTML = `<b>Активность</b>${list.length ? `<ol>${list.map((f) => {
+      const age = ageNow(f);
+      return `<li data-agent="${f.agent}" class="${age < 20 ? 'is-fresh' : ''}${f.ok === false ? ' is-err' : ''}"><time>${ago(age)}</time>${icon(f.group === 'sub' ? 'sub' : f.group)}<span><em>${esc(nameOf(f.agent))}</em> · ${esc(f.text)}${times(f)}</span></li>`;
+    }).join('')}</ol>` : '<p>За сутки обращений не было</p>'}`;
     feedEl.hidden = false;
   }
   if (feedEl) {
@@ -552,7 +597,36 @@
     feedEl.addEventListener('pointerleave', () => focus(pinned()));
   }
 
-  /* ---------------- hover: one agent or one dependency lights its hairs, the rest goes dark ---------------- */
+  /* ---------------- the log of an agent: opens on hover, next to it ---------------- */
+  let logFor = null;
+  const clock = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString('ru-RU', { hour12: false }); };
+  function showLog(id) {
+    if (!logEl || !scene) return;
+    const at = scene.lay.agents.get(id); const p = scene.m.who.get(id);
+    if (!at || !p) return hideLog();
+    logFor = id;
+    const mm = scene.m.member.get(id); const n = mm && mm.node;
+    const list = collapse(logs.get(id) || [], 14);
+    const state = n ? (n.state_ru || '') : personLine(p);
+    logEl.innerHTML = `<header><b>${esc(p.name)}</b><span>${esc(p.agent || '')}${p.department ? ' · ' + esc(p.department) : ''}</span><em>${esc(state)}</em></header>
+      ${list.length ? `<ol>${list.map((f) => `<li class="${f.ok === false ? 'is-err' : ''}${ageNow(f) < 20 ? ' is-fresh' : ''}"><time>${esc(clock(f.at))}</time>${icon(f.group === 'sub' ? 'sub' : f.group)}<span>${esc(f.text)}${times(f)}</span>${f.ms ? `<small>${f.ms < 1000 ? f.ms + ' мс' : (f.ms / 1000).toFixed(1) + ' с'}</small>` : '<small></small>'}</li>`).join('')}</ol>`
+        : '<p>За сутки обращений не было</p>'}`;
+    logEl.hidden = false;
+    placeLog();
+  }
+  function placeLog() {
+    if (!logEl || logFor == null || logEl.hidden || !scene) return;
+    const at = scene.lay.agents.get(logFor); if (!at) return;
+    const r = scroll.getBoundingClientRect();
+    const x = view.x + at.x * view.k; const y = view.y + at.y * view.k;
+    const w = logEl.offsetWidth || 420; const h = logEl.offsetHeight || 300;
+    let left = x + 36; if (left + w > r.width - 12) left = x - 36 - w;
+    const top = Math.max(12, Math.min(r.height - h - 12, y - 40));
+    logEl.style.left = `${Math.max(12, left)}px`; logEl.style.top = `${top}px`;
+  }
+  function hideLog() { logFor = null; if (logEl) logEl.hidden = true; }
+
+  /* ---------------- hover: one agent or one dependency brightens its threads, the rest dims ---------------- */
   function focus(target) {
     focusOn = target || null;
     litAgents = null; litNodes = null;
@@ -562,9 +636,13 @@
         if (!hairLit(h)) continue;
         litAgents.add(h.agent); if (h.other != null) litAgents.add(h.other); if (h.node) litNodes.add(h.node);
       }
-      if (focusOn.agent != null) litAgents.add(focusOn.agent);
+      if (focusOn.agent != null) {
+        litAgents.add(focusOn.agent);
+        const a = (scene.sk.agents || {})[String(focusOn.agent)] || {};   // the models of its streams and sub-agents
+        for (const b of [...((a.swarm || {}).bees || []), ...(a.subs || [])]) { const n = scene.modelByName.get(b.model); if (n) litNodes.add(n.id); }
+      }
       if (focusOn.node) litNodes.add(focusOn.node);
-      if (focusOn.node && /^model:/.test(focusOn.node)) {   // the bees and the sub-agents that ask this model
+      if (focusOn.node && /^model:/.test(focusOn.node)) {   // the streams and the sub-agents that ask this model
         const n = scene.lay.nodes.get(focusOn.node);
         for (const [id, a] of Object.entries(scene.sk.agents || {})) {
           if ([...((a.swarm || {}).bees || []), ...(a.subs || [])].some((b) => n && b.model === n.name)) litAgents.add(Number(id));
@@ -574,15 +652,16 @@
     canvas.classList.toggle('has-focus', Boolean(focusOn));
     canvas.querySelectorAll('.a2a-agent').forEach((el) => el.classList.toggle('is-lit', Boolean(litAgents && litAgents.has(Number(el.dataset.agent)))));
     canvas.querySelectorAll('.a2a-node').forEach((el) => el.classList.toggle('is-lit', Boolean(litNodes && litNodes.has(el.dataset.node))));
+    canvas.querySelectorAll('.a2a-ghead').forEach((el) => el.classList.toggle('is-lit', Boolean(litNodes && [...litNodes].some((id) => groupOfNode(id) === el.className.match(/g-(\w+)/)[1]))));
     if (STILL) paint(0);
   }
   canvas.addEventListener('pointerover', (e) => {
     const a = e.target.closest('.a2a-agent'); const n = e.target.closest('.a2a-node');
-    if (a) focus({ agent: Number(a.dataset.agent) }); else if (n) focus({ node: n.dataset.node });
+    if (a) { focus({ agent: Number(a.dataset.agent) }); showLog(Number(a.dataset.agent)); } else if (n) focus({ node: n.dataset.node });
   });
   canvas.addEventListener('pointerout', (e) => {
     const from = e.target.closest('.a2a-agent,.a2a-node');
-    if (from && !(e.relatedTarget && from.contains(e.relatedTarget))) focus(pinned());
+    if (from && !(e.relatedTarget && from.contains(e.relatedTarget))) { focus(pinned()); if (from.classList.contains('a2a-agent')) hideLog(); }
   });
   // what the inspector shows stays lit while the mouse is elsewhere
   function pinned() {
@@ -604,7 +683,7 @@
     if (!box) return;
     const list = board.approvals || [];
     box.hidden = !list.length;
-    box.innerHTML = list.length ? `<b>Ждут одобрения · ${list.length}</b>` + list.map((a) => `<div class="a2a-appr-row"><span>${esc(a.by)} зовёт <b>${esc(a.name)}</b> (${esc(a.department)}) — «${esc(a.mission)}»</span>
+    box.innerHTML = list.length ? `<b>Ждут одобрения · ${list.length}</b>` + list.map((a) => `<div class="a2a-appr-row"><span>${esc(a.by)} запрашивает <b>${esc(a.name)}</b> (${esc(a.department)}): «${esc(a.mission)}»</span>
       <form method="post" action="/agents/a2a/approve/${a.member_id}"><input type="hidden" name="yes" value="1"><button class="btn sm primary">Одобрить</button></form>
       <form method="post" action="/agents/a2a/approve/${a.member_id}"><input type="hidden" name="yes" value="0"><button class="btn sm ghost">Отказать</button></form></div>`).join('') : '';
   }
@@ -613,6 +692,7 @@
   function apply() {
     canvas.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.k})`;
     const z = document.querySelector('[data-zoom-value]'); if (z) z.textContent = `${Math.round(view.k * 100)}%`;
+    placeLog();
     if (STILL) paint(0);
   }
 
@@ -625,8 +705,10 @@
     const w = Number(canvas.dataset.w) || 800; const h = Number(canvas.dataset.h) || 600;
     const r = scroll.getBoundingClientRect();
     const room = r.width - (insp.hidden ? 0 : 430);
-    const k = Math.max(0.2, Math.min(1.15, Math.min((room - 40) / w, (r.height - 40) / h)));
-    view = { k, x: Math.max(16, (room - w * k) / 2), y: Math.max(12, (r.height - h * k) / 2) };
+    const legend = document.querySelector('.a2a-legend');   // the activity and the legend stay clear of the map
+    const below = Math.min(r.height * 0.3, Math.max(feedEl && !feedEl.hidden ? feedEl.offsetHeight + 16 : 0, legend ? legend.offsetHeight + 16 : 0));
+    const k = Math.max(0.2, Math.min(1.15, Math.min((room - 40) / w, (r.height - below - 30) / h)));
+    view = { k, x: Math.max(16, (room - w * k) / 2), y: Math.max(12, (r.height - below - h * k) / 2) };
     apply();
   }
 
@@ -673,29 +755,34 @@
 
   function journal(m, limit = 30) {
     const ev = (m.events || []).slice(0, limit);
-    if (!ev.length) return '<div class="org-insp-empty">пока тихо</div>';
+    if (!ev.length) return '<div class="org-insp-empty">Записей пока нет</div>';
     return `<ol class="a2a-journal">${ev.map((e) => `<li class="k-${esc(e.kind)}"><time>${esc((e.at || '').slice(11, 16))}</time><em>${esc(KIND_RU[e.kind] || e.kind)}</em><span>${esc(e.text)}</span></li>`).join('')}</ol>`;
   }
 
   function taskList(m, memberId) {
     const list = (m.tasks || []).filter((t) => memberId == null || t.member_id === memberId);
-    if (!list.length) return '<div class="org-insp-empty">задач нет</div>';
+    if (!list.length) return '<div class="org-insp-empty">Задач нет</div>';
     return `<div class="org-insp-list">${list.map((t) => `<div class="org-insp-row a2a-task t-${esc(t.state)}"><i class="dot"></i><div class="main"><b title="${esc(t.details)}">${esc(t.title)}</b>
       <small>${esc(t.by)} → ${esc(t.to)} · ${esc(t.state_ru)}${t.handed_from ? ' · передана от ' + esc(t.handed_from) : ''}${t.result ? ' · ' + esc(t.result) : ''}</small></div></div>`).join('')}</div>`;
+  }
+
+  function logSection(id) {
+    const list = collapse(logs.get(Number(id)) || [], 20);
+    return `<section class="org-insp-section"><h4>Журнал агента <span>последние ${list.length}</span></h4>${list.length ? `<ol class="a2a-journal a2a-alog">${list.map((f) => `<li class="${f.ok === false ? 'is-err' : ''}"><time>${esc(clock(f.at).slice(0, 8))}</time>${icon(f.group === 'sub' ? 'sub' : f.group)}<span>${esc(f.text)}${times(f)}</span></li>`).join('')}</ol>` : '<div class="org-insp-empty">За сутки обращений не было</div>'}</section>`;
   }
 
   function personSection(p) {
     if (!p) return '';
     const lend = canManage(p) ? `<form method="post" action="/agents/a2a/lend/${p.agent_id}" class="a2a-lend">
-      <label class="check"><input type="checkbox" name="lend" ${p.lend ? 'checked' : ''} onchange="this.form.submit()"> отпускать в команду — помогать агентам отдела, когда я не за компьютером</label></form>` : '';
-    const edit = ME.boss ? `<details class="a2a-edit"><summary>Изменить личность</summary><form method="post" action="/agents/a2a/persona/${p.agent_id}" class="org-insp-form">
-      <label>Имя в команде <input name="display" value="${esc(p.name)}" maxlength="40"></label>
-      <label>Характер одной строкой <input name="character" value="${esc(p.character)}" maxlength="300"></label>
+      <label class="check"><input type="checkbox" name="lend" ${p.lend ? 'checked' : ''} onchange="this.form.submit()"> разрешить участие в работе отдела, когда я не за компьютером</label></form>` : '';
+    const edit = ME.boss ? `<details class="a2a-edit"><summary>Изменить профиль</summary><form method="post" action="/agents/a2a/persona/${p.agent_id}" class="org-insp-form">
+      <label>Имя в отделе <input name="display" value="${esc(p.name)}" maxlength="40"></label>
+      <label>Описание одной строкой <input name="character" value="${esc(p.character)}" maxlength="300"></label>
       ${(meta.traits || []).map((t) => `<label>${esc((meta.trait_ru || {})[t] || t)} <input type="range" name="${t}" min="0" max="1" step="0.05" value="${p.traits[t]}"></label>`).join('')}
       <div class="org-insp-actions"><button class="btn sm primary">Сохранить</button></div></form></details>` : '';
-    return `<section class="org-insp-section"><h4>Личность <span>${esc(p.character)}</span></h4>${traitBars(p)}${edit}</section>
-      <section class="org-insp-section"><h4>Сейчас <span>${esc(p.mission ? 'в миссии' : p.why)}</span></h4>
-      <div class="a2a-facts"><span class="${p.window ? 'ok' : ''}">окно ${p.window ? 'открыто' : 'закрыто'}</span><span class="${p.own_busy ? 'warn' : 'ok'}">${p.own_busy ? 'работает на хозяина' : 'хозяину не занят'}</span><span class="${p.lend ? 'ok' : 'warn'}">${p.lend ? 'отпущен в команду' : 'не отпущен'}</span></div>${lend}</section>`;
+    return `<section class="org-insp-section"><h4>Профиль <span>${esc(p.character)}</span></h4>${traitBars(p)}${edit}</section>
+      <section class="org-insp-section"><h4>Сейчас <span>${esc(p.mission ? 'в совместной работе' : p.why)}</span></h4>
+      <div class="a2a-facts"><span class="${p.window ? 'ok' : ''}">окно ${p.window ? 'открыто' : 'закрыто'}</span><span class="${p.own_busy ? 'warn' : 'ok'}">${p.own_busy ? 'работает на владельца' : 'владельцем не занят'}</span><span class="${p.lend ? 'ok' : 'warn'}">${p.lend ? 'участие разрешено' : 'участие не разрешено'}</span></div>${lend}</section>`;
   }
 
   function agentSky(id) {
@@ -706,19 +793,20 @@
     const groups = new Map((skyOf().groups || []).map((g) => [g.key, g.name]));
     const rows = uses.slice(0, 24).map((u) => {
       const n = nodes.get(u.b) || { name: u.b, group: '' };
-      return `<div class="org-insp-row"><i class="dot" style="background:${rgba(tintOf(n.group), 1)}"></i><div class="main"><b>${esc(n.name)}</b>
-        <small>${esc(groups.get(n.group) || '')}${u.role ? ' · ' + esc(u.role) : ''} · ${u.w} ${plural(u.w, 'обмен', 'обмена', 'обменов')}${u.live ? ' · сейчас' : ''}</small></div></div>`;
+      return `<div class="org-insp-row">${icon(n.group)}<div class="main"><b>${esc(n.name)}</b>
+        <small>${esc(groups.get(n.group) || '')}${u.role ? ' · ' + esc(u.role) : ''} · ${u.w} ${plural(u.w, 'обращение', 'обращения', 'обращений')}${u.live ? ' · сейчас' : ''}</small></div></div>`;
     }).join('');
     const sw = a.swarm || {};
-    const bee = (sw.bees || []);
-    const swarm = sw.on ? `<section class="org-insp-section"><h4>Рой <span>сот ${sw.cells || 0} · разом ${sw.at || 0}</span></h4>
-      ${bee.length ? `<div class="org-insp-list">${bee.map((b) => `<div class="org-insp-row"><i class="dot" style="background:#ff8a1f"></i><div class="main"><b>пчела · ${esc(b.model)}</b><small>${b.w} ${plural(b.w, 'запрос', 'запроса', 'запросов')}${b.live ? ' · работает сейчас' : ''}</small></div></div>`).join('')}</div>` : '<div class="org-insp-empty">рой включён, пчёлы сейчас не летают</div>'}</section>` : '';
-    const sub = (a.subs || []).length ? `<section class="org-insp-section"><h4>Субагенты <span>за полчаса</span></h4><div class="org-insp-list">${a.subs.map((b) => `<div class="org-insp-row"><i class="dot" style="background:#6ed6ff"></i><div class="main"><b>исполнитель · ${esc(b.model)}</b><small>${b.w} ${plural(b.w, 'запрос', 'запроса', 'запросов')}${b.live ? ' · работает сейчас' : ''}</small></div></div>`).join('')}</div></section>` : '';
-    return `<section class="org-insp-section"><h4>Зависимости <span>за сутки</span></h4>${rows ? `<div class="org-insp-list">${rows}</div>` : '<div class="org-insp-empty">за сутки обращений не было</div>'}</section>${swarm}${sub}`;
+    const list = (sw.bees || []);
+    const swarm = sw.on ? `<section class="org-insp-section"><h4>Рой <span>ячеек ${sw.cells || 0} · одновременно ${sw.at || 0}</span></h4>
+      ${list.length ? `<div class="org-insp-list">${list.map((b) => `<div class="org-insp-row">${icon('swarm')}<div class="main"><b>поток роя · ${esc(b.model)}</b><small>${b.w} ${plural(b.w, 'запрос', 'запроса', 'запросов')}${b.live ? ' · работает сейчас' : ''}</small></div></div>`).join('')}</div>` : '<div class="org-insp-empty">Рой включён, потоков сейчас нет</div>'}</section>` : '';
+    const sub = (a.subs || []).length ? `<section class="org-insp-section"><h4>Субагенты <span>за 30 минут</span></h4><div class="org-insp-list">${a.subs.map((b) => `<div class="org-insp-row">${icon('sub')}<div class="main"><b>субагент · ${esc(b.model)}</b><small>${b.w} ${plural(b.w, 'запрос', 'запроса', 'запросов')}${b.live ? ' · работает сейчас' : ''}</small></div></div>`).join('')}</div></section>` : '';
+    return `${logSection(id)}<section class="org-insp-section"><h4>Зависимости <span>за сутки</span></h4>${rows ? `<div class="org-insp-list">${rows}</div>` : '<div class="org-insp-empty">За сутки обращений не было</div>'}</section>${swarm}${sub}`;
   }
 
   function open(sel) {
     selected = sel;
+    hideLog();
     const who = people();
     let html = '';
     if (sel.kind === 'node') {
@@ -729,15 +817,15 @@
       const links = (sk.uses || []).filter((l) => l.b === n.id && l.w > 0).sort((a, b) => b.w - a.w);
       const rows = links.length ? `<div class="org-insp-list">${links.map((l) => {
         const p = who.get(agentOf(l.a)) || {};
-        return `<div class="org-insp-row"><i class="dot" style="background:${rgba(tintOf(n.group), 1)}"></i><div class="main"><b>${esc(p.name || l.a)}</b>
-          <small>${l.role ? esc(l.role) + ' · ' : ''}${l.w} ${plural(l.w, 'обмен', 'обмена', 'обменов')}${l.live ? ' · идёт сейчас' : l.last ? ' · последний в ' + esc(String(l.last).slice(11, 16)) : ''}</small></div></div>`;
-      }).join('')}</div>` : '<div class="org-insp-empty">за сутки обращений не было</div>';
-      html = head(n.name, `${g.name || ''}${n.hint && n.hint !== n.name ? ' · ' + n.hint : ''}`, 3, [[n.live ? 'ok' : '', n.live ? 'обмен идёт сейчас' : 'тихо'], ['', `${n.w} за ${(board.flows || {}).hours || 24} ч`]], rgba(tintOf(n.group), 1))
-        + `<div class="org-insp-body"><section class="org-insp-section"><h4>Кто от этого зависит <span>за сутки</span></h4>${rows}</section></div>`;
+        return `<div class="org-insp-row">${icon(n.group)}<div class="main"><b>${esc(p.name || l.a)}</b>
+          <small>${l.role ? esc(l.role) + ' · ' : ''}${l.w} ${plural(l.w, 'обращение', 'обращения', 'обращений')}${l.live ? ' · идёт сейчас' : l.last ? ' · последнее в ' + esc(clock(l.last).slice(0, 5)) : ''}</small></div></div>`;
+      }).join('')}</div>` : '<div class="org-insp-empty">За сутки обращений не было</div>';
+      html = head(n.name, `${g.name || ''}${n.hint && n.hint !== n.name ? ' · ' + n.hint : ''}`, [[n.live ? 'ok' : '', n.live ? 'обмен идёт сейчас' : 'нет обмена'], ['', `${n.w} за ${(board.flows || {}).hours || 24} ч`]], css(n.group))
+        + `<div class="org-insp-body"><section class="org-insp-section"><h4>Кто обращается <span>за сутки</span></h4>${rows}</section></div>`;
     } else if (sel.kind === 'agent') {
       const p = who.get(Number(sel.id));
       if (!p) return close();
-      html = head(p.name, `${p.agent} · ${p.person} · ${p.department}`, p.agent_id, [p.free ? ['ok', 'свободен'] : ['', p.why]])
+      html = head(p.name, `${p.agent} · ${p.person} · ${p.department}`, [p.free ? ['ok', 'свободен'] : ['', p.why]])
         + `<div class="org-insp-body">${agentSky(p.agent_id)}${personSection(p)}</div>`;
     } else {
       const m = missionOf(sel.mission || sel.id);
@@ -745,20 +833,20 @@
       const n = sel.kind === 'member' ? (m.nodes || []).find((x) => x.id === Number(sel.id)) : (m.nodes || []).find((x) => x.state === 'leader');
       const p = n ? who.get(n.agent_id) : null;
       const badges = [];
-      if (n) badges.push([n.state === 'leader' ? 'gold' : n.state === 'working' ? 'ok' : '', n.state === 'leader' ? 'лидер' : n.state_ru]);
+      if (n) badges.push([n.state === 'working' ? 'ok' : '', n.state_ru]);
       if (n && n.swarm) badges.push(['', 'рой включён']);
-      badges.push(['', `миссия: ${m.status === 'open' ? 'идёт' : m.status === 'done' ? 'закрыта' : 'остановлена'}`]);
+      badges.push(['', `работа: ${m.status === 'open' ? 'идёт' : m.status === 'done' ? 'завершена' : 'остановлена'}`]);
       const recall = n && p && canManage(p) && ['working', 'invited'].includes(n.state)
-        ? `<form method="post" action="/agents/a2a/recall/${n.agent_id}"><button class="btn sm">Вернуть агента хозяину</button></form>` : '';
-      const stop = ME.boss && m.status === 'open' ? `<form method="post" action="/agents/a2a/stop/${m.id}"><button class="btn sm ghost">Остановить миссию</button></form>` : '';
-      html = head(n ? n.name : m.title, n ? `${n.agent}${p ? ' · ' + p.person : ''}` : '', n ? n.agent_id : m.id, badges)
+        ? `<form method="post" action="/agents/a2a/recall/${n.agent_id}"><button class="btn sm">Отозвать агента</button></form>` : '';
+      const stop = ME.boss && m.status === 'open' ? `<form method="post" action="/agents/a2a/stop/${m.id}"><button class="btn sm ghost">Остановить работу</button></form>` : '';
+      html = head(n ? n.name : m.title, n ? `${n.agent}${p ? ' · ' + p.person : ''}` : '', badges)
         + `<div class="org-insp-body">
-        <section class="org-insp-section"><h4>Миссия <span>${esc(m.department)}</span></h4><div class="a2a-mtitle">${esc(m.title)}</div>${m.goal ? `<p class="org-insp-note">${esc(m.goal)}</p>` : ''}${m.summary ? `<p class="a2a-summary">${esc(m.summary)}</p>` : ''}</section>
+        <section class="org-insp-section"><h4>Совместная работа <span>${esc(m.department)}</span></h4><div class="a2a-mtitle">${esc(m.title)}</div>${m.goal ? `<p class="org-insp-note">${esc(m.goal)}</p>` : ''}${m.summary ? `<p class="a2a-summary">${esc(m.summary)}</p>` : ''}</section>
         ${n && n.doing ? `<section class="org-insp-section"><h4>Что делает</h4><div class="a2a-log">${esc(n.doing)}</div></section>` : ''}
-        ${n && n.why ? `<section class="org-insp-section"><h4>Почему пришёл</h4><p class="org-insp-note">${esc(n.why)} · воля ${Math.round((n.will || 0) * 100)}</p></section>` : ''}
-        <section class="org-insp-section"><h4>Задачи <span>${n && n.state !== 'leader' ? 'этого агента' : 'всей миссии'}</span></h4>${taskList(m, n && n.state !== 'leader' ? n.id : null)}</section>
+        ${n && n.why ? `<section class="org-insp-section"><h4>Причина участия</h4><p class="org-insp-note">${esc(n.why)} · готовность ${Math.round((n.will || 0) * 100)}</p></section>` : ''}
+        <section class="org-insp-section"><h4>Задачи <span>${n && n.state !== 'leader' ? 'этого агента' : 'все'}</span></h4>${taskList(m, n && n.state !== 'leader' ? n.id : null)}</section>
         ${n ? agentSky(n.agent_id) : ''}
-        <section class="org-insp-section"><h4>Журнал миссии <span>общая память команды</span></h4>${journal(m)}</section>
+        <section class="org-insp-section"><h4>Журнал работы <span>общая память участников</span></h4>${journal(m)}</section>
         ${p ? personSection(p) : ''}
         </div><div class="org-insp-foot">${recall}${stop}</div>`;
     }
@@ -770,8 +858,8 @@
     focus(pinned());
   }
 
-  function head(title, sub, id, badges, color) {
-    return `<div class="org-insp-head" style="--accent:${color || accentOf(id)}"><button type="button" class="org-insp-close" aria-label="Закрыть">×</button>
+  function head(title, sub, badges, color) {
+    return `<div class="org-insp-head" style="--accent:${color || '#f5f5f5'}"><button type="button" class="org-insp-close" aria-label="Закрыть">×</button>
       <div class="org-insp-id"><span class="a2a-ava lg">${esc(initials(title))}</span><div><span class="org-map-node-kicker">A2A</span><h3>${esc(title)}</h3><p>${esc(sub)}</p></div></div>
       <div class="org-insp-badges">${badges.filter((b) => b[1]).map(([c, t]) => `<span class="org-insp-badge ${c}">${esc(t)}</span>`).join('')}</div></div>`;
   }
@@ -794,30 +882,32 @@
   if (settingsBtn) settingsBtn.addEventListener('click', () => {
     const s = board.settings || {};
     selected = null;
-    insp.innerHTML = head('Настройки команды', 'для всех отделов', 1, [[s.on ? 'ok' : 'red', s.on ? 'команда включена' : 'выключена']])
+    insp.innerHTML = head('Настройки A2A', 'для всех отделов', [[s.on ? 'ok' : 'red', s.on ? 'включено' : 'выключено']])
       + `<div class="org-insp-body"><section class="org-insp-section"><form method="post" action="/agents/a2a/settings" class="org-insp-form">
-      <label class="check"><input type="checkbox" name="on" ${s.on ? 'checked' : ''}> агенты могут звать друг друга на помощь</label>
-      <label>Хозяин молчит дольше, минут — агент свободен <input type="number" name="idle" min="0" max="240" value="${s.idle_minutes}"></label>
-      <label>Агентов в одной миссии, не больше <input type="number" name="members" min="2" max="40" value="${s.max_members}"></label>
+      <label class="check"><input type="checkbox" name="on" ${s.on ? 'checked' : ''}> агенты могут запрашивать помощь друг у друга</label>
+      <label>Владелец неактивен дольше, минут: агент свободен <input type="number" name="idle" min="0" max="240" value="${s.idle_minutes}"></label>
+      <label>Агентов в одной совместной работе, не больше <input type="number" name="members" min="2" max="40" value="${s.max_members}"></label>
       <label>Глубина дерева (помощники помощников) <input type="number" name="depth" min="1" max="6" value="${s.max_depth}"></label>
-      <p class="org-insp-note">Агенты из другого отдела приходят только с вашего одобрения — запросы появятся над схемой.</p>
+      <p class="org-insp-note">Агенты из другого отдела подключаются только с вашего одобрения. Запросы появятся над картой.</p>
       <div class="org-insp-actions"><button class="btn sm primary">Сохранить</button></div></form></section></div>`;
     insp.hidden = false;
     insp.querySelector('.org-insp-close').addEventListener('click', close);
   });
 
-  /* ---------------- live ---------------- */
+  /* ---------------- live: a pulse every second, the whole field every few seconds ---------------- */
   const liveChip = document.querySelector('[data-a2a-live]');
+  const lost = (err) => { if (liveChip) { liveChip.classList.add('is-off'); liveChip.title = `Нет связи с сервером: ${err.message}`; } };
   async function refresh() {
     if (document.hidden) return;
     try {
       const r = await fetch('/agents/a2a/live', { headers: { Accept: 'application/json' }, cache: 'no-store' });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const next = await r.json();
-      // the age of a hair grows every second — it is not a change worth rebuilding the field for
-      const sig = (b) => JSON.stringify(b, (k, v) => (k === 'age' ? undefined : v));
+      // the ages grow every second; the logs come with the pulse — neither is a change worth rebuilding the field for
+      const sig = (b) => JSON.stringify(b, (k, v) => (['age', 'feed', 'logs', 'cursor'].includes(k) ? undefined : v));
       const changed = sig(next) !== sig(board);
       board = next;
+      fetchedAt = performance.now();
       if (liveChip) liveChip.classList.remove('is-off');
       if (changed) {
         const keep = { ...view };
@@ -825,14 +915,45 @@
         view = keep; apply();
         // the inspector is rebuilt only when nobody is editing in it
         if (selected && !insp.hidden && !insp.contains(document.activeElement) && !insp.dataset.dirty) open(selected);
-      } else feed(scene.m, skyOf());
-    } catch (err) {
-      if (liveChip) { liveChip.classList.add('is-off'); liveChip.title = `Связь с картой потеряна: ${err.message}`; }
-    }
+      } else { takeLogs(skyOf()); feed(); }
+    } catch (err) { lost(err); }
+  }
+  let pulsing = false;
+  async function beat() {
+    if (document.hidden || pulsing || !cursor) return;
+    pulsing = true;
+    try {
+      const r = await fetch(`/agents/a2a/pulse?${new URLSearchParams(cursor)}`, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const got = await r.json();
+      cursor = got.cursor || cursor;
+      const fresh = (got.items || []).filter((it) => !seenItems.has(it.key));
+      fresh.reverse().forEach((it, i) => {
+        seenItems.add(it.key);
+        const item = { ...it, seen: performance.now() };
+        const list = logs.get(Number(it.agent)) || [];
+        logs.set(Number(it.agent), [item, ...list].slice(0, 48));
+        setTimeout(() => pulseOf(item), Math.min(800, i * 90));
+      });
+      if (fresh.length) {
+        feed();
+        if (logFor != null) showLog(logFor);
+        for (const id of new Set(fresh.map((f) => Number(f.agent)))) {   // the line «what it does now»
+          const el = canvas.querySelector(`.a2a-agent[data-agent="${id}"] [data-doing]`);
+          const mm = scene && scene.m.member.get(id);
+          const last = logs.get(id).find((f) => !STREAM.has(f.group));
+          if (el && last && !(mm && mm.node.doing)) { el.textContent = last.text; el.title = last.text; }
+        }
+      }
+      if (seenItems.size > 4000) { const keep = [...seenItems].slice(-1500); seenItems.clear(); keep.forEach((k) => seenItems.add(k)); }
+      if (liveChip) liveChip.classList.remove('is-off');
+    } catch (err) { lost(err); } finally { pulsing = false; }
   }
   draw();
   if (selected) open({ kind: 'mission', id: selected.id, mission: selected.id });
   window.addEventListener('resize', () => { fit(); paint(performance.now()); });
   if (!STILL) requestAnimationFrame(loop);
-  setInterval(refresh, 3000);
+  setInterval(beat, 1000);
+  setInterval(refresh, 5000);
+  setInterval(() => feed(), 5000);
 })();

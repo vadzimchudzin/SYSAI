@@ -97,7 +97,7 @@ def test_ask_help_makes_the_caller_leader_and_only_free_ones_come(team):
     came = {c["name"] for c in got["came"]}
     assert came == {"Ирина", "Альгерд"}
     refused = {r["name"]: r["why"] for r in got["refused"]}
-    assert "хозяин за компьютером" in refused["Дмитрий"]
+    assert "владелец за компьютером" in refused["Дмитрий"]
     assert "Сергей" not in came and "Сергей" not in refused  # not asked at all without anywhere
     view = _view(team["vadim"]["ctx"])
     leader = [n for n in view["nodes"] if n["state"] == "leader"]
@@ -240,7 +240,7 @@ def test_not_lent_agent_never_comes_and_lend_off_recalls(team):
     a2a.set_lend(team["irina"]["id"], False, {"id": team["irina"]["user_id"], "role": "user", "username": "irina"})
     got = a2a.ask_help(team["vadim"]["ctx"], "Задача", count=3)
     assert "Ирина" not in {c["name"] for c in got["came"]}
-    assert "не отпускает" in {r["name"]: r["why"] for r in got["refused"]}["Ирина"]
+    assert "не разрешил участие" in {r["name"]: r["why"] for r in got["refused"]}["Ирина"]
     # someone else's agent — refused for a plain user
     with pytest.raises(a2a.A2AError):
         a2a.set_lend(team["algerd"]["id"], False, {"id": team["irina"]["user_id"], "role": "user", "username": "irina"})
@@ -273,7 +273,7 @@ def test_tired_agent_and_busy_window_are_not_free(team):
         s.commit()
     got = a2a.ask_help(team["vadim"]["ctx"], "Задача", count=3)
     refused = {r["name"]: r["why"] for r in got["refused"]}
-    assert "занят задачей хозяина" in refused["Ирина"] and "окно агента закрыто" in refused["Альгерд"]
+    assert "занят задачей владельца" in refused["Ирина"] and "окно агента закрыто" in refused["Альгерд"]
 
 
 def test_low_will_declines_in_its_own_words(team):
@@ -636,13 +636,37 @@ def test_the_constellation_shows_every_dependency(team):
     assert len(vias) == 1 and len(own) == 1
     assert own[0]["w"] == 1 and own[0]["live"] is False  # his own hair stays quiet while only his sub-agents work
     via = vias[0]  # the sub-agents' model knows its caller and its time
-    assert via["kind"] == "via" and via["role"] == "исполнитель" and via["live"] is True and nodes["model:qwen/qwen3"]["live"]
-    assert uses[(f"agent:{irina['id']}", "model:deepseek/v3")]["role"] == "пчела роя"
+    assert via["kind"] == "via" and via["role"] == "субагент" and via["live"] is True and nodes["model:qwen/qwen3"]["live"]
+    assert uses[(f"agent:{irina['id']}", "model:deepseek/v3")]["role"] == "поток роя"
     links = {(l["a"], l["b"]): l for l in board["flows"]["links"]}
     assert links[(f"agent:{irina['id']}", "svc:swarm")]["w"] == 4  # three bees and the old sub-agent: the swarm service
     assert (f"agent:{irina['id']}", "svc:gateway") not in links
     assert sky["feed"] and sky["feed"][0]["agent"] in (vadim["id"], irina["id"])
     assert all(f["to"] != "tool:denied" for f in sky["feed"])
+    log = sky["logs"][str(vadim["id"])]  # the log the page shows on hover: every kind of exchange, newest first
+    kinds = {f["group"] for f in log}
+    assert {"files", "skill", "folder", "model", "bank", "sub"} <= kinds
+    assert sum(f["group"] not in ("swarm", "sub") for f in log) <= a2a.LOG_SIZE
+    assert any(f["to"] == "bank:sysai" and "запись в sysai" in f["text"] for f in log)
+    assert [f["at"] for f in log] == sorted((f["at"] for f in log), reverse=True)
+    assert set(sky["cursor"]) == {"e", "s", "m", "a"}
+
+
+def test_the_pulse_gives_only_what_came_after_the_cursor(team, client):
+    """The page polls /agents/a2a/pulse every second: only the new exchanges, each with its thread, and a new cursor."""
+    from app.net import a2a, journal
+    vadim = team["vadim"]
+    me = {"id": vadim["user_id"], "role": "superuser", "username": "sysai"}
+    first = a2a.pulse(me, None)
+    journal.log("mcp.memory_recall", "", {"args": {"query": "уставки насосов"}, "ok": True, "ms": 41},
+                actor="opo-vadim", actor_kind="agent", agent_id=vadim["id"])
+    got = a2a.pulse(me, first["cursor"])
+    assert [i["to"] for i in got["items"]] == ["tool:memory_recall"]
+    item = got["items"][0]
+    assert item["group"] == "memory" and "query: уставки насосов" in item["text"] and item["ms"] == 41 and item["ok"]
+    assert a2a.pulse(me, got["cursor"])["items"] == []
+    r = client.get("/agents/a2a/pulse", params=first["cursor"])  # the page: the same through the route
+    assert r.status_code == 200 and [i["to"] for i in r.json()["items"]] == ["tool:memory_recall"]
 
 
 def test_a_bee_of_the_window_is_counted_as_the_swarm():

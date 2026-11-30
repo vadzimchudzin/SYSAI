@@ -26,8 +26,8 @@ TRAIT_RU = {"helpful": "отзывчивость", "curious": "любопытс�
 ACTIVE = ("leader", "approval", "invited", "working")       # a member that still holds its agent
 HOLDS = ("leader", "invited", "working")                    # the agent is taken (approval does not take it yet)
 FINAL = ("left", "declined", "recalled", "released")
-STATE_RU = {"leader": "лидер", "approval": "ждёт одобрения", "invited": "идёт на помощь", "working": "работает",
-            "left": "ушёл", "declined": "отказался", "recalled": "вернулся к хозяину", "released": "свободен"}
+STATE_RU = {"leader": "ведущий", "approval": "ждёт одобрения", "invited": "приглашён", "working": "работает",
+            "left": "вышел", "declined": "отказался", "recalled": "отозван владельцем", "released": "свободен"}
 TASK_STATES = ("todo", "work", "done", "blocked")
 TASK_RU = {"todo": "ждёт", "work": "в работе", "done": "готово", "blocked": "нужна помощь"}
 WILL_AT = 0.5                # the willingness from which an agent comes
@@ -164,18 +164,18 @@ def _free(s, agent: NetAgent, row: NetA2APersona, stamp) -> tuple:
     if agent.status != "active":
         return False, "агент выключен"
     if not row.lend:
-        return False, "хозяин не отпускает в команду"
+        return False, "владелец не разрешил участие"
     if not _window_open(row, stamp):
         return False, "окно агента закрыто"
     if not row.ready:
         return False, "Hermes не запущен"
     if row.own_busy:
-        return False, "занят задачей хозяина"
+        return False, "занят задачей владельца"
     seen = _aware(row.owner_seen_at)
     if seen and (stamp - seen).total_seconds() < idle_minutes() * 60:
-        return False, "хозяин за компьютером"
+        return False, "владелец за компьютером"
     if _holding(s, agent.id):
-        return False, "уже в другой миссии"
+        return False, "уже занят в другой совместной работе"
     return True, "свободен"
 
 
@@ -205,13 +205,13 @@ def _available(s, agent: NetAgent, member_id: int, window: bool = False) -> str:
     if agent.status != "active":
         return "агент выключен"
     if not row.lend:
-        return "хозяин не отпускает в команду"
+        return "владелец не разрешил участие"
     if window and not _window_open(row, now()):
         return "окно агента закрыто"
     if window and not row.ready:
         return "Hermes не запущен"
     if _held_elsewhere(s, agent.id, member_id):
-        return "уже в другой миссии"
+        return "уже занят в другой совместной работе"
     return ""
 
 
@@ -297,7 +297,7 @@ def _member_of(s, agent_id: int, states=HOLDS) -> NetA2AMember | None:
 def _need_member(s, agent_id: int) -> NetA2AMember:
     m = _member_of(s, agent_id, ("leader", "working"))
     if m is None:
-        raise A2AError("Ты сейчас не в миссии: позови помощь (a2a_ask_help) или прими приглашение")
+        raise A2AError("Ты сейчас не в совместной работе: запроси помощь (a2a_ask_help) или прими приглашение")
     return m
 
 
@@ -435,7 +435,7 @@ def ask_help(ctx, title: str, goal: str = "", skills=None, count: int = 2, anywh
         mine = _member_of(s, me.id, ("leader", "working"))
         if mine is None:
             if _member_of(s, me.id, ("invited",)):
-                raise A2AError("Сначала прими приглашение в миссию, куда тебя позвали")
+                raise A2AError("Сначала прими приглашение в совместную работу, куда тебя позвали")
             mission = NetA2AMission(title=title, goal=str(goal or "")[:8000], department_id=me.department_id,
                                     origin_agent_id=me.id)
             s.add(mission)
@@ -443,13 +443,13 @@ def ask_help(ctx, title: str, goal: str = "", skills=None, count: int = 2, anywh
             mine = NetA2AMember(mission_id=mission.id, agent_id=me.id, state="leader", will=1.0, why="позвал помощь")
             s.add(mine)
             s.flush()
-            _event(s, mission.id, "ask", f"{_display(s, me, persona(s, me))} зовёт помощь: {title}", me.id,
+            _event(s, mission.id, "ask", f"{_display(s, me, persona(s, me))} запросил помощь: {title}", me.id,
                    {"count": count, "skills": skills})
         else:
             mission = s.get(NetA2AMission, mine.mission_id)
             if _depth(s, mine) + 1 > max_depth():
-                raise A2AError(f"Дерево миссии не глубже {max_depth()} уровней: попроси лидера или раздай задачи своим")
-            _event(s, mission.id, "ask", f"{_display(s, me, persona(s, me))} зовёт в свою ветку: {title}", me.id,
+                raise A2AError(f"Дерево совместной работы не глубже {max_depth()} уровней: попроси ведущего или раздай задачи своим")
+            _event(s, mission.id, "ask", f"{_display(s, me, persona(s, me))} запросил помощь в свою ветку: {title}", me.id,
                    {"count": count, "skills": skills})
         taken = s.query(NetA2AMember).filter(NetA2AMember.mission_id == mission.id,
                                              NetA2AMember.state.in_(ACTIVE)).count()
@@ -484,7 +484,7 @@ def ask_help(ctx, title: str, goal: str = "", skills=None, count: int = 2, anywh
             other = me.department_id is None or agent.department_id != me.department_id
             if not other and not _claim(s, persona(s, agent), seq):
                 refused.append({"agent": agent.name, "name": name, "will": score,
-                                "why": _say(name, False, [], "уже позвали в другую миссию")})
+                                "why": _say(name, False, [], "уже позвали в другую совместную работу")})
                 continue
             member = NetA2AMember(mission_id=mission.id, agent_id=agent.id, parent_id=mine.id,
                                   state="approval" if other else "invited", will=score, why=_say(name, True, reasons))
@@ -529,7 +529,7 @@ def join(ctx, member_id: int) -> dict:
             s.commit()
             raise A2AError(f"Приглашение снято: {busy}")
         m.state, m.joined_at = "working", now()
-        _event(s, m.mission_id, "join", f"{_name_of(s, ctx.agent_id)} пришёл на помощь", ctx.agent_id,
+        _event(s, m.mission_id, "join", f"{_name_of(s, ctx.agent_id)} подключился", ctx.agent_id,
                {"member_id": m.id})
         parent = s.get(NetA2AMember, m.parent_id)
         s.commit()
@@ -579,8 +579,8 @@ def _target(s, mine: NetA2AMember, who) -> NetA2AMember:
         if wanted in (str(m.id), agent.name.lower(), _name_of(s, m.agent_id).lower()):
             if m.id == mine.id or mine.id in _ancestors(s, m):
                 return m
-            raise A2AError(f"{_name_of(s, m.agent_id)} не в твоей ветке: задачи ему даёт его лидер")
-    raise A2AError(f"В миссии нет участника «{who}»: смотри a2a_status")
+            raise A2AError(f"{_name_of(s, m.agent_id)} не в твоей ветке: задачи ему даёт его ведущий")
+    raise A2AError(f"В совместной работе нет участника «{who}»: смотри a2a_status")
 
 
 def assign(ctx, to, title: str, details: str = "") -> dict:
@@ -648,7 +648,7 @@ def status(ctx, ask: bool = False) -> dict:
     with SessionLocal() as s:
         mine = _member_of(s, ctx.agent_id, ("leader", "working", "invited"))
         if mine is None:
-            raise A2AError("Ты сейчас не в миссии")
+            raise A2AError("Ты сейчас не в совместной работе")
         asked = []
         if ask:
             for m in _subtree(s, mine.id):
@@ -697,11 +697,11 @@ def _depart(s, m: NetA2AMember, kind: str, why: str) -> dict:
             for c in children:
                 c.state, c.left_at = ("declined" if c.state == "approval" else "released"), stamp
                 poke.append(c.agent_id)
-            _event(s, mission.id, "stop", f"{name} {STATE_RU[kind]} — помощников нет, миссия остановлена", m.agent_id)
+            _event(s, mission.id, "stop", f"{name} {STATE_RU[kind]} — участников нет, работа остановлена", m.agent_id)
             return {"ok": True, "was": was_state, "mission_id": mission.id, "handed": [], "_poke": poke}
         heir.parent_id, heir.state = None, "leader"
         mission.origin_agent_id = heir.agent_id
-        _event(s, mission.id, "leader", f"{name} {STATE_RU[kind]}; миссию ведёт {_name_of(s, heir.agent_id)}",
+        _event(s, mission.id, "leader", f"{name} {STATE_RU[kind]}; ведущий — {_name_of(s, heir.agent_id)}",
                heir.agent_id)
         poke.append(heir.agent_id)
         new_parent = heir
@@ -742,12 +742,12 @@ def close(ctx, summary: str = "") -> dict:
     with SessionLocal() as s:
         mine = _need_member(s, ctx.agent_id)
         if mine.parent_id is not None:
-            raise A2AError("Закрыть миссию может только её лидер; ты — отчитайся ему (a2a_report state=done)")
+            raise A2AError("Завершить работу может только ведущий; ты — отчитайся ему (a2a_report state=done)")
         mission = s.get(NetA2AMission, mine.mission_id)
         out = _finish(s, mission, "done", str(summary or "").strip(), _name_of(s, ctx.agent_id))
         s.commit()
     if out["summary"]:
-        _remember(ctx.agent_id, f"Итог миссии «{out['title']}»: {out['summary']}", out["mission_id"])
+        _remember(ctx.agent_id, f"Итог совместной работы «{out['title']}»: {out['summary']}", out["mission_id"])
     _poke(out.pop("_poke"))
     return out
 
@@ -761,8 +761,8 @@ def _finish(s, mission: NetA2AMission, status_: str, summary: str, by: str) -> d
             m.state, m.left_at = "released", stamp
         poke.append(m.agent_id)
     _event(s, mission.id, "done" if status_ == "done" else "stop",
-           (f"Миссия закрыта ({by}): {summary}" if status_ == "done" else f"Миссию остановил {by}") if summary or status_ != "done"
-           else f"Миссия закрыта ({by})")
+           (f"Работа завершена ({by}): {summary}" if status_ == "done" else f"Работу остановил {by}") if summary or status_ != "done"
+           else f"Работа завершена ({by})")
     return {"ok": True, "mission_id": mission.id, "title": mission.title, "summary": summary, "_poke": poke}
 
 
@@ -779,19 +779,19 @@ def approve(mission_member_id: int, yes: bool, by: str) -> dict:
         agent_id = m.agent_id
         if yes:
             # the request may be old: the agent may have gone to another mission or its person took it back since
-            busy = "миссия уже закрыта" if mission is None or mission.status != "open" else (
-                "тот, кто звал, уже не в миссии" if parent is None or parent.state not in ("leader", "working") else
+            busy = "работа уже завершена" if mission is None or mission.status != "open" else (
+                "тот, кто звал, уже не участвует" if parent is None or parent.state not in ("leader", "working") else
                 _available(s, agent, m.id, window=True) if agent is not None else "агента нет")
             row = persona(s, agent) if agent is not None else None
             if not busy and not _claim(s, row, row.claim_seq or 0):
-                busy = "агента только что позвали в другую миссию"
+                busy = "агента только что позвали в другую совместную работу"
             if busy:
                 poke = _decline_member(s, m, f"одобрение опоздало — {busy}")
                 s.commit()
                 _poke(poke)
                 raise A2AError(f"Не одобрено: {name} — {busy}")
             m.state = "invited"
-            _event(s, m.mission_id, "approved", f"{by} одобрил: {name} идёт на помощь из другого отдела", m.agent_id)
+            _event(s, m.mission_id, "approved", f"{by} одобрил: {name} подключается из другого отдела", m.agent_id)
         else:
             _decline_member(s, m, f"{by} не одобрил вызов")
         s.commit()
@@ -811,7 +811,7 @@ def stop(mission_id: int, by: str) -> dict:
 
 
 def recall_by_person(agent_id: int, by: str) -> dict:
-    """«Вернуть агента» на странице: то же, что сообщение хозяина в окне."""
+    """«Вернуть агента» на странице: то же, что сообщение владельца в окне."""
     from .agents import AgentCtx
     with SessionLocal() as s:
         agent = s.get(NetAgent, agent_id)
@@ -828,7 +828,7 @@ def set_lend(agent_id: int, lend: bool, user: dict) -> dict:
         if agent is None:
             raise A2AError("Нет такого агента")
         if user.get("role") != "superuser" and agent.user_id != user.get("id"):
-            raise A2AError("Отпускать в команду может только хозяин агента или суперпользователь")
+            raise A2AError("Разрешать участие может только владелец агента или суперпользователь")
         row = persona(s, agent)
         row.lend, row.updated_at, row.updated_by = bool(lend), now(), user.get("username", "")
         s.commit()
@@ -840,7 +840,7 @@ def set_lend(agent_id: int, lend: bool, user: dict) -> dict:
             for m in (s.query(NetA2AMember).join(NetA2AMission, NetA2AMission.id == NetA2AMember.mission_id)
                       .filter(NetA2AMember.agent_id == int(agent_id), NetA2AMember.state == "approval",
                               NetA2AMission.status == "open")):
-                poke += _decline_member(s, m, f"хозяин ({user.get('username', '')}) не отпускает в команду")
+                poke += _decline_member(s, m, f"владелец ({user.get('username', '')}) не разрешил участие")
             m = _member_of(s, int(agent_id), ("leader", "working", "invited"))
             s.commit()
         _poke(poke)
@@ -907,11 +907,11 @@ def mission_view(s, mission: NetA2AMission, events: int = 60) -> dict:
 # The services of SYSAI an agent works through. The page draws them on top as coloured bars and every agent's traffic
 # to them as a thread — thicker the more calls, moving while it is fresh (docs/opo/A2A.md, «Нити»).
 SERVICES = (
-    ("gateway", "Нейросети", "шлюз моделей: запросы агента к нейронкам"),
+    ("gateway", "Модели", "шлюз моделей: запросы агента к моделям"),
     ("memory", "Память", "общая память Hindsight: что агенты запомнили"),
     ("hub", "Хаб", "SYSAI_Hub: навыки и инструменты"),
     ("files", "Хранилище", "файлы SYSAI: чтение и запись"),
-    ("swarm", "Рой", "рой агента: работники на дешёвых моделях"),
+    ("swarm", "Рой", "рой агента: параллельные потоки на дешёвых моделях"),
     ("telegram", "Telegram", "сообщения агента своему человеку"),
     ("sysai", "Сервер SYSAI", "MCP SYSAI: кто я, отделы, люди, журнал, команда"),
 )
@@ -1044,14 +1044,16 @@ GROUPS = (
     ("memory", "Память", "left", "инструменты памяти: запомнить, вспомнить"),
     ("swarm", "Рой", "left", "инструменты роя"),
     ("telegram", "Telegram", "left", "сообщения своему человеку"),
-    ("model", "Нейросети", "right", "модели шлюза: главная, зрение, сжатие, дирижёр роя"),
+    ("model", "Модели", "right", "модели шлюза: основная, зрение, сжатие, координатор роя"),
     ("bank", "Банки памяти", "right", "куда агенты запоминают (Hindsight)"),
     ("skill", "Навыки хаба", "right", "навыки, взятые под задачу"),
     ("folder", "Папки", "right", "папки хранилища, куда агент писал"),
 )
 SUB_MINUTES = 30             # a sub-agent or a bee is shown while its conversation spoke this recently
 FEED_SIZE = 40
-ROLE_NODE_RU = {"": "главная", "vision": "зрение", "compression": "сжатие", "lead": "дирижёр роя", "memory": "векторы памяти"}
+LOG_SIZE = 16                # the lines of an agent's log the page shows on hover
+ROLE_NODE_RU = {"": "основная", "vision": "зрение", "compression": "сжатие", "lead": "координатор роя", "memory": "эмбеддинги"}
+ROLE_VIA_RU = {"swarm": "поток роя", "workers": "субагент"}
 
 
 def _tool_group(name: str) -> str:
@@ -1166,41 +1168,25 @@ def constellation(s, ids, missions, links, stamp, since) -> dict:
             if model:  # the model the bee or the sub-agent asks: its caller and its time, without a hair of the agent's
                 node(f"model:{model}", "model", _short_model(model), model)
                 use(agent_id, f"model:{model}", count, last, kind="via",
-                    extra={"role": "пчела роя" if role == "swarm" else "исполнитель"})
+                    extra={"role": ROLE_VIA_RU[role]})
         conf = _swarm_conf(s, ids)
         on_mission = {n["agent_id"] for m in missions for n in m.get("nodes", []) if n.get("swarm") and n["state"] in ACTIVE}
-        # the feed: what happened last, across the department — the page fires a spark along each new one
-        for agent_id, action, target, at in (
-                s.query(NetEvent.agent_id, NetEvent.action, NetEvent.target, NetEvent.at)
-                .filter(NetEvent.agent_id.in_(ids), NetEvent.at >= since,
-                        (NetEvent.action.like("mcp.%")) | (NetEvent.action == "hub.take") | (NetEvent.action.like("files.%")))
-                .order_by(NetEvent.id.desc()).limit(FEED_SIZE)):
-            if action == "mcp.denied":
-                continue
-            if action.startswith("mcp."):
-                to, text = f"tool:{action[4:]}", action[4:]
-            elif action == "hub.take":
-                to, text = f"skill:{str(target).split(':', 1)[-1]}", "взял навык " + str(target).split(":", 1)[-1]
-            else:
-                folder = _folder(str(target)[5:])
-                to, text = f"folder:{folder}", f"{action[6:]} {str(target)[5:]}"
-            feed.append({"at": _aware(at), "agent": agent_id, "to": to, "text": text[:120]})
-        for agent_id, role, model, at in (
-                s.query(NetSpend.agent_id, NetSpend.role, NetSpend.model, NetSpend.at)
-                .filter(NetSpend.agent_id.in_(ids), NetSpend.at >= since, NetSpend.model != "")
-                .order_by(NetSpend.id.desc()).limit(FEED_SIZE)):
-            to = f"model:{model}" if role not in ("workers", "swarm") else (f"{role}:{agent_id}")
-            text = {"workers": "исполнитель", "swarm": "пчела роя"}.get(role or "", ROLE_NODE_RU.get(role or "", role)) + " → " + _short_model(model)
-            feed.append({"at": _aware(at), "agent": agent_id, "to": to, "text": text})
     else:
         conf, on_mission = {}, set()
-    for l in links:  # agent ↔ agent: the team's threads of flows()
-        if l["kind"] == "a2a":
-            feed_last = l.get("last")
-            if feed_last:
-                feed.append({"at": dt.datetime.fromisoformat(feed_last), "agent": int(l["a"].split(":")[1]), "to": l["b"],
-                             "text": "команда → " + l["b"]})
-    feed = sorted((f for f in feed if f["at"]), key=lambda f: f["at"], reverse=True)[:FEED_SIZE]
+    # what happened last, across the department: the feed, and the log of each agent (the page shows it on hover)
+    act, cursor = activity(s, ids, since)
+    feed = act[:FEED_SIZE]
+    logs, own = {}, {}
+    for item in act:  # the streams of a swarm and the sub-agents are many and alike: they never push the agent's own lines out
+        stream = item["group"] in ("swarm", "sub")
+        rows = logs.setdefault(item["agent"], [])
+        if stream and len(rows) - own.get(item["agent"], 0) >= LOG_SIZE:
+            continue
+        if not stream:
+            if own.get(item["agent"], 0) >= LOG_SIZE:
+                continue
+            own[item["agent"]] = own.get(item["agent"], 0) + 1
+        rows.append(item)
 
     def fresh(last):
         return bool(last and (stamp - last).total_seconds() <= LIVE_SECONDS)
@@ -1221,8 +1207,142 @@ def constellation(s, ids, missions, links, stamp, since) -> dict:
                       "bees": [star_out(b) for b in sorted(swarms.get(i, []), key=lambda b: b["id"])][:40]},
             "subs": [star_out(b) for b in sorted(subs.get(i, []), key=lambda b: b["last"] or stamp, reverse=True)][:8],
         } for i in ids},
-        "feed": [{**f, "at": _iso(f["at"]), "age": int((stamp - f["at"]).total_seconds())} for f in feed],
+        "feed": [_item_out(f, stamp) for f in feed],
+        "logs": {str(i): [_item_out(f, stamp) for f in logs.get(i, [])] for i in ids},
+        "cursor": cursor,
     }
+
+
+
+# ----------------------------------------------------------------------------- the activity: every exchange, one line
+ACT_KIND_RU = {"ask": "запрос помощи", "invite": "приглашение", "join": "подключение", "decline": "отказ", "assign": "поручение",
+               "report": "отчёт", "note": "заметка", "ask_status": "запрос статуса", "recalled": "отозван", "left": "выход",
+               "leader": "смена ведущего", "done": "завершение", "stop": "остановка", "approval": "одобрение",
+               "approved": "одобрено", "leave": "выход"}
+_ARG_KEYS = ("query", "q", "text", "name", "skill", "path", "title", "to", "who", "goal", "message")
+
+
+def _args_line(details) -> str:
+    args = (details or {}).get("args") if isinstance(details, dict) else None
+    if not isinstance(args, dict) or not args:
+        return ""
+    keys = [k for k in _ARG_KEYS if k in args] or list(args)[:1]
+    return " · ".join(f"{k}: {' '.join(str(args[k]).split())[:80]}" for k in keys[:2])
+
+
+def _cursor_of(s) -> dict:
+    from .models import NetMemory, NetSpend
+    return {"e": s.query(func.max(NetEvent.id)).scalar() or 0, "s": s.query(func.max(NetSpend.id)).scalar() or 0,
+            "m": s.query(func.max(NetMemory.id)).scalar() or 0, "a": s.query(func.max(NetA2AEvent.id)).scalar() or 0}
+
+
+def activity(s, ids, since, after: dict | None = None, limit: int = 600):
+    """Every exchange of the agents `ids` since `since` (or after the cursor `after`), newest first, one line each: the
+    tool it called (with what), the model it asked (for which role, how long), what it wrote to the memory, the skill it
+    took, the file it touched, what it said to the team. Returns the lines and the cursor of the newest rows."""
+    from .models import NetMemory, NetSpend
+    ids = list(ids or [])
+    cursor = _cursor_of(s)
+    if not ids:
+        return [], cursor
+    after = after or {}
+    out = []
+
+    def add(key, at, agent_id, to, group, text, ok=True, ms=None):
+        at = _aware(at)
+        if at:
+            out.append({"key": key, "at": at, "agent": agent_id, "to": to, "group": group, "text": " ".join(str(text).split())[:220],
+                        "ok": bool(ok), "ms": int(ms) if ms else None})
+
+    q = (s.query(NetEvent.id, NetEvent.agent_id, NetEvent.action, NetEvent.target, NetEvent.at, NetEvent.details)
+         .filter(NetEvent.agent_id.in_(ids), NetEvent.at >= since,
+                 (NetEvent.action.like("mcp.%")) | (NetEvent.action == "hub.take") | (NetEvent.action.like("files.%"))
+                 | (NetEvent.action.like("agent:%"))))
+    if after.get("e") is not None:
+        q = q.filter(NetEvent.id > int(after["e"]))
+    for eid, agent_id, action, target, at, details in q.order_by(NetEvent.id.desc()).limit(limit):
+        details = details if isinstance(details, dict) else {}
+        if action == "mcp.denied":
+            continue
+        if action.startswith("mcp."):
+            name = action[4:]
+            line = _args_line(details)
+            add(f"e{eid}", at, agent_id, f"tool:{name}", _tool_group(name), name + (f" — {line}" if line else ""),
+                details.get("ok", True), details.get("ms"))
+        elif action == "hub.take":
+            name = str(target or "").split(":", 1)[-1]
+            add(f"e{eid}", at, agent_id, f"skill:{name}", "skill", f"hub.take — {name}")
+        elif action.startswith("files."):
+            path = str(target or "")[5:] if str(target or "").startswith("file:") else str(target or "")
+            add(f"e{eid}", at, agent_id, f"folder:{_folder(path)}", "folder", f"{action} — {path}")
+        else:  # agent:… — what the agent wrote to the journal itself
+            skill = str(details.get("skill") or "") if action == "agent:skill_used" else ""
+            add(f"e{eid}", at, agent_id, f"skill:{skill}" if skill else None, "skill" if skill else "sysai",
+                f"{action[6:]} — {skill or target or ''}".rstrip(" —"))
+    q = (s.query(NetSpend.id, NetSpend.agent_id, NetSpend.role, NetSpend.model, NetSpend.at, NetSpend.ms, NetSpend.ok,
+                 NetSpend.error, NetSpend.prompt_tokens, NetSpend.completion_tokens)
+         .filter(NetSpend.agent_id.in_(ids), NetSpend.at >= since, NetSpend.model != ""))
+    if after.get("s") is not None:
+        q = q.filter(NetSpend.id > int(after["s"]))
+    for sid, agent_id, role, model, at, ms, ok, error, pt, ct in q.order_by(NetSpend.id.desc()).limit(limit):
+        role = role or ""
+        via = role in ("workers", "swarm")
+        label = ROLE_VIA_RU.get(role) or ROLE_NODE_RU.get(role, role)
+        tail = f" · {int(pt or 0)}→{int(ct or 0)} ток." if (pt or ct) else ""
+        add(f"s{sid}", at, agent_id, f"{role}:{agent_id}" if via else f"model:{model}", "swarm" if role == "swarm" else
+            "sub" if role == "workers" else "model", f"{label} — {model}{tail}" + (f" · {error}" if error else ""), ok, ms)
+    q = (s.query(NetMemory.id, NetMemory.agent_id, NetMemory.bank, NetMemory.at, NetMemory.text)
+         .filter(NetMemory.agent_id.in_(ids), NetMemory.at >= since))
+    if after.get("m") is not None:
+        q = q.filter(NetMemory.id > int(after["m"]))
+    for mid, agent_id, bank, at, text in q.order_by(NetMemory.id.desc()).limit(limit // 3):
+        add(f"m{mid}", at, agent_id, f"bank:{bank}", "bank", f"запись в {bank} — {text or ''}")
+    q = (s.query(NetA2AEvent.id, NetA2AEvent.agent_id, NetA2AEvent.kind, NetA2AEvent.text, NetA2AEvent.at, NetA2AEvent.data,
+                 NetA2AEvent.mission_id)
+         .filter(NetA2AEvent.agent_id.in_(ids), NetA2AEvent.at >= since))
+    if after.get("a") is not None:
+        q = q.filter(NetA2AEvent.id > int(after["a"]))
+    rows = q.order_by(NetA2AEvent.id.desc()).limit(limit // 3).all()
+    members = {}
+    want = {int(d["to"]) for *_r, d, _m in rows if isinstance(d, dict) and str(d.get("to") or "").isdigit()}
+    if want:
+        members = {m.id: m.agent_id for m in s.query(NetA2AMember).filter(NetA2AMember.id.in_(want))}
+    for aid, agent_id, kind, text, at, data, _mission in rows:
+        data = data if isinstance(data, dict) else {}
+        other = members.get(int(data["to"])) if str(data.get("to") or "").isdigit() else None
+        add(f"a{aid}", at, agent_id, f"agent:{other}" if other else None, "a2a",
+            f"{ACT_KIND_RU.get(kind, kind)} — {text or ''}")
+    out.sort(key=lambda r: (r["at"], r["key"]), reverse=True)
+    return out, cursor
+
+
+def _item_out(f, stamp) -> dict:
+    return {**f, "at": _iso(f["at"]), "age": max(0, int((stamp - f["at"]).total_seconds()))}
+
+
+def visible_agents(s, user: dict) -> tuple:
+    """The agents a person sees on the page: a superuser — every one, a person — the departments of his agents."""
+    boss = user.get("role") == "superuser"
+    agents = s.query(NetAgent).filter(NetAgent.status != "disabled").order_by(NetAgent.name).all()
+    # an agent without a department opens no department: the other department-less agents stay hidden
+    mine_depts = {a.department_id for a in agents if a.user_id == user.get("id") and a.department_id is not None}
+    return [a for a in agents if boss or a.department_id in mine_depts or a.user_id == user.get("id")], mine_depts
+
+
+PULSE_WINDOW = 600           # a pulse looks back at most this many seconds
+
+
+def pulse(user: dict, cursor: dict | None) -> dict:
+    """What happened since the cursor: the page polls it every second and pulses the thread of each new line."""
+    stamp = now()
+    with SessionLocal() as s:
+        seen, _depts = visible_agents(s, user)
+        ids = [a.id for a in seen]
+        if not cursor:
+            items, new = activity(s, ids, stamp - dt.timedelta(seconds=10))
+        else:
+            items, new = activity(s, ids, stamp - dt.timedelta(seconds=PULSE_WINDOW), after=cursor, limit=200)
+        return {"cursor": new, "items": [_item_out(f, stamp) for f in items[:200]]}
 
 
 def board(user: dict) -> dict:
@@ -1230,10 +1350,7 @@ def board(user: dict) -> dict:
     stamp = now()
     boss = user.get("role") == "superuser"
     with SessionLocal() as s:
-        agents = s.query(NetAgent).filter(NetAgent.status != "disabled").order_by(NetAgent.name).all()
-        # an agent without a department opens no department: the other department-less agents stay hidden
-        mine_depts = {a.department_id for a in agents if a.user_id == user.get("id") and a.department_id is not None}
-        seen_agents = [a for a in agents if boss or a.department_id in mine_depts or a.user_id == user.get("id")]
+        seen_agents, mine_depts = visible_agents(s, user)
         depts = {d.id: d.name for d in s.query(Department).all()}
         people = []
         for a in seen_agents:

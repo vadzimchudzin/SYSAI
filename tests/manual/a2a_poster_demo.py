@@ -1,5 +1,5 @@
-"""A demo board for the A2A map (the poster): a department ОПО of seven agents, one mission with a tree, real-looking
-traffic to every service, some of it fresh — then the page is served on http://127.0.0.1:8765 (login sysai / pw).
+"""A demo board for the A2A map: a department ОПО of seven agents, one joint work with a tree, real-looking traffic to
+every service, some of it fresh — then the page is served on http://127.0.0.1:8765 (login sysai / pw).
 
     python tests/manual/a2a_poster_demo.py            # serve until Ctrl+C
     python tests/manual/a2a_poster_demo.py --shot out.png   # serve, take a screenshot with Playwright, exit
@@ -112,13 +112,19 @@ MODELS = (("", "anthropic/claude-sonnet-4.5"), ("", "anthropic/claude-sonnet-4.5
           ("memory", "openai/text-embedding-3-small"))
 WORKERS = "qwen/qwen3-coder"
 BEE = "deepseek/deepseek-v3.2"
+ARGS = {"recall": {"query": "уставки насосов Благовещенск"}, "memory_remember": {"text": "датчики уровня 4–20 мА"},
+        "files_read": {"path": "ОПО/Благовещенск/Э3_лист3.pdf"}, "files_write": {"path": "ОПО/Благовещенск/spec.xlsx"},
+        "files_find": {"query": "CMT3072X"}, "hub_search": {"query": "machine expert"}, "hub_take": {"name": "plc-check"},
+        "plc_check": {"path": "ОПО/Благовещенск/plc/main.st"}, "spec_build": {"path": "ОПО/Благовещенск/Э3.pdf"},
+        "a2a_report": {"text": "лист 3 сверен"}, "notify_me": {"text": "спецификация готова"}, "people": {"q": "ОПО"},
+        "swarm_run": {"goal": "сверить 20 сигналов DI/DO"}, "a2a_assign": {"title": "Экраны CMT3072X"}}
 
 
-def traffic(stop):
+def traffic(stop, pause=1.5):
     """Keeps the field alive the way a working department does: every second or two an agent calls a tool, asks a model,
-    the bees of a swarm and the sub-agents speak."""
+    writes to the memory; the streams of a swarm and the sub-agents ask their models."""
     from app.db import SessionLocal, now
-    from app.net.models import NetAgent, NetEvent, NetSpend
+    from app.net.models import NetAgent, NetEvent, NetMemory, NetSpend
     rnd = random.Random(11)
     with SessionLocal() as s:
         ids = [(a.id, a.name) for a in s.query(NetAgent).order_by(NetAgent.id)]
@@ -128,11 +134,20 @@ def traffic(stop):
         stamp = now()
         with SessionLocal() as s:
             aid, name = rnd.choice(ids[:6])
-            if rnd.random() < 0.55:
-                s.add(NetEvent(action="mcp." + rnd.choice(TOOLS), actor=name, actor_kind="agent", agent_id=aid, at=stamp))
+            r = rnd.random()
+            if r < 0.5:
+                tool = rnd.choice(TOOLS)
+                s.add(NetEvent(action="mcp." + tool, actor=name, actor_kind="agent", agent_id=aid, at=stamp,
+                               details={"args": ARGS.get(tool, {}), "ok": rnd.random() > 0.04, "ms": rnd.randint(12, 900)}))
+            elif r < 0.6:
+                s.add(NetMemory(agent_id=aid, bank=rnd.choice(("sysai", "opo-проекты")), at=stamp,
+                                text=rnd.choice(("Благовещенск: насос Н2 — плавный пуск ATV", "лист 3 Э3 сверен, 14 сигналов",
+                                                 "CMT3072X: экран 800×480")), digest=f"t{rnd.random()}"))
             else:
                 role, model = rnd.choice(MODELS)
-                s.add(NetSpend(day=stamp.strftime("%Y-%m-%d"), agent_id=aid, role=role, model=model, cost=0.01, at=stamp))
+                s.add(NetSpend(day=stamp.strftime("%Y-%m-%d"), agent_id=aid, role=role, model=model, cost=0.01, at=stamp,
+                               ms=rnd.randint(400, 9000), prompt_tokens=rnd.randint(800, 24000),
+                               completion_tokens=rnd.randint(60, 1800)))
             for owner, cells in swarm.items():
                 for _ in range(rnd.randint(0, 3)):
                     s.add(NetSpend(day=stamp.strftime("%Y-%m-%d"), agent_id=owner, role="swarm", model=BEE,
@@ -141,7 +156,7 @@ def traffic(stop):
                 s.add(NetSpend(day=stamp.strftime("%Y-%m-%d"), agent_id=rnd.choice(workers), role="workers", model=WORKERS,
                                conv=f"sub{rnd.randint(1, 3)}", cost=0.002, at=stamp))
             s.commit()
-        stop.wait(1.5)
+        stop.wait(pause)
 
 
 def serve(port=8765):
@@ -184,7 +199,7 @@ if __name__ == "__main__":
     seed()
     srv = serve()
     stop = threading.Event()
-    threading.Thread(target=traffic, args=(stop,), daemon=True).start()
+    threading.Thread(target=traffic, args=(stop, float(os.environ.get("A2A_DEMO_PAUSE", "1.5"))), daemon=True).start()
     if "--shot" in sys.argv:
         out = sys.argv[sys.argv.index("--shot") + 1]
         shot(out)
