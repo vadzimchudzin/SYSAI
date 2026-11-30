@@ -135,7 +135,7 @@ def _report(name: str, verdict: dict, files: list, now: str) -> str:
               f'- Файлов в пакете: {len(files)}, у каждого контрольная сумма SHA-256 в manifest.json.',
               f'- Спецификация: {"механизмов " + str(verdict["spec"]["mechanisms"]) + ", сигналов " + str(verdict["spec"]["signals"]) if verdict["spec"] else "нет"}.',
               '']
-    lines += ['## Что проверил инженер вручную', '']
+    lines += ['## Что инженеру проверить вручную', '']
     lines += [f'- {m}' for m in verdict['manual']] or ['- Ничего не отмечено. Пакет не отправлять без проверки.']
     lines += ['', '## Что в пакете', '']
     for f in files:
