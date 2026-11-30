@@ -1907,6 +1907,27 @@ test('the decisions tree shows what was chosen and what follows, and never makes
       'Machine Expert умеет два языка — язык не подставляется, а спрашивается');
     assert.equal(by(tree, 'panel').value, 'cMT3072X · 1024×600');
     assert.deepEqual(by(tree, 'panel').children.map((r) => r.value), ['EasyBuilder Pro', 'Картинки ОПО']);
+    // two controllers: a row per controller, and the strip by turns gets a step per controller
+    fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({
+      stages: { materials: { state: 'done' }, decisions: { state: 'done' } },
+      facts: { scope: 'full', order: 'sequential', units: [
+        { id: 'PLC1', title: 'Шкаф 1', controller: 'TM241CE40R', program: 'machine_expert', language: 'st', link: 'opcua', panel: 'cMT3072XH' },
+        { id: 'PLC2', title: 'Шкаф 2', controller: 'T60S0T', program: 'haiwell_happy', language: 'ld' }] },
+      units: { PLC1: { plc: { state: 'done' }, build: { state: 'problem', note: 'нет ME' } } } }));
+    const two = projectPipeline(dir);
+    assert.deepEqual(two.steps.map((x) => [x.title, x.state]),
+      [['Материалы', 'done'], ['Решения', 'done'], ['ПЛК 1', 'problem'], ['ПЛК 2', 'todo'], ['Документы', 'todo']]);
+    assert.deepEqual([two.next, two.next_unit], ['hmi', 'PLC1'], 'компиляция у инженера не держит работу');
+    assert.deepEqual(two.stages.find((x) => x.stage === 'plc').units.map((u) => [u.title, u.state]), [['ПЛК 1', 'done'], ['ПЛК 2', 'todo']]);
+    const twoTree = decisions(two, {});
+    assert.equal(by(twoTree, 'units').value, '2');
+    assert.deepEqual(by(twoTree, 'unit_PLC2').children.map((r) => [r.label, r.value]),
+      [['Программа', 'Haiwell Happy'], ['Язык', 'LD'], ['Панель', 'не выбран'], ['Связь', 'не выбран']]);
+    const ask2 = projectPrompts({ name: 'p', path: dir, pipeline: two, sources: [] }).stage('plc', 'PLC2');
+    assert.match(ask2, /для ПЛК 2 \(Шкаф 2, T60S0T, Haiwell Happy; отмечай plc_stage_update с unit: «PLC2»\)/);
+    assert.match(ask2, /программа на ld/);
+    write({ materials: { state: 'done' }, decisions: { state: 'done' }, plc: { state: 'done' } },
+      { scope: 'full', controller: 'TM241CE40R', panel: 'cMT3072X', resolution: [1024, 600], link: 'opcua', style: 'ОПО' });
     assert.equal(by(tree, 'link').value, 'OPC UA');
     assert.match(by(tree, 'link').why, /переменные по именам/);
     assert.equal(by(tree, 'build').value, 'не начата');
@@ -2426,7 +2447,8 @@ test('кнопки проекта кладут плашку, а не прост�
   assert.ok(!/composer\.fill\(text\)/.test(app), 'askInProject не заливает поручение в поле');
   assert.ok(app.includes('composer.chip(title, prompt)'), 'карточки на пустом экране — плашки');
   const proj = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'projects.js'), 'utf8');
-  assert.ok(proj.includes("label: `этап «${s.title}»`") && proj.includes('ASK_LABEL[what]'));
+  assert.ok(proj.includes("`этап «${s.title}»`") && proj.includes('ASK_LABEL[what]'));
+  assert.ok(proj.includes('{ name: info.name, path: info.path, label }'), 'этап поручается плашкой с подписью');
 });
 
 // «Проект собран — скомпилируйте»: плашка компиляции была только на странице проекта; теперь она и в диалоге, под вызовом

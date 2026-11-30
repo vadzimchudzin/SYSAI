@@ -51,6 +51,25 @@ export function decisions(pl, env = {}, pictures = []) {
   const panel = row('panel', 'Панель', panelValue, hmi.serves && facts.panel ? hmi.serves : '', 'panel', withHmi ? [screens, pics] : []);
 
   const link = row('link', 'Связь', facts.link_title, env.linkWhy || 'по моделям контроллера и панели', 'link');
+  // several controllers (two lines, two cabinets): a row per controller with its program, language, panel and link —
+  // what the agent wrote down in facts.units; what is not written stays «не выбран»
+  const units = (pl && pl.units) || [];
+  if (units.length > 1) {
+    const unitRows = units.map((u) => row(`unit_${u.id}`, u.title_short || u.id,
+      [u.title, u.controller].filter(Boolean).join(' · '), '', 'controller', [
+        row(`unit_${u.id}_program`, 'Программа', u.program_title, u.program_title ? '' : 'определится по марке контроллера'),
+        row(`unit_${u.id}_language`, 'Язык', u.language_title, u.program === 'haiwell_happy' ? 'Haiwell Happy — только LD' : '', 'language'),
+        row(`unit_${u.id}_panel`, 'Панель', u.panel, '', withHmi ? 'panel' : ''),
+        row(`unit_${u.id}_link`, 'Связь', u.link_title, '', 'link'),
+      ]));
+    const order = pl.order === 'sequential' ? 'по очереди: ПЛК 1, потом ПЛК 2…' : 'все сразу, этап за этапом';
+    const children = [row('units', 'Контроллеры', `${units.length}`, order, '', unitRows)];
+    if (withPlc && !stage('build').skipped) {
+      children.push(row('build', 'Компиляция', STATE[stage('build').state], 'для каждого контроллера в его среде'));
+    }
+    children.push(row('docs', 'Документы', DOCS[stage('docs').state], 'руководство и паспорт со снимками экранов'));
+    return row('scope', 'Объём', facts.scope_title, SCOPE_WHY[scope] || '', 'scope', children);
+  }
   const children = [controller, panel, link];
   if (withPlc && !stage('build').skipped) {
     children.push(row('build', 'Компиляция', STATE[stage('build').state], plc.program ? `в ${plc.program}` : 'в среде контроллера'));

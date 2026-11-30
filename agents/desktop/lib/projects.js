@@ -70,7 +70,12 @@ const STAGES = [
   ['docs', 'Документы', 'Руководство пользователя и паспорт'],
 ];
 const STATES = ['todo', 'work', 'done', 'problem'];
-const FACTS = ['scope', 'controller', 'panel', 'resolution', 'link', 'language', 'style', 'machine_expert', 'project_file', 'hmi_file', 'doc_file'];
+const FACTS = ['scope', 'controller', 'panel', 'resolution', 'link', 'language', 'style', 'machine_expert', 'project_file', 'hmi_file', 'doc_file', 'units', 'order'];
+// Several controllers on one object (the same as UNIT_STAGES and ORDERS of plcstage.py: a test compares): facts.units
+// lists them, these stages go once per controller; order sequential — a step per controller on the strip (ПЛК 1, ПЛК 2…).
+const UNIT_STAGES = ['plc', 'build', 'hmi'];
+const ORDERS = ['parallel', 'sequential'];
+const PROGRAM_TITLE = { machine_expert: 'Machine Expert', haiwell_happy: 'Haiwell Happy' };
 // The scope of a project, chosen when it is created (the same as SCOPES and SKIP of plcstage.py: a test compares).
 // The stages a scope leaves out are skipped: not work to do. No scope written down — the whole project.
 const SCOPES = [
@@ -133,11 +138,11 @@ function pipeline(dir) {
     data = JSON.parse(fs.readFileSync(path.join(dir, 'pipeline.json'), 'utf8').replace(/^\uFEFF/, ''));
   } catch { /* not started */ }
   const src = data && typeof data.stages === 'object' && data.stages ? data.stages : {};
-  const stages = STAGES.map(([stage, title, goal]) => {
-    const s = src[stage] && typeof src[stage] === 'object' ? src[stage] : {};
-    return { stage, title, goal, state: STATES.includes(s.state) ? s.state : 'todo', note: String(s.note || '').slice(0, 500),
-      updated: String(s.updated || '') };
-  });
+  const one = (s) => {
+    const x = s && typeof s === 'object' ? s : {};
+    return { state: STATES.includes(x.state) ? x.state : 'todo', note: String(x.note || '').slice(0, 500), updated: String(x.updated || '') };
+  };
+  const stages = STAGES.map(([stage, title, goal]) => ({ stage, title, goal, ...one(src[stage]) }));
   const facts = {};
   const f = data && typeof data.facts === 'object' && data.facts ? data.facts : {};
   for (const k of FACTS) if (f[k] !== undefined && f[k] !== null && f[k] !== '') facts[k] = f[k];
@@ -147,9 +152,64 @@ function pipeline(dir) {
   const scope = isScope(facts.scope) ? facts.scope : 'full';
   facts.scope_title = SCOPES.find(([k]) => k === scope)[1];
   for (const s of stages) s.skipped = SKIP[scope].includes(s.stage);
-  const next = stages.find((s) => s.state !== 'done' && !s.skipped);
-  return { stages, facts, scope, next: next ? next.stage : '', done: stages.filter((s) => s.state === 'done').length,
-    started: stages.some((s) => s.state !== 'todo') };
+  // the controllers of the object: a list of objects with an id each; anything else is not read (one controller)
+  const units = (Array.isArray(facts.units) ? facts.units : [])
+    .filter((u) => u && typeof u === 'object' && typeof u.id === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,15}$/.test(u.id))
+    .map((u, i) => ({ ...u, n: i + 1, title_short: `ПЛК ${i + 1}`, program_title: PROGRAM_TITLE[u.program] || '',
+      link_title: LINKS[u.link] || u.link || '', language_title: LANGUAGES[u.language] || u.language || '' }));
+  if (units.length) facts.units = units; else delete facts.units;
+  const order = ORDERS.includes(facts.order) ? facts.order : 'parallel';
+  const multi = units.length > 1 ? units : [];
+  const per = {};
+  const saved = data && typeof data.units === 'object' && data.units ? data.units : {};
+  for (const u of multi) {
+    const row = saved[u.id] && typeof saved[u.id] === 'object' ? saved[u.id] : {};
+    per[u.id] = Object.fromEntries(UNIT_STAGES.map((k) => [k, one(row[k])]));
+  }
+  const together = (rows) => {
+    const states = rows.map((r) => r.state);
+    const state = states.every((x) => x === 'done') ? 'done' : states.includes('problem') ? 'problem'
+      : states.some((x) => x === 'work' || x === 'done') ? 'work' : 'todo';
+    const last = rows.reduce((a, r) => (!a || (r.updated || '') > (a.updated || '') ? r : a), null) || { note: '', updated: '' };
+    return { state, note: last.note, updated: last.updated };
+  };
+  let next = '';
+  let nextUnit = '';
+  if (multi.length) {
+    for (const s of stages) {
+      if (!UNIT_STAGES.includes(s.stage)) continue;
+      Object.assign(s, together(multi.map((u) => per[u.id][s.stage])));
+      s.units = multi.map((u) => ({ unit: u.id, title: u.title_short, name: u.title || '', ...per[u.id][s.stage] }));
+    }
+    const body = order === 'sequential'
+      ? multi.flatMap((u) => UNIT_STAGES.map((k) => [k, u.id]))
+      : UNIT_STAGES.flatMap((k) => multi.map((u) => [k, u.id]));
+    const work = [['materials', ''], ['decisions', ''], ...body, ['docs', '']].filter(([k]) => !SKIP[scope].includes(k));
+    const stateOf = ([k, id]) => (id ? per[id][k] : stages.find((s) => s.stage === k)).state;
+    // a build waiting for the engineer (problem) does not hold the next controller up: the work goes on past it
+    const open = work.filter((w) => stateOf(w) !== 'done');
+    const pending = open.find((w) => !(w[0] === 'build' && stateOf(w) === 'problem')) || open[0];
+    if (pending) [next, nextUnit] = pending;
+  } else {
+    const first = stages.find((s) => s.state !== 'done' && !s.skipped);
+    next = first ? first.stage : '';
+  }
+  // the strip the window draws: for «по очереди» a step per controller between the decisions and the documents
+  let steps = stages;
+  if (multi.length && order === 'sequential') {
+    steps = stages.filter((s) => s.stage === 'materials' || s.stage === 'decisions');
+    for (const u of multi) {
+      const parts = STAGES.filter(([k]) => UNIT_STAGES.includes(k))
+        .map(([k, title]) => ({ stage: k, title, ...per[u.id][k], skipped: SKIP[scope].includes(k) }));
+      const live = parts.filter((p) => !p.skipped);
+      steps.push({ stage: 'unit', unit: u.id, title: u.title_short, goal: [u.title, u.controller, u.program_title].filter(Boolean).join(' · '),
+        ...together(live.length ? live : parts), skipped: false, parts });
+    }
+    steps.push(...stages.filter((s) => s.stage === 'docs'));
+  }
+  return { stages, steps, facts, scope, order, units: multi, next, next_unit: nextUnit,
+    done: stages.filter((s) => s.state === 'done').length,
+    started: stages.some((s) => s.state !== 'todo') || Object.values(per).some((r) => Object.values(r).some((x) => x.state !== 'todo')) };
 }
 
 class Projects {
@@ -534,8 +594,10 @@ function prompts(info) {
   const where = `Папка проекта: ${info.path}${roles ? `\n${roles}` : ''}`;
   const pl = info.pipeline || pipeline(info.path);
   const next = pl.stages.find((s) => s.stage === pl.next);
+  const nextUnit = pl.next_unit && (pl.units || []).find((u) => u.id === pl.next_unit);
   const resume = pl.started && next
-    ? `Работа уже начата: продолжай с этапа «${next.title}» (ход — в pipeline.json, решения — в project.md).`
+    ? `Работа уже начата: продолжай с этапа «${next.title}»${nextUnit ? ` для ${nextUnit.title_short} (unit ${nextUnit.id})` : ''} `
+      + '(ход — в pipeline.json, решения — в project.md).'
     : 'Начни с материалов.';
   const scope = isScope(pl.scope) ? pl.scope : 'full';
   const head = scope === 'plc' ? `Сделай для проекта «${info.name}» только программу ПЛК, с нуля, по навыку plc-project.`
@@ -566,7 +628,12 @@ function prompts(info) {
       + 'В materials лежит готовый проект: программа ПЛК и экраны панели. Разбери, как он устроен (plc_style, plc_check, '
       + 'экраны — ebpro-cmtp), запиши стиль в style.md, что сделано неудачно — отдельным разделом, и предложи стиль в Хаб.',
     create: `${head} ${where}\n${route}`
-      + `В materials — всё, что есть: ТЗ, схемы, чертежи. Иди по этапам и отмечай каждый (plc_stage_update): ${steps} → `
+      + 'В materials — всё, что есть: ТЗ, схемы, чертежи. Сначала быстрый первый прогон по схемам: сколько на объекте '
+      + 'контроллеров (линии, шкафы), какие у каждого контроллер и панель — plc_units скажет среду, языки и связь с '
+      + '«рекомендую»; модули расширения под каналы — hw_modules (экономно: на 12 входов — 16-канальный). Контроллеров '
+      + 'больше одного — спроси меня карточкой: делать все сразу или по очереди, запиши facts units и order; тогда '
+      + 'этапы программы, компиляции и экранов отмечай для каждого (unit). '
+      + `Иди по этапам и отмечай каждый (plc_stage_update): ${steps} → `
       + 'в конце предложи мне документацию. В plc, hmi и docs — только готовые файлы (.project, проект панели, .docx); '
       + 'Среда — часть решений, а не догадка: назови контроллер и панель по ТЗ (марка, серия), чем каждый открывается '
       + '(Schneider M2xx/M5xx — Machine Expert; Haiwell — Haiwell Happy; панели Weintek cMT/eMT — EasyBuilder Pro; '
@@ -616,13 +683,19 @@ function prompts(info) {
         + 'Machine Expert: генератор пишет ST, LD для него пока не генерируется — так и скажи; Haiwell: только LD, hawell_export пишет проект .gpc'),
       style: ask('стиль проекта', 'навыки style-… в Хабе: hub_search; нет — предложи разобрать готовый проект'),
     },
-    stage: (stage) => {
+    stage: (stage, unit = '') => {
       const s = pl.stages.find((x) => x.stage === stage);
-      return s ? `Проект «${info.name}», навык plc-project. ${where}\nЗаймись этапом «${s.title}» (${s.goal.toLowerCase()})`
-        + `${s.note ? `. Сейчас о нём записано: ${s.note}` : ''}. Предыдущие этапы и решения — в pipeline.json и project.md.` : '';
+      if (!s) return '';
+      const u = unit && (pl.units || []).find((x) => x.id === unit);
+      const of = u ? (s.units || []).find((x) => x.unit === u.id) || {} : s;
+      const who = u ? ` для ${u.title_short} (${[u.title, u.controller, u.program_title].filter(Boolean).join(', ')}; `
+        + `отмечай plc_stage_update с unit: «${u.id}»)` : '';
+      const goal = u && (u.language === 'ld' || u.program === 'haiwell_happy') ? s.goal.replace(/\bST\b/g, 'LD') : s.goal;
+      return `Проект «${info.name}», навык plc-project. ${where}\nЗаймись этапом «${s.title}»${who} (${goal.toLowerCase()})`
+        + `${of.note ? `. Сейчас о нём записано: ${of.note}` : ''}. Предыдущие этапы и решения — в pipeline.json и project.md.`;
     },
   };
 }
 
 module.exports = { Projects, ProjectsError, prompts, pipeline, groupOf, cleanName, storageFiles, isResult, isService, workPlace, guessRole, PARTS, STAGES, RESULTS, SERVICE, WORK,
-  ROLES, SOURCES, DIALOGS, SCOPES, SKIP };
+  ROLES, SOURCES, DIALOGS, SCOPES, SKIP, UNIT_STAGES, ORDERS };

@@ -493,6 +493,11 @@ html[data-theme="light"] .upd-text span { color: var(--muted); }
 .pj-step.skipped { opacity: .45; cursor: default; } .pj-step.skipped::before { background: var(--line); }
 .pj-step.skipped .n { background: transparent; box-shadow: inset 0 0 0 1px var(--line2); }
 .pj-step.skipped .t { text-decoration: line-through; text-decoration-color: var(--faint); }
+/* several controllers: a stage done for all together shows a dot per controller; by turns — a step per controller */
+.pj-units { display: flex; gap: 3px; justify-content: center; margin-top: -2px; }
+.pj-unit { width: 6px; height: 6px; border-radius: 50%; background: var(--line2); }
+.pj-unit.done { background: var(--green); } .pj-unit.work { background: var(--clay); } .pj-unit.problem { background: var(--amber); }
+.pj-step.unit .t { font-weight: 600; }
 /* «Что выбрано» — the decisions of the project as a tree */
 .pj-tree { flex: none; margin: 10px 12px 0; padding: 9px 11px 10px; border-radius: var(--r); background: var(--card); box-shadow: inset 0 0 0 1px var(--line); font-size: 12px; }
 .pj-tree-hd { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 6px; color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }

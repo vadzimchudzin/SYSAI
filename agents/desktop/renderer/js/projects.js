@@ -269,6 +269,20 @@ export class ProjectsView {
           h('span', { text: side.program }))
           : h('span', { class: 'prog none', text: 'программы пока нет' }),
         side.what === 'Экраны' && env.resolution ? h('span', { class: 'tail', text: env.resolution }) : null);
+      const units = (info.pipeline && info.pipeline.units) || [];
+      if (units.length > 1) {
+        // several controllers: a line per controller — its program, its panel, its link (facts.units of pipeline.json)
+        for (const u of units) {
+          box.append(h('div', { class: 'pj-where-row' },
+            h('span', { class: 'w', text: u.title_short }),
+            h('span', { class: 'what', title: u.title || '', text: [u.controller || 'не выбран', u.panel].filter(Boolean).join(' · ') }),
+            h('span', { class: 'arr', text: '→' }),
+            h('span', { class: `prog${u.program_title ? '' : ' none'}`, text: u.program_title || 'программа не определена' }),
+            u.link_title ? h('span', { class: 'tail', text: u.link_title }) : null));
+        }
+        box.hidden = false;
+        return;
+      }
       box.append(row(env.plc || { what: 'ПЛК' }), row(env.hmi || { what: 'Экраны' }));
       if (env.link) box.append(h('div', { class: 'pj-where-note', text: `Связь: ${String(env.link).toUpperCase()}` }));
       if (!(env.plc && env.plc.fact) || !(env.hmi && env.hmi.fact)) {
@@ -320,25 +334,44 @@ export class ProjectsView {
   // step is not work to do and is not a button.
   _pipeline(info) {
     const pl = info.pipeline;
-    const live = pl.stages.filter((s) => !s.skipped);
-    const current = live.find((s) => s.state === 'problem') || live.find((s) => s.state === 'work')
-      || live.find((s) => s.stage === pl.next);
+    // several controllers by turns: a step per controller (ПЛК 1, ПЛК 2…); together — the stages with a mark per controller
+    const all = pl.steps || pl.stages;
+    const live = all.filter((s) => !s.skipped);
+    const isNext = (s) => (s.stage === 'unit' ? s.unit === pl.next_unit && ['plc', 'build', 'hmi'].includes(pl.next) : s.stage === pl.next);
+    const current = live.find((s) => s.state === 'problem') || live.find((s) => s.state === 'work') || live.find(isNext);
+    const ask = (stage, unit, label) => this.hooks.ask && this.hooks.ask(
+      (info.prompts.unitStages && unit && info.prompts.unitStages[unit] && info.prompts.unitStages[unit][stage]) || info.prompts.stages[stage],
+      { name: info.name, path: info.path, label });
+    const marks = (s) => (s.units && s.units.length ? h('span', { class: 'pj-units' }, ...s.units.map((u) => h('i', {
+      class: `pj-unit ${u.state}`, title: `${u.title}${u.name ? ` · ${u.name}` : ''}: ${STATE_TEXT[u.state]}${u.note ? `\n${u.note}` : ''}`,
+    }))) : null);
     let n = 0;
-    const steps = h('div', { class: 'pj-steps' }, ...pl.stages.map((s) => {
+    const steps = h('div', { class: 'pj-steps' }, ...all.map((s) => {
       if (s.skipped) {
         return h('div', { class: 'pj-step skipped', title: `${s.title}: не делаем — объём проекта «${pl.facts.scope_title || ''}»` },
           h('span', { class: 'n' }, h('i', { text: '–' })), h('span', { class: 't', text: s.title }));
       }
       n += 1;
+      const unitStep = s.stage === 'unit';
+      // a step of a controller asks for its next stage not done yet; the parts are in the hint
+      const part = unitStep ? (s.parts.find((p) => !p.skipped && p.state !== 'done') || s.parts.find((p) => !p.skipped) || s.parts[0]) : null;
+      const hint = unitStep
+        ? `${s.title}${s.goal ? ` · ${s.goal}` : ''}: ${STATE_TEXT[s.state]}.\n`
+          + s.parts.map((p) => `${p.title}: ${p.skipped ? 'не делаем' : STATE_TEXT[p.state]}${p.note ? ` — ${p.note}` : ''}`).join('\n')
+          + `\nНажмите — поручить агенту: «${part.title}» для ${s.title}.`
+        : `${s.title}: ${STATE_TEXT[s.state]}. ${s.goal}.${s.note ? `\n${s.note}` : ''}\nНажмите — поручить этот этап агенту.`;
       return h('button', {
-        class: `pj-step ${s.state}${current && current.stage === s.stage ? ' cur' : ''}`,
-        title: `${s.title}: ${STATE_TEXT[s.state]}. ${s.goal}.${s.note ? `\n${s.note}` : ''}\nНажмите — поручить этот этап агенту.`,
-        onclick: () => this.hooks.ask && this.hooks.ask(info.prompts.stages[s.stage], { name: info.name, path: info.path, label: `этап «${s.title}»` }),
+        class: `pj-step ${s.state}${current && current === s ? ' cur' : ''}${unitStep ? ' unit' : ''}`,
+        title: hint,
+        onclick: () => (unitStep ? ask(part.stage, s.unit, `этап «${part.title}» · ${s.title}`) : ask(s.stage, '', `этап «${s.title}»`)),
       }, h('span', { class: 'n' }, s.state === 'done' ? icon('check', 'sm') : s.state === 'problem' ? icon('alert', 'sm') : h('i', { text: String(n) })),
-      h('span', { class: 't', text: s.title }));
+      h('span', { class: 't', text: s.title }), marks(s));
     }));
-    const note = current && (current.note || pl.started) ? h('div', { class: `pj-note ${current.state}` },
-      h('b', { text: `${current.title}: ${STATE_TEXT[current.state]}` }), current.note ? h('span', { text: current.note }) : null) : null;
+    const noteOf = current && current.stage === 'unit'
+      ? (current.parts.find((p) => p.state === 'problem') || current.parts.find((p) => p.state === 'work') || {}).note || ''
+      : current && current.note;
+    const note = current && (noteOf || pl.started) ? h('div', { class: `pj-note ${current.state}` },
+      h('b', { text: `${current.title}: ${STATE_TEXT[current.state]}` }), noteOf ? h('span', { text: noteOf }) : null) : null;
     return h('div', { class: 'pj-pipe' }, steps, note);
   }
 

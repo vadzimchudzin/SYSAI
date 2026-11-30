@@ -234,9 +234,9 @@
     pathForFile: () => '',
   };
   localStorage.setItem('sysai.session.last', scene === 'empty' ? '' : scene === 'kept' ? 's-kept' : 's-work');
-  localStorage.setItem('sysai.project', scene === 'scope' ? 'Шкаф СП-2 экраны' : 'Элеватор Благовещенск');
+  localStorage.setItem('sysai.project', scene === 'scope' ? 'Шкаф СП-2 экраны' : scene === 'units' ? 'ЛПЗС Достоево — два шкафа' : 'Элеватор Благовещенск');
   localStorage.removeItem('sysai.pane.open');
-  if (scene === 'work' || scene === 'scope') addEventListener('load', () => setTimeout(() => document.getElementById('nav-projects').click(), 200));
+  if (scene === 'work' || scene === 'scope' || scene === 'units') addEventListener('load', () => setTimeout(() => document.getElementById('nav-projects').click(), 200));
   // ?scene=new — «Новый проект»: имя и выбор объёма (полностью / только ПЛК / только экраны)
   if (scene === 'new') {
     localStorage.removeItem('sysai.project');

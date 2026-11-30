@@ -21,7 +21,7 @@ const files = require('./lib/files');
 const storage = require('./lib/storage');
 const convExport = require('./lib/export');
 const { storageFiles } = require('./lib/projects');
-const { Projects, prompts: projectPrompts, STAGES: projectStages } = require('./lib/projects');
+const { Projects, prompts: projectPrompts, STAGES: projectStages, UNIT_STAGES: projectUnitStages } = require('./lib/projects');
 const shortcuts = require('./lib/shortcuts');
 const { Bridge } = require('./lib/bridge');
 const rules = require('./lib/rules');
@@ -1040,7 +1040,10 @@ function ipc() {
   handle('projects:info', async (name) => {
     const info = await projects.info(String(name || ''));
     const { stage, ...pr } = projectPrompts(info);
-    return { ...info, prompts: { ...pr, stages: Object.fromEntries(projectStages.map(([key]) => [key, stage(key)])) } };
+    // several controllers: the stages plc, build, hmi are asked for one controller at a time
+    const unitStages = Object.fromEntries(((info.pipeline && info.pipeline.units) || []).map((u) => [u.id,
+      Object.fromEntries(projectUnitStages.map((key) => [key, stage(key, u.id)]))]));
+    return { ...info, prompts: { ...pr, stages: Object.fromEntries(projectStages.map(([key]) => [key, stage(key)])), unitStages } };
   });
   handle('projects:add', (name, paths) => projects.add(String(name || ''), Array.isArray(paths) ? paths.map(need) : []));
   handle('projects:tidy', (name) => projects.tidy(String(name || '')));
