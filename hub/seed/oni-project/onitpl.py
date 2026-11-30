@@ -21,3 +21,57 @@ NUMBER = '<GraphicsBase i:type="NumericCharInfo"><GraphicsName>Numerical Value/C
 RECT = '<GraphicsBase i:type="RectangleInfo"><GraphicsName>Rectangle</GraphicsName><IconKey>Icon.FlexemStudio.Rectangle</IconKey><UniqueId>{uid}</UniqueId><ZIndex>{z}</ZIndex><Comment/><ComponentId>1</ComponentId><DisplayInfo><VisibilityInfo><ConditionCollection/></VisibilityInfo></DisplayInfo><DynamicGraphInfo><ComponentType>Rectangle</ComponentType><ControlAddress><Abbreviation/><AddressLabelIsVisible>true</AddressLabelIsVisible><AddressType>Word</AddressType><DataTypeIsVisible>true</DataTypeIsVisible><DeviceAndAbbreviation/><Id>6077aefa-ecb2-429a-83b3-78398942a825</Id><SpeedIsVisible>true</SpeedIsVisible><SysRegIsEnabled>true</SysRegIsEnabled><SysRegIsVisible>true</SysRegIsVisible><UseAddressReferenceIsVisible>true</UseAddressReferenceIsVisible><UseStationReferenceIsVisible>true</UseStationReferenceIsVisible><WordCountIsVisible>true</WordCountIsVisible><Version>4</Version><TagName/><NewSubAddressIndexType>Constant</NewSubAddressIndexType></ControlAddress></DynamicGraphInfo><LampInfo><Color>Black</Color><ComponentType>Rectangle</ComponentType><ControlAddress><Abbreviation/><AddressLabelIsVisible>true</AddressLabelIsVisible><DataTypeIsVisible>true</DataTypeIsVisible><DeviceAndAbbreviation/><Id>84f6cb2e-99f9-42a2-88a9-df5a7500f12b</Id><SpeedIsVisible>true</SpeedIsVisible><SysRegIsEnabled>true</SysRegIsEnabled><SysRegIsVisible>true</SysRegIsVisible><UseAddressReferenceIsVisible>true</UseAddressReferenceIsVisible><UseStationReferenceIsVisible>true</UseStationReferenceIsVisible><WordCountIsVisible>true</WordCountIsVisible><Version>4</Version><TagName/><NewSubAddressIndexType>Constant</NewSubAddressIndexType></ControlAddress><Fill><BackgroundFillColor>{fill}</BackgroundFillColor><ForegroundFillColor>White</ForegroundFillColor><GradientOrientation>Vertical</GradientOrientation><TextureUri>pack://application:,,,/Flexem.Studio.Models;component/Images/Textures/texture00200.png</TextureUri></Fill><Frequency>1</Frequency><ControlWordAddress><Abbreviation/><AddressLabelIsVisible>true</AddressLabelIsVisible><AddressType>Word</AddressType><DataTypeIsVisible>true</DataTypeIsVisible><DeviceAndAbbreviation/><Id>baa6204d-8ab6-401e-9b11-4b79d9877d7e</Id><SpeedIsVisible>true</SpeedIsVisible><SysRegIsEnabled>true</SysRegIsEnabled><SysRegIsVisible>true</SysRegIsVisible><UseAddressReferenceIsVisible>true</UseAddressReferenceIsVisible><UseStationReferenceIsVisible>true</UseStationReferenceIsVisible><WordCountIsVisible>true</WordCountIsVisible><Version>4</Version><TagName/><NewSubAddressIndexType>Constant</NewSubAddressIndexType></ControlWordAddress><LampWordAddressList/><Version>2</Version></LampInfo><NormalInfo><BorderStyle><LineColor>{line}</LineColor><LineWidth>1</LineWidth></BorderStyle><Fill><BackgroundFillColor>{fill}</BackgroundFillColor><ForegroundFillColor>White</ForegroundFillColor><GradientOrientation>Vertical</GradientOrientation><TextureUri>pack://application:,,,/Flexem.Studio.Models;component/Images/Textures/texture00200.png</TextureUri><UseFill>true</UseFill></Fill><Position><Height>{h}</Height><MaxHeight>INF</MaxHeight><MaxWidth>INF</MaxWidth><MinHeight>1</MinHeight><MinWidth>1</MinWidth><Width>{w}</Width><X>{x}</X><Y>{y}</Y></Position><Radius/><Rotate/><Shadow><ShadowColor>Black</ShadowColor><ShadowX>4</ShadowX><ShadowY>4</ShadowY></Shadow></NormalInfo></GraphicsBase>'
 
 LINE = '<GraphicsBase i:type="LineInfo"><GraphicsName>Прямая линия</GraphicsName><IconKey>Icon.FlexemStudio.Line</IconKey><UniqueId>{uid}</UniqueId><ZIndex>{z}</ZIndex><Comment/><ComponentId>1</ComponentId><DisplayInfo><VisibilityInfo><ConditionCollection/></VisibilityInfo></DisplayInfo><DynamicGraphInfo><ControlAddress><Abbreviation/><AddressLabelIsVisible>true</AddressLabelIsVisible><AddressType>Word</AddressType><DataTypeIsVisible>true</DataTypeIsVisible><DeviceAndAbbreviation/><Id>34820e64-bdb1-48ef-a4bf-96adcf546580</Id><SpeedIsVisible>true</SpeedIsVisible><SysRegIsEnabled>true</SysRegIsEnabled><SysRegIsVisible>true</SysRegIsVisible><UseAddressReferenceIsVisible>true</UseAddressReferenceIsVisible><UseStationReferenceIsVisible>true</UseStationReferenceIsVisible><WordCountIsVisible>true</WordCountIsVisible><Version>4</Version><TagName/><NewSubAddressIndexType>Constant</NewSubAddressIndexType></ControlAddress></DynamicGraphInfo><LampInfo><Color>Black</Color><ControlAddress><Abbreviation/><AddressLabelIsVisible>true</AddressLabelIsVisible><DataTypeIsVisible>true</DataTypeIsVisible><DeviceAndAbbreviation/><Id>0f0f632e-b51f-4548-9db2-1acdd505f0c4</Id><SpeedIsVisible>true</SpeedIsVisible><SysRegIsEnabled>true</SysRegIsEnabled><SysRegIsVisible>true</SysRegIsVisible><UseAddressReferenceIsVisible>true</UseAddressReferenceIsVisible><UseStationReferenceIsVisible>true</UseStationReferenceIsVisible><WordCountIsVisible>true</WordCountIsVisible><Version>4</Version><TagName/><NewSubAddressIndexType>Constant</NewSubAddressIndexType></ControlAddress></LampInfo><NormalInfo><BorderStyle><IsLineUsed>true</IsLineUsed><LineColor>{line}</LineColor><LineWidth>2</LineWidth></BorderStyle><GraphicsArrow/><PointCollect>617,221 4,220 </PointCollect><Position><Height>{h}</Height><MaxHeight>INF</MaxHeight><MaxWidth>INF</MaxWidth><MinHeight>1</MinHeight><MinWidth>1</MinWidth><Width>{w}</Width><X>{x}</X><Y>{y}</Y></Position><Rotate/></NormalInfo></GraphicsBase>'
+
+# Пустое окно так, как его пишет ONI Visual Studio 3.0 в новом проекте: объекты лежат в `<Graphicses>`, у окна свой
+# номер `<Id>` (по нему окно видно в списке) и GUID `<UniqueId>` (по нему окно открывают клавиши и стартовое окно).
+# `{objects}` — объекты окна, `{name}` — имя в списке окон.
+WINDOW = ('<HMIWindowInfo xmlns="http://schemas.flexem.com/fs/model/1" xmlns:i="http://www.w3.org/2001/XMLSchema-instance">'
+          '<GraphicsName/><IconKey/><UniqueId>{uid}</UniqueId><Graphicses>{objects}</Graphicses><Actions/>'
+          '<DataTransmissionListInfo><DataTransmission/></DataTransmissionListInfo><Height>{h}</Height><Id>{id}</Id>'
+          '<IdPattern>Custom</IdPattern><Name>{name}</Name><TimerList><Timers/></TimerList><TitleSettingInfo>'
+          '<TitleSettingContentInfos/><Type>Label</Type><BackgroundColor>#FFC0C8C0</BackgroundColor><Version>1</Version>'
+          '</TitleSettingInfo><UseCustomDescription>true</UseCustomDescription><Width>{w}</Width><WindowBackground>'
+          '<BackgroundColor>#FFFFFFFF</BackgroundColor><ForegroundColor>Black</ForegroundColor>'
+          '<GradientMode>BackgroundEnds</GradientMode><ImageSourceType>GraphLib</ImageSourceType>'
+          '<Texture>pack://application:,,,/Flexem.Studio.Models;component/Images/Textures/texture00200.png</Texture>'
+          '<StatusId>-1</StatusId></WindowBackground><WindowBorder><BorderColor>#FF808080</BorderColor></WindowBorder>'
+          '<Version>3</Version><WindowEffects/><IsTransparentPng>true</IsTransparentPng></HMIWindowInfo>')
+
+# Проект: что в `<имя>.fsprj` пишет ONI Visual Studio 3.0 (корень — `FsProject`, а не `Project`).
+FSPRJ = ('<FsProject xmlns="http://schemas.flexem.com/fs/model/1" xmlns:i="http://www.w3.org/2001/XMLSchema-instance">'
+         '<CurrentLanguageId>1</CurrentLanguageId><EnableHMI>true</EnableHMI><Version>1.0</Version>'
+         '<SoftwareVersion>2.8.11916.0</SoftwareVersion></FsProject>')
+
+_ADDR = ('<{tag}><Abbreviation/><AddressLabelIsVisible>true</AddressLabelIsVisible><AddressType>Word</AddressType>'
+         '<DataTypeIsVisible>true</DataTypeIsVisible><DeviceAndAbbreviation/><Id>{g}</Id><SpeedIsVisible>true</SpeedIsVisible>'
+         '<SysRegIsEnabled>true</SysRegIsEnabled><SysRegIsVisible>true</SysRegIsVisible>'
+         '<UseAddressReferenceIsVisible>true</UseAddressReferenceIsVisible>'
+         '<UseStationReferenceIsVisible>true</UseStationReferenceIsVisible><WordCountIsVisible>true</WordCountIsVisible>'
+         '<Version>4</Version><TagName/><NewSubAddressIndexType>Constant</NewSubAddressIndexType></{tag}>')
+_VAR = ('<Variable><Abbreviation>RW0</Abbreviation><AddressLabelIsVisible>true</AddressLabelIsVisible>'
+        '<AddressType>Word</AddressType><DataTypeIsVisible>true</DataTypeIsVisible><DeviceAndAbbreviation/>'
+        '<DeviceId>{hmi}</DeviceId><Id>{g}</Id>{count}<RegisterId>65789</RegisterId><SpeedIsVisible>true</SpeedIsVisible>'
+        '<UseAddressReferenceIsVisible>true</UseAddressReferenceIsVisible>'
+        '<UseStationReferenceIsVisible>true</UseStationReferenceIsVisible><WordCount>{words}</WordCount>'
+        '<WordCountIsVisible>true</WordCountIsVisible><Version>4</Version><TagName/>'
+        '<NewSubAddressIndexType>Constant</NewSubAddressIndexType></Variable>')
+
+# ПЛК по Ethernet (Modbus TCP) так, как он лежит в ConnectInfo.cfg настоящего проекта. `{plc}` — DeviceId
+# контроллера: на него ссылается каждый адрес на экранах (`Raw/DeviceId`), `{hmi}` — DeviceId самой панели
+# (её регистры RW хранят адрес и порт, если их задают с экрана).
+PLC_TCP = ('<InternetPLCInfo>' + _ADDR.replace('{tag}', 'AddressOfStationNo').replace('{g}', '{g1}')
+           + '<AdvanceSetting>' + _ADDR.replace('{tag}', 'AddressStation').replace('{g}', '{g2}')
+           + '<BitsBrokeInterval>8</BitsBrokeInterval><BoradCastNO>1</BoradCastNO>'
+           '<CommunicationInterval>5</CommunicationInterval><DefaultStation>{station}</DefaultStation><DeviceAlias/>'
+           '<DeviceId>{adv}</DeviceId><PLCID>{plcid}</PLCID><PLCName>{proto}</PLCName>'
+           '<PLCResponceTimeout>300</PLCResponceTimeout><PacketMaxBit>64</PacketMaxBit><PacketMaxWord>16</PacketMaxWord>'
+           '<PortName/><ProtocolTimeout1>3</ProtocolTimeout1><ProtocolTimeout2>3</ProtocolTimeout2>'
+           '<RetryTimes>10</RetryTimes>' + _ADDR.replace('{tag}', 'ServiceAddressStation').replace('{g}', '{g3}')
+           + '<ServiceStation>1</ServiceStation><WordsBrokeInterval>2</WordsBrokeInterval><Version>8</Version>'
+           '<MasterStationNo>1</MasterStationNo><BaseAddressNo>1</BaseAddressNo><HasBaseAddress>true</HasBaseAddress>'
+           '</AdvanceSetting><BoradCastNO>1</BoradCastNO><COMPortName/><DefaultStation>{station}</DefaultStation>'
+           '<DeviceAlias>{alias}</DeviceAlias><DeviceId>{plc}</DeviceId><IPAddressInputInfo><Fixed>{ip}</Fixed>'
+           '<IsEnable>true</IsEnable>' + _VAR.replace('{g}', '{g4}').replace('{count}', '<RegCount>4</RegCount>')
+           .replace('{words}', '4') + '</IPAddressInputInfo><IPPort><Constant>{port}</Constant><Enable>true</Enable>'
+           '<Type>Constant</Type>' + _VAR.replace('{g}', '{g5}').replace('{count}', '').replace('{words}', '1')
+           + '</IPPort><PLCID>{plcid}</PLCID><PLCName>{proto}</PLCName></InternetPLCInfo>')
