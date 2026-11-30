@@ -101,3 +101,35 @@ export function workBeforeDocs(pl) {
   const made = stages.filter((s) => s.stage !== 'docs' && !s.skipped);
   return made.length > 0 && made[made.length - 1].state === 'done';
 }
+
+// «Загрузить в контроллер»: after the compilation is done (stage build — done) and the scope has it. Machine Expert
+// loads through the agent (me_online download, after the engineer's yes in the window); Haiwell Happy has no script
+// to load with — the card says to load from the program itself. -> null | {can, program, why, open}
+export function uploadCard(pl, env = {}) {
+  const stages = (pl && pl.stages) || [];
+  const build = stages.find((s) => s.stage === 'build');
+  if (!build || build.skipped || build.state !== 'done') return null;
+  const plc = env.plc || {};
+  const units = (pl && pl.units) || [];
+  const programs = units.length ? units.map((u) => u.program).filter(Boolean)
+    : (pl && pl.facts && Array.isArray(pl.facts.units) ? pl.facts.units.map((u) => u.program).filter(Boolean) : []);
+  const me = plc.id === 'me' || programs.includes('machine_expert');
+  const hh = plc.id === 'hawell' || programs.includes('haiwell_happy');
+  const open = plc.ready && plc.id ? { id: plc.id, title: plc.program, file: plc.file } : null;
+  if (me) {
+    return { can: true, program: 'Machine Expert', open,
+      why: hh ? 'Machine Expert — через агента; Haiwell — из самой Haiwell Happy' : 'агент найдёт контроллер и загрузит после вашего «да»' };
+  }
+  return { can: false, program: plc.program || (hh ? 'Haiwell Happy' : 'среда контроллера'), open,
+    why: hh ? 'Haiwell Happy: окно и агент пока не загружают — откройте проект в Happy и загрузите оттуда'
+      : 'загрузите из среды контроллера' };
+}
+
+// «Завершить»: the work before the documents is done. Then the documents («Составить документацию»), then the
+// question «Архивировать?», then the archive. -> null | {step: 'finish' | 'archive' | 'archived'}
+export function finishCard(pl, packages = []) {
+  if (!workBeforeDocs(pl)) return null;
+  const docs = ((pl && pl.stages) || []).find((s) => s.stage === 'docs');
+  if (!docs || docs.state !== 'done') return { step: 'finish', docs: docs ? docs.state : 'todo' };
+  return packages.length ? { step: 'archived', file: packages[packages.length - 1] } : { step: 'archive' };
+}

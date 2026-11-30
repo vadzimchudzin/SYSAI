@@ -2521,3 +2521,77 @@ test('the compile card asks the agent to compile here or to connect, read-only',
   const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'app.js'), 'utf8');
   assert.ok(app.includes("say('compileHere'") && app.includes("say('connect'") && app.includes('api.apps.onCompiled'));
 });
+
+test('the window builds the menu from the first pass, refuses what the menu does not offer, and leads to the archive', async () => {
+  const { uploadCard, finishCard } = await import('../renderer/js/decisions.mjs');
+  const { PROGRAM_LANGUAGES, PROGRAM_RECOMMEND } = require('../lib/projects');
+  // the same as PROGRAMS of plcunits.py
+  assert.deepEqual(PROGRAM_LANGUAGES, { machine_expert: ['st', 'ld'], haiwell_happy: ['ld'] });
+  assert.deepEqual(PROGRAM_RECOMMEND, { machine_expert: 'st', haiwell_happy: 'ld' });
+  const root = tmp();
+  try {
+    const projects = new Projects(root);
+    await projects.create('Линия', 'full');
+    const dir = path.join(root, 'Линия');
+    const units = [
+      { id: 'PLC1', controller: 'TM241CE40R', program: 'machine_expert',
+        choices: { languages: ['st', 'ld'], language_recommended: 'st', links: ['opcua', 'modbus_tcp'], link_recommended: 'opcua' } },
+      { id: 'PLC2', controller: 'AT16S0T', program: 'haiwell_happy', choices: { languages: ['ld'], links: ['modbus_tcp', 'modbus_rtu'] } },
+    ];
+    fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({ stages: {}, facts: { scope: 'full', units } }));
+    let pl = projectPipeline(dir);
+    assert.equal(pl.menus.length, 2);
+    const [me, hh] = pl.menus;
+    assert.deepEqual(me.language.map((o) => [o.value, o.available, o.recommended]), [['st', true, true], ['ld', true, false]]);
+    assert.deepEqual(hh.language.map((o) => [o.value, o.available]), [['st', false], ['ld', true]]);
+    assert.match(hh.language[0].why, /Haiwell Happy — только LD/);
+    assert.deepEqual(hh.link.filter((o) => o.available).map((o) => o.value), ['modbus_tcp', 'modbus_rtu']);
+    assert.ok(!hh.link.find((o) => o.value === 'opcua').available);
+    await assert.rejects(projects.choose('Линия', 'PLC2', 'language', 'st'), /ST нельзя: Haiwell Happy/);
+    await assert.rejects(projects.choose('Линия', 'PLC2', 'link', 'opcua'), /нельзя/);
+    await assert.rejects(projects.choose('Линия', 'PLC9', 'link', 'opcua'), /нет контроллера/);
+    await assert.rejects(projects.choose('Линия', 'PLC1', 'style', 'x'), /язык или связь/);
+    assert.equal((await projects.choose('Линия', 'PLC2', 'link', 'modbus_rtu')).title, 'Modbus RTU');
+    await projects.choose('Линия', 'plc1', 'language', 'ld');
+    pl = projectPipeline(dir);
+    assert.equal(pl.units[0].language, 'ld');
+    assert.ok(pl.menus[1].link.find((o) => o.value === 'modbus_rtu').chosen);
+    assert.equal(pl.facts.language, undefined, 'несколько контроллеров — выбор только в units');
+    // one controller: the fact itself, where the agent reads it; without choices the program gives the languages
+    fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({ facts: { units: [{ id: 'PLC1', program: 'haiwell_happy' }] } }));
+    pl = projectPipeline(dir);
+    assert.deepEqual(pl.menus[0].language.map((o) => o.available), [false, true]);
+    assert.deepEqual(pl.menus[0].link, [], 'связи — только из каталога');
+    await projects.choose('Линия', 'PLC1', 'language', 'ld');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'pipeline.json'), 'utf8')).facts.language, 'ld');
+    fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({ facts: { controller: 'TM241CE40R' } }));
+    assert.deepEqual(projectPipeline(dir).menus, [], 'нет первого прогона — нет меню');
+
+    // upload: only after the compilation; Machine Expert — the button, Haiwell — from Happy
+    const stages = (s) => ({ stages: STAGES.map(([stage]) => ({ stage, state: s[stage] || 'todo', skipped: false })), units: [] });
+    assert.equal(uploadCard(stages({ build: 'work' }), { plc: { id: 'me' } }), null);
+    assert.equal(uploadCard(stages({ build: 'done' }), { plc: { id: 'me', program: 'Machine Expert' } }).can, true);
+    const h = uploadCard(stages({ build: 'done' }), { plc: { id: 'hawell', program: 'Haiwell Happy' } });
+    assert.equal(h.can, false);
+    assert.match(h.why, /Happy/);
+    // finish: «Завершить» → documents → «Архивировать?» → archived
+    assert.equal(finishCard(stages({ materials: 'done', decisions: 'done', plc: 'done', build: 'done' })), null);
+    const all = { materials: 'done', decisions: 'done', plc: 'done', build: 'done', hmi: 'done' };
+    assert.deepEqual(finishCard(stages(all)), { step: 'finish', docs: 'todo' });
+    assert.deepEqual(finishCard(stages({ ...all, docs: 'done' })), { step: 'archive' });
+    assert.equal(finishCard(stages({ ...all, docs: 'done' }), ['_package/Линия.zip']).step, 'archived');
+    // the archive is found in _package and is not «other»
+    fs.mkdirSync(path.join(dir, '_package'));
+    fs.writeFileSync(path.join(dir, '_package', 'Линия.zip'), 'zip');
+    const info = await projects.info('Линия');
+    assert.deepEqual(info.package.map((f) => f.rel), ['_package/Линия.zip']);
+    assert.ok(!info.other.some((f) => f.rel.startsWith('_package/')));
+    const pr = projectPrompts(info);
+    assert.match(pr.upload, /confirm: true/);
+    assert.match(pr.upload, /сверь модель/);
+    assert.match(pr.archive, /plc_package/);
+    assert.match(pr.finish, /project-docs/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

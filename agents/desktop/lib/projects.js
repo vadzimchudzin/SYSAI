@@ -76,6 +76,9 @@ const FACTS = ['scope', 'controller', 'panel', 'resolution', 'link', 'language',
 const UNIT_STAGES = ['plc', 'build', 'hmi'];
 const ORDERS = ['parallel', 'sequential'];
 const PROGRAM_TITLE = { machine_expert: 'Machine Expert', haiwell_happy: 'Haiwell Happy' };
+// The languages a program accepts when plc_units wrote no menu (the same as PROGRAMS of plcunits.py: a test compares).
+const PROGRAM_LANGUAGES = { machine_expert: ['st', 'ld'], haiwell_happy: ['ld'] };
+const PROGRAM_RECOMMEND = { machine_expert: 'st', haiwell_happy: 'ld' };
 // The scope of a project, chosen when it is created (the same as SCOPES and SKIP of plcstage.py: a test compares).
 // The stages a scope leaves out are skipped: not work to do. No scope written down — the whole project.
 const SCOPES = [
@@ -130,6 +133,32 @@ function template(name) {
     + '## Сделано и проверено\n\n_Что готово, чем проверено, что должен проверить инженер._\n';
 }
 
+// The menu of one controller, built from what plc_units wrote (choices) or, without it, from its program: every
+// language and link with `available`, the recommended one marked, and `why` on what cannot be picked. The window draws
+// it and the person picks; a choice outside it is refused (choose). Haiwell Happy has no ST, so ST is shown greyed out
+// with the reason — never offered. Links come only from the catalog (plc_units): no list — no link menu, the agent asks.
+function menuOf(u) {
+  const ch = u && typeof u.choices === 'object' && u.choices ? u.choices : {};
+  const program = u && u.program;
+  const langs = Array.isArray(ch.languages) && ch.languages.length ? ch.languages.filter((x) => LANGUAGES[x])
+    : PROGRAM_LANGUAGES[program] || [];
+  const langRec = langs.includes(ch.language_recommended) ? ch.language_recommended
+    : langs.length > 1 && langs.includes(PROGRAM_RECOMMEND[program]) ? PROGRAM_RECOMMEND[program] : '';
+  const prog = PROGRAM_TITLE[program] || 'среда контроллера';
+  const language = !langs.length ? [] : Object.keys(LANGUAGES).map((value) => ({
+    value, title: LANGUAGES[value], available: langs.includes(value), recommended: value === langRec,
+    chosen: u.language === value,
+    why: langs.includes(value) ? '' : `${prog} — только ${langs.map((x) => LANGUAGES[x]).join(', ')}`,
+  }));
+  const links = Array.isArray(ch.links) ? ch.links.filter((x) => LINKS[x]) : [];
+  const linkRec = links.includes(ch.link_recommended) ? ch.link_recommended : '';
+  const link = !links.length ? [] : Object.keys(LINKS).map((value) => ({
+    value, title: LINKS[value], available: links.includes(value), recommended: value === linkRec,
+    chosen: u.link === value, why: links.includes(value) ? '' : 'не умеют контроллер и панель вместе',
+  }));
+  return { language, link };
+}
+
 // pipeline.json of a project as the window shows it: every stage with its title, state and note; the facts the
 // agent wrote down (controller, panel, link…); the stage to do next. A missing or broken file — nothing started.
 function pipeline(dir) {
@@ -156,7 +185,8 @@ function pipeline(dir) {
   const units = (Array.isArray(facts.units) ? facts.units : [])
     .filter((u) => u && typeof u === 'object' && typeof u.id === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,15}$/.test(u.id))
     .map((u, i) => ({ ...u, n: i + 1, title_short: `ПЛК ${i + 1}`, program_title: PROGRAM_TITLE[u.program] || '',
-      link_title: LINKS[u.link] || u.link || '', language_title: LANGUAGES[u.language] || u.language || '' }));
+      link_title: LINKS[u.link] || u.link || '', language_title: LANGUAGES[u.language] || u.language || '' }))
+    .map((u) => ({ ...u, menu: menuOf(u) }));
   if (units.length) facts.units = units; else delete facts.units;
   const order = ORDERS.includes(facts.order) ? facts.order : 'parallel';
   const multi = units.length > 1 ? units : [];
@@ -207,7 +237,12 @@ function pipeline(dir) {
     }
     steps.push(...stages.filter((s) => s.stage === 'docs'));
   }
-  return { stages, steps, facts, scope, order, units: multi, next, next_unit: nextUnit,
+  // the menu of every controller (one controller too: facts.units of one); the documents done — the project can go
+  // to the archive (finish)
+  const menus = units.map((u) => ({ id: u.id, title: units.length > 1 ? u.title_short : 'Контроллер',
+    name: [u.title, u.controller].filter(Boolean).join(' · '), program_title: u.program_title, ...u.menu }))
+    .filter((m) => m.language.length || m.link.length);
+  return { stages, steps, facts, scope, order, units: multi, menus, next, next_unit: nextUnit,
     done: stages.filter((s) => s.state === 'done').length,
     started: stages.some((s) => s.state !== 'todo') || Object.values(per).some((r) => Object.values(r).some((x) => x.state !== 'todo')) };
 }
@@ -327,8 +362,38 @@ class Projects {
       work: { path: path.join(dir, WORK), files: work.length, size: work.reduce((n, f) => n + f.size, 0) },
       memory: fs.existsSync(path.join(dir, 'project.md')) ? path.join(dir, 'project.md') : '',
       style: fs.existsSync(path.join(dir, 'style.md')) ? path.join(dir, 'style.md') : '',
-      other: files.filter((f) => !/^(materials|plc|hmi|docs|_work)\//.test(f.rel) && !/^(project\.md|style\.md|pipeline\.json)$/.test(f.rel)),
+      // the archive for the customer (plc_package): _package/<name>.zip
+      package: files.filter((f) => /^_package\/[^/]+\.zip$/i.test(f.rel)),
+      other: files.filter((f) => !/^(materials|plc|hmi|docs|_work|_package)\//.test(f.rel) && !/^(project\.md|style\.md|pipeline\.json)$/.test(f.rel)),
       truncated: files.length >= MAX_FILES };
+  }
+
+  // A choice from the menu of the window (menuOf): the language or the link of one controller goes into
+  // pipeline.json — facts.units[i] and, for a project of one controller, the fact itself, where the agent reads it.
+  // What the menu does not offer (ST for Haiwell, a link one of the devices cannot do) is refused, not written.
+  async choose(name, unit, key, value) {
+    const dir = this.dir(name);
+    if (!['language', 'link'].includes(key)) throw new ProjectsError('выбрать можно язык или связь');
+    const file = path.join(dir, 'pipeline.json');
+    let data;
+    try {
+      data = JSON.parse(await fsp.readFile(file, 'utf8').then((t) => t.replace(/^\uFEFF/, '')));
+    } catch {
+      throw new ProjectsError('в проекте ещё нет первого прогона: пусть агент разберёт материалы (plc_units)');
+    }
+    const facts = data && typeof data.facts === 'object' && data.facts ? data.facts : null;
+    const units = facts && Array.isArray(facts.units) ? facts.units : [];
+    const i = units.findIndex((u) => u && typeof u === 'object' && String(u.id).toLowerCase() === String(unit || '').toLowerCase());
+    if (i < 0) throw new ProjectsError(`нет контроллера ${unit} в решениях проекта`);
+    const item = menuOf(units[i])[key].find((o) => o.value === value);
+    if (!item) throw new ProjectsError(key === 'language' ? 'для этого контроллера меню языков ещё нет' : 'такой связи в меню нет');
+    if (!item.available) throw new ProjectsError(`${item.title} нельзя: ${item.why}`);
+    units[i] = { ...units[i], [key]: value };
+    if (units.length === 1) facts[key] = value;
+    const tmp = `${file}.tmp`;
+    await fsp.writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+    await fsp.rename(tmp, file);
+    return { unit: units[i].id, key, value, title: item.title };
   }
 
   // «Убрать в _work»: what lies in plc/, hmi/, docs/ and is not a result is moved (never deleted) to
@@ -630,7 +695,8 @@ function prompts(info) {
     create: `${head} ${where}\n${route}`
       + 'В materials — всё, что есть: ТЗ, схемы, чертежи. Сначала быстрый первый прогон по схемам: сколько на объекте '
       + 'контроллеров (линии, шкафы), какие у каждого контроллер и панель — plc_units скажет среду, языки и связь с '
-      + '«рекомендую»; модули расширения под каналы — hw_modules (экономно: на 12 входов — 16-канальный). Контроллеров '
+      + '«рекомендую»; его facts (units с choices) сразу запиши в pipeline — окно само покажет мне меню «Выбор» языка и '
+      + 'связи, я выберу там, а ты читай выбор из pipeline.json и карточкой не переспрашивай; модули расширения под каналы — hw_modules (экономно: на 12 входов — 16-канальный). Контроллеров '
       + 'больше одного — спроси меня карточкой: делать все сразу или по очереди, запиши facts units и order; тогда '
       + 'этапы программы, компиляции и экранов отмечай для каждого (unit). '
       + `Иди по этапам и отмечай каждый (plc_stage_update): ${steps} → `
@@ -668,6 +734,24 @@ function prompts(info) {
       + 'чтение: найди его в сети (me_scan, если есть Machine Expert, иначе plc_scan), покажи, что отвечает, и прочитай '
       + 'переменные панели (plc_read по _work/hmi/tags.csv или me_online с read). Ничего не загружай, не пускай и не '
       + 'останавливай; адреса нет — спроси меня.',
+    // «Загрузить в контроллер» (Machine Expert): the engineer pressed the button and said yes in the window's own
+    // question — that is the explicit «загружай» me_online asks for before confirm: true. Only this download.
+    upload: `Проект «${info.name}», навык plc-project. ${where}\nЗагрузи программу ПЛК в контроллер на стенде. Я, инженер, `
+      + 'нажал «Загрузить в контроллер» и подтвердил загрузку в окне: это моё «загружай» для одной загрузки этого проекта. '
+      + 'Порядок: me_find — есть ли Machine Expert на этом ПК (нет — скажи, я загружу из самой программы: Online → Login → '
+      + 'загрузка); me_scan — найди контроллер, покажи мне имя, адрес и модель и сверь модель с контроллером проекта '
+      + '(не та — ничего не загружай, спроси); me_online {file: проект из plc, download: true, confirm: true}; запускать '
+      + '(start) — только если я скажу отдельно. После загрузки прочитай переменные панели (read по plc_hmi_tags) и '
+      + 'запиши итог в pipeline (plc_stage_update build, note: куда загружено и когда).',
+    // «Завершить»: the work is done — the documents first, then the question about the archive (the window asks it)
+    finish: `Проект «${info.name}», навык plc-project. ${where}\nЯ завершаю проект: составь документацию по навыку `
+      + 'project-docs — руководство пользователя и технический паспорт по образцу из materials (нет образца — спроси меня, '
+      + 'по какому), снимки экранов — cmtp_render; готовые .docx — в docs, этап docs отметь (plc_stage_update docs done). '
+      + 'Об архиве не спрашивай: когда документы готовы, окно само спросит меня «Архивировать?».',
+    // «Архивировать»: the package for the customer, its zip in _package/
+    archive: `Проект «${info.name}», навык plc-project. ${where}\nАрхивируй проект для заказчика: plc_package по папке `
+      + 'проекта. Скажи мне, где лежит архив, его статус (готов к отправке или черновик) и что из PACKAGE.md я должен '
+      + 'проверить руками. Черновик — назови, чего не хватает, ничего не дописывай без меня.',
     // «Компиляция экранов»: the same card after the screens — EasyBuilder Pro or ONI compiles the panel project
     hmiCompiled: `Проект «${info.name}», навык plc-project. ${where}\nДа, окей: я скомпилировал экраны панели в среде — ошибок нет. `
       + 'Запиши это (plc_stage_update hmi done, facts {hmi_compiled: "да"}) и переходи дальше: предложи мне документацию.',
@@ -679,7 +763,7 @@ function prompts(info) {
       controller: ask('контроллер (марка и серия)', 'по ТЗ; не нашёл — спроси'),
       panel: ask('панель оператора (марка, серия, разрешение)', 'по ТЗ; формат экранов — plc_formats {kind: "hmi"} с лого x-icons'),
       link: ask('связь панели и контроллера', 'plc_link по моделям: OPC UA или Modbus TCP/RTU'),
-      language: ask('язык программы ПЛК', 'варианты с лого x-icons, только те, что умеет среда контроллера (plc_formats {kind: "plc"}); '
+      language: ask('язык программы ПЛК', 'если в pipeline у контроллера есть choices — не спрашивай, а скажи, что выбор в меню «Выбор» окна; иначе варианты с лого x-icons, только те, что умеет среда контроллера (plc_formats {kind: "plc"}); '
         + 'Machine Expert: генератор пишет ST, LD для него пока не генерируется — так и скажи; Haiwell: только LD, hawell_export пишет проект .gpc'),
       style: ask('стиль проекта', 'навыки style-… в Хабе: hub_search; нет — предложи разобрать готовый проект'),
     },
@@ -697,5 +781,5 @@ function prompts(info) {
   };
 }
 
-module.exports = { Projects, ProjectsError, prompts, pipeline, groupOf, cleanName, storageFiles, isResult, isService, workPlace, guessRole, PARTS, STAGES, RESULTS, SERVICE, WORK,
+module.exports = { Projects, ProjectsError, prompts, pipeline, menuOf, PROGRAM_LANGUAGES, PROGRAM_RECOMMEND, groupOf, cleanName, storageFiles, isResult, isService, workPlace, guessRole, PARTS, STAGES, RESULTS, SERVICE, WORK,
   ROLES, SOURCES, DIALOGS, SCOPES, SKIP, UNIT_STAGES, ORDERS };

@@ -768,6 +768,25 @@ def test_first_pass_tells_program_language_and_link_of_each_controller():
     assert "M221" in plcunits.plan([{"controller": "TM221CE40R"}])["units"][0]["ask"][0]
 
 
+def test_first_pass_writes_the_menu_and_the_pipeline_keeps_it(tmp_path):
+    import plcunits
+    p = plcunits.plan([{"controller": "TM241CE40R", "panel": "cMT3072XH"}, {"controller": "AT16S0T", "panel": "cMT3072XH"}])
+    me, at = p["facts"]["units"]
+    assert me["choices"]["languages"] == ["st", "ld"] and me["choices"]["language_recommended"] == "st"
+    assert me["choices"]["links"][0] == "opcua" and me["choices"]["link_recommended"] == "opcua"
+    assert at["choices"]["languages"] == ["ld"] and "language_recommended" not in at["choices"], "Haiwell — только LD"
+    assert "opcua" not in at["choices"]["links"]
+    unknown = plcunits.plan([{"controller": "XYZ-1"}])["facts"]["units"][0]
+    assert "choices" not in unknown, "модели нет в каталоге — меню не выдумываем"
+    d = str(tmp_path)
+    got = plcstage.update(d, facts={"units": p["facts"]["units"] + [{"controller": "X", "choices": {"languages": ["st", "fbd"],
+                                                                                           "links": "opcua"}}]})
+    units = got["facts"]["units"]
+    assert units[0]["choices"] == me["choices"] and units[1]["choices"]["languages"] == ["ld"]
+    assert units[2]["choices"] == {"languages": ["st"]}, "чужое из меню отброшено"
+    assert plcstage.read(d)["facts"]["units"][1]["choices"] == at["choices"]
+
+
 def test_modules_are_picked_economically_and_the_limit_is_kept():
     r = hwcat.pick_modules("TM241CE40R", {"di": 36, "do": 12})
     assert r["config"] == "TM241CE40R + TM3DI16" and r["ok"], "12 входов сверх своих — 16-канальный, не 32"

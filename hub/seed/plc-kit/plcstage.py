@@ -35,6 +35,8 @@ SCOPES = ('full', 'plc', 'hmi')
 SKIP = {'full': (), 'plc': ('hmi',), 'hmi': ('plc', 'build')}
 # The language of the PLC program: ST (text) or LD (ladder). Which one a controller's program accepts — plc_formats.
 LANGUAGES = ('st', 'ld')
+# The links of a panel and a controller (the same as plclink: OPCUA, MODBUS_TCP, MODBUS_RTU).
+LINKS = ('opcua', 'modbus_tcp', 'modbus_rtu')
 
 
 def skipped(facts: dict) -> tuple:
@@ -102,6 +104,9 @@ def _units(value) -> list:
             raise StageError(f'units: контроллер {n} — объект {{"id", "controller", "panel", …}}')
         x = {k: str(u[k]).strip() for k in UNIT_FIELDS if u.get(k) not in (None, '')}
         x['id'] = x.get('id') or f'PLC{n}'
+        ch = _choices(u.get('choices'))
+        if ch:
+            x['choices'] = ch
         if not x['id'].replace('_', '').isalnum() or not x['id'].isascii() or len(x['id']) > 16:
             raise StageError(f'units: id «{x["id"]}» — латиница и цифры, например PLC{n}')
         if x['id'].lower() in seen:
@@ -110,6 +115,24 @@ def _units(value) -> list:
             raise StageError(f'units: {x["id"]}: language — st или ld')
         seen.add(x['id'].lower())
         out.append(x)
+    return out
+
+
+def _choices(value) -> dict:
+    """The menu of a controller as plc_units wrote it (languages, links, the recommended ones); anything else is dropped."""
+    if not isinstance(value, dict):
+        return {}
+    out = {}
+    langs = [x for x in value.get('languages') or [] if x in LANGUAGES] if isinstance(value.get('languages'), list) else []
+    links = [x for x in value.get('links') or [] if x in LINKS] if isinstance(value.get('links'), list) else []
+    if langs:
+        out['languages'] = langs
+        if value.get('language_recommended') in langs:
+            out['language_recommended'] = value['language_recommended']
+    if links:
+        out['links'] = links
+        if value.get('link_recommended') in links:
+            out['link_recommended'] = value['link_recommended']
     return out
 
 

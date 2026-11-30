@@ -153,10 +153,28 @@ def plan(units, order: str = 'parallel') -> dict:
         problems += [f'{u["id"]}: {b}' for b in bad]
     panels = [r['panel'] for r in rows if r['panel']]
     facts_units = [{k: r[k] for k in FIELDS if r.get(k)} | ({'program': r['program']} if r['program'] else {})
+                   | ({'choices': choices_of(r)} if choices_of(r) else {})
                    for r in rows]
     return {'ok': not problems, 'order': order, 'units': rows, 'problems': problems,
             'shared_panel': len(panels) != len(set(p.lower() for p in panels)) if panels else False,
             'facts': {'units': facts_units, 'order': order}}
+
+
+def choices_of(row: dict) -> dict:
+    """What the window offers in its menu for one controller: the languages its program accepts and the links both
+    devices can do, the recommended one of each marked. Only what the catalog knows — an unknown controller or panel
+    gives no list, and the window does not make one up (the agent asks)."""
+    out = {}
+    if row.get('languages'):
+        out['languages'] = [l['language'] for l in row['languages']]
+        rec = next((l['language'] for l in row['languages'] if l['recommended']), '')
+        if rec:
+            out['language_recommended'] = rec
+    if row.get('links'):
+        out['links'] = [o['link'] for o in row['links']]
+        if row.get('link_recommended') and len(row['links']) > 1:
+            out['link_recommended'] = row['link_recommended']
+    return out
 
 
 def text(p: dict) -> str:
