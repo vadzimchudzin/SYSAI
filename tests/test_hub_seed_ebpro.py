@@ -1394,5 +1394,9 @@ def test_a_new_project_from_zero_for_a_model_takes_the_template_of_its_screen(tm
     assert bad["isError"] and "1024x600" in bad["content"][0]["text"]
     assert server._call("cmtp_new", {"model": "cMT3090", "base": str(folder / "template_1024x768.cmtp"),
                                      "out_file": str(tmp_path / "c.cmtp")})["structuredContent"]["model"]["ebpro_id"] == want
+    tpl = folder / "template_1024x768.cmtp"
+    before = tpl.read_bytes()
+    assert server._call("cmtp_new", {"model": "cMT3090", "out_file": str(tpl), "templates": str(folder)})["isError"]
+    assert tpl.read_bytes() == before                                              # the template is never written
     assert server._call("cmtp_new", {"model": "XYZ-1", "out_file": str(tmp_path / "d.cmtp")})["isError"]
     assert server._call("cmtp_new", {"out_file": str(tmp_path / "e.cmtp")})["isError"]

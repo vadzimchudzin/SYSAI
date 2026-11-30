@@ -507,7 +507,10 @@ def _call(name, args):
                 p = Project.load(base)
             else:
                 t = ebpmodel.pick_template(model, args.get("templates"))
-                base, p = t["path"], t["project"]
+                base, p = os.path.abspath(t["path"]), t["project"]
+                if base == out:   # the template serves every later project: never written over
+                    return _text(f"out_file совпадает с шаблоном EasyBuilder {base}: шаблон не меняется, "
+                                 "укажите новый файл", True)
             if model is not None:
                 if os.path.splitext(out)[1].lower() != ebpmodel.extension(model):
                     return _text(f"{model['name']} — проект {ebpmodel.extension(model)}, а out_file "

@@ -305,6 +305,16 @@ def build(spec: dict) -> dict:
         routes.append({"id": rid, "title": str(r.get("title") or r["id"]), "chain": chain,
                        "start": addr.take("M", f"route:{rid}:start"), "stop": addr.take("M", f"route:{rid}:stop"),
                        "active": addr.take("M", f"route:{rid}:active")})
+    def _run_out(mid):
+        """Выход, которым механизм работает: «run», а нет его — первый выход механизма (как и в схеме пуска)."""
+        return addr.by_signal.get(f"out:{mid}:run") or next(
+            (addr.by_signal[k] for k in addr.by_signal if k.startswith(f"out:{mid}:")), None)
+
+    for r in routes:
+        dead = [mid for mid in r["chain"] if not _run_out(mid)]
+        if dead:
+            raise HawellError(f"маршрут {r['id']}: у {', '.join(dead)} нет выходов (out) — по маршруту нельзя "
+                              "проверить, что механизм работает; добавьте выход или уберите его из маршрута")
     in_route = {}
     for r in routes:
         for mid in r["chain"]:
@@ -334,8 +344,7 @@ def build(spec: dict) -> dict:
             io_rows.append({"id": f"{mid}.{_norm(name)}", "address": addr.by_signal[key],
                             "area": addr.by_signal[key][:1], "role": "выход", "dir": "выход",
                             "comment": _comment(_signal_title(spec, m, name))})
-        run = addr.by_signal.get(f"out:{mid}:run") or next(
-            (addr.by_signal[k] for k in addr.by_signal if k.startswith(f"out:{mid}:")), None)
+        run = _run_out(mid)
         if not run:
             notes.append(f"{mid}: у механизма нет выходов (out) — нечего включать, схема не собрана")
             continue
@@ -351,27 +360,50 @@ def build(spec: dict) -> dict:
         def op(ins, k):   # нормально замкнутый вход («!» в канале): контакт наоборот
             return _FLIP[ins] if f"in:{mid}:{_norm(k)}" in nc else ins
 
-        for k in start_keys:
-            a = addr.by_signal[f"in:{mid}:{_norm(k)}"]
-            run_lines.append(_line(op("LD" if first else "OR", k), a, _signal_title(spec, m, k)))
-            ladder.append((op("LD" if first else "OR", k), a, _signal_title(spec, m, k)))
-            first = False
-        if not first:  # самоблокировка: выход держит себя сам
-            run_lines.append(_line("OR", run, f"{title}: самоблокировка"))
-            ladder.append(("OR", run, f"{title}: самоблокировка"))
-        else:  # ни одного пуска: включаем по внутреннему реле, которое ставит маршрут; сеть начинается с LD
-            en = route_en.get(mid, mem_run)
-            if mid not in route_en:
-                notes.append(f"{mid}: нет ни входа пуска, ни маршрута с этим механизмом — включить его нечем")
-            run_lines.append(_line("LD", en, f"{title}: включение из маршрута"))
-            ladder.append(("LD", en, f"{title}: включение из маршрута"))
+        if start_keys and mid in route_en:
+            # и кнопки по месту, и маршрут: кнопки держат своё реле, выход — реле ИЛИ маршрут. Самоблокировка
+            # выходом держала бы механизм и после стопа маршрута.
+            local = addr.take("M", f"local:{mid}")
+            loc = []
+            for k in start_keys:
+                loc.append((op("LD" if first else "OR", k), addr.by_signal[f"in:{mid}:{_norm(k)}"],
+                            _signal_title(spec, m, k)))
+                first = False
+            loc.append(("OR", local, f"{title}: пуск по месту держится"))
+            # стоп, авария и аварийный стоп снимают и реле: иначе после аварии механизм пошёл бы сам
+            for k in fault_keys + [k for k in stop_keys if k not in fault_keys]:
+                loc.append((op("ANI", k), addr.by_signal[f"in:{mid}:{_norm(k)}"],
+                            _signal_title(spec, m, k, fault=_norm(k) in faults)))
+            loc += _estop_lines()
+            loc.append(("OUT", local, f"{title}: пущен по месту"))
+            rungs.append({"n": len(rungs) + 1, "block": title, "title": f"{title} — пуск по месту",
+                          "il": [_line(*x) for x in loc], "ladder": loc, "comment": _where(m)})
+            run_lines += [_line("LD", local, f"{title}: пущен по месту"),
+                          _line("OR", route_en[mid], f"{title}: включение из маршрута")]
+            ladder += [("LD", local, f"{title}: пущен по месту"),
+                       ("OR", route_en[mid], f"{title}: включение из маршрута")]
+        else:
+            for k in start_keys:
+                a = addr.by_signal[f"in:{mid}:{_norm(k)}"]
+                run_lines.append(_line(op("LD" if first else "OR", k), a, _signal_title(spec, m, k)))
+                ladder.append((op("LD" if first else "OR", k), a, _signal_title(spec, m, k)))
+                first = False
+            if not first:  # самоблокировка: выход держит себя сам
+                run_lines.append(_line("OR", run, f"{title}: самоблокировка"))
+                ladder.append(("OR", run, f"{title}: самоблокировка"))
+            else:  # ни одного пуска: включаем по внутреннему реле, которое ставит маршрут; сеть начинается с LD
+                en = route_en.get(mid, mem_run)
+                if mid not in route_en:
+                    notes.append(f"{mid}: нет ни входа пуска, ни маршрута с этим механизмом — включить его нечем")
+                run_lines.append(_line("LD", en, f"{title}: включение из маршрута"))
+                ladder.append(("LD", en, f"{title}: включение из маршрута"))
         for other in ((m.get("interlocks") or {}).get("requires_running") or []):
-            y = addr.by_signal.get(f"out:{other}:run")
+            y = _run_out(other)
             if y:
                 run_lines.append(_line("AND", y, f"блокировка: работает {other}"))
                 ladder.append(("AND", y, f"блокировка: работает {other}"))
             else:
-                notes.append(f"{mid}: блокировка по {other} — у {other} нет выхода run, не собрана")
+                notes.append(f"{mid}: блокировка по {other} — у {other} нет выходов, не собрана")
         for ins_, a, why in _estop_lines():
             run_lines.append(_line(ins_, a, why))
             ladder.append((ins_, a, why))
@@ -454,7 +486,7 @@ def build(spec: dict) -> dict:
         for j, r in enumerate(rs):   # пуск от конца потока: следующий по маршруту механизм уже работает
             i = r["chain"].index(mid)
             nxt = r["chain"][i + 1] if i + 1 < len(r["chain"]) else None
-            y = addr.by_signal.get(f"out:{nxt}:run") if nxt else None
+            y = _run_out(nxt) if nxt else None
             lines.append(("LD", r["active"], f"маршрут {r['title']} запущен"))
             if y:
                 lines.append(("AND", y, f"работает следующий: {nxt}"))

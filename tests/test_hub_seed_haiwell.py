@@ -84,11 +84,15 @@ def test_a_real_project_is_read_with_its_program(tmp_path):
     # a block per mechanism, as the object projects are made, and one for the routes
     assert [b["name"] for b in one["blocks"]] == ["Нория 1", "Конвейер 1", "Маршруты"]
     main = one["blocks"][0]
-    # the emergency stop is normally closed («!DI.I9»): it lets the mechanism run while it is closed
-    assert main["program"][0] == ["LD X0", "OR Y0", "AND X7", "ANDI X3", "ANDI X1", "OUT Y0"]
+    # in a route the start button holds its own relay (not the output: the route stop must drop it), the output is
+    # that relay or the route; the emergency stop is normally closed («!DI.I9»): it lets the mechanism run while closed
+    local = main["program"][0][-1].split()[1]
+    assert main["program"][0] == ["LD X0", f"OR {local}", "ANDI X3", "ANDI X1", "AND X7", f"OUT {local}"]
+    assert main["program"][1][:2] == [f"LD {local}", main["program"][1][1]] and main["program"][1][1].startswith("OR M")
+    assert main["program"][1][-1] == "OUT Y0" and "AND X7" in main["program"][1]
     assert one["comments"]["X0"] == "Нория 1: пуск"
-    assert main["network_comments"][1] == "Нория 1 — пуск/стоп"
-    assert one["blocks"][1]["network_comments"][1] == "Конвейер 1 — пуск/стоп"
+    assert main["network_comments"][2] == "Нория 1 — пуск/стоп"
+    assert one["blocks"][1]["network_comments"][2] == "Конвейер 1 — пуск/стоп"
 
 
 def test_a_file_of_another_program_is_named_as_such(tmp_path):
@@ -147,12 +151,21 @@ def test_a_mechanism_gets_start_stop_seal_in_and_its_own_output(tmp_path):
     """Пуск X0, самоблокировка выходом, стоп и авария — размыкающими, выход Y0. Это и есть схема пускателя."""
     hawell.export(_spec(tmp_path), tmp_path)
     il = (tmp_path / "hawell" / "program.il").read_text(encoding="utf-8")
-    rung = il.split("Схема 1.", 1)[1].split("Схема 2.", 1)[0]
-    lines = [line.split("//")[0].strip() for line in rung.splitlines()
-             if line.strip() and line.split()[0] in hawell.INSTRUCTIONS]
-    assert lines[0] == "LD  X0" and lines[1] == "OR  Y0"
-    assert "ANI X1" in lines and "ANI X3" in lines
-    assert lines[-1] == "OUT Y0"
+    def rung(n):
+        part = il.split(f"Схема {n}.", 1)[1].split(f"Схема {n + 1}.", 1)[0]
+        return [line.split("//")[0].strip() for line in part.splitlines()
+                if line.strip() and line.split()[0] in hawell.INSTRUCTIONS]
+    # Нория 1 is in a route: the button latches its own relay, the output follows the relay or the route
+    local, run = rung(1), rung(2)
+    assert local[0] == "LD  X0" and local[1].startswith("OR  M") and local[-1] == "OUT " + local[1].split()[1]
+    assert "ANI X1" in local and "ANI X3" in local
+    assert run[0] == "LD  " + local[1].split()[1] and "ANI X1" in run and "ANI X3" in run
+    assert run[-1] == "OUT Y0"
+    # with no route the output seals itself in, as a starter does
+    solo = {**SPEC, "routes": []}
+    hawell.export(_spec(tmp_path, solo), tmp_path)
+    il = (tmp_path / "hawell" / "program.il").read_text(encoding="utf-8")
+    assert rung(1)[:2] == ["LD  X0", "OR  Y0"] and rung(1)[-1] == "OUT Y0"
 
 
 def test_the_start_delay_is_a_timer_with_a_constant_preset(tmp_path):
@@ -305,8 +318,8 @@ def test_more_signals_than_channels_asks_for_a_module():
 def test_the_export_writes_a_block_per_mechanism_and_reads_them_back(tmp_path):
     hawell.export(_spec(tmp_path), tmp_path)
     back = hawell.read_export(tmp_path)
-    # 5 networks of the mechanisms and 3 of the route: its start/stop and one enable per mechanism of it
-    assert back["gpc"]["matches_il"] is True and back["gpc"]["networks"] == 8
+    # 5 networks of the mechanisms, a local-start relay for each of the two, 3 of the route: start/stop, enables
+    assert back["gpc"]["matches_il"] is True and back["gpc"]["networks"] == 10
 
 
 def test_models_tell_haiwell_from_a_bare_model_name():
@@ -535,3 +548,51 @@ def test_mechanisms_with_no_start_button_run_from_the_route_end_first(tmp_path):
     mem[addr["signal:ESTOP"]] = 1
     _scan(nets, mem)
     assert not any(mem.get(y[m]) for m in y)
+
+
+def _nets(prog):
+    return [[tuple(x for x in (i, a) if x) for i, a, _ in r["ladder"]] for r in prog["rungs"]]
+
+
+def test_a_mechanism_with_its_own_button_still_obeys_its_route():
+    """N8 has a start button and is in the route: the route starts it and the route stop stops it (a seal-in through
+    the output held it for ever); started by its button it keeps running after the route stops."""
+    spec = json.loads(json.dumps(ROUTE_ONLY))
+    spec["types"]["noria"]["in"] += ["start", "stop"]
+    spec["mechanisms"][2]["in"].update({"start": "DI.I6", "stop": "DI.I7"})
+    prog = hawell.build(spec)
+    nets, addr = _nets(prog), prog["addresses"]
+    n8, start, stop = addr["out:N8:run"], addr["route:R1:start"], addr["route:R1:stop"]
+    mem = {start: 1}
+    _scan(nets, mem)
+    mem[start] = 0
+    for _ in range(3):
+        _scan(nets, mem)
+    assert mem.get(n8) and mem.get(addr["out:C2:run"])
+    mem[stop] = 1
+    _scan(nets, mem)
+    mem[stop] = 0
+    _scan(nets, mem)
+    assert not mem.get(n8), "the route stop must stop a mechanism the route started"
+    mem[addr["in:N8:start"]] = 1
+    _scan(nets, mem)
+    mem[addr["in:N8:start"]] = 0
+    _scan(nets, mem)
+    assert mem.get(n8) and not mem.get(addr["out:C2:run"])
+    mem[addr["in:N8:belt"]] = 1                       # a fault drops the local start too: no restart by itself
+    _scan(nets, mem)
+    mem[addr["in:N8:belt"]] = 0
+    _scan(nets, mem)
+    assert not mem.get(n8)
+
+
+def test_a_route_follows_the_output_a_mechanism_really_has():
+    """The next mechanism has no output called «run»: the route waits for the output it has, not for nothing."""
+    spec = json.loads(json.dumps(ROUTE_ONLY))
+    spec["mechanisms"][2]["out"] = {"motor": "DQ.Q2"}
+    prog = hawell.build(spec)
+    enable = next(r for r in prog["rungs"] if r["title"] == "Нория (4) — от маршрутов")
+    assert ("AND", prog["addresses"]["out:N8:motor"]) in [x[:2] for x in enable["ladder"]]
+    spec["mechanisms"][2]["out"] = {}
+    with pytest.raises(hawell.HawellError, match="N8 нет выходов"):
+        hawell.build(spec)
