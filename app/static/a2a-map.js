@@ -418,6 +418,7 @@
 
   /* ---------------- painting ---------------- */
   let focusOn = null; let litAgents = null; let litNodes = null;
+  let stale = false;          // the board changed while someone worked in the inspector: rebuild it once they leave
   function hairLit(h) {
     if (!focusOn) return null;
     if (focusOn.agent != null) return h.agent === focusOn.agent || h.other === focusOn.agent;
@@ -489,7 +490,7 @@
     // 2. the sub-agents: small squares above the agent, a dashed line to it and a line of their own to their model
     for (const id of m.order) {
       const at = lay.agents.get(id); if (!at) continue;
-      const lit = !focused || (focusOn.agent === id);
+      const lit = !focused || (litAgents && litAgents.has(id));
       const list2 = subs(id); if (!list2.length) continue;
       const beats = rayPulses.filter((r) => r.agent === id && !r.swarm);
       for (const s of list2) {
@@ -509,7 +510,7 @@
     for (const id of m.order) {
       const at = lay.agents.get(id); if (!at) continue;
       const cells = streams(id); if (!cells.length) continue;
-      const lit = !focused || focusOn.agent === id;
+      const lit = !focused || (litAgents && litAgents.has(id));    // a hovered model lights the streams that ask it
       const dim = lit ? 1 : 0.3;
       const breathe = 0.7 + 0.3 * Math.sin(t * 2.2 + id);
       const beats = rayPulses.filter((r) => r.agent === id && r.swarm);
@@ -913,11 +914,20 @@
         const keep = { ...view };
         draw();
         view = keep; apply();
-        // the inspector is rebuilt only when nobody is editing in it
-        if (selected && !insp.hidden && !insp.contains(document.activeElement) && !insp.dataset.dirty) open(selected);
-      } else { takeLogs(skyOf()); feed(); }
+        // the inspector is rebuilt only when nobody is editing in it; otherwise as soon as the focus leaves it
+        stale = Boolean(selected && !insp.hidden);
+        freshInspector();
+      } else { takeLogs(skyOf()); feed(); freshInspector(); }
     } catch (err) { lost(err); }
   }
+  function freshInspector() {
+    if (!stale) return;
+    if (!selected || insp.hidden) { stale = false; return; }
+    if (insp.contains(document.activeElement) || insp.dataset.dirty) return;
+    stale = false;
+    open(selected);
+  }
+  insp.addEventListener('focusout', () => setTimeout(freshInspector, 0));
   let pulsing = false;
   async function beat() {
     if (document.hidden || pulsing || !cursor) return;

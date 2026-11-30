@@ -382,6 +382,16 @@ def test_stale_claim_in_ask_help_skips_the_agent(team, monkeypatch):
     assert "уже позвали" in {r["name"]: r["why"] for r in got["refused"]}["Ирина"]
 
 
+def test_the_caller_is_claimed_too(team, monkeypatch):
+    """A caller that starts a new joint work is taken atomically like an invitee: invited elsewhere at the same moment,
+    it does not end up in two works."""
+    from app.net import a2a
+    real = a2a._claim
+    monkeypatch.setattr(a2a, "_claim", lambda s, row, seen: False if row.agent_id == team["vadim"]["id"] else real(s, row, seen))
+    with pytest.raises(a2a.A2AError, match="только что позвали"):
+        a2a.ask_help(team["vadim"]["ctx"], "Гонка вызывающего", count=1)
+
+
 def test_decline_hands_given_tasks_back_to_the_parent(team):
     from app.net import a2a
     a2a.ask_help(team["vadim"]["ctx"], "Миссия", count=1)
@@ -667,6 +677,13 @@ def test_the_pulse_gives_only_what_came_after_the_cursor(team, client):
     assert a2a.pulse(me, got["cursor"])["items"] == []
     r = client.get("/agents/a2a/pulse", params=first["cursor"])  # the page: the same through the route
     assert r.status_code == 200 and [i["to"] for i in r.json()["items"]] == ["tool:memory_recall"]
+    # a burst bigger than one poll: the rest comes on the next one, nothing is skipped
+    for n in range(230):
+        journal.log("mcp.files_read", "", {"args": {"path": f"f{n}"}}, actor="opo-vadim", actor_kind="agent", agent_id=vadim["id"])
+    one = a2a.pulse(me, got["cursor"])
+    two = a2a.pulse(me, one["cursor"])
+    paths = [i["text"] for i in one["items"] + two["items"]]
+    assert len(one["items"]) == 200 and len(two["items"]) == 30 and len(set(paths)) == 230
 
 
 def test_a_bee_of_the_window_is_counted_as_the_swarm():

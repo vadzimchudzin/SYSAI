@@ -436,6 +436,10 @@ def ask_help(ctx, title: str, goal: str = "", skills=None, count: int = 2, anywh
         if mine is None:
             if _member_of(s, me.id, ("invited",)):
                 raise A2AError("Сначала прими приглашение в совместную работу, куда тебя позвали")
+            # the caller is taken like an invitee: atomically, so another team cannot invite it at the same moment
+            row = persona(s, me)
+            if _holding(s, me.id) or not _claim(s, row, row.claim_seq or 0):
+                raise A2AError("Тебя только что позвали в другую совместную работу: смотри a2a_status")
             mission = NetA2AMission(title=title, goal=str(goal or "")[:8000], department_id=me.department_id,
                                     origin_agent_id=me.id)
             s.add(mission)
@@ -726,7 +730,8 @@ def _depart(s, m: NetA2AMember, kind: str, why: str) -> dict:
         task.member_id, task.handed_from, task.seen, task.updated_at = to.id, name, False, stamp
         task.state = "todo" if task.state != "blocked" else "blocked"
         if reports:
-            task.details = (task.details + "\n\nСделано до передачи (" + name + "):\n- " + "\n- ".join(reversed(reports)))[:8000]
+            # what was done goes first: a long task text must not cut the handoff off
+            task.details = ("Сделано до передачи (" + name + "):\n- " + "\n- ".join(reversed(reports)) + "\n\n" + task.details)[:8000]
         handed.append({"task_id": task.id, "title": task.title, "to": _name_of(s, to.agent_id)})
         poke.append(to.agent_id)
     said = f"{name} {STATE_RU[kind]}" + (f" ({why})" if why else "")
@@ -1101,7 +1106,7 @@ def constellation(s, ids, missions, links, stamp, since) -> dict:
 
     def use(agent_id, nid, count, last, kind="use", extra=None):
         # the agent's own calls and its workers' (bees, sub-agents) to the same model stay two rows: each its own time
-        key = (agent_id, nid, kind, (extra or {}).get("role", "") if kind == "via" else "")
+        key = (agent_id, nid, kind, (extra or {}).get("role", ""))     # one model for two roles stays two rows
         row = uses.setdefault(key, {"a": f"agent:{agent_id}", "b": nid, "kind": kind, "w": 0, "last": None, **(extra or {})})
         row["w"] += int(count or 0)
         last = _aware(last)
@@ -1239,14 +1244,26 @@ def _cursor_of(s) -> dict:
 def activity(s, ids, since, after: dict | None = None, limit: int = 600):
     """Every exchange of the agents `ids` since `since` (or after the cursor `after`), newest first, one line each: the
     tool it called (with what), the model it asked (for which role, how long), what it wrote to the memory, the skill it
-    took, the file it touched, what it said to the team. Returns the lines and the cursor of the newest rows."""
+    took, the file it touched, what it said to the team. Returns the lines and the cursor of the newest rows.
+
+    After a cursor the rows are read oldest first up to the cursor read at the start, at most `limit` of a source: when a
+    source has more, its cursor stops at the last row read and the rest comes on the next poll — nothing is skipped."""
     from .models import NetMemory, NetSpend
     ids = list(ids or [])
     cursor = _cursor_of(s)
     if not ids:
         return [], cursor
-    after = after or {}
     out = []
+
+    def rows_of(src, q, col, n):
+        if after is None:
+            return q.order_by(col.desc()).limit(n).all()
+        if after.get(src) is not None:
+            q = q.filter(col > int(after[src]))
+        got = q.filter(col <= cursor[src]).order_by(col.asc()).limit(n).all()
+        if len(got) >= n:
+            cursor[src] = got[-1][0]
+        return got
 
     def add(key, at, agent_id, to, group, text, ok=True, ms=None):
         at = _aware(at)
@@ -1258,9 +1275,7 @@ def activity(s, ids, since, after: dict | None = None, limit: int = 600):
          .filter(NetEvent.agent_id.in_(ids), NetEvent.at >= since,
                  (NetEvent.action.like("mcp.%")) | (NetEvent.action == "hub.take") | (NetEvent.action.like("files.%"))
                  | (NetEvent.action.like("agent:%"))))
-    if after.get("e") is not None:
-        q = q.filter(NetEvent.id > int(after["e"]))
-    for eid, agent_id, action, target, at, details in q.order_by(NetEvent.id.desc()).limit(limit):
+    for eid, agent_id, action, target, at, details in rows_of("e", q, NetEvent.id, limit):
         details = details if isinstance(details, dict) else {}
         if action == "mcp.denied":
             continue
@@ -1282,9 +1297,7 @@ def activity(s, ids, since, after: dict | None = None, limit: int = 600):
     q = (s.query(NetSpend.id, NetSpend.agent_id, NetSpend.role, NetSpend.model, NetSpend.at, NetSpend.ms, NetSpend.ok,
                  NetSpend.error, NetSpend.prompt_tokens, NetSpend.completion_tokens)
          .filter(NetSpend.agent_id.in_(ids), NetSpend.at >= since, NetSpend.model != ""))
-    if after.get("s") is not None:
-        q = q.filter(NetSpend.id > int(after["s"]))
-    for sid, agent_id, role, model, at, ms, ok, error, pt, ct in q.order_by(NetSpend.id.desc()).limit(limit):
+    for sid, agent_id, role, model, at, ms, ok, error, pt, ct in rows_of("s", q, NetSpend.id, limit):
         role = role or ""
         via = role in ("workers", "swarm")
         label = ROLE_VIA_RU.get(role) or ROLE_NODE_RU.get(role, role)
@@ -1293,16 +1306,12 @@ def activity(s, ids, since, after: dict | None = None, limit: int = 600):
             "sub" if role == "workers" else "model", f"{label} — {model}{tail}" + (f" · {error}" if error else ""), ok, ms)
     q = (s.query(NetMemory.id, NetMemory.agent_id, NetMemory.bank, NetMemory.at, NetMemory.text)
          .filter(NetMemory.agent_id.in_(ids), NetMemory.at >= since))
-    if after.get("m") is not None:
-        q = q.filter(NetMemory.id > int(after["m"]))
-    for mid, agent_id, bank, at, text in q.order_by(NetMemory.id.desc()).limit(limit // 3):
+    for mid, agent_id, bank, at, text in rows_of("m", q, NetMemory.id, max(1, limit // 3)):
         add(f"m{mid}", at, agent_id, f"bank:{bank}", "bank", f"запись в {bank} — {text or ''}")
     q = (s.query(NetA2AEvent.id, NetA2AEvent.agent_id, NetA2AEvent.kind, NetA2AEvent.text, NetA2AEvent.at, NetA2AEvent.data,
                  NetA2AEvent.mission_id)
          .filter(NetA2AEvent.agent_id.in_(ids), NetA2AEvent.at >= since))
-    if after.get("a") is not None:
-        q = q.filter(NetA2AEvent.id > int(after["a"]))
-    rows = q.order_by(NetA2AEvent.id.desc()).limit(limit // 3).all()
+    rows = rows_of("a", q, NetA2AEvent.id, max(1, limit // 3))
     members = {}
     want = {int(d["to"]) for *_r, d, _m in rows if isinstance(d, dict) and str(d.get("to") or "").isdigit()}
     if want:
@@ -1342,7 +1351,7 @@ def pulse(user: dict, cursor: dict | None) -> dict:
             items, new = activity(s, ids, stamp - dt.timedelta(seconds=10))
         else:
             items, new = activity(s, ids, stamp - dt.timedelta(seconds=PULSE_WINDOW), after=cursor, limit=200)
-        return {"cursor": new, "items": [_item_out(f, stamp) for f in items[:200]]}
+        return {"cursor": new, "items": [_item_out(f, stamp) for f in items]}
 
 
 def board(user: dict) -> dict:
