@@ -420,3 +420,21 @@ def test_a_drawn_block_of_the_template_is_kept_not_replaced_by_an_empty_one(tmp_
                                  encoding="utf-8")
     rep = plcproj.create(plcbuild.load_dir(str(src)), str(FIXTURE), str(tmp_path / "out2.project"))
     assert "Gone" in rep["skipped"] and any("Gone: графический блок" in w for w in rep["warnings"])
+
+
+def test_a_text_kept_line_by_line_by_an_older_machine_expert_is_read_and_not_written_over():
+    """Terra Nostra and Bugry keep declarations as TextLines {Id, Tag, Text}, not one TextBlobForSerialisation: plc_info
+    failed on them. Reading joins the lines; writing such a text is refused (re-save the project in ME 2.x first)."""
+    line = lambda n, text: M.Obj("{line}", [("Id", M.F_STRING, None, str(n)), ("Tag", M.F_STRING, None, "None"),
+                                             ("Text", M.F_STRING, None, text)])
+    doc = M.Obj("{doc}", [("TextLines", M.F_HOM_ARRAY, None,
+                           M.Coll(M.F_HOM_ARRAY, "{a5de0b0b}", (M.F_ARCHIVABLE, None),
+                                  [line(1, "VAR_GLOBAL"), line(2, "    x : BOOL;"), line(3, "END_VAR")]))])
+    part = M.Obj("{part}", [("TextDocument", M.F_ARCHIVABLE, None, doc)])
+    assert P.MEProject._doc_text(part) == "VAR_GLOBAL\n    x : BOOL;\nEND_VAR"
+    with pytest.raises(P.ProjectError, match="построчно"):
+        P.MEProject._whole_text(part, "GVL")
+    whole = M.Obj("{part}", [("TextDocument", M.F_ARCHIVABLE, None,
+                              M.Obj("{doc}", [("TextBlobForSerialisation", M.F_STRING, None, "VAR END_VAR")]))])
+    assert P.MEProject._doc_text(whole) == "VAR END_VAR"
+    P.MEProject._whole_text(whole, "GVL")

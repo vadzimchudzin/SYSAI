@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ebpcmtp  # noqa: E402
 from ebpcmtp import Project, public  # noqa: E402
 import ebpedit  # noqa: E402
+import ebpmodel  # noqa: E402
 
 PROTOCOL = "2025-06-18"
 PATH = {"type": "string", "description": r"Полный путь к файлу проекта, например C:\Projects\topol.emtp"}
@@ -37,8 +38,12 @@ TOOLS = [
     },
     {
         "name": "cmtp_new",
-        "title": "Новый проект по основе",
-        "description": "Создать новый пустой проект EasyBuilder Pro по проекту-основе: прошлый проект в стиле компании "
+        "title": "Новый проект: по модели панели или по основе",
+        "description": "Создать новый пустой проект EasyBuilder Pro. С model и без base — с нуля, как «Файл → Новый» в "
+                       "EasyBuilder: модель из каталога Weintek (номер модели, семейство .cmtp/.emtp, разрешение), шаблон "
+                       "EasyBuilder того же разрешения из templates (папка project установленного EasyBuilder Pro — "
+                       "ищется и сама), номер модели вписывается в проект. Устройства (OPC UA контроллера) в таком "
+                       "проекте нет — добавить в EasyBuilder или взять основу компании. С base — по проекту-основе: прошлый проект в стиле компании "
                        "(та же панель, устройство OPC UA, таблица тегов, картинки, слои) или шаблон, сохранённый в "
                        "EasyBuilder (Файл → Новый; шаблоны project/template_<разрешение>.cmtp в папке EasyBuilder "
                        "сначала открыть и сохранить в нужной версии). Остаются системные окна EasyBuilder (0-9, "
@@ -48,14 +53,17 @@ TOOLS = [
                        "Дальше окна берут из доноров (cmtp_edit import_window) и правят. В ответе — что удалено, "
                        "что уведено за окно и что не удалось убрать.",
         "inputSchema": {"type": "object", "properties": {
-            "base": {"type": "string", "description": "Проект-основа .cmtp/.emtp"},
+            "base": {"type": "string", "description": "Проект-основа .cmtp/.emtp (или model — без основы)"},
+            "model": {"type": "string", "description": "Модель панели, как в ТЗ: «cMT3072XH», «MT8071iE» (без base — "
+                                                       "проект с нуля; с base — номер модели вписывается в основу)"},
+            "templates": {"type": "string", "description": "Папка шаблонов EasyBuilder (project в папке программы); несколько — через «;»"},
             "out_file": {"type": "string", "description": "Новый проект (не равен основе)"},
             "keep": {"type": "array", "items": {"type": "string"},
                      "description": "Рабочие окна основы, которые оставить (имя или номер): меню, шапка, журнал аварий"},
             "start": {"type": "integer", "description": "Номер стартового окна (по умолчанию 10)"},
             "start_name": {"type": "string", "description": "Новое имя стартового окна"},
             "clear_start": {"type": "boolean", "description": "Убрать объекты стартового окна (по умолчанию да)"}},
-            "required": ["base", "out_file"], "additionalProperties": False},
+            "required": ["out_file"], "additionalProperties": False},
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
     {
@@ -483,18 +491,50 @@ def _call(name, args):
             Project(rev, str(args["version"]), rev >= 240, payload).save(args["out_file"])
             return _text(f"Собран проект → {args['out_file']}")
         if name == "cmtp_new":
-            base, out = os.path.abspath(args["base"]), os.path.abspath(args["out_file"])
-            if base == out:
-                return _text("out_file совпадает с основой: основа не меняется, укажите новый файл", True)
-            p = Project.load(base)
+            out = os.path.abspath(args["out_file"])
+            model, model_note = None, ""
+            if args.get("model"):
+                model = ebpmodel.find_model(args["model"])
+                if model is None:
+                    return _text(f"Модели «{args['model']}» нет в каталоге Weintek (EasyBuilder Pro 6.10): уточните у "
+                                 "инженера, какая панель (hw_panel покажет похожие)", True)
+            if not args.get("base") and model is None:
+                return _text("нужен base (проект-основа) или model (модель панели — новый проект с нуля)", True)
+            if args.get("base"):
+                base = os.path.abspath(args["base"])
+                if base == out:
+                    return _text("out_file совпадает с основой: основа не меняется, укажите новый файл", True)
+                p = Project.load(base)
+            else:
+                t = ebpmodel.pick_template(model, args.get("templates"))
+                base, p = t["path"], t["project"]
+            if model is not None:
+                if os.path.splitext(out)[1].lower() != ebpmodel.extension(model):
+                    return _text(f"{model['name']} — проект {ebpmodel.extension(model)}, а out_file "
+                                 f"{os.path.splitext(out)[1] or 'без расширения'}", True)
+                w0 = ebpmodel.screen(p)
+                if w0 and model.get("resolution") and f"{w0[0]}x{w0[1]}" != model["resolution"]:
+                    return _text(f"основа {w0[0]}x{w0[1]}, а у {model['name']} экран "
+                                 f"{model['resolution']}: возьмите основу того же разрешения", True)
+                was = ebpmodel.set_model(p, model["ebpro_id"])
+                model_note = (f"Модель: {model['name']} ({model.get('series')}, {model.get('resolution')}, номер "
+                              f"{model['ebpro_id']}; в основе был {was})")
             r = ebpedit.new_project(p, args.get("keep") or (), int(args.get("start") or ebpedit.SYSTEM_WINDOWS),
                                     args.get("start_name"), args.get("clear_start", True) is not False)
             p.save(out)
             st = r["start"]
-            lines = [f"Новый проект → {out} (основа {os.path.basename(base)}, EasyBuilder {p.version})",
+            lines = [f"Новый проект → {out} (основа {os.path.basename(base)}, EasyBuilder {p.version})"]
+            if model_note:
+                lines.append(model_note)
+            lines += [
                      f"Удалено рабочих окон: {len(r['deleted'])}; оставлено по keep: "
                      + (", ".join(f"{w['number']} «{w['name']}»" for w in r["kept"]) or "—"),
                      f"Стартовое окно {st['number']} «{st['name']}»: объектов осталось {st['objects']}"]
+            if model is not None and not args.get("base"):
+                lines.append("Устройства в проекте нет (так и у шаблона EasyBuilder): OPC UA контроллера и первый тег "
+                             "добавить в EasyBuilder (Параметры системы → Устройства) — после этого add_tags; или "
+                             "основа компании с устройством (base). Открывается ли файл без замечаний — проверяется "
+                             "только в EasyBuilder")
             if r["failed"]:
                 lines.append("Не удалось удалить (уберите в EasyBuilder или оставьте): "
                              + "; ".join(f"{w['number']} «{w['name']}» — {w['why']}" for w in r["failed"]))
@@ -512,7 +552,9 @@ def _call(name, args):
                              + ", ".join(f"{k} ×{n}" for k, n in kinds.items()))
             lines.append("Дальше: cmtp_edit import_window из донора (та же версия EasyBuilder), add_tags, link; "
                          "проверка — cmtp_check")
-            return dict(_text("\n".join(lines)), structuredContent=dict(r, out_file=out, version=p.version))
+            return dict(_text("\n".join(lines)), structuredContent=dict(
+                r, out_file=out, version=p.version, base=base,
+                model=None if model is None else {k: model.get(k) for k in ("name", "ebpro_id", "series", "resolution")}))
         if name == "cmtp_relabel":
             p = Project.load(args["path"])
             off = next((o for o, s in p.labels() if s == args["old"]), None)

@@ -81,10 +81,11 @@ def test_a_real_project_is_read_with_its_program(tmp_path):
     hawell.export(_spec(tmp_path), tmp_path)
     one = hawell.info(next((tmp_path / "hawell").glob("*.gpc")))
     assert one["decoded"] is True and one["complete"] is True and one["project"] == "Эталон"
-    # a block per mechanism, as the object projects are made
-    assert [b["name"] for b in one["blocks"]] == ["Нория 1", "Конвейер 1"]
+    # a block per mechanism, as the object projects are made, and one for the routes
+    assert [b["name"] for b in one["blocks"]] == ["Нория 1", "Конвейер 1", "Маршруты"]
     main = one["blocks"][0]
-    assert main["program"][0] == ["LD X0", "OR Y0", "ANDI X3", "ANDI X1", "OUT Y0"]
+    # the emergency stop is normally closed («!DI.I9»): it lets the mechanism run while it is closed
+    assert main["program"][0] == ["LD X0", "OR Y0", "AND X7", "ANDI X3", "ANDI X1", "OUT Y0"]
     assert one["comments"]["X0"] == "Нория 1: пуск"
     assert main["network_comments"][1] == "Нория 1 — пуск/стоп"
     assert one["blocks"][1]["network_comments"][1] == "Конвейер 1 — пуск/стоп"
@@ -304,7 +305,8 @@ def test_more_signals_than_channels_asks_for_a_module():
 def test_the_export_writes_a_block_per_mechanism_and_reads_them_back(tmp_path):
     hawell.export(_spec(tmp_path), tmp_path)
     back = hawell.read_export(tmp_path)
-    assert back["gpc"]["matches_il"] is True and back["gpc"]["networks"] == 5
+    # 5 networks of the mechanisms and 3 of the route: its start/stop and one enable per mechanism of it
+    assert back["gpc"]["matches_il"] is True and back["gpc"]["networks"] == 8
 
 
 def test_models_tell_haiwell_from_a_bare_model_name():
@@ -456,3 +458,80 @@ def test_the_logic_box_belongs_to_the_function_blocks():
     """AND X0, ~X1, M0, M2 is an FBD box: in ladder Happy reads it differently, so the writer says how to write it."""
     with pytest.raises(gpcprog.ProgramError, match="FBD logic box"):
         gpcprog.build_project([{"name": "Main", "networks": [["LD M1", "AND X0, ~X1, M2, M3"]]}], project="p")
+
+
+ROUTE_ONLY = {
+    "project": {"name": "Маршрут", "controller": "Haiwell T60S0T", "link": "modbus_tcp"},
+    "types": {"noria": {"title": "Нория", "in": ["belt", "local_stop"], "out": ["run"], "faults": ["belt", "local_stop"]},
+              "conveyor": {"title": "Конвейер", "in": ["local_stop"], "out": ["run"], "faults": ["local_stop"]}},
+    "mechanisms": [
+        {"id": "C2", "type": "conveyor", "title": "Конвейер (2)", "in": {"local_stop": "DI.I0"}, "out": {"run": "DQ.Q0"},
+         "interlocks": {"requires_running": ["N4"]}},
+        {"id": "N4", "type": "noria", "title": "Нория (4)", "in": {"belt": "DI.I1", "local_stop": "DI.I2"},
+         "out": {"run": "DQ.Q1"}, "interlocks": {"requires_running": ["N8"]}},
+        {"id": "N8", "type": "noria", "title": "Нория (8)", "in": {"belt": "DI.I3", "local_stop": "DI.I4"},
+         "out": {"run": "DQ.Q2"}},
+    ],
+    "signals": [{"id": "ESTOP", "title": "Аварийный стоп", "dir": "in", "channel": "DI.I5", "role": "estop"}],
+    "routes": [{"id": "R1", "title": "Очистка", "mechanisms": ["C2", "N4", "N8"]}],
+}
+
+
+def _scan(nets, mem):
+    """One PLC scan of LD/LDI/AND/ANI/OR/ORI/ORB/OUT — enough to see the route start and stop."""
+    for net in nets:
+        stack, acc = [], None
+        for op, *arg in net:
+            v = bool(mem.get(arg[0], 0)) if arg else None
+            if op in ("LD", "LDI"):
+                if acc is not None:
+                    stack.append(acc)
+                acc = v if op == "LD" else not v
+            elif op == "AND":
+                acc = acc and v
+            elif op in ("ANI", "ANDI"):
+                acc = acc and not v
+            elif op == "OR":
+                acc = acc or v
+            elif op == "ORI":
+                acc = acc or not v
+            elif op == "ORB":
+                acc = stack.pop() or acc
+            elif op == "OUT":
+                mem[arg[0]] = int(acc)
+
+
+def test_mechanisms_with_no_start_button_run_from_the_route_end_first(tmp_path):
+    """A mechanism with no start input is switched by its route: every network begins with LD (Happy refuses one that
+    begins with ANI), the route starts from the end of the flow, a fault or the emergency stop drops it."""
+    out = hawell.export(_spec(tmp_path, ROUTE_ONLY), tmp_path)
+    back = hawell.read_export(tmp_path)
+    assert back["gpc"]["matches_il"] and not back["unknown_instructions"]
+    prog = hawell.build(ROUTE_ONLY)
+    assert all(r["il"][0].startswith(("LD ", "LDI")) for r in prog["rungs"])
+    nets = [[tuple(x for x in (i, a) if x) for i, a, _ in r["ladder"]] for r in prog["rungs"]]
+    addr = out["addresses"]
+    y = {m: addr[f"out:{m}:run"] for m in ("C2", "N4", "N8")}
+    start, active = addr["route:R1:start"], addr["route:R1:active"]
+    mem = {start: 1}
+    _scan(nets, mem)
+    mem[start] = 0
+    order = []
+    for _ in range(5):
+        _scan(nets, mem)
+        order.append([m for m in ("C2", "N4", "N8") if mem.get(y[m])])
+    assert order[0] == ["N8"] and order[1] == ["N4", "N8"] and order[-1] == ["C2", "N4", "N8"]
+    mem[addr["in:N4:belt"]] = 1                     # the belt of N4 slips
+    _scan(nets, mem)
+    _scan(nets, mem)
+    assert not mem[active] and not mem.get(y["N4"]) and not mem.get(y["C2"])
+    mem[addr["in:N4:belt"]] = 0
+    mem[start] = 1
+    _scan(nets, mem)
+    mem[start] = 0
+    for _ in range(4):
+        _scan(nets, mem)
+    assert all(mem.get(y[m]) for m in y)
+    mem[addr["signal:ESTOP"]] = 1
+    _scan(nets, mem)
+    assert not any(mem.get(y[m]) for m in y)
