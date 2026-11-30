@@ -387,12 +387,14 @@ class Projects {
     return run;
   }
 
-  async _choose(dir, unit, key, value) {
+  async _choose(dir, unit, key, value, attempt = 0) {
     if (!['language', 'link'].includes(key)) throw new ProjectsError('выбрать можно язык или связь');
     const file = path.join(dir, 'pipeline.json');
     let data;
+    let raw = '';
     try {
-      data = JSON.parse(await fsp.readFile(file, 'utf8').then((t) => t.replace(/^\uFEFF/, '')));
+      raw = await fsp.readFile(file, 'utf8');
+      data = JSON.parse(raw.replace(/^\uFEFF/, ''));
     } catch {
       throw new ProjectsError('в проекте ещё нет первого прогона: пусть агент разберёт материалы (plc_units)');
     }
@@ -424,10 +426,29 @@ class Projects {
       }
       if (key === 'link' && !multi) delete facts.hmi_compiled;
     }
+    // the agent (plc_stage_update) writes the same file from another process: if it saved while we worked, start
+    // again from its version instead of writing over its progress
+    const now = await fsp.readFile(file, 'utf8').catch(() => '');
+    if (now !== raw) {
+      if ((attempt || 0) >= 3) throw new ProjectsError('агент сейчас пишет ход проекта — выберите ещё раз через секунду');
+      return this._choose(dir, unit, key, value, (attempt || 0) + 1);
+    }
     const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
     await fsp.writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
     await fsp.rename(tmp, file);
-    return { unit: units[i].id, key, value, title: item.title, reopened };
+    // an archive made under the old choice is not the project any more: moved (never deleted) to _package/old
+    const archived = [];
+    if (reopened.length) {
+      const pk = path.join(dir, '_package');
+      const zips = (await fsp.readdir(pk).catch(() => [])).filter((f) => /\.zip$/i.test(f));
+      if (zips.length) await fsp.mkdir(path.join(pk, 'old'), { recursive: true });
+      for (const z of zips) {
+        const to = path.join(pk, 'old', `${path.basename(z, path.extname(z))}.${Date.now()}.zip`);
+        await fsp.rename(path.join(pk, z), to);
+        archived.push(path.relative(dir, to).split(path.sep).join('/'));
+      }
+    }
+    return { unit: units[i].id, key, value, title: item.title, reopened, archived };
   }
 
   // «Убрать в _work»: what lies in plc/, hmi/, docs/ and is not a result is moved (never deleted) to

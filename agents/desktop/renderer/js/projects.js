@@ -439,7 +439,7 @@ export class ProjectsView {
     const menus = (info.pipeline && info.pipeline.menus) || [];
     if (!menus.length) return h('div', { hidden: true });
     const pick = async (m, key, o) => {
-      if (!o.available || o.chosen || this.choosing) return;
+      if (!o.available || o.chosen) return;
       // the work already done for the old choice is not valid for the new one: the window says so first
       const done = (info.pipeline.stages || []).filter((s) => ['plc', 'build', 'hmi'].includes(s.stage) && s.state !== 'todo');
       const was = m[key].find((x) => x.chosen);
@@ -450,7 +450,6 @@ export class ProjectsView {
           buttons: ['Отмена', 'Изменить'], defaultId: 0, cancelId: 0 }).catch(() => ({ response: 0 }));
         if (ask.response !== 1) return;
       }
-      this.choosing = true;
       try {
         const done = await api.projects.choose(info.name, m.id, key, o.value);
         toast(`${m.title}: ${key === 'language' ? 'язык' : 'связь'} — ${done.title}`
@@ -458,9 +457,6 @@ export class ProjectsView {
         this.open(info.name, true);
       } catch (err) {
         toast(err.message, 'err', 6000);
-      } finally {
-        this.choosing = false;
-      }
     };
     const line = (m, key, label) => (m[key].length ? h('div', { class: 'pj-menu-row' }, h('span', { class: 'k', text: label }),
       ...m[key].map((o) => h('button', {

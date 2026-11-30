@@ -2639,3 +2639,44 @@ test('menu choices: quick clicks keep both, a changed choice reopens what was bu
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a changed choice moves the old archive away and never writes over the agent', async () => {
+  const root = tmp();
+  try {
+    const projects = new Projects(root);
+    await projects.create('Арх', 'full');
+    const dir = path.join(root, 'Арх');
+    const ch = { languages: ['st', 'ld'], links: ['opcua', 'modbus_tcp'] };
+    fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({ stages: { plc: { state: 'done' }, build: { state: 'done' } },
+      facts: { units: [{ id: 'PLC1', program: 'machine_expert', link: 'opcua', choices: ch }] } }));
+    fs.mkdirSync(path.join(dir, '_package'));
+    fs.writeFileSync(path.join(dir, '_package', 'Арх.zip'), 'old');
+    const got = await projects.choose('Арх', 'PLC1', 'link', 'modbus_tcp');
+    assert.equal(got.archived.length, 1);
+    assert.match(got.archived[0], /^_package\/old\/Арх\.\d+\.zip$/);
+    assert.deepEqual((await projects.info('Арх')).package, [], 'старый архив окно больше не предлагает');
+    // the agent saves while the window chooses: the window starts again from the agent's version
+    const file = path.join(dir, 'pipeline.json');
+    const real = fs.promises.readFile;
+    let n = 0;
+    fs.promises.readFile = async (...a) => {
+      const t = await real(...a);
+      if (a[0] === file && ++n === 1) {
+        const d = JSON.parse(t);
+        d.stages.hmi = { state: 'work', note: 'агент' };
+        fs.writeFileSync(file, JSON.stringify(d));
+      }
+      return t;
+    };
+    try {
+      await projects.choose('Арх', 'PLC1', 'language', 'ld');
+    } finally {
+      fs.promises.readFile = real;
+    }
+    const after = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(after.stages.hmi.note, 'агент');
+    assert.equal(after.facts.language, 'ld');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
