@@ -402,6 +402,14 @@ def test_activity_hides_the_words_of_other_peoples_agents(team):
         other, _ = a2a.activity(s, [vadim["id"]], since, open_args={irina["id"]})
         own, _ = a2a.activity(s, [vadim["id"]], since, open_args={vadim["id"]})
     assert other[0]["text"] == "notify_me" and "личное" in own[0]["text"]
+    # a team event of a joint work the viewer does not see comes without its text
+    a2a.ask_help(vadim["ctx"], "Секретная смета", count=1)
+    with SessionLocal() as s:
+        since = now() - dt.timedelta(minutes=1)
+        blind, _ = a2a.activity(s, [vadim["id"]], since, scope=({-1}, set()))
+        seen, _ = a2a.activity(s, [vadim["id"]], since, scope=None)
+    assert not any("Секретная смета" in f["text"] for f in blind if f["group"] == "a2a")
+    assert any("Секретная смета" in f["text"] for f in seen if f["group"] == "a2a")
 
 
 def test_decline_hands_given_tasks_back_to_the_parent(team):

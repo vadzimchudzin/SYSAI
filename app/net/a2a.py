@@ -948,7 +948,7 @@ def _service_of_mcp(action: str) -> str:
     return "sysai"
 
 
-def flows(s, agent_ids, missions, stamp=None, hours: int = FLOW_HOURS, open_args=None) -> dict:
+def flows(s, agent_ids, missions, stamp=None, hours: int = FLOW_HOURS, open_args=None, scope=None) -> dict:
     """The threads of the page: agent → service (by the journal, the gateway's requests and the memory) and agent →
     agent (by the journal of every open mission). Each thread: its weight (how many exchanges in `hours`), the time of
     the last one and `live` when that time is fresher than LIVE_SECONDS."""
@@ -1036,7 +1036,7 @@ def flows(s, agent_ids, missions, stamp=None, hours: int = FLOW_HOURS, open_args
                           "age": int((stamp - last).total_seconds()) if last else None})
     out_links.sort(key=lambda r: (r["kind"], r["a"], r["b"]))
     return {"hours": hours, "live_seconds": LIVE_SECONDS,
-            "map": constellation(s, ids, missions, out_links, stamp, since, open_args),
+            "map": constellation(s, ids, missions, out_links, stamp, since, open_args, scope),
             "services": [{"key": key, "name": name, "hint": hint, "w": totals[key]["w"], "last": _iso(totals[key]["last"]),
                           "live": bool(totals[key]["last"] and (stamp - totals[key]["last"]).total_seconds() <= LIVE_SECONDS)}
                          for key, name, hint in SERVICES],
@@ -1104,7 +1104,7 @@ def _swarm_conf(s, ids) -> dict:
     return out
 
 
-def constellation(s, ids, missions, links, stamp, since, open_args=None) -> dict:
+def constellation(s, ids, missions, links, stamp, since, open_args=None, scope=None) -> dict:
     """Every dependency of every agent: the nodes it touches, the hairs to them, its swarm and sub-agents, the feed."""
     nodes, uses, feed = {}, {}, []
     recent = stamp - dt.timedelta(minutes=SUB_MINUTES)
@@ -1187,7 +1187,7 @@ def constellation(s, ids, missions, links, stamp, since, open_args=None) -> dict
     else:
         conf, on_mission = {}, set()
     # what happened last, across the department: the feed, and the log of each agent (the page shows it on hover)
-    act, cursor = activity(s, ids, since, open_args=open_args)
+    act, cursor = activity(s, ids, since, open_args=open_args, scope=scope)
     feed = act[:FEED_SIZE]
     logs, own = {}, {}
     for item in act:  # the streams of a swarm and the sub-agents are many and alike: they never push the agent's own lines out
@@ -1249,7 +1249,7 @@ def _cursor_of(s) -> dict:
             "m": s.query(func.max(NetMemory.id)).scalar() or 0, "a": s.query(func.max(NetA2AEvent.id)).scalar() or 0}
 
 
-def activity(s, ids, since, after: dict | None = None, limit: int = 600, open_args=None):
+def activity(s, ids, since, after: dict | None = None, limit: int = 600, open_args=None, scope=None):
     """Every exchange of the agents `ids` since `since` (or after the cursor `after`), newest first, one line each: the
     tool it called (with what), the model it asked (for which role, how long), what it wrote to the memory, the skill it
     took, the file it touched, what it said to the team. Returns the lines and the cursor of the newest rows.
@@ -1258,7 +1258,9 @@ def activity(s, ids, since, after: dict | None = None, limit: int = 600, open_ar
     source has more, its cursor stops at the last row read and the rest comes on the next poll — nothing is skipped.
 
     `open_args` — the agents whose words the viewer may read (his own; None — every one, for a superuser): for the
-    others a line says what was called, never with what — the arguments, the text written to the memory, the file."""
+    others a line says what was called, never with what — the arguments, the text written to the memory, the file.
+    `scope` — (the viewer's departments, the agents he sees), None for a superuser: a team event of a joint work the
+    viewer does not see (another department's) comes without its text, like on the board."""
     from .models import NetMemory, NetSpend
     ids = list(ids or [])
     cursor = _cursor_of(s)
@@ -1331,8 +1333,16 @@ def activity(s, ids, since, after: dict | None = None, limit: int = 600, open_ar
     want = {int(d["to"]) for *_r, d, _m in rows if isinstance(d, dict) and str(d.get("to") or "").isdigit()}
     if want:
         members = {m.id: m.agent_id for m in s.query(NetA2AMember).filter(NetA2AMember.id.in_(want))}
-    for aid, agent_id, kind, text, at, data, _mission in rows:
+    hidden = set()
+    if scope is not None and rows:
+        depts, seen = scope
+        hidden = {mid for mid, dept, origin in s.query(NetA2AMission.id, NetA2AMission.department_id, NetA2AMission.origin_agent_id)
+                  .filter(NetA2AMission.id.in_({r[6] for r in rows})) if dept not in depts and origin not in seen}
+    for aid, agent_id, kind, text, at, data, mission_id in rows:
         data = data if isinstance(data, dict) else {}
+        if mission_id in hidden:
+            add(f"a{aid}", at, agent_id, None, "a2a", ACT_KIND_RU.get(kind, kind))
+            continue
         other = members.get(int(data["to"])) if str(data.get("to") or "").isdigit() else None
         add(f"a{aid}", at, agent_id, f"agent:{other}" if other else None, "a2a",
             f"{ACT_KIND_RU.get(kind, kind)} — {text or ''}")
@@ -1367,13 +1377,15 @@ def pulse(user: dict, cursor: dict | None) -> dict:
     """What happened since the cursor: the page polls it every second and pulses the thread of each new line."""
     stamp = now()
     with SessionLocal() as s:
-        seen, _depts = visible_agents(s, user)
+        seen, depts = visible_agents(s, user)
         ids = [a.id for a in seen]
         words = _open_args(user, seen)
+        scope = None if user.get("role") == "superuser" else (depts, set(ids))
         if not cursor:
-            items, new = activity(s, ids, stamp - dt.timedelta(seconds=10), open_args=words)
+            items, new = activity(s, ids, stamp - dt.timedelta(seconds=10), open_args=words, scope=scope)
         else:
-            items, new = activity(s, ids, stamp - dt.timedelta(seconds=PULSE_WINDOW), after=cursor, limit=200, open_args=words)
+            items, new = activity(s, ids, stamp - dt.timedelta(seconds=PULSE_WINDOW), after=cursor, limit=200,
+                                  open_args=words, scope=scope)
         return {"cursor": new, "items": [_item_out(f, stamp) for f in items]}
 
 
@@ -1413,7 +1425,8 @@ def board(user: dict) -> dict:
         groups = {}
         for p in people:
             groups.setdefault(p["department"], []).append(p)
-        flow = flows(s, visible, missions, stamp, open_args=_open_args(user, seen_agents))
+        flow = flows(s, visible, missions, stamp, open_args=_open_args(user, seen_agents),
+                     scope=None if boss else (mine_depts, visible))
         return {"boss": boss, "groups": groups, "missions": missions, "flows": flow,
                 "recent": [mission_view(s, m, events=10) for m in recent], "approvals": approvals,
                 "settings": {"on": enabled(), "idle_minutes": idle_minutes(), "max_members": max_members(),
