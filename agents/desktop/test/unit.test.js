@@ -2595,3 +2595,47 @@ test('the window builds the menu from the first pass, refuses what the menu does
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('menu choices: quick clicks keep both, a changed choice reopens what was built, ids like plcstage', async () => {
+  const root = tmp();
+  try {
+    const projects = new Projects(root);
+    await projects.create('Пара', 'full');
+    const dir = path.join(root, 'Пара');
+    const ch = { languages: ['st', 'ld'], links: ['opcua', 'modbus_tcp'] };
+    const write = (data) => fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify(data));
+    const read = () => JSON.parse(fs.readFileSync(path.join(dir, 'pipeline.json'), 'utf8'));
+    write({ facts: { units: [{ id: '1', program: 'machine_expert', choices: ch }, { id: '_P2', program: 'machine_expert', choices: ch }] } });
+    // review #59: ids the plcstage accepts (digits first, underscore) are not dropped
+    assert.deepEqual(projectPipeline(dir).menus.map((m) => m.id), ['1', '_P2']);
+    // review #59: two quick choices — neither is lost
+    await Promise.all([projects.choose('Пара', '1', 'language', 'ld'), projects.choose('Пара', '1', 'link', 'modbus_tcp'),
+      projects.choose('Пара', '_P2', 'link', 'opcua')]);
+    let u = read().facts.units;
+    assert.deepEqual([u[0].language, u[0].link, u[1].link], ['ld', 'modbus_tcp', 'opcua']);
+    assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.tmp')), []);
+    // review #59: a changed link sends the program, the build and the screens of that controller back to work
+    const data = read();
+    data.units = { 1: { plc: { state: 'done' }, build: { state: 'done' }, hmi: { state: 'work' } }, _P2: { plc: { state: 'done' } } };
+    write(data);
+    const got = await projects.choose('Пара', '1', 'link', 'opcua');
+    assert.deepEqual(got.reopened, ['Программа ПЛК', 'Компиляция', 'Экраны']);
+    const after = read();
+    assert.deepEqual(['plc', 'build', 'hmi'].map((k) => after.units['1'][k].state), ['todo', 'todo', 'todo']);
+    assert.match(after.units['1'].build.note, /Modbus TCP → OPC UA/);
+    assert.equal(after.units._P2.plc.state, 'done', 'другой контроллер не трогаем');
+    // the first choice reopens nothing; the language does not touch the screens (one controller: stages)
+    write({ stages: { plc: { state: 'done' }, build: { state: 'done' }, hmi: { state: 'done' } },
+      facts: { hmi_compiled: 'да', units: [{ id: 'PLC1', program: 'machine_expert', choices: ch }] } });
+    assert.deepEqual((await projects.choose('Пара', 'PLC1', 'language', 'st')).reopened, []);
+    assert.deepEqual((await projects.choose('Пара', 'PLC1', 'language', 'ld')).reopened, ['Программа ПЛК', 'Компиляция']);
+    assert.equal(read().stages.hmi.state, 'done');
+    await projects.choose('Пара', 'PLC1', 'link', 'opcua');
+    await projects.choose('Пара', 'PLC1', 'link', 'modbus_tcp');
+    assert.equal(read().stages.hmi.state, 'todo');
+    assert.equal(read().facts.hmi_compiled, undefined, 'экраны под старую связь — не скомпилированы');
+    assert.equal(read().facts.link, 'modbus_tcp');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

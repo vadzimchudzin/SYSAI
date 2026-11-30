@@ -197,7 +197,7 @@ def text(p: dict) -> str:
         if u['links']:
             lines.append('   связь: ' + ', '.join(o['title'] + (' (рекомендую)' if o['recommended'] else '')
                                               for o in u['links'])
-                         + (f'; выбрана {plclink.LINK_RU[u["link"]].split(" (")[0]}' if u['link'] else ''))
+                         + (f'; выбрана {plclink.LINK_RU.get(u["link"], u["link"]).split(" (")[0]}' if u['link'] else ''))
         lines += [f'   ✗ {b}' for b in u['problems']] + [f'   ? {a}' for a in u['ask']]
     if p.get('shared_panel'):
         lines.append('Одна модель панели у нескольких шкафов — это разные панели или одна на два контроллера? Уточнить.')

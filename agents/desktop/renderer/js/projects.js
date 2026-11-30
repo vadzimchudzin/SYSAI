@@ -53,7 +53,8 @@ export class ProjectsView {
   _stamp(info) {
     const files = [...info.materials, ...info.plc, ...info.hmi, ...info.docs].map((f) => `${f.rel}:${f.size}:${f.mtime}`);
     return JSON.stringify([info.pipeline.stages.map((s) => [s.state, s.note]), info.pipeline.facts, files, info.work.files, info.work.size,
-      (info.sources || []).map((x) => [x.path, x.role]), (info.dialogs || []).map((d) => [d.id, d.messages])]);
+      (info.sources || []).map((x) => [x.path, x.role]), (info.dialogs || []).map((d) => [d.id, d.messages]),
+      (info.package || []).map((f) => `${f.rel}:${f.size}:${f.mtime}`), info.pipeline.units.map((u) => [u.id, u.language, u.link])]);
   }
 
   start() {
@@ -438,13 +439,27 @@ export class ProjectsView {
     const menus = (info.pipeline && info.pipeline.menus) || [];
     if (!menus.length) return h('div', { hidden: true });
     const pick = async (m, key, o) => {
-      if (!o.available || o.chosen) return;
+      if (!o.available || o.chosen || this.choosing) return;
+      // the work already done for the old choice is not valid for the new one: the window says so first
+      const done = (info.pipeline.stages || []).filter((s) => ['plc', 'build', 'hmi'].includes(s.stage) && s.state !== 'todo');
+      const was = m[key].find((x) => x.chosen);
+      if (was && done.length) {
+        const ask = await api.ui.confirm({ kind: 'warning', title: 'Изменить выбор',
+          message: `${m.title}: ${was.title} → ${o.title}?`,
+          detail: 'Программа, компиляция и экраны этого контроллера, сделанные под прежний выбор, вернутся в работу — их нужно будет переделать.',
+          buttons: ['Отмена', 'Изменить'], defaultId: 0, cancelId: 0 }).catch(() => ({ response: 0 }));
+        if (ask.response !== 1) return;
+      }
+      this.choosing = true;
       try {
         const done = await api.projects.choose(info.name, m.id, key, o.value);
-        toast(`${m.title}: ${key === 'language' ? 'язык' : 'связь'} — ${done.title}`, 'ok', 3000);
+        toast(`${m.title}: ${key === 'language' ? 'язык' : 'связь'} — ${done.title}`
+          + `${done.reopened.length ? `. Переделать: ${done.reopened.join(', ')}` : ''}`, done.reopened.length ? 'warn' : 'ok', 5000);
         this.open(info.name, true);
       } catch (err) {
         toast(err.message, 'err', 6000);
+      } finally {
+        this.choosing = false;
       }
     };
     const line = (m, key, label) => (m[key].length ? h('div', { class: 'pj-menu-row' }, h('span', { class: 'k', text: label }),

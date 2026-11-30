@@ -787,6 +787,14 @@ def test_first_pass_writes_the_menu_and_the_pipeline_keeps_it(tmp_path):
     assert plcstage.read(d)["facts"]["units"][1]["choices"] == at["choices"]
 
 
+def test_first_pass_text_survives_a_link_outside_the_catalog():
+    """Review #59: a unit with an unknown link (rejected by plan) must not break the text of plc_units."""
+    import plcunits
+    p = plcunits.plan([{"controller": "TM241CE40R", "panel": "cMT3072XH", "link": "ethernet"}])
+    t = plcunits.text(p)
+    assert "выбрана ethernet" in t and "не умеют оба" in t
+
+
 def test_modules_are_picked_economically_and_the_limit_is_kept():
     r = hwcat.pick_modules("TM241CE40R", {"di": 36, "do": 12})
     assert r["config"] == "TM241CE40R + TM3DI16" and r["ok"], "12 входов сверх своих — 16-канальный, не 32"

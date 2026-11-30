@@ -79,6 +79,8 @@ const PROGRAM_TITLE = { machine_expert: 'Machine Expert', haiwell_happy: 'Haiwel
 // The languages a program accepts when plc_units wrote no menu (the same as PROGRAMS of plcunits.py: a test compares).
 const PROGRAM_LANGUAGES = { machine_expert: ['st', 'ld'], haiwell_happy: ['ld'] };
 const PROGRAM_RECOMMEND = { machine_expert: 'st', haiwell_happy: 'ld' };
+// What a changed choice sends back to work: the language — the program and its compilation; the link — the screens too.
+const REOPEN = { language: ['plc', 'build'], link: ['plc', 'build', 'hmi'] };
 // The scope of a project, chosen when it is created (the same as SCOPES and SKIP of plcstage.py: a test compares).
 // The stages a scope leaves out are skipped: not work to do. No scope written down — the whole project.
 const SCOPES = [
@@ -183,7 +185,7 @@ function pipeline(dir) {
   for (const s of stages) s.skipped = SKIP[scope].includes(s.stage);
   // the controllers of the object: a list of objects with an id each; anything else is not read (one controller)
   const units = (Array.isArray(facts.units) ? facts.units : [])
-    .filter((u) => u && typeof u === 'object' && typeof u.id === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,15}$/.test(u.id))
+    .filter((u) => u && typeof u === 'object' && typeof u.id === 'string' && /^[A-Za-z0-9_]{1,16}$/.test(u.id))
     .map((u, i) => ({ ...u, n: i + 1, title_short: `ПЛК ${i + 1}`, program_title: PROGRAM_TITLE[u.program] || '',
       link_title: LINKS[u.link] || u.link || '', language_title: LANGUAGES[u.language] || u.language || '' }))
     .map((u) => ({ ...u, menu: menuOf(u) }));
@@ -371,8 +373,21 @@ class Projects {
   // A choice from the menu of the window (menuOf): the language or the link of one controller goes into
   // pipeline.json — facts.units[i] and, for a project of one controller, the fact itself, where the agent reads it.
   // What the menu does not offer (ST for Haiwell, a link one of the devices cannot do) is refused, not written.
-  async choose(name, unit, key, value) {
+  // One choice at a time per project: two quick clicks never read the same pipeline.json and lose one another.
+  // A changed choice sends back what was made under the old one (REOPEN): the program, its compilation and, for the
+  // link, the screens — so an old OPC UA build is never uploaded or packaged as ready after the link became Modbus.
+  choose(name, unit, key, value) {
     const dir = this.dir(name);
+    this.locks = this.locks || new Map();
+    const before = this.locks.get(dir) || Promise.resolve();
+    const run = before.catch(() => {}).then(() => this._choose(dir, unit, key, value));
+    const tail = run.catch(() => {});
+    this.locks.set(dir, tail);
+    tail.then(() => { if (this.locks.get(dir) === tail) this.locks.delete(dir); });
+    return run;
+  }
+
+  async _choose(dir, unit, key, value) {
     if (!['language', 'link'].includes(key)) throw new ProjectsError('выбрать можно язык или связь');
     const file = path.join(dir, 'pipeline.json');
     let data;
@@ -388,12 +403,31 @@ class Projects {
     const item = menuOf(units[i])[key].find((o) => o.value === value);
     if (!item) throw new ProjectsError(key === 'language' ? 'для этого контроллера меню языков ещё нет' : 'такой связи в меню нет');
     if (!item.available) throw new ProjectsError(`${item.title} нельзя: ${item.why}`);
+    const was = units[i][key];
     units[i] = { ...units[i], [key]: value };
     if (units.length === 1) facts[key] = value;
-    const tmp = `${file}.tmp`;
+    const reopened = [];
+    if (was && was !== value) {
+      const now = new Date().toISOString().slice(0, 19);
+      const note = `выбор изменён: ${key === 'language' ? 'язык' : 'связь'} ${(key === 'language' ? LANGUAGES : LINKS)[was] || was} → ${item.title} — переделать`;
+      // several controllers keep the stages per unit, one controller — in stages
+      const multi = units.length > 1;
+      if (multi) data.units = data.units && typeof data.units === 'object' ? data.units : {};
+      const rows = multi ? (data.units[units[i].id] = data.units[units[i].id] && typeof data.units[units[i].id] === 'object' ? data.units[units[i].id] : {})
+        : (data.stages = data.stages && typeof data.stages === 'object' ? data.stages : {});
+      for (const stage of REOPEN[key]) {
+        const row = rows[stage];
+        if (row && typeof row === 'object' && row.state && row.state !== 'todo') {
+          rows[stage] = { ...row, state: 'todo', note, updated: now };
+          reopened.push(STAGES.find(([k]) => k === stage)[1]);
+        }
+      }
+      if (key === 'link' && !multi) delete facts.hmi_compiled;
+    }
+    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
     await fsp.writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
     await fsp.rename(tmp, file);
-    return { unit: units[i].id, key, value, title: item.title };
+    return { unit: units[i].id, key, value, title: item.title, reopened };
   }
 
   // «Убрать в _work»: what lies in plc/, hmi/, docs/ and is not a result is moved (never deleted) to

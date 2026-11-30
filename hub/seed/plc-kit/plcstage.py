@@ -227,7 +227,8 @@ def update(project_dir: str, stage: str = '', state: str = '', note=None, facts=
     data.setdefault('units', {})
     if not data['units']:
         data.pop('units')
-    tmp = os.path.join(project_dir, FILE + '.tmp')
+    # a temporary name of its own: the window writes the same pipeline.json (the menu) and must not share it
+    tmp = os.path.join(project_dir, f'{FILE}.{os.getpid()}.tmp')
     with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
         f.write('\n')
