@@ -402,6 +402,10 @@ def test_activity_hides_the_words_of_other_peoples_agents(team):
         other, _ = a2a.activity(s, [vadim["id"]], since, open_args={irina["id"]})
         own, _ = a2a.activity(s, [vadim["id"]], since, open_args={vadim["id"]})
     assert other[0]["text"] == "notify_me" and "личное" in own[0]["text"]
+    journal.log("agent:task_done", "Личная задача владельца", {}, actor="opo-vadim", actor_kind="agent", agent_id=vadim["id"])
+    with SessionLocal() as s:
+        other, _ = a2a.activity(s, [vadim["id"]], now() - dt.timedelta(minutes=1), open_args={irina["id"]})
+    assert not any("Личная задача" in f["text"] for f in other)
     # a team event of a joint work the viewer does not see comes without its text
     a2a.ask_help(vadim["ctx"], "Секретная смета", count=1)
     with SessionLocal() as s:

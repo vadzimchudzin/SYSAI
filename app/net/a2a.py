@@ -1310,7 +1310,7 @@ def activity(s, ids, since, after: dict | None = None, limit: int = 600, open_ar
         else:  # agent:… — what the agent wrote to the journal itself
             skill = str(details.get("skill") or "") if action == "agent:skill_used" else ""
             add(f"e{eid}", at, agent_id, f"skill:{skill}" if skill else None, "skill" if skill else "sysai",
-                f"{action[6:]} — {skill or target or ''}".rstrip(" —"))
+                f"{action[6:]} — {skill or ('' if closed(agent_id) else target) or ''}".rstrip(" —"))
     q = (s.query(NetSpend.id, NetSpend.agent_id, NetSpend.role, NetSpend.model, NetSpend.at, NetSpend.ms, NetSpend.ok,
                  NetSpend.error, NetSpend.prompt_tokens, NetSpend.completion_tokens)
          .filter(NetSpend.agent_id.in_(ids), NetSpend.at >= since, NetSpend.model != ""))
