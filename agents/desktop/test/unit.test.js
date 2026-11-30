@@ -2680,3 +2680,48 @@ test('a changed choice moves the old archive away and never writes over the agen
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('every renderer module parses (review #59: a lost brace stopped the whole window)', () => {
+  const { spawnSync } = require('node:child_process');
+  const dir = path.join(__dirname, '..', 'renderer', 'js');
+  const out = tmp();
+  try {
+    for (const f of fs.readdirSync(dir).filter((x) => /\.(m?js)$/.test(x))) {
+      // renderer files are ES modules: check them as .mjs
+      const copy = path.join(out, f.replace(/\.js$/, '.mjs'));
+      fs.copyFileSync(path.join(dir, f), copy);
+      const r = spawnSync(process.execPath, ['--check', copy], { encoding: 'utf8' });
+      assert.equal(r.status, 0, `${f}: ${r.stderr}`);
+    }
+  } finally {
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test('the window waits for the agent lock on pipeline.json and takes over a stale one', async () => {
+  const root = tmp();
+  try {
+    const projects = new Projects(root);
+    await projects.create('Замок', 'full');
+    const dir = path.join(root, 'Замок');
+    const ch = { languages: ['st', 'ld'], links: ['opcua', 'modbus_tcp'] };
+    fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({ facts: { units: [{ id: 'PLC1', program: 'machine_expert', choices: ch }] } }));
+    const lock = path.join(dir, 'pipeline.json.lock');
+    fs.writeFileSync(lock, '1 plc_stage');
+    let saved = false;
+    const run = projects.choose('Замок', 'PLC1', 'language', 'ld').then(() => { saved = true; });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(saved, false, 'окно не пишет, пока агент держит замок');
+    fs.rmSync(lock);
+    await run;
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'pipeline.json'), 'utf8')).facts.language, 'ld');
+    assert.equal(fs.existsSync(lock), false);
+    fs.writeFileSync(lock, '1 plc_stage');
+    const old = new Date(Date.now() - 60000);
+    fs.utimesSync(lock, old, old);
+    await projects.choose('Замок', 'PLC1', 'language', 'st');
+    assert.equal(fs.existsSync(lock), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

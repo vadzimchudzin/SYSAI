@@ -4,9 +4,11 @@ The agent marks where the work is (the tool `plc_stage_update`); the window «А
 stages over the project, and the next agent (or the same one tomorrow) reads it instead of guessing. The stages go in
 this order; a stage is `todo`, `work`, `done` or `problem` (something the engineer must settle — the note says what).
 """
+import contextlib
 import datetime
 import json
 import os
+import time
 
 FILE = 'pipeline.json'
 STAGES = [
@@ -151,7 +153,49 @@ def units_of(data: dict) -> list:
     return units if len(units) > 1 else []
 
 
+LOCK_STALE = 30   # seconds: a lock left by a crashed writer is taken over after this
+
+
+@contextlib.contextmanager
+def locked(project_dir: str, wait: float = 10.0):
+    """One writer of pipeline.json at a time: the agent (here) and the window (menu choices, lib/projects.js) both
+    read the whole file and write it back, so each holds pipeline.json.lock from the read to the rename."""
+    path = os.path.join(project_dir, FILE + '.lock')
+    end = time.monotonic() + wait
+    while True:
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, f'{os.getpid()} plc_stage'.encode())
+            os.close(fd)
+            break
+        except FileExistsError:
+            try:
+                if time.time() - os.path.getmtime(path) > LOCK_STALE:
+                    os.remove(path)
+                    continue
+            except OSError:
+                continue
+            if time.monotonic() > end:
+                raise StageError('ход проекта сейчас пишет окно (выбор в меню) — повторите через секунду')
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 def update(project_dir: str, stage: str = '', state: str = '', note=None, facts=None, unit: str = '') -> dict:
+    """Mark a stage and / or write down facts; the whole pipeline back. See _update."""
+    if not os.path.isdir(project_dir):
+        raise StageError(f'нет папки проекта {project_dir}')
+    with locked(project_dir):
+        return _update(project_dir, stage, state, note, facts, unit)
+
+
+def _update(project_dir: str, stage: str = '', state: str = '', note=None, facts=None, unit: str = '') -> dict:
     """Mark a stage and / or write down facts (the controller, the panel, the link…); the whole pipeline back.
     With several controllers (facts.units) the stages plc, build, hmi are marked per controller: `unit` — its id."""
     if not os.path.isdir(project_dir):

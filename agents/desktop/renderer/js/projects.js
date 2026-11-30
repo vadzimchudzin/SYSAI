@@ -457,6 +457,7 @@ export class ProjectsView {
         this.open(info.name, true);
       } catch (err) {
         toast(err.message, 'err', 6000);
+      }
     };
     const line = (m, key, label) => (m[key].length ? h('div', { class: 'pj-menu-row' }, h('span', { class: 'k', text: label }),
       ...m[key].map((o) => h('button', {

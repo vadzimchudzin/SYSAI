@@ -79,6 +79,33 @@ const PROGRAM_TITLE = { machine_expert: 'Machine Expert', haiwell_happy: 'Haiwel
 // The languages a program accepts when plc_units wrote no menu (the same as PROGRAMS of plcunits.py: a test compares).
 const PROGRAM_LANGUAGES = { machine_expert: ['st', 'ld'], haiwell_happy: ['ld'] };
 const PROGRAM_RECOMMEND = { machine_expert: 'st', haiwell_happy: 'ld' };
+// One writer of pipeline.json at a time across processes: the agent's plc_stage_update (plcstage.locked) and the
+// window hold pipeline.json.lock from the read to the rename. A lock older than 30 s was left by a crash.
+async function withPipelineLock(dir, fn, wait = 10000) {
+  const lock = path.join(dir, 'pipeline.json.lock');
+  const end = Date.now() + wait;
+  for (;;) {
+    try {
+      await fsp.writeFile(lock, `${process.pid} window`, { flag: 'wx' });
+      break;
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      const st = await fsp.stat(lock).catch(() => null);
+      if (st && Date.now() - st.mtimeMs > 30000) {
+        await fsp.rm(lock, { force: true });
+        continue;
+      }
+      if (Date.now() > end) throw new ProjectsError('агент сейчас пишет ход проекта — выберите ещё раз через секунду');
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    await fsp.rm(lock, { force: true });
+  }
+}
+
 // What a changed choice sends back to work: the language — the program and its compilation; the link — the screens too.
 const REOPEN = { language: ['plc', 'build'], link: ['plc', 'build', 'hmi'] };
 // The scope of a project, chosen when it is created (the same as SCOPES and SKIP of plcstage.py: a test compares).
@@ -380,7 +407,7 @@ class Projects {
     const dir = this.dir(name);
     this.locks = this.locks || new Map();
     const before = this.locks.get(dir) || Promise.resolve();
-    const run = before.catch(() => {}).then(() => this._choose(dir, unit, key, value));
+    const run = before.catch(() => {}).then(() => withPipelineLock(dir, () => this._choose(dir, unit, key, value)));
     const tail = run.catch(() => {});
     this.locks.set(dir, tail);
     tail.then(() => { if (this.locks.get(dir) === tail) this.locks.delete(dir); });

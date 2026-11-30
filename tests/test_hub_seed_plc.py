@@ -795,6 +795,28 @@ def test_first_pass_text_survives_a_link_outside_the_catalog():
     assert "выбрана ethernet" in t and "не умеют оба" in t
 
 
+def test_stage_update_waits_for_the_window_lock_and_takes_over_a_stale_one(tmp_path):
+    """Review #59: the window (menu) and the agent both rewrite pipeline.json; one writer at a time."""
+    import threading, time as _t
+    import plcstage
+    lock = tmp_path / "pipeline.json.lock"
+    lock.write_text("1 window")
+    done = {}
+    th = threading.Thread(target=lambda: done.setdefault("r", plcstage.update(str(tmp_path), facts={"scope": "full"})))
+    th.start()
+    _t.sleep(0.3)
+    assert "r" not in done, "агент не пишет, пока окно держит замок"
+    lock.unlink()
+    th.join(5)
+    assert done["r"]["facts"]["scope"] == "full"
+    assert not lock.exists()
+    lock.write_text("1 window")
+    old = _t.time() - plcstage.LOCK_STALE - 5
+    os.utime(lock, (old, old))
+    assert plcstage.update(str(tmp_path), facts={"scope": "plc"})["facts"]["scope"] == "plc"
+    assert not lock.exists()
+
+
 def test_modules_are_picked_economically_and_the_limit_is_kept():
     r = hwcat.pick_modules("TM241CE40R", {"di": 36, "do": 12})
     assert r["config"] == "TM241CE40R + TM3DI16" and r["ok"], "12 входов сверх своих — 16-канальный, не 32"
