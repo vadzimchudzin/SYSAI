@@ -277,6 +277,10 @@ def build(net, start_id=1):
         elif obj.type_guid == T_OUT:
             path_to_new[(i, 'in', 0)] = obj['Input']['Id']
     old_pins = net.get('pins') or {}
+    # a pin read from a body belongs to an element by its id, not by its place in the list: an element taken out
+    # moves the others up, and a wire of the removed one must not land on its neighbour
+    owners = net.get('pin_owner') or {}
+    index_of = {spec.get('id'): i for i, spec in enumerate(net.get('items', ())) if spec.get('id') is not None}
 
     def resolve(end):
         """A connection end: a path `(item, 'in'|'out', pin)` of this net, or a pin id read from a body."""
@@ -285,6 +289,12 @@ def build(net, start_id=1):
             if key not in path_to_new:
                 raise CfcError(f'у связи нет такого вывода: {key}')
             return path_to_new[key]
+        if end in owners:
+            item_id, side, j = owners[end]
+            key = (index_of.get(item_id), side, j)
+            if key in path_to_new:
+                return path_to_new[key]
+            raise CfcError(f'у связи нет такого вывода: {end} (элемент {item_id} убран)')
         if end in old_pins and old_pins[end] in path_to_new:
             return path_to_new[old_pins[end]]
         # a pin id of the body read that no element of the net keeps (its element was taken out): a wire to it
@@ -387,7 +397,7 @@ def read(body):
     """A CFC body -> the net of elements: items, connections (as pin ids), canvas."""
     items = body.get('Items')
     lst = items.get('InnerList') if isinstance(items, M.Obj) and not items.is_null else None
-    pins = {}
+    pins, owner = {}, {}
     out = []
     conns = []
     for it in (lst if isinstance(lst, M.Coll) else []):
@@ -415,7 +425,9 @@ def read(body):
                     if p is None:
                         continue
                     p['id'] = pin.get('Id')
-                    pins[pin.get('Id')] = (len(out), side, len(spec['inputs'] if side == 'in' else spec['outputs']))
+                    j = len(spec['inputs'] if side == 'in' else spec['outputs'])
+                    pins[pin.get('Id')] = (len(out), side, j)
+                    owner[pin.get('Id')] = (it.get('Id'), side, j)
                     spec['inputs' if side == 'in' else 'outputs'].append(p)
             spec['texts'] = [t for t in spec['texts']]
             out.append(spec)
@@ -439,6 +451,7 @@ def read(body):
                 spec['pin_value'] = p['value']
             if pin is not None and not pin.is_null:
                 pins[pin.get('Id')] = (len(out), 'out' if side == 'in' else 'in', 0)
+                owner[pin.get('Id')] = (it.get('Id'), 'out' if side == 'in' else 'in', 0)
             out.append(spec)
             continue
         if it.type_guid in (T_COMMENT, T_LABEL):
@@ -446,7 +459,7 @@ def read(body):
                         'bounds': it.get('Bounds') or EMPTY_BOX, 'text': it.get('Text') or '', 'obj': it})
             continue
         out.append({'k': 'raw', 'obj': it})
-    return {'items': out, 'conns': conns, 'pins': pins,
+    return {'items': out, 'conns': conns, 'pins': pins, 'pin_owner': owner,
             'canvas': (body.get('CanvasWidth') or 0, body.get('CanvasHeight') or 0),
             'auto': bool(body.get('AutoSizeCanvas')),
             'optimized': bool(body.get('AreElementsSpaceOptimized'))}

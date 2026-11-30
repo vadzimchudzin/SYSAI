@@ -102,6 +102,29 @@ def test_en_and_eno_survive_a_read_and_a_rebuild():
         plcld.render(meld.read(body))
 
 
+def test_kept_en_ids_are_not_given_out_again():
+    """Ревью #58: EN/ENO, сохранённые при чтении, держат свои Id — новые номера идут выше, счётчик их покрывает."""
+    en = meld._contact("ENABLE", id_=950, opid=951)
+    body, next_id, _ = meld.build(_box_rung(en=en))
+    assert next_id > meld.last_id(body) >= 951
+    rebuilt, next2, _ = meld.build(meld.read(body), start_id=1)
+    assert next2 > meld.last_id(rebuilt)
+    seen = []
+
+    def walk(v):
+        import mearchive as M
+        if isinstance(v, M.Obj) and not v.is_null:
+            for k, x in zip(v.names, v.values):
+                if k == "Id" and isinstance(x, int):
+                    seen.append(x)
+                walk(x)
+        elif isinstance(v, M.Coll):
+            for x in v.items:
+                walk(x)
+    walk(rebuilt)
+    assert len(seen) == len(set(seen))
+
+
 def test_box_outputs_are_not_written_as_contacts():
     """Было: `TON_1(IN := A) AND ET_OUT -> Y` — выход блока становился контактом, блок переставал его писать."""
     with pytest.raises(plcld.LdUnsupported):

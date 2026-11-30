@@ -217,7 +217,10 @@ function compiledSince(id, dir, since, list, project) {
   for (const e of entries) {
     const low = e.name.toLowerCase();
     if (!exts.some((x) => low.endsWith(x))) continue;
-    if (base && !exts.some((x) => low === base + x || (low.startsWith(base + '.') && low.endsWith(x)))) continue;
+    // EasyBuilder: ровно `<проект>.cxob`; Machine Expert: `<проект>.<приложение>.compileinfo` — одно имя приложения
+    // без точек, иначе `Line.Backup.Application.compileinfo` (проект Line.Backup) засчитался бы проекту Line
+    if (base && !exts.some((x) => low === base + x
+      || (id === 'me' && low.startsWith(base + '.') && low.endsWith(x) && !low.slice(base.length + 1, -x.length).includes('.')))) continue;
     if (e.mtime > since && (!best || e.mtime > best.mtime)) best = { file: path.join(dir, e.name), mtime: e.mtime };
   }
   return best;

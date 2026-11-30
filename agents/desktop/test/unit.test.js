@@ -2488,6 +2488,15 @@ test('a compile in the vendor program is seen by what it leaves next to the proj
     path.join(dir, 'Line.Application.compileinfo'));
   assert.equal(apps.compiledSince('me', dir, since, null, path.join(dir, 'Third.project')), null);
   assert.equal(apps.compiledSince('easybuilder', dir, since, null, path.join(dir, 'Other.emtp')), null);
+  // a project whose name starts like the opened one: Line.Backup is not Line
+  put('Line.Backup.Application.compileinfo', 50);
+  put('Line.Backup.cxob', 50);
+  assert.equal(apps.compiledSince('me', dir, since, null, path.join(dir, 'Line.project')).file,
+    path.join(dir, 'Line.Application.compileinfo'));
+  assert.equal(apps.compiledSince('easybuilder', dir, since, null, path.join(dir, 'Line.emtp')).file,
+    path.join(dir, 'Line.cxob'));
+  assert.equal(path.basename(apps.compiledSince('me', dir, since, null, path.join(dir, 'Line.Backup.project')).file),
+    'Line.Backup.Application.compileinfo');
   // the page hears it and tells the agent; the main process watches what it opened
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   assert.ok(main.includes("send('apps:compiled'") && main.includes('watchCompile(r)'));

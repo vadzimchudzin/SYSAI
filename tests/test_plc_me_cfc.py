@@ -177,3 +177,18 @@ def test_wire_to_a_pin_of_a_removed_element_is_refused():
     with pytest.raises(mecfc.CfcError) as exc:
         mecfc.build(net, start_id=100)
     assert "вывод" in str(exc.value)
+
+
+def test_a_wire_of_a_removed_first_element_does_not_move_to_its_neighbour():
+    """Ревью #58: убран первый элемент — его провод не должен лечь на соседа, сдвинувшегося на его место."""
+    net = {"items": [{"k": "in", "text": "A"}, {"k": "in", "text": "B"},
+                     {"k": "out", "text": "Y"}, {"k": "out", "text": "Z"}],
+           "conns": [((0, "out", 0), (2, "in", 0)), ((1, "out", 0), (3, "in", 0))]}
+    read = mecfc.read(mecfc.build(net)[0])
+    read["items"] = read["items"][1:]                # A убран, провод A -> Y остался
+    with pytest.raises(mecfc.CfcError):
+        mecfc.build(read, start_id=100)
+    read["conns"] = [c for c in read["conns"] if read["pin_owner"][c[0]][0] != mecfc.read(mecfc.build(net)[0])["items"][0]["id"]]
+    kept = mecfc.read(mecfc.build(read, start_id=100)[0])
+    texts = [i.get("text") for i in kept["items"]]
+    assert [(texts[a[0]], texts[b[0]]) for a, b in _wires(kept)] == [("B", "Z")]

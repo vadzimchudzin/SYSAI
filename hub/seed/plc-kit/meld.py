@@ -289,9 +289,24 @@ class _Net:
         ])
 
 
+def _kept_top(v):
+    """The largest `Id` inside objects carried by rungs (anything that is already an archive object)."""
+    if isinstance(v, M.Obj):
+        return last_id(v)
+    if isinstance(v, dict):
+        return max((_kept_top(x) for x in v.values()), default=0)
+    if isinstance(v, (list, tuple)):
+        return max((_kept_top(x) for x in v), default=0)
+    return 0
+
+
 def build(networks, start_id=1, start_branch=1, comment=''):
-    """Rungs -> an LD body object.  -> (object, next id, next branch number)."""
-    ids = Ids(start_id)
+    """Rungs -> an LD body object.  -> (object, next id, next branch number).
+
+    Objects kept from a read (EN / ENO of a box, `('raw', object)`) keep their ids: new ids start above them, so
+    nothing in the body gets a number twice and the returned counter covers them.
+    """
+    ids = Ids(max(int(start_id), _kept_top(networks) + 1))
     net = _Net(ids, int(start_branch))
     built = [net.network(spec) for spec in networks]
     body = M.Obj(T_LD, [
