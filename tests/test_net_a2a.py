@@ -392,6 +392,18 @@ def test_the_caller_is_claimed_too(team, monkeypatch):
         a2a.ask_help(team["vadim"]["ctx"], "Гонка вызывающего", count=1)
 
 
+def test_activity_hides_the_words_of_other_peoples_agents(team):
+    """A colleague sees that an agent called a tool, not with what: arguments and memory texts are the owner's."""
+    from app.net import a2a, journal
+    vadim, irina = team["vadim"], team["irina"]
+    journal.log("mcp.notify_me", "", {"args": {"text": "личное"}}, actor="opo-vadim", actor_kind="agent", agent_id=vadim["id"])
+    with SessionLocal() as s:
+        since = now() - dt.timedelta(minutes=1)
+        other, _ = a2a.activity(s, [vadim["id"]], since, open_args={irina["id"]})
+        own, _ = a2a.activity(s, [vadim["id"]], since, open_args={vadim["id"]})
+    assert other[0]["text"] == "notify_me" and "личное" in own[0]["text"]
+
+
 def test_decline_hands_given_tasks_back_to_the_parent(team):
     from app.net import a2a
     a2a.ask_help(team["vadim"]["ctx"], "Миссия", count=1)
@@ -458,6 +470,23 @@ def test_join_rechecks_lend_and_other_missions(team):
     with pytest.raises(a2a.A2AError):
         a2a.join(team[who]["ctx"], member["id"])
     assert a2a.poll(team[who]["ctx"], {"owner_idle": 3600})["member"] is None
+
+
+def test_a_handoff_keeps_the_task_instructions_whole(team):
+    """What was done goes after the instructions and only into the room left: the source paths are never cut off."""
+    from app.net import a2a
+    from app.net.models import NetA2ATask
+    a2a.ask_help(team["vadim"]["ctx"], "Объект", count=1)
+    who, member = _invited(team)
+    a2a.join(team[who]["ctx"], member["id"])
+    long = "Путь: ОПО/Бугры/ТЗ.pdf. " + "x" * 7900
+    task = a2a.assign(team["vadim"]["ctx"], member["id"], "Лист 1", details=long)
+    a2a.report(team[who]["ctx"], task["task_id"], "work", "y" * 4000)
+    a2a.report(team[who]["ctx"], task["task_id"], "work", "z" * 4000)
+    a2a.depart(team[who]["ctx"], "владелец вернулся", "recalled")
+    with SessionLocal() as s:
+        details = s.get(NetA2ATask, task["task_id"]).details
+    assert details.startswith(long) and len(details) <= 8000
 
 
 def test_departing_branch_leader_reparents_pending_approvals(team):
