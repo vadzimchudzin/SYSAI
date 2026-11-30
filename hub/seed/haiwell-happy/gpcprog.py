@@ -202,7 +202,8 @@ def compile_network(lines, eno_next: int, minor: int = 0x0D) -> tuple:
     first_op, first_args = ins[0]
     # «LD SM0» before an output is the rail itself — unless the engineer drew SM0 as a contact: the bytecode is the
     # same, only the layout differs (ЕФБШ-600.01, ЕФБШ-648.03); read() marks that one «LD SM0 // контакт»
-    raw = next((x for x in lines if not isinstance(x, str) or x.strip()), "")
+    # the line of the first instruction, not the first nonblank one: a comment-only line above it is skipped
+    raw = next((x for x in lines if _parse_line(x)), "")
     drawn = isinstance(raw, str) and re.search(r"//\s*(контакт|contact)\b", raw, re.I)
     rail = first_op == "LD" and first_args and encode_address(first_args[0]) == SM0 and len(ins) > 1 \
         and ins[1][0] not in CONTACTS and ins[1][0] not in STACK and not drawn

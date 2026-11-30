@@ -453,6 +453,7 @@ class Project:
             in_gvl[g['name'].lower()] = names_
             known |= names_
         pou_names = {p['name'].lower() for p in self.pous}
+        type_names = {t['name'].lower() for t in self.types}
 
         def coil_known(var):
             if re.match(r'^%', var) or var.lower() in known:
@@ -470,7 +471,11 @@ class Project:
                                               f"и в списках переменных", None)
                 for name in _ladder_names(c['expr']):
                     low = name.lower()
-                    if low in known or low in pou_names or '.' in name or re.match(r'^(%|T#|\d|TRUE$|FALSE$)', name, re.I):
+                    if low in known or low in pou_names or re.match(r'^(%|T#|\d|TRUE$|FALSE$)', name, re.I):
+                        continue
+                    # `GVL.Run`, `TON_1.Q`, `E_Mode.Auto`: the head must be a list, an instance or a type
+                    # (and a list must have the member); `MissingGVL.Run` is an undeclared name like any other
+                    if '.' in name and (coil_known(name) or name.partition('.')[0].lower() in (type_names | pou_names)):
                         continue
                     if '*' in name or name in plcst.ELEMENTARY:
                         continue

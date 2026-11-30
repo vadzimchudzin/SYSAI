@@ -669,7 +669,7 @@ function watchCompile(opened) {
   const since = Date.now();
   const until = since + 3 * 3600 * 1000;
   const timer = setInterval(() => {
-    const seen = apps.compiledSince(opened.id, dir, since);
+    const seen = apps.compiledSince(opened.id, dir, since, null, opened.file);
     if (seen || Date.now() > until) {
       clearInterval(timer);
       compileWatch.delete(key);

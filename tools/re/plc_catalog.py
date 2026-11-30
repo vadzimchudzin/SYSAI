@@ -145,10 +145,19 @@ def main():
     ap.add_argument('--m241')
     ap.add_argument('--out', default='hub/seed/plc-kit/catalog')
     a = ap.parse_args()
+    # the Schneider catalog is read from both PDFs: with one of them (or none) it would be written half-empty and
+    # hw_controller would stop knowing the M241 / TM3 it knew. With none, the Haiwell part is made and the
+    # Schneider file is left as it is.
+    if bool(a.tm3) != bool(a.m241):
+        ap.error('для каталога Schneider нужны оба PDF: --tm3 и --m241')
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     h = haiwell()
     (out / 'plc_haiwell.json').write_text(json.dumps(h, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
+    if not a.tm3:
+        print(f"Haiwell: {len(h['cpus'])} процессоров, {len(h['modules'])} модулей; Schneider не тронут "
+              f"(нет --tm3 и --m241)")
+        return
     s = schneider(a.tm3, a.m241)
     (out / 'plc_schneider.json').write_text(json.dumps(s, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
     print(f"Haiwell: {len(h['cpus'])} процессоров, {len(h['modules'])} модулей; "

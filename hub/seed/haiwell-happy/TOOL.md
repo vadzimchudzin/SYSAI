@@ -2,7 +2,7 @@
 name: haiwell-happy
 kind: mcp
 description: Проект контроллера Haiwell Happy (.gpc) — читает и пишет. Из спецификации проекта собирает готовый .gpc (программа LD, подписи адресов, заголовки сетей), который открывает Haiwell Happy, плюс список инструкций, лестницу и таблицу адресов X/Y/M/T/V для чтения и диффа. Читает чужой .gpc — программу по сетям и подписи.
-version: 1.8.0
+version: 1.8.1
 run: python server.py
 platform: any
 tools: hawell_models, hawell_program, hawell_export, hawell_read, hawell_write, hawell_info, hawell_check

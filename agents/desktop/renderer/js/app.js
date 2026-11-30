@@ -248,6 +248,12 @@ const COMPILE_LOGO = { me: 'Machine Expert', hawell: 'Haiwell Happy', easybuilde
 function compileInChat(conv, kind) {
   const project = projectOf(conv.cwd || '');
   if (!project) return null;
+  const sameFile = (a, b) => {
+    const norm = (x) => String(x || '').replace(/\\/g, '/').toLowerCase();
+    const x = norm(a); const y = norm(b);
+    if (!x || !y) return false;
+    return x === y || x.endsWith('/' + y) || y.endsWith('/' + x);
+  };
   const box = h('div', { class: 'pj-compile-q chat-compile', hidden: true });
   (async () => {
     const info = await api.projects.info(project.name);
@@ -270,7 +276,8 @@ function compileInChat(conv, kind) {
     const seen = h('span', { class: 'compile-seen', hidden: true });
     if (open && api.apps.onCompiled) {
       const off = api.apps.onCompiled((ev) => {
-        if (!ev || ev.id !== open.id || !box.isConnected) return;
+        // тот же формат — ещё не тот проект: у двух проектов может быть одна программа (Machine Expert)
+        if (!ev || ev.id !== open.id || !box.isConnected || !sameFile(ev.file, open.file)) return;
         if (off) off();
         const at = new Date(ev.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
         seen.textContent = `${open.title}: скомпилировано в ${at} — сообщаю агенту`;

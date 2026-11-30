@@ -80,19 +80,39 @@ def _list(items, fmt=M.F_HOM_LIST_TI):
     return M.Coll(fmt, None, (M.F_ARCHIVABLE, None) if items else (M.F_NULL, None), items)
 
 
+def _group_field(group):
+    """`ElementGroupId` as read: `None` — the element is in no group (the field is written null)."""
+    if group is None:
+        return ('ElementGroupId', M.F_NULL, None, None)
+    fmt, ctype, value = group
+    return ('ElementGroupId', fmt, ctype, value)
+
+
+def _group_of(obj):
+    """-> (fmt, ctype, value) of a read `ElementGroupId`, or None when it is null / absent."""
+    if not isinstance(obj, M.Obj) or obj.is_null or 'ElementGroupId' not in obj.names:
+        return None
+    i = obj.names.index('ElementGroupId')
+    fmt, ctype = obj.tags[i]
+    value = obj.values[i]
+    if fmt == M.F_NULL or value is None:
+        return None
+    return (fmt, ctype, value)
+
+
 def _inner(items):
     """CFCItemList: an object that wraps one list (the program keeps every collection that way)."""
     return M.Obj(T_ITEMLIST, [('InnerList', M.F_HOM_LIST_TI, None, _list(items))])
 
 
 def _pin(kind, *, id_, bounds=EMPTY_BOX, value='', access='None', negated=False, set_reset='None',
-         set_reset_ref='None', connected=False, extensible=None):
+         set_reset_ref='None', connected=False, extensible=None, group=None):
     """`extensible` None — the pin class without the field; False/True — the class that carries `IsExtensiblePin`."""
     """A pin of a box or the single pin of an element."""
     if kind == 'out':
         return M.Obj(T_PIN_OUT, [
             ('Bounds', M.F_STRING, None, bounds),
-            ('ElementGroupId', M.F_NULL, None, None),
+            _group_field(group),
             ('Negated', M.F_BOOL, None, bool(negated)),
             ('SetReset', M.F_TYPECONVERTER, C_SETRESET, _enum(set_reset, C_SETRESET)),
             ('SetResetRef', M.F_TYPECONVERTER, C_SETRESETREF, _enum(set_reset_ref, C_SETRESETREF)),
@@ -102,7 +122,7 @@ def _pin(kind, *, id_, bounds=EMPTY_BOX, value='', access='None', negated=False,
     cls = T_PIN_IN2 if extensible is None else T_PIN_IN
     obj = M.Obj(cls, [
         ('Bounds', M.F_STRING, None, bounds),
-        ('ElementGroupId', M.F_NULL, None, None),
+        _group_field(group),
     ])
     if extensible is not None:
         obj.set('IsExtensiblePin', bool(extensible), M.F_BOOL)
@@ -117,10 +137,10 @@ def _pin(kind, *, id_, bounds=EMPTY_BOX, value='', access='None', negated=False,
     return obj
 
 
-def _text(value, *, id_, bounds=EMPTY_BOX, modifiable=True):
+def _text(value, *, id_, bounds=EMPTY_BOX, modifiable=True, group=None):
     return M.Obj(T_TEXT, [
         ('Bounds', M.F_STRING, None, bounds),
-        ('ElementGroupId', M.F_NULL, None, None),
+        _group_field(group),
         ('Text', M.F_STRING, None, value or ''),
         ('Modifiable', M.F_BOOL, None, bool(modifiable)),
         ('Id', M.F_UINT, None, int(id_)),
@@ -132,18 +152,20 @@ def _box(spec, ids, pin_of):
     inputs = [_pin('in', id_=ids(), bounds=p.get('bounds', EMPTY_BOX), value=p.get('value', ''),
                    access=p.get('access', 'None'), negated=p.get('negated', False),
                    set_reset=p.get('set_reset', 'None'), set_reset_ref=p.get('set_reset_ref', 'None'),
-                   connected=p.get('connected', False), extensible=p.get('extensible'))
+                   connected=p.get('connected', False), extensible=p.get('extensible'),
+                   group=p.get('group'))
               for p in spec.get('inputs', ())]
     outputs = [_pin('out', id_=ids(), bounds=p.get('bounds', EMPTY_BOX), negated=p.get('negated', False),
                     set_reset=p.get('set_reset', 'None'), set_reset_ref=p.get('set_reset_ref', 'None'),
-                    connected=p.get('connected', False))
+                    connected=p.get('connected', False), group=p.get('group'))
                for p in spec.get('outputs', ())]
     meta = list(spec.get('text_meta') or ())
     texts = []
     for i, t in enumerate(spec.get('texts', ())):
         m = t if isinstance(t, dict) else (meta[i] if i < len(meta) else {})
         texts.append(_text(t if isinstance(t, str) else t.get('text', ''), id_=ids(),
-                           bounds=m.get('bounds', EMPTY_BOX), modifiable=m.get('modifiable', True)))
+                           bounds=m.get('bounds', EMPTY_BOX), modifiable=m.get('modifiable', True),
+                           group=m.get('group')))
     obj = M.Obj(T_BOX, [
         ('Inputs', M.F_ARCHIVABLE, None, _inner(inputs)),
         ('Outputs', M.F_ARCHIVABLE, None, _inner(outputs)),
@@ -153,18 +175,24 @@ def _box(spec, ids, pin_of):
          None if _absent(spec.get('prepared')) else spec['prepared']),
         ('PageArea', M.F_INT, None, int(spec.get('page_area') or 0)),
         ('Bounds', M.F_STRING, None, spec.get('bounds') or EMPTY_BOX),
-        ('ElementGroupId', M.F_NULL, None, None),
+        _group_field(spec.get('group')),
         ('EnEno', M.F_BOOL, None, bool(spec.get('en_eno'))),
         ('KindOfCall', M.F_TYPECONVERTER, C_KIND, _enum(spec.get('kind') or 'FunctionBlock', C_KIND)),
         ('ContainsExtensibleInputs', M.F_BOOL, None, bool(spec.get('extensible'))),
         ('Forced', M.F_BOOL, None, bool(spec.get('forced'))),
         ('IsFeedbackStart', M.F_BOOL, None, bool(spec.get('feedback_start'))),
-        ('OwningPageId', M.F_INT, None, -1),
+        ('OwningPageId', M.F_INT, None, _page(spec)),
         ('Id', M.F_UINT, None, int(spec.get('id') or ids())),
     ])
     pin_of['in'].extend(inputs)
     pin_of['out'].extend(outputs)
     return obj
+
+
+def _page(spec):
+    """`OwningPageId` of a read element (the page it is drawn on); -1 — on no page (a new element)."""
+    page = spec.get('page')
+    return -1 if page is None else int(page)
 
 
 def _element(spec, ids, pin_of):
@@ -173,17 +201,17 @@ def _element(spec, ids, pin_of):
                value=spec.get('pin_value', ''), access=spec.get('access', 'None'),
                negated=spec.get('negated', False), set_reset=spec.get('set_reset', 'None'),
                set_reset_ref=spec.get('set_reset_ref', 'None'), connected=spec.get('connected', False),
-               extensible=spec.get('extensible'))
+               extensible=spec.get('extensible'), group=spec.get('pin_group'))
     text = _text(spec.get('text') or '', id_=ids(), bounds=spec.get('text_bounds', EMPTY_BOX),
-                 modifiable=spec.get('text_modifiable', True))
+                 modifiable=spec.get('text_modifiable', True), group=spec.get('text_group'))
     first = ('Output', pin) if spec['k'] == 'in' else ('Input', pin)
     obj = M.Obj(T_IN if spec['k'] == 'in' else T_OUT, [
         (first[0], M.F_ARCHIVABLE, None, first[1]),
         ('Text', M.F_ARCHIVABLE, None, text),
         ('PageArea', M.F_INT, None, int(spec.get('page_area') or 0)),
         ('Bounds', M.F_STRING, None, spec.get('bounds') or EMPTY_BOX),
-        ('ElementGroupId', M.F_NULL, None, None),
-        ('OwningPageId', M.F_INT, None, -1),
+        _group_field(spec.get('group')),
+        ('OwningPageId', M.F_INT, None, _page(spec)),
         ('Id', M.F_UINT, None, int(spec.get('id') or ids())),
     ])
     pin_of['out' if spec['k'] == 'in' else 'in'].append(pin)
@@ -259,7 +287,9 @@ def build(net, start_id=1):
             return path_to_new[key]
         if end in old_pins and old_pins[end] in path_to_new:
             return path_to_new[old_pins[end]]
-        return end
+        # a pin id of the body read that no element of the net keeps (its element was taken out): a wire to it
+        # would point at nothing in Machine Expert
+        raise CfcError(f'у связи нет такого вывода: {end}')
 
     conns = []
     for src, dst in net.get('conns') or ():
@@ -328,13 +358,18 @@ def _pin_ir(pin):
     out = {'bounds': pin.get('Bounds') or EMPTY_BOX, 'negated': bool(pin.get('Negated')),
            'set_reset': str(_enum_value(pin.get('SetReset')) or 'None'),
            'set_reset_ref': str(_enum_value(pin.get('SetResetRef')) or 'None'),
-           'connected': bool(pin.get('PretendsToBeConnected'))}
+           'connected': bool(pin.get('PretendsToBeConnected')), 'group': _group_of(pin)}
     if 'ProcessValue' in pin.names:
         out['value'] = pin.get('ProcessValue') or ''
         out['access'] = str(_enum_value(pin.get('Access')) or 'None')
     if 'IsExtensiblePin' in pin.names:
         out['extensible'] = bool(pin.get('IsExtensiblePin'))
     return out
+
+
+def _read_page(obj):
+    page = obj.get('OwningPageId') if 'OwningPageId' in obj.names else None
+    return None if page is None or int(page) == -1 else int(page)
 
 
 def _texts(container):
@@ -344,7 +379,7 @@ def _texts(container):
         for t in (inner if isinstance(inner, M.Coll) else []):
             if isinstance(t, M.Obj) and not t.is_null:
                 out.append({'text': t.get('Text') or '', 'bounds': t.get('Bounds') or EMPTY_BOX,
-                            'modifiable': bool(t.get('Modifiable'))})
+                            'modifiable': bool(t.get('Modifiable')), 'group': _group_of(t)})
     return out
 
 
@@ -367,8 +402,9 @@ def read(body):
                     'en_eno': bool(it.get('EnEno')), 'extensible': bool(it.get('ContainsExtensibleInputs')),
                     'forced': bool(it.get('Forced')), 'feedback_start': bool(it.get('IsFeedbackStart')),
                     'texts': [t['text'] for t in _texts(it.get('Texts'))],
-                    'text_meta': [{'bounds': t['bounds'], 'modifiable': t['modifiable']}
+                    'text_meta': [{'bounds': t['bounds'], 'modifiable': t['modifiable'], 'group': t['group']}
                                   for t in _texts(it.get('Texts'))],
+                    'group': _group_of(it), 'page': _read_page(it),
                     'parameters': it.get('Parameters'), 'prepared': it.get('PreparedParameters'),
                     'inputs': [], 'outputs': []}
             for side, key in (('in', 'Inputs'), ('out', 'Outputs')):
@@ -390,11 +426,13 @@ def read(body):
             text = text[0] if text else {'text': '', 'bounds': EMPTY_BOX, 'modifiable': True}
             spec = {'k': side, 'id': it.get('Id'), 'bounds': it.get('Bounds') or EMPTY_BOX,
                     'page_area': it.get('PageArea') or 0, 'text': text['text'],
-                    'text_bounds': text['bounds'], 'text_modifiable': text['modifiable']}
+                    'text_bounds': text['bounds'], 'text_modifiable': text['modifiable'],
+                    'text_group': text.get('group'), 'group': _group_of(it), 'page': _read_page(it)}
             pin = it.get('Output') if side == 'in' else it.get('Input')
             p = _pin_ir(pin) or {}
             # the pin's own rectangle and value are not the element's: they are kept apart
-            spec.update({k: v for k, v in p.items() if k not in ('value', 'bounds')})
+            spec.update({k: v for k, v in p.items() if k not in ('value', 'bounds', 'group')})
+            spec['pin_group'] = p.get('group')
             if p:
                 spec['pin_bounds'] = p['bounds']
             if 'value' in p:

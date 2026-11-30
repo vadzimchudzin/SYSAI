@@ -206,15 +206,18 @@ function environment(facts = {}, openers = []) {
 const COMPILED = { me: ['.compileinfo'], easybuilder: ['.cxob', '.exob'] };
 
 // -> {file, mtime} | null: самый свежий след компиляции формата id в папке dir, новее since (мс).
-// list(dir) -> [{name, mtime}] — подставляется в тестах; по умолчанию читает папку.
-function compiledSince(id, dir, since, list) {
+// project — файл проекта, открытый в программе: след должен быть его (`Line.project` -> `Line.*.compileinfo`,
+// `Line.cxob`), а не соседнего проекта в той же папке. list(dir) -> [{name, mtime}] — подставляется в тестах.
+function compiledSince(id, dir, since, list, project) {
   const exts = COMPILED[id];
   if (!exts || !dir) return null;
   const entries = (list || listDir)(dir);
+  const base = project ? path.basename(project).replace(/\.[^.]+$/, '').toLowerCase() : '';
   let best = null;
   for (const e of entries) {
     const low = e.name.toLowerCase();
     if (!exts.some((x) => low.endsWith(x))) continue;
+    if (base && !exts.some((x) => low === base + x || (low.startsWith(base + '.') && low.endsWith(x)))) continue;
     if (e.mtime > since && (!best || e.mtime > best.mtime)) best = { file: path.join(dir, e.name), mtime: e.mtime };
   }
   return best;

@@ -153,14 +153,18 @@ def _branch(var_id, id_, input_=None):
 
 
 def _box(box_type, *, id_, opid, instance=None, instance_type='', call_type=None, inputs=(), params=(),
-         outputs=(), en=None, eno=None, out_id=0, bits=0, fixed=False):
+         outputs=(), en=None, eno=None, out_id=0, bits=0, fixed=False, output_types=(), out_params=()):
     """A box: an operator (AND, MOVE, GE…) or a function block call (TON, FB_Transport…).
 
     `inputs` — trees, one per pin, `None` for an unconnected pin; `params` — `(names, types)` of the pins;
     `outputs` — the texts a box writes on its right side; `instance` — the instance the call works on.
     """
     names, types = params if params else ((), ())
-    out_ops = [None if not o else _operand(o, 'BOOL', lvalue=True, id_=out_id) for o in outputs]
+    out_types = list(output_types or ())
+    out_ops = [None if not o else _operand(o, (out_types[i] if i < len(out_types) and out_types[i] else 'BOOL'),
+                                           lvalue=True, id_=out_id)
+               for i, o in enumerate(outputs)]
+    out_names, out_ptypes = out_params if out_params else ((), ())
     return M.Obj(T_BOX, [
         ('BoxType', M.F_STRING, None, box_type),
         ('Instance', M.F_ARCHIVABLE, None,
@@ -170,7 +174,7 @@ def _box(box_type, *, id_, opid, instance=None, instance_type='', call_type=None
         ('InputFlags', M.F_NULL, None, None),
         ('InputItems', M.F_HOM_LIST_TI, None, _coll([None if t is None else t for t in inputs])),
         ('InputParam', M.F_ARCHIVABLE, None, _pins(names, types)),
-        ('OutputParam', M.F_ARCHIVABLE, None, _pins([], [])),
+        ('OutputParam', M.F_ARCHIVABLE, None, _pins(out_names, out_ptypes)),
         ('CallType', M.F_TYPECONVERTER, C_CALL,
          M.Prim(M.F_TYPECONVERTER, call_type or CALL_TYPES.get(box_type.upper(), 'FunctionBlock'), C_CALL)),
         ('EN', M.F_NULL if en is None else M.F_ARCHIVABLE, None, en),
@@ -232,12 +236,14 @@ class _Net:
         if kind == 'box':
             spec = dict(t[1])
             inputs = [None if x is None else self.tree(x) for x in spec.get('inputs', ())]
-            params = (spec.get('pins', ()), spec.get('pin_types', ()))
+            # a positional argument has no pin name in the text: its slot is kept empty, not dropped
+            params = ([p or '' for p in spec.get('pins', ())], spec.get('pin_types', ()))
             return _box(spec['type'], id_=self.ids.take(), opid=self.ids.take(),
                         instance=spec.get('instance'), instance_type=spec.get('instance_type', ''),
                         call_type=spec.get('call'), inputs=inputs, params=params,
                         outputs=spec.get('outputs', ()), en=spec.get('en'), eno=spec.get('eno'),
-                        bits=spec.get('bits', 0))
+                        bits=spec.get('bits', 0), output_types=spec.get('output_types', ()),
+                        out_params=(spec.get('out_pins', ()), spec.get('out_pin_types', ())))
         raise LdError(f'вид дерева LD не известен: {kind!r}')
 
     def network(self, spec):
@@ -363,6 +369,10 @@ def _bits(o):
     return int(fl.get('Flags') or 0)
 
 
+def _kept(v):
+    return None if v is None or (isinstance(v, M.Obj) and v.is_null) else v
+
+
 def _tree(v, branches=None):
     """One node of a body -> the IR tree (unknown nodes come back as ('raw', object))."""
     if v is None or (isinstance(v, M.Obj) and v.is_null):
@@ -378,7 +388,8 @@ def _tree(v, branches=None):
         if nu in ('TRUE', 'FALSE'):
             return ('const', (nu == 'TRUE') != bool(bits & NEG))
         if bits & (RISING | FALLING):
-            return ('edge', name, bits & (RISING | FALLING))
+            # the negation bit stays with the edge: `NEG | RISING` is a negated P contact, not a plain one
+            return ('edge', name, bits & (RISING | FALLING | NEG))
         return ('not', name) if bits & NEG else ('var', name)
     if v.type_guid == T_TERMINATOR:          # an unconnected pin (Input null) — not a tree node
         inner = v.get('Input')
@@ -403,17 +414,25 @@ def _tree(v, branches=None):
         types = list(pins['Types']) if isinstance(pins, M.Obj) and not pins.is_null else []
         inst = v.get('Instance')
         outs = v.get('OutputItems')
-        outputs = []
+        outputs, output_types = [], []
         if isinstance(outs, M.Obj) and not outs.is_null and isinstance(outs.get('OutputItems'), M.Coll):
             # an unconnected output keeps its slot: the outputs after it stay on their own pins
             outputs = [_operand_text(x) for x in outs['OutputItems']]
+            output_types = [(x.get('Type') or '') if isinstance(x, M.Obj) and not x.is_null else ''
+                            for x in outs['OutputItems']]
+        opins = v.get('OutputParam')
+        out_names = list(opins['Names']) if isinstance(opins, M.Obj) and not opins.is_null else []
+        out_ptypes = list(opins['Types']) if isinstance(opins, M.Obj) and not opins.is_null else []
         call = v.get('CallType')
         call = call.value if isinstance(call, M.Prim) else (call or '')
         return ('box', {'type': v.get('BoxType') or '', 'call': str(call),
                         'instance': _operand_text(inst) or None,
                         'instance_type': (inst.get('Type') or '') if isinstance(inst, M.Obj) and not inst.is_null else '',
                         'inputs': [_tree(x, branches) for x in inputs],
-                        'pins': names, 'pin_types': types, 'outputs': outputs, 'bits': _bits(v)})
+                        'pins': names, 'pin_types': types, 'outputs': outputs, 'output_types': output_types,
+                        'out_pins': out_names, 'out_pin_types': out_ptypes, 'bits': _bits(v),
+                        # EN / ENO are kept as drawn: the box stays enabled by the same condition
+                        'en': _kept(v.get('EN')), 'eno': _kept(v.get('ENO'))})
     return ('raw', v)
 
 
