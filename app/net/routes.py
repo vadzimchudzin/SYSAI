@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 
 from .. import config, settings_store, storage
 from ..db import Department, Employee, SessionLocal, User
-from . import access, agents, desktop, memory, enabled, files, gateway, hub, hub_bundles, installer, journal, live, mcp, pictures, soul, spend, trace
+from . import a2a, access, agents, desktop, memory, enabled, files, gateway, hub, hub_bundles, installer, journal, live, mcp, pictures, soul, spend, trace
 from .models import NetAgent, NetAgentToken, NetSkill
 
 router = APIRouter()
@@ -438,6 +438,100 @@ async def swarm_save(request: Request, agent_id: int):
         return _back(f"/agents/swarm?pick={agent_id}", msg=f"Сохранено — {said}. Компьютер на связи — получил сразу")
     return _back(f"/agents/swarm?pick={agent_id}", msg=f"Сохранено — {said}. Компьютер сейчас не на связи — применит "
                                                        "при следующем пульсе")
+
+
+# ============================================================================= pages: the team of agents (A2A)
+@router.get("/agents/a2a", response_class=HTMLResponse)
+def a2a_page(request: Request, msg: str = "", error: str = "", m: str = ""):
+    """«A2A»: живая карта — агенты и сервисы SYSAI, нити обменов, совместная работа отдела, журнал, права."""
+    me = _person(request)
+    data = a2a.board(me)
+    chosen = next((x for x in data["missions"] + data["recent"] if str(x["id"]) == m), None)
+    return _page(request, "net/a2a.html", board=data, chosen=chosen, msg=msg, error=error, me=me,
+                 traits=a2a.TRAITS, trait_ru=a2a.TRAIT_RU, boss=data["boss"])
+
+
+@router.get("/agents/a2a/live")
+def a2a_live(request: Request):
+    """The same board as JSON: the page repaints the scheme every few seconds without a reload."""
+    me = _person(request)
+    return JSONResponse(json.loads(json.dumps(a2a.board(me), default=str)), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/agents/a2a/pulse")
+def a2a_pulse(request: Request, e: int | None = None, s: int | None = None, m: int | None = None, a: int | None = None):
+    """What the agents did since the cursor (the ids of the last rows the page saw): the page polls it every second and
+    pulses the thread of each new exchange, between the full repaints of /agents/a2a/live."""
+    me = _person(request)
+    cursor = {"e": e, "s": s, "m": m, "a": a} if None not in (e, s, m, a) else None
+    return JSONResponse(json.loads(json.dumps(a2a.pulse(me, cursor), default=str)), headers={"Cache-Control": "no-store"})
+
+
+@router.post("/agents/a2a/lend/{agent_id:int}")
+async def a2a_lend(request: Request, agent_id: int):
+    me = _person(request)
+    form = await request.form()
+    try:
+        a2a.set_lend(agent_id, bool(form.get("lend")), me)
+    except a2a.A2AError as exc:
+        return _back("/agents/a2a", error=str(exc))
+    return _back("/agents/a2a", msg="Агент помогает команде" if form.get("lend") else "Агент работает только на владельца")
+
+
+@router.post("/agents/a2a/recall/{agent_id:int}")
+def a2a_recall(request: Request, agent_id: int):
+    me = _person(request)
+    with SessionLocal() as s:
+        agent = s.get(NetAgent, agent_id)
+    if agent is None or (me["role"] != "superuser" and agent.user_id != me["id"]):
+        return _back("/agents/a2a", error="Отозвать агента может его владелец или суперпользователь")
+    got = a2a.recall_by_person(agent_id, me["username"])
+    said = "Агент отозван владельцем" + (f"; задачи переданы: {len(got.get('handed') or [])}" if got.get("handed") else "")
+    return _back("/agents/a2a", msg=said if got.get("was") else "Агент и так не в совместной работе")
+
+
+@router.post("/agents/a2a/persona/{agent_id:int}")
+async def a2a_persona(request: Request, agent_id: int):
+    me = _person(request, admin=True)
+    form = await request.form()
+    try:
+        a2a.set_persona(agent_id, form.get("display") or "", form.get("character") or "",
+                        {t: form.get(t) for t in a2a.TRAITS}, by=me["username"])
+    except a2a.A2AError as exc:
+        return _back("/agents/a2a#people", error=str(exc))
+    return _back("/agents/a2a#people", msg="Личность агента сохранена")
+
+
+@router.post("/agents/a2a/approve/{member_id:int}")
+async def a2a_approve(request: Request, member_id: int):
+    me = _person(request, admin=True)
+    form = await request.form()
+    try:
+        a2a.approve(member_id, form.get("yes") == "1", by=me["username"])
+    except a2a.A2AError as exc:
+        return _back("/agents/a2a", error=str(exc))
+    return _back("/agents/a2a", msg="Одобрено" if form.get("yes") == "1" else "Отказано")
+
+
+@router.post("/agents/a2a/stop/{mission_id:int}")
+def a2a_stop(request: Request, mission_id: int):
+    me = _person(request, admin=True)
+    try:
+        a2a.stop(mission_id, by=me["username"])
+    except a2a.A2AError as exc:
+        return _back("/agents/a2a", error=str(exc))
+    return _back("/agents/a2a", msg="Миссия остановлена, помощники свободны")
+
+
+@router.post("/agents/a2a/settings")
+async def a2a_settings(request: Request):
+    me = _person(request, admin=True)
+    form = await request.form()
+    try:
+        a2a.set_settings(form.get("on"), form.get("idle"), form.get("members"), form.get("depth"), by=me["username"])
+    except a2a.A2AError as exc:
+        return _back("/agents/a2a#settings", error=str(exc))
+    return _back("/agents/a2a#settings", msg="Настройки команды сохранены")
 
 
 # ============================================================================= pages: access profiles
@@ -1128,6 +1222,38 @@ def api_skill_zip(request: Request, part: str, name: str, version: str):
     blob, sha = found
     return Response(blob, media_type="application/zip", headers={"X-SHA256": sha,
                                                                  "Content-Disposition": f'attachment; filename="{name}-{version}.zip"'})
+
+
+@router.post("/agents/api/a2a/{action}")
+async def api_a2a(request: Request, action: str):
+    """The window of the agent and the team: poll (its state in, the team's orders out), join / decline an invitation,
+    recall (its person wrote — it goes back), seen (orders handed to the session), doing (a line of the log)."""
+    ctx, problem = await _in_thread(_agent_ctx, request)
+    if problem:
+        return problem
+    try:
+        data = await request.json()
+    except ValueError:
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    calls = {
+        "poll": lambda: a2a.poll(ctx, data),
+        "join": lambda: a2a.join(ctx, int(data.get("member_id") or 0)),
+        "decline": lambda: a2a.decline(ctx, int(data.get("member_id") or 0), str(data.get("why") or "")),
+        "recall": lambda: a2a.depart(ctx, str(data.get("why") or "владелец написал агенту")[:300], "recalled",
+                                     int(data["member_id"]) if str(data.get("member_id") or "").isdigit() else None),
+        "seen": lambda: a2a.seen(ctx, data),
+        "doing": lambda: a2a.doing(ctx, str(data.get("line") or "")),
+    }
+    if action not in calls:
+        return _api_error(404, "Нет такого действия команды", "not_found")
+    try:
+        got = await _in_thread(calls[action])
+    except a2a.A2AError as exc:
+        return _api_error(409, str(exc), "a2a")
+    except (TypeError, ValueError) as exc:
+        return _api_error(400, f"Неверные данные: {exc}", "bad_request")
+    return JSONResponse(json.loads(json.dumps(got, default=str)), headers={"Cache-Control": "no-store"})
 
 
 @router.post("/agents/api/hub/proposals")

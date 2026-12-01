@@ -360,6 +360,8 @@ def draft(body, project: str = "", skill: str = "", task: str = "", stream: bool
     except Exception:  # noqa: BLE001  the request is served whatever its shape
         log.exception("could not measure a request")
         anatomy = None
+    if not role and (anatomy or {}).get("swarm"):  # a bee of the window's swarm: its own Hermes session, no tag
+        role = "swarm"
     # the window names the folder of the project in the first message of a conversation: Hermes sends no headers
     return Plan(tier=tier, model="" if tier else _clip(body.get("model"), 120), out={},
                 project=_clip(project) or _clip((anatomy or {}).get("project")),

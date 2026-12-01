@@ -2743,3 +2743,310 @@ test('the window waits for the agent lock on pipeline.json and takes over a stal
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+// ------------------------------------------------------------------------------------------------- A2A: the team
+const { A2A, helperPrompt, orderPrompt } = require('../lib/a2a');
+
+function fakeTeam({ inboxes, ownerIdle = 3600 }) {
+  const calls = [];
+  const sessions = { started: [], prompts: [], cancelled: [] };
+  let t = 1_000_000;
+  const queue = [...inboxes];
+  const client = new A2A({
+    now: () => t,
+    request: async (action, body) => {
+      calls.push([action, body]);
+      if (action === 'poll') return queue.length > 1 ? queue.shift() : queue[0];
+      if (action === 'recall') return { ok: true, was: 'working', handed: [{ title: 'Лист 3', to: 'Альгерд' }] };
+      return { ok: true };
+    },
+    session: {
+      start: async () => { const sid = `s${sessions.started.length + 1}`; sessions.started.push(sid); return sid; },
+      prompt: async (sid, text) => { sessions.prompts.push([sid, text]); },
+      cancel: async (sid) => { sessions.cancelled.push(sid); },
+    },
+  });
+  client.setReady(true);
+  t += ownerIdle * 1000; // the person has been away this long
+  return { client, calls, sessions, tick: (ms) => { t += ms; } };
+}
+
+const ME = { name: 'Ирина', character: 'дотошная', traits: { helpful: 0.8, careful: 0.7 } };
+const invited = (extra = {}) => ({ on: true, me: ME, lead: [], orders: [], member: { id: 7, state: 'invited', role: 'helper', leader: 'Вадим', parent: 'Вадим',
+  mission: { id: 3, title: 'Спецификация Благовещенска', goal: '96 сигналов' }, tasks: [], notes: [{ who: 'Альгерд', text: 'датчики 4–20 мА' }], ...extra } });
+const home = { on: true, me: ME, lead: [], orders: [], member: null };
+
+test('a2a: an invitation is joined and the helper gets its own Hermes session with the rules of the team', async () => {
+  const { client, calls, sessions } = fakeTeam({ inboxes: [invited()] });
+  await client.tick();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(calls.filter(([a]) => a === 'join'), [['join', { member_id: 7 }]]);
+  assert.deepEqual(sessions.started, ['s1']);
+  const [sid, text] = sessions.prompts[0];
+  assert.equal(sid, 's1');
+  assert.match(text, /Ты — Ирина/);
+  assert.match(text, /Вадим позвал тебя в миссию «Спецификация Благовещенска»/);
+  assert.match(text, /a2a_report/);
+  assert.match(text, /датчики 4–20 мА/); // the shared notes of the team
+  const s = client.snapshot();
+  assert.equal(s.helping, true);
+  assert.match(s.log[0].text, /пришёл на помощь к Вадим/);
+});
+
+test('a2a: the person was just at the computer — the invitation is declined, no session', async () => {
+  const { client, calls, sessions } = fakeTeam({ inboxes: [invited()], ownerIdle: 5 });
+  await client.tick();
+  assert.equal(calls.filter(([a]) => a === 'decline').length, 1);
+  assert.equal(sessions.started.length, 0);
+});
+
+test('a2a: orders of the leader go into the helper session once; the status request too', async () => {
+  const task = { kind: 'task', task_id: 11, title: 'Лист 3 Э3', details: 'DI/DO', from: 'Вадим', handed_from: '' };
+  const working = invited({ state: 'working' });
+  const { client, sessions, calls } = fakeTeam({ inboxes: [working, { ...working, orders: [task, { kind: 'status', asked_at: 'x' }] }] });
+  await client.tick();
+  await client.tick();
+  await new Promise((r) => setTimeout(r, 10));
+  const texts = sessions.prompts.map(([, x]) => x);
+  assert.ok(texts.some((x) => /Новая задача от Вадим: \[11\] Лист 3 Э3/.test(x)));
+  assert.ok(texts.some((x) => /Лидер просит статус/.test(x)));
+  assert.ok(calls.some(([a, b]) => a === 'seen' && b.tasks.includes(11)));
+  const n = sessions.prompts.length;
+  await client.tick(); // the same orders again (the server has not seen «seen» yet) — not sent twice
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(sessions.prompts.length, n);
+});
+
+test('a2a: the person writes — recall: the session stops at once and the agent is home', async () => {
+  const { client, calls, sessions } = fakeTeam({ inboxes: [invited({ state: 'working' })] });
+  await client.tick();
+  let back = null;
+  client.on('back', (b) => { back = b; });
+  const got = await client.recall('Ирина написала своему агенту');
+  assert.equal(got, true); // the session stops before the server answers (who took the work — the server's business)
+  assert.deepEqual(calls.filter(([a]) => a === 'recall'), [['recall', { why: 'Ирина написала своему агенту', member_id: 7 }]]);
+  assert.deepEqual(sessions.cancelled, ['s1']);
+  assert.equal(client.snapshot().helping, false);
+  assert.match(back.why, /написала/);
+  // not helping — recall does nothing on the server
+  assert.equal(await client.recall(), false);
+});
+
+test('a2a: the mission ended on the server — the helper session ends by itself', async () => {
+  const { client, sessions } = fakeTeam({ inboxes: [invited({ state: 'working' }), home] });
+  await client.tick();
+  await client.tick();
+  assert.deepEqual(sessions.cancelled, ['s1']);
+  assert.equal(client.snapshot().helping, false);
+});
+
+test('a2a: the log of the helper session — tool calls and text lines, the server gets «doing» throttled', async () => {
+  const { client, calls, tick } = fakeTeam({ inboxes: [invited({ state: 'working' })] });
+  await client.tick();
+  assert.equal(client.observe('other', { sessionUpdate: 'tool_call', title: 'x' }), false);
+  client.observe('s1', { sessionUpdate: 'tool_call', title: 'mcp__plc_kit__plc_check' });
+  client.observe('s1', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Сверил лист 2: 14 сигналов\nдальше' } });
+  const lines = client.snapshot().log.map((l) => l.text);
+  assert.ok(lines.includes('▸ plc_check'));
+  assert.ok(lines.includes('Сверил лист 2: 14 сигналов'));
+  const doing = calls.filter(([a]) => a === 'doing').length;
+  client.observe('s1', { sessionUpdate: 'tool_call', title: 'files_read' });
+  assert.equal(calls.filter(([a]) => a === 'doing').length, doing); // within 3 s — not sent
+  tick(4000);
+  client.observe('s1', { sessionUpdate: 'tool_call', title: 'files_write' });
+  assert.equal(calls.filter(([a]) => a === 'doing').length, doing + 1);
+});
+
+test('a2a: the leader of a mission gets no helper session; poll says how long the person is silent', async () => {
+  const lead = { on: true, me: ME, orders: [], lead: [{ id: 3, nodes: [] }], member: { id: 1, state: 'leader', role: 'leader', mission: { id: 3, title: 'М' }, tasks: [] } };
+  const { client, calls, sessions } = fakeTeam({ inboxes: [lead], ownerIdle: 120 });
+  client.setOwnerBusy(false);
+  await client.tick();
+  assert.equal(sessions.started.length, 0);
+  assert.equal(client.snapshot().lead.length, 1);
+  const poll = calls.find(([a]) => a === 'poll')[1];
+  assert.equal(poll.ready, true);
+  assert.equal(poll.owner_idle, 120);
+  assert.equal(orderPrompt({ kind: 'task', task_id: 2, title: 'T', handed_from: 'Ирина' }).includes('передана от Ирина'), true);
+  assert.match(helperPrompt(invited()), /Задач тебе пока не дали/);
+});
+
+// ------------------------------------------------------------------------------------------------- A2A: review of PR #57
+test('a2a: a helper promoted to leader keeps its session and is told of the new role', async () => {
+  const working = invited({ state: 'working' });
+  const promoted = invited({ state: 'leader', role: 'leader', parent: '', leader: 'Ирина' });
+  const handed = { kind: 'task', task_id: 21, title: 'Лист 4', from: 'Вадим', handed_from: 'Вадим' };
+  const { client, sessions } = fakeTeam({ inboxes: [working, { ...promoted, orders: [handed] }] });
+  await client.tick();
+  await client.tick();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(sessions.cancelled, [], 'the new leader is not stopped');
+  assert.equal(client.snapshot().helping, true);
+  const texts = sessions.prompts.map(([, x]) => x);
+  assert.ok(texts.some((x) => /Ты теперь лидер миссии/.test(x)));
+  assert.ok(texts.some((x) => /\[21\] Лист 4/.test(x)), 'pending orders reach the same session');
+  // the mission closes later — then the session ends as usual
+  await client.recall('хозяин вернулся');
+  assert.deepEqual(sessions.cancelled, ['s1']);
+});
+
+test('a2a: the owner writes while the helper session starts — recall happens, no helper keeps running', async () => {
+  const calls = [];
+  const sessions = { started: [], cancelled: [] };
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let t = 1_000_000;
+  const client = new A2A({
+    now: () => t,
+    request: async (action, body) => { calls.push([action, body]); return action === 'poll' ? invited() : { ok: true }; },
+    session: {
+      start: async () => { await gate; sessions.started.push('s1'); return 's1'; },
+      prompt: async () => {},
+      cancel: async (sid) => { sessions.cancelled.push(sid); },
+    },
+  });
+  client.setReady(true);
+  t += 3600 * 1000;
+  const ticking = client.tick();
+  await new Promise((r) => setTimeout(r, 5));
+  // the person writes: the renderer sees no helper session yet, only marks the owner busy
+  client.setOwnerBusy(true);
+  release();
+  await ticking;
+  assert.ok(calls.some(([a]) => a === 'recall'), 'the server is told the agent went home');
+  assert.deepEqual(sessions.cancelled, ['s1'], 'the session that came up is stopped at once');
+  assert.equal(client.snapshot().helping, false);
+  assert.equal(client.sid, '');
+});
+
+test('a2a: recall() during startup is remembered and applied', async () => {
+  const calls = [];
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let t = 1_000_000;
+  const client = new A2A({
+    now: () => t,
+    request: async (action, body) => {
+      calls.push([action, body]);
+      if (action === 'join') await gate;
+      return action === 'poll' ? invited() : { ok: true };
+    },
+    session: { start: async () => 's1', prompt: async () => {}, cancel: async () => {} },
+  });
+  client.setReady(true);
+  t += 3600 * 1000;
+  const ticking = client.tick();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(await client.recall('написала'), true);
+  t += 1;
+  release();
+  await ticking;
+  assert.ok(calls.some(([a, b]) => a === 'recall' && b.why === 'написала'));
+  assert.equal(client.sid, '');
+});
+
+test('a2a: a prompt that fails is not marked seen and comes again with the next poll', async () => {
+  const task = { kind: 'task', task_id: 31, title: 'Лист 5', from: 'Вадим', handed_from: '' };
+  const working = invited({ state: 'working' });
+  const { client, calls, sessions } = fakeTeam({ inboxes: [working, { ...working, orders: [task] }] });
+  let fail = true;
+  const real = client.session.prompt;
+  client.session.prompt = async (sid, text) => { if (fail && /Лист 5/.test(text)) throw new Error('Hermes занят'); return real(sid, text); };
+  await client.tick();
+  await client.tick();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(!calls.some(([a, b]) => a === 'seen' && b.tasks.includes(31)), 'not seen after a failure');
+  fail = false;
+  await client.tick(); // the server repeats the task: it goes into the session again
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(sessions.prompts.some(([, x]) => /Лист 5/.test(x)));
+  assert.ok(calls.some(([a, b]) => a === 'seen' && b.tasks.includes(31)));
+});
+
+test('a2a: a stuck prompt of the old session does not block the new one', async () => {
+  const a = invited({ id: 7, state: 'working' });
+  const b = invited({ id: 8, state: 'working', mission: { id: 4, title: 'Другая миссия' } });
+  const { client, sessions } = fakeTeam({ inboxes: [a, b] });
+  client.session.prompt = (sid, text) => {
+    sessions.prompts.push([sid, text]);
+    return sid === 's1' ? new Promise(() => {}) : Promise.resolve(); // s1 never settles
+  };
+  await client.tick();
+  await client.tick();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(sessions.prompts.some(([sid, x]) => sid === 's2' && /Другая миссия/.test(x)));
+});
+
+test('a2a: a promoted leader gets a new session after Hermes restarts; the owner leading his own mission does not', async () => {
+  const raised = invited({ state: 'leader', role: 'leader', promoted: true, parent: '', tasks: [{ id: 41, title: 'Лист 7', state: 'work' }, { id: 42, title: 'Готово', state: 'done' }] });
+  const { client, sessions } = fakeTeam({ inboxes: [raised] });
+  await client.tick();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(sessions.started, ['s1']);
+  assert.match(sessions.prompts[0][1], /Ты теперь лидер миссии/);
+  assert.match(sessions.prompts[0][1], /\[41\] Лист 7/); // its open tasks go into the new session before «seen»
+  assert.doesNotMatch(sessions.prompts[0][1], /Готово/);
+  assert.equal(client.snapshot().helping, true);
+  const own = fakeTeam({ inboxes: [invited({ state: 'leader', role: 'leader', promoted: false, parent: '' })] });
+  await own.client.tick();
+  assert.deepEqual(own.sessions.started, []);
+});
+
+test('a2a: recall stops the helper session at once, without waiting for the server', async () => {
+  const { client, sessions, calls } = fakeTeam({ inboxes: [invited({ state: 'working' })] });
+  await client.tick();
+  await new Promise((r) => setTimeout(r, 5));
+  let answer;
+  client.request = (action, body) => { calls.push([action, body]); return new Promise((r) => { answer = r; }); };
+  assert.equal(await client.recall('хозяин написал'), true); // returns although the server has not answered
+  assert.deepEqual(sessions.cancelled, ['s1']);
+  assert.equal(client.snapshot().helping, false);
+  assert.ok(calls.some(([a]) => a === 'recall'));
+  answer({ ok: true });
+});
+
+test('a2a: after recall a slow server returning the member again does not restart the helper', async () => {
+  const working = invited({ state: 'working' });
+  const { client, sessions, calls } = fakeTeam({ inboxes: [working] }); // the server keeps returning «working»
+  await client.tick();
+  await new Promise((r) => setTimeout(r, 5));
+  let answer;
+  const real = client.request;
+  client.request = (action, body) => {
+    if (action === 'recall') { calls.push([action, body]); return new Promise((r) => { answer = r; }); }
+    return real(action, body);
+  };
+  await client.recall('хозяин вернул агента кнопкой');
+  await client.tick(); // the recall has not reached the server yet
+  assert.deepEqual(sessions.started, ['s1']);
+  answer({ ok: true });
+  await new Promise((r) => setTimeout(r, 5));
+  await client.tick(); // the server still says «working» (the recall was lost): it is sent again, no new session
+  assert.deepEqual(sessions.started, ['s1']);
+  assert.equal(calls.filter(([a]) => a === 'recall').length, 2);
+  assert.equal(client.snapshot().helping, false);
+});
+
+test('a2a: a recall during the start is retried and the member is not restarted while the server still holds it', async () => {
+  const { client, sessions, calls } = fakeTeam({ inboxes: [invited()] });
+  const real = client.request;
+  let fail = true;
+  client.request = async (action, body) => {
+    if (action === 'join') { client.recallPending = 'хозяин написал при старте'; return real(action, body); }
+    if (action === 'recall' && fail) { calls.push([action, body]); fail = false; throw new Error('сеть'); }
+    return real(action, body);
+  };
+  await client.tick();                // joined, the owner wrote during the start: no session, the recall failed
+  assert.deepEqual(sessions.started, []);
+  await client.tick();                // the server still says the member works (the inbox fake keeps «working»)
+  assert.deepEqual(sessions.started, []);
+  const recalls = calls.filter(([a]) => a === 'recall');
+  assert.equal(recalls.length, 2);
+  assert.deepEqual(recalls[1][1], { why: 'хозяин написал при старте', member_id: 7 });
+});
+
+test('пчела роя называет себя первой строкой: шлюз SYSAI узнаёт её по той же строке', () => {
+  const swarmTool = require('../lib/swarm-tool');
+  assert.match(swarmTool.BEE_MARK, /^Сота роя SYSAI\b/);
+  const main = require('fs').readFileSync(require('path').join(__dirname, '..', 'main.js'), 'utf8');
+  assert.match(main, /text: beePrompt\(prompt\)/);
+});

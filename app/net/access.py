@@ -50,7 +50,8 @@ INTERNET = ("off", "list", "all")
 INTERNET_RU = {"off": "выключен", "list": "только список сайтов", "all": "весь"}
 MCP_SERVERS = ("sysai", "plc-kit", "machine-expert", "pic-index", "doc-kit", "cad")
 SYSAI_TOOLS = ("whoami", "departments", "people", "hub_search", "hub_get", "hub_take", "hub_drop", "hub_propose",
-               "files_list", "files_find", "files_read", "files_write", "notify_me", "log_event")
+               "files_list", "files_find", "files_read", "files_write", "notify_me", "log_event", "a2a_ask_help",
+               "a2a_assign", "a2a_status", "a2a_report", "a2a_note", "a2a_leave", "a2a_close")
 # Sections of the shared storage (files.py): «Общее» and one per department; «свой отдел» is the agent's department.
 # Nothing by default: the storage is opened to an agent only here, in its profile or personal exceptions.
 FILES_COMMON = "Общее"

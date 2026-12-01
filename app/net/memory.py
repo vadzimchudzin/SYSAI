@@ -221,3 +221,23 @@ def _away(bank: str, path: str, method: str, parsed, why: str) -> tuple:
         return 200, {"content-type": "application/json", "x-sysai-memory": "journal"}, json.dumps(data).encode()
     body = {"detail": f"Память временно недоступна ({why}): запись сохранена в журнале SYSAI, повторите позже"}
     return 503, {"content-type": "application/json", "retry-after": "30"}, json.dumps(body, ensure_ascii=False).encode()
+
+
+def remember(agent_id, bank: str, text: str, context: str = "") -> list[int]:
+    """A «remember» SYSAI itself makes for the agents (the team's notes and the results of missions): into the journal
+    now, to Hindsight in the background when it is configured — the caller never waits for it."""
+    ids = journal(agent_id, bank, [{"content": text, "context": context}])
+    if not ids or not configured() or not BANK_RE.fullmatch(bank):
+        return ids
+
+    def send():
+        body = json.dumps({"items": [{"content": text, "context": context}]}).encode()
+        try:
+            r = _send("POST", f"{url()}/v1/default/banks/{bank}/memories", b"", body, "application/json")
+            if 200 <= r.status_code < 300:
+                delivered(ids)
+        except httpx.HTTPError as exc:
+            log.info("memory: remember for %s not delivered (%s) — it stays in the journal", bank, exc)
+
+    threading.Thread(target=send, name="memory-remember", daemon=True).start()
+    return ids

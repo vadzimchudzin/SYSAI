@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 
 from .. import settings_store, telegram, userbot
 from ..db import Department, Employee, EmployeeDepartment, SessionLocal, Setting, now
-from . import access, files, hub, journal, trace
+from . import a2a, access, files, hub, journal, trace
 from .agents import AgentCtx
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -27,6 +27,7 @@ HELD_MAX = 300
 INSTRUCTIONS = ("SYSAI — сервер компании. Здесь: кто ты и что тебе можно (whoami), отделы и люди; хаб SYSAI_Hub — навыки, "
                 "MCP-серверы и программы всей сети: hub_search ищет, hub_get читает, hub_take берёт нужное «по запросу» "
                 "(синхронизатор поставит его на ПК), hub_drop отдаёт обратно, hub_propose — своё на проверку владельцу; "
+                "команда отдела — a2a_ask_help, a2a_assign, a2a_status, a2a_report, a2a_note, a2a_close (агенты отдела работают вместе); "
                 "общее хранилище файлов людей и агентов — files_list, files_find, files_read, files_write (только "
                 "открытые тебе разделы); сообщение своему человеку в Telegram (notify_me) и журнал (log_event). "
                 "Подтверждений не бывает: что не разрешено в доступах, то запрещено.")
@@ -364,6 +365,27 @@ def _log_event(ctx, rules, args):
     return {"logged": True}
 
 
+# ----------------------------------------------------------------------------- A2A: the team of the department
+def _team(fn):
+    def run(ctx, rules, args):
+        try:
+            return fn(ctx, args)
+        except a2a.A2AError as exc:
+            raise ToolError(str(exc))
+    return run
+
+
+_a2a_ask = _team(lambda ctx, a: a2a.ask_help(ctx, a.get("title"), a.get("goal") or "", a.get("skills") or [],
+                                              a.get("count") or 2, bool(a.get("anywhere"))))
+_a2a_assign = _team(lambda ctx, a: a2a.assign(ctx, a.get("to"), a.get("title"), a.get("details") or ""))
+_a2a_status = _team(lambda ctx, a: a2a.status(ctx, bool(a.get("ask"))))
+_a2a_report = _team(lambda ctx, a: a2a.report(ctx, a.get("task_id"), a.get("state") or "work", a.get("text") or "",
+                                               a.get("swarm")))
+_a2a_note = _team(lambda ctx, a: a2a.note(ctx, a.get("text")))
+_a2a_leave = _team(lambda ctx, a: a2a.depart(ctx, str(a.get("why") or "")[:300], "left"))
+_a2a_close = _team(lambda ctx, a: a2a.close(ctx, a.get("summary") or ""))
+
+
 def _schema(props: dict, required=()):
     return {"type": "object", "properties": props, "required": list(required), "additionalProperties": False}
 
@@ -406,6 +428,28 @@ TOOLS = {
                   _notify_me, False),
     "log_event": ("Запись в журнал SYSAI: что сделано и над чем. action=skill_used с details.skill — учёт навыка.",
                   _schema({"action": _STR, "target": _STR, "details": {"type": "object"}}, ["action"]), _log_event, False),
+    "a2a_ask_help": ("Команда отдела: позвать свободных агентов на тяжёлую задачу. Ты станешь лидером миссии (или веткой "
+                     "своей миссии, если ты уже помощник). Каждый агент сам решает, идти ли; ответ — кто пришёл, кто и "
+                     "почему нет. skills — навыки, которые нужны (имена из хаба); anywhere=true — и из других отделов "
+                     "(с одобрения суперпользователя).",
+                     _schema({"title": _STR, "goal": _STR, "skills": {"type": "array", "items": _STR},
+                              "count": {"type": "integer", "minimum": 1, "maximum": 8}, "anywhere": {"type": "boolean"}},
+                             ["title"]), _a2a_ask, False),
+    "a2a_assign": ("Лидер ветки даёт задачу участнику своей ветки (to — имя агента или человека, «me» — себе). Задача "
+                   "приходит в его сессию сама.", _schema({"to": _STR, "title": _STR, "details": _STR}, ["to", "title"]),
+                   _a2a_assign, False),
+    "a2a_status": ("Миссия: дерево участников, задачи, последние отчёты, общие заметки. ask=true — лидер просит статус у "
+                   "всей своей ветки (ответят через a2a_report).", _schema({"ask": {"type": "boolean"}}), _a2a_status, True),
+    "a2a_report": ("Отчёт лидеру: ход и итог своей задачи (state: work | done | blocked | todo), text — что сделано, "
+                   "что найдено, где файлы. swarm=true — ты включил свой рой для миссии.",
+                   _schema({"task_id": {"type": "integer"}, "state": {"type": "string", "enum": ["todo", "work", "done", "blocked"]},
+                            "text": _STR, "swarm": {"type": "boolean"}}), _a2a_report, False),
+    "a2a_note": ("Общая заметка миссии — видят все участники; уходит и в общую память компании.",
+                 _schema({"text": _STR}, ["text"]), _a2a_note, False),
+    "a2a_leave": ("Уйти из миссии с причиной (не по силам, нет доступа): твои задачи передадутся другим.",
+                  _schema({"why": _STR}, ["why"]), _a2a_leave, False),
+    "a2a_close": ("Лидер закрывает миссию итогом: помощники свободны, итог — в общую память.",
+                  _schema({"summary": _STR}, ["summary"]), _a2a_close, False),
 }
 
 
@@ -418,6 +462,8 @@ def tools_list(rules: dict, ctx: AgentCtx | None = None) -> list:
         if not access.tool_allowed(rules, "sysai", name):
             continue
         if (name == "people" and not rules["data"]["people"]) or (name.startswith("files_") and not storage):
+            continue
+        if name.startswith("a2a_") and not a2a.enabled():
             continue
         out.append({"name": name, "description": description, "inputSchema": schema,
                     "annotations": {"readOnlyHint": read_only}})
