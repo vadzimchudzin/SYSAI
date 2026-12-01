@@ -50,7 +50,7 @@ FOLDER = "hawell"
 IL_MAX_BYTES = 1_000_000
 
 # Инструкции, которые этот инструмент пишет (все — из руководства Haiwell Happy, «Instruction set»).
-INSTRUCTIONS = ("LD", "LDI", "AND", "ANI", "OR", "ORI", "OUT", "SET", "RST", "TON", "TOF", "END")
+INSTRUCTIONS = ("LD", "LDI", "AND", "ANI", "OR", "ORI", "ORB", "OUT", "SET", "RST", "TON", "TOF", "END")
 GPC_SUFFIX = ".gpc"
 
 
@@ -259,14 +259,16 @@ def build(spec: dict) -> dict:
         for side, area in (("in", "X"), ("out", "Y")):
             for name, ch in (m.get(side) or {}).items():
                 got = _xy(ch)
+                key = f"{side}:{m['id']}:{_norm(name)}"
+                if str(ch or "").strip().startswith("!"):   # нормально замкнутый — и у канала Schneider («!DI.I9»)
+                    nc.add(key)
                 if got and got[0][:1] == area:
-                    key = f"{side}:{m['id']}:{_norm(name)}"
                     addr.reserve(key, got[0])
-                    if got[1]:
-                        nc.add(key)
     for sig in spec.get("signals") or []:
         if isinstance(sig, dict) and sig.get("id") and str(sig.get("dir") or "") == "in":
             got = _xy(sig.get("channel"))
+            if str(sig.get("channel") or "").strip().startswith("!"):
+                nc.add(f"signal:{_norm(sig['id'])}")
             if got and got[0][:1] == "X":
                 addr.reserve(f"signal:{_norm(sig['id'])}", got[0])
 
@@ -281,6 +283,51 @@ def build(spec: dict) -> dict:
     for m in mechs:
         for name, ch in (m.get("out") or {}).items():
             addr.take("Y", f"out:{m['id']}:{_norm(name)}")
+
+    # Аварийный стоп объекта (сигнал с role: estop) снимает всё; маршруты (routes) — пуск от конца потока к началу:
+    # механизм маршрута включается, когда маршрут запущен и следующий по потоку уже работает. Команды маршрута
+    # (пуск, стоп) пишет панель в реле M — их адреса в io.csv, ту же карту задать на панели (Modbus).
+    estops = [f"signal:{_norm(sig['id'])}" for sig in spec.get("signals") or []
+              if isinstance(sig, dict) and sig.get("id") and str(sig.get("role") or "") == "estop"
+              and f"signal:{_norm(sig['id'])}" in addr.by_signal]
+    known = {str(m["id"]) for m in mechs}
+    routes = []
+    for r in spec.get("routes") or []:
+        if not isinstance(r, dict) or not r.get("id"):
+            continue
+        chain = [str(x) for x in r.get("mechanisms") or [] if str(x) in known]
+        lost = [str(x) for x in r.get("mechanisms") or [] if str(x) not in known]
+        if lost:   # короче цепочка — механизм пошёл бы, не дождавшись того, кто ниже по потоку
+            raise HawellError(f"маршрут {r['id']}: механизмов {', '.join(lost)} нет в спецификации — исправьте "
+                              "маршрут или добавьте механизм")
+        if not chain:
+            continue
+        rid = _norm(r["id"])
+        routes.append({"id": rid, "title": str(r.get("title") or r["id"]), "chain": chain,
+                       "start": addr.take("M", f"route:{rid}:start"), "stop": addr.take("M", f"route:{rid}:stop"),
+                       "active": addr.take("M", f"route:{rid}:active")})
+    def _run_out(mid):
+        """Выход, которым механизм работает: «run», а нет его — первый выход механизма (как и в схеме пуска)."""
+        return addr.by_signal.get(f"out:{mid}:run") or next(
+            (addr.by_signal[k] for k in addr.by_signal if k.startswith(f"out:{mid}:")), None)
+
+    for r in routes:
+        dead = [mid for mid in r["chain"] if not _run_out(mid)]
+        if dead:
+            raise HawellError(f"маршрут {r['id']}: у {', '.join(dead)} нет выходов (out) — по маршруту нельзя "
+                              "проверить, что механизм работает; добавьте выход или уберите его из маршрута")
+    in_route = {}
+    for r in routes:
+        for mid in r["chain"]:
+            in_route.setdefault(mid, []).append(r)
+    route_en = {mid: addr.take("M", f"route_en:{mid}") for mid in in_route}
+
+    def _estop_lines():
+        out = []
+        for key in estops:
+            ins = "AND" if key in nc else "ANI"
+            out.append((ins, addr.by_signal[key], "аварийный стоп"))
+        return out
 
     for m in mechs:
         mid, title = str(m["id"]), _title(spec, m)
@@ -298,8 +345,7 @@ def build(spec: dict) -> dict:
             io_rows.append({"id": f"{mid}.{_norm(name)}", "address": addr.by_signal[key],
                             "area": addr.by_signal[key][:1], "role": "выход", "dir": "выход",
                             "comment": _comment(_signal_title(spec, m, name))})
-        run = addr.by_signal.get(f"out:{mid}:run") or next(
-            (addr.by_signal[k] for k in addr.by_signal if k.startswith(f"out:{mid}:")), None)
+        run = _run_out(mid)
         if not run:
             notes.append(f"{mid}: у механизма нет выходов (out) — нечего включать, схема не собрана")
             continue
@@ -315,14 +361,54 @@ def build(spec: dict) -> dict:
         def op(ins, k):   # нормально замкнутый вход («!» в канале): контакт наоборот
             return _FLIP[ins] if f"in:{mid}:{_norm(k)}" in nc else ins
 
-        for k in start_keys:
-            a = addr.by_signal[f"in:{mid}:{_norm(k)}"]
-            run_lines.append(_line(op("LD" if first else "OR", k), a, _signal_title(spec, m, k)))
-            ladder.append((op("LD" if first else "OR", k), a, _signal_title(spec, m, k)))
-            first = False
-        if not first:  # самоблокировка: выход держит себя сам
-            run_lines.append(_line("OR", run, f"{title}: самоблокировка"))
-            ladder.append(("OR", run, f"{title}: самоблокировка"))
+        if start_keys and mid in route_en:
+            # и кнопки по месту, и маршрут: кнопки держат своё реле, выход — реле ИЛИ маршрут. Самоблокировка
+            # выходом держала бы механизм и после стопа маршрута.
+            local = addr.take("M", f"local:{mid}")
+            loc = []
+            for k in start_keys:
+                loc.append((op("LD" if first else "OR", k), addr.by_signal[f"in:{mid}:{_norm(k)}"],
+                            _signal_title(spec, m, k)))
+                first = False
+            loc.append(("OR", local, f"{title}: пуск по месту держится"))
+            # стоп, авария и аварийный стоп снимают и реле: иначе после аварии механизм пошёл бы сам
+            for k in fault_keys + [k for k in stop_keys if k not in fault_keys]:
+                loc.append((op("ANI", k), addr.by_signal[f"in:{mid}:{_norm(k)}"],
+                            _signal_title(spec, m, k, fault=_norm(k) in faults)))
+            loc += _estop_lines()
+            loc.append(("OUT", local, f"{title}: пущен по месту"))
+            rungs.append({"n": len(rungs) + 1, "block": title, "title": f"{title} — пуск по месту",
+                          "il": [_line(*x) for x in loc], "ladder": loc, "comment": _where(m)})
+            run_lines += [_line("LD", local, f"{title}: пущен по месту"),
+                          _line("OR", route_en[mid], f"{title}: включение из маршрута")]
+            ladder += [("LD", local, f"{title}: пущен по месту"),
+                       ("OR", route_en[mid], f"{title}: включение из маршрута")]
+        else:
+            for k in start_keys:
+                a = addr.by_signal[f"in:{mid}:{_norm(k)}"]
+                run_lines.append(_line(op("LD" if first else "OR", k), a, _signal_title(spec, m, k)))
+                ladder.append((op("LD" if first else "OR", k), a, _signal_title(spec, m, k)))
+                first = False
+            if not first:  # самоблокировка: выход держит себя сам
+                run_lines.append(_line("OR", run, f"{title}: самоблокировка"))
+                ladder.append(("OR", run, f"{title}: самоблокировка"))
+            else:  # ни одного пуска: включаем по внутреннему реле, которое ставит маршрут; сеть начинается с LD
+                en = route_en.get(mid, mem_run)
+                if mid not in route_en:
+                    notes.append(f"{mid}: нет ни входа пуска, ни маршрута с этим механизмом — включить его нечем")
+                run_lines.append(_line("LD", en, f"{title}: включение из маршрута"))
+                ladder.append(("LD", en, f"{title}: включение из маршрута"))
+        for other in ((m.get("interlocks") or {}).get("requires_running") or []):
+            y = _run_out(other)
+            if y:
+                run_lines.append(_line("AND", y, f"блокировка: работает {other}"))
+                ladder.append(("AND", y, f"блокировка: работает {other}"))
+            else:   # без блокировки механизм пошёл бы, не дождавшись того, от кого зависит
+                raise HawellError(f"{mid}: блокировка по {other} — механизма {other} нет или у него нет выходов; "
+                                  "исправьте interlocks.requires_running")
+        for ins_, a, why in _estop_lines():
+            run_lines.append(_line(ins_, a, why))
+            ladder.append((ins_, a, why))
         for k in fault_keys + [k for k in stop_keys if k not in fault_keys]:
             a = addr.by_signal[f"in:{mid}:{_norm(k)}"]
             if _norm(k) in faults:
@@ -331,9 +417,6 @@ def build(spec: dict) -> dict:
             else:
                 run_lines.append(_line(op("ANI", k), a, _signal_title(spec, m, k)))
                 ladder.append((op("ANI", k), a, _signal_title(spec, m, k)))
-        if first:  # ни одного пуска: включаем по внутреннему реле, которое ставит маршрут
-            run_lines.append(_line("LD", mem_run, f"{title}: включение из маршрута"))
-            ladder.append(("LD", mem_run, f"{title}: включение из маршрута"))
         run_lines.append(_line("OUT", run, f"{title}: работа"))
         ladder.append(("OUT", run, f"{title}: работа"))
         rungs.append({"n": len(rungs) + 1, "block": title, "title": f"{title} — пуск/стоп", "il": run_lines, "ladder": ladder,
@@ -378,6 +461,43 @@ def build(spec: dict) -> dict:
             rungs.append({"n": len(rungs) + 1, "block": title, "title": f"{title} — авария (защёлка)", "il": latch_il,
                           "ladder": latch_ld,
                           "comment": "снять аварию — кнопкой сброса" if reset else "сброс не заведён"})
+
+    for r in routes:
+        title = f"Маршрут {r['title']}"
+        lines = [("LD", r["start"], "пуск маршрута с панели"), ("OR", r["active"], "самоблокировка маршрута"),
+                 ("ANI", r["stop"], "стоп маршрута с панели")] + _estop_lines()
+        for mid in r["chain"]:
+            m = next(x for x in mechs if str(x["id"]) == mid)
+            for k in (m.get("in") or {}):   # авария или стоп любого механизма снимает маршрут: без нового пуска
+                if _norm(k) in _faults(spec, m) or k in ("stop", "local_stop"):
+                    key = f"in:{mid}:{_norm(k)}"
+                    lines.append(("AND" if key in nc else "ANI", addr.by_signal[key],
+                                  _signal_title(spec, m, k, fault=_norm(k) in _faults(spec, m))))
+        lines.append(("OUT", r["active"], f"{title}: запущен"))
+        rungs.append({"n": len(rungs) + 1, "block": "Маршруты", "title": f"{title} — пуск/стоп, аварии механизмов",
+                      "il": [_line(*x) for x in lines], "ladder": lines, "comment": "команды пишет панель"})
+        io_rows += [{"id": f"{r['id']}.start", "address": r["start"], "area": "M", "role": "команда панели",
+                     "dir": "панель", "comment": _comment(f"{r['title']}: пуск")},
+                    {"id": f"{r['id']}.stop", "address": r["stop"], "area": "M", "role": "команда панели",
+                     "dir": "панель", "comment": _comment(f"{r['title']}: стоп")},
+                    {"id": f"{r['id']}.active", "address": r["active"], "area": "M", "role": "состояние",
+                     "dir": "панель", "comment": _comment(f"{r['title']}: запущен")}]
+    for mid, rs in in_route.items():
+        m = next(x for x in mechs if str(x["id"]) == mid)
+        lines = []
+        for j, r in enumerate(rs):   # пуск от конца потока: следующий по маршруту механизм уже работает
+            i = r["chain"].index(mid)
+            nxt = r["chain"][i + 1] if i + 1 < len(r["chain"]) else None
+            y = _run_out(nxt) if nxt else None
+            lines.append(("LD", r["active"], f"маршрут {r['title']} запущен"))
+            if y:
+                lines.append(("AND", y, f"работает следующий: {nxt}"))
+            if j:
+                lines.append(("ORB", "", "или другой маршрут"))
+        lines.append(("OUT", route_en[mid], f"{_title(spec, m)}: включение из маршрута"))
+        rungs.append({"n": len(rungs) + 1, "block": "Маршруты", "title": f"{_title(spec, m)} — от маршрутов",
+                      "il": [_line(a, b, c) for a, b, c in lines], "ladder": lines,
+                      "comment": "пуск от конца потока к началу"})
 
     for sig in spec.get("signals") or []:
         if not isinstance(sig, dict) or not sig.get("id"):

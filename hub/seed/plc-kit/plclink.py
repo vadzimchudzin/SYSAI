@@ -64,6 +64,18 @@ def controller(model: str) -> dict:
     for pattern, facts in CONTROLLERS:
         if re.match(pattern, key):
             return dict(facts, model=str(model).strip(), known=True)
+    if key:
+        cpu = hwcat.find_controller(model)['cpu']
+        if cpu and cpu['vendor'] == 'Haiwell':
+            # Haiwell: Modbus RTU on every CPU, Modbus TCP where the catalogue names a LAN port; an OPC UA server is
+            # not in the catalogue of the series — so it is never offered
+            desc = str(cpu.get('description') or '')
+            lan = bool(re.search(r'\bLAN\b|Ethernet', desc, re.I))
+            return {'family': f"Haiwell {cpu['model']}", 'ethernet': lan, 'opcua': False, 'serial': True,
+                    'tool': 'Haiwell Happy', 'model': str(model).strip(), 'known': True,
+                    'note': ('Порт LAN: Modbus TCP (контроллер — ведомый). ' if lan else
+                             'Порта LAN в каталоге нет: Modbus RTU по RS485. ')
+                    + 'OPC UA у Haiwell в каталоге не указан.'}
     return {'model': str(model or '').strip(), 'known': False}
 
 
@@ -185,7 +197,7 @@ def decide(controller_model: str = '', panel_model: str = '', wish: str = '', te
                 why.append('Ethernet есть не у обоих устройств — Modbus RTU по последовательной линии')
     if link and wish and not why:
         why.append(f'связь задана: {LINK_RU[link]}')
-    if c.get('known') and c.get('tool') != 'Machine Expert':
+    if c.get('known') and c.get('tool') not in ('Machine Expert', 'Haiwell Happy'):
         ask.append(c['note'])
     nxt = []
     if link == OPCUA:

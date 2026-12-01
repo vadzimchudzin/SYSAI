@@ -1907,6 +1907,27 @@ test('the decisions tree shows what was chosen and what follows, and never makes
       'Machine Expert умеет два языка — язык не подставляется, а спрашивается');
     assert.equal(by(tree, 'panel').value, 'cMT3072X · 1024×600');
     assert.deepEqual(by(tree, 'panel').children.map((r) => r.value), ['EasyBuilder Pro', 'Картинки ОПО']);
+    // two controllers: a row per controller, and the strip by turns gets a step per controller
+    fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({
+      stages: { materials: { state: 'done' }, decisions: { state: 'done' } },
+      facts: { scope: 'full', order: 'sequential', units: [
+        { id: 'PLC1', title: 'Шкаф 1', controller: 'TM241CE40R', program: 'machine_expert', language: 'st', link: 'opcua', panel: 'cMT3072XH' },
+        { id: 'PLC2', title: 'Шкаф 2', controller: 'T60S0T', program: 'haiwell_happy', language: 'ld' }] },
+      units: { PLC1: { plc: { state: 'done' }, build: { state: 'problem', note: 'нет ME' } } } }));
+    const two = projectPipeline(dir);
+    assert.deepEqual(two.steps.map((x) => [x.title, x.state]),
+      [['Материалы', 'done'], ['Решения', 'done'], ['ПЛК 1', 'problem'], ['ПЛК 2', 'todo'], ['Документы', 'todo']]);
+    assert.deepEqual([two.next, two.next_unit], ['hmi', 'PLC1'], 'компиляция у инженера не держит работу');
+    assert.deepEqual(two.stages.find((x) => x.stage === 'plc').units.map((u) => [u.title, u.state]), [['ПЛК 1', 'done'], ['ПЛК 2', 'todo']]);
+    const twoTree = decisions(two, {});
+    assert.equal(by(twoTree, 'units').value, '2');
+    assert.deepEqual(by(twoTree, 'unit_PLC2').children.map((r) => [r.label, r.value]),
+      [['Программа', 'Haiwell Happy'], ['Язык', 'LD'], ['Панель', 'не выбран'], ['Связь', 'не выбран']]);
+    const ask2 = projectPrompts({ name: 'p', path: dir, pipeline: two, sources: [] }).stage('plc', 'PLC2');
+    assert.match(ask2, /для ПЛК 2 \(Шкаф 2, T60S0T, Haiwell Happy; отмечай plc_stage_update с unit: «PLC2»\)/);
+    assert.match(ask2, /программа на ld/);
+    write({ materials: { state: 'done' }, decisions: { state: 'done' }, plc: { state: 'done' } },
+      { scope: 'full', controller: 'TM241CE40R', panel: 'cMT3072X', resolution: [1024, 600], link: 'opcua', style: 'ОПО' });
     assert.equal(by(tree, 'link').value, 'OPC UA');
     assert.match(by(tree, 'link').why, /переменные по именам/);
     assert.equal(by(tree, 'build').value, 'не начата');
@@ -2426,7 +2447,8 @@ test('кнопки проекта кладут плашку, а не прост�
   assert.ok(!/composer\.fill\(text\)/.test(app), 'askInProject не заливает поручение в поле');
   assert.ok(app.includes('composer.chip(title, prompt)'), 'карточки на пустом экране — плашки');
   const proj = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'projects.js'), 'utf8');
-  assert.ok(proj.includes("label: `этап «${s.title}»`") && proj.includes('ASK_LABEL[what]'));
+  assert.ok(proj.includes("`этап «${s.title}»`") && proj.includes('ASK_LABEL[what]'));
+  assert.ok(proj.includes('{ name: info.name, path: info.path, label }'), 'этап поручается плашкой с подписью');
 });
 
 // «Проект собран — скомпилируйте»: плашка компиляции была только на странице проекта; теперь она и в диалоге, под вызовом
@@ -2498,4 +2520,208 @@ test('the compile card asks the agent to compile here or to connect, read-only',
   assert.match(p.compiled, /перечитай проект/);
   const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'app.js'), 'utf8');
   assert.ok(app.includes("say('compileHere'") && app.includes("say('connect'") && app.includes('api.apps.onCompiled'));
+});
+
+test('the window builds the menu from the first pass, refuses what the menu does not offer, and leads to the archive', async () => {
+  const { uploadCard, finishCard } = await import('../renderer/js/decisions.mjs');
+  const { PROGRAM_LANGUAGES, PROGRAM_RECOMMEND } = require('../lib/projects');
+  // the same as PROGRAMS of plcunits.py
+  assert.deepEqual(PROGRAM_LANGUAGES, { machine_expert: ['st', 'ld'], haiwell_happy: ['ld'] });
+  assert.deepEqual(PROGRAM_RECOMMEND, { machine_expert: 'st', haiwell_happy: 'ld' });
+  const root = tmp();
+  try {
+    const projects = new Projects(root);
+    await projects.create('Линия', 'full');
+    const dir = path.join(root, 'Линия');
+    const units = [
+      { id: 'PLC1', controller: 'TM241CE40R', program: 'machine_expert',
+        choices: { languages: ['st', 'ld'], language_recommended: 'st', links: ['opcua', 'modbus_tcp'], link_recommended: 'opcua' } },
+      { id: 'PLC2', controller: 'AT16S0T', program: 'haiwell_happy', choices: { languages: ['ld'], links: ['modbus_tcp', 'modbus_rtu'] } },
+    ];
+    fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({ stages: {}, facts: { scope: 'full', units } }));
+    let pl = projectPipeline(dir);
+    assert.equal(pl.menus.length, 2);
+    const [me, hh] = pl.menus;
+    assert.deepEqual(me.language.map((o) => [o.value, o.available, o.recommended]), [['st', true, true], ['ld', true, false]]);
+    assert.deepEqual(hh.language.map((o) => [o.value, o.available]), [['st', false], ['ld', true]]);
+    assert.match(hh.language[0].why, /Haiwell Happy — только LD/);
+    assert.deepEqual(hh.link.filter((o) => o.available).map((o) => o.value), ['modbus_tcp', 'modbus_rtu']);
+    assert.ok(!hh.link.find((o) => o.value === 'opcua').available);
+    await assert.rejects(projects.choose('Линия', 'PLC2', 'language', 'st'), /ST нельзя: Haiwell Happy/);
+    await assert.rejects(projects.choose('Линия', 'PLC2', 'link', 'opcua'), /нельзя/);
+    await assert.rejects(projects.choose('Линия', 'PLC9', 'link', 'opcua'), /нет контроллера/);
+    await assert.rejects(projects.choose('Линия', 'PLC1', 'style', 'x'), /язык или связь/);
+    assert.equal((await projects.choose('Линия', 'PLC2', 'link', 'modbus_rtu')).title, 'Modbus RTU');
+    await projects.choose('Линия', 'plc1', 'language', 'ld');
+    pl = projectPipeline(dir);
+    assert.equal(pl.units[0].language, 'ld');
+    assert.ok(pl.menus[1].link.find((o) => o.value === 'modbus_rtu').chosen);
+    assert.equal(pl.facts.language, undefined, 'несколько контроллеров — выбор только в units');
+    // one controller: the fact itself, where the agent reads it; without choices the program gives the languages
+    fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({ facts: { units: [{ id: 'PLC1', program: 'haiwell_happy' }] } }));
+    pl = projectPipeline(dir);
+    assert.deepEqual(pl.menus[0].language.map((o) => o.available), [false, true]);
+    assert.deepEqual(pl.menus[0].link, [], 'связи — только из каталога');
+    await projects.choose('Линия', 'PLC1', 'language', 'ld');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'pipeline.json'), 'utf8')).facts.language, 'ld');
+    fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({ facts: { controller: 'TM241CE40R' } }));
+    assert.deepEqual(projectPipeline(dir).menus, [], 'нет первого прогона — нет меню');
+
+    // upload: only after the compilation; Machine Expert — the button, Haiwell — from Happy
+    const stages = (s) => ({ stages: STAGES.map(([stage]) => ({ stage, state: s[stage] || 'todo', skipped: false })), units: [] });
+    assert.equal(uploadCard(stages({ build: 'work' }), { plc: { id: 'me' } }), null);
+    assert.equal(uploadCard(stages({ build: 'done' }), { plc: { id: 'me', program: 'Machine Expert' } }).can, true);
+    const h = uploadCard(stages({ build: 'done' }), { plc: { id: 'hawell', program: 'Haiwell Happy' } });
+    assert.equal(h.can, false);
+    assert.match(h.why, /Happy/);
+    // finish: «Завершить» → documents → «Архивировать?» → archived
+    assert.equal(finishCard(stages({ materials: 'done', decisions: 'done', plc: 'done', build: 'done' })), null);
+    const all = { materials: 'done', decisions: 'done', plc: 'done', build: 'done', hmi: 'done' };
+    assert.deepEqual(finishCard(stages(all)), { step: 'finish', docs: 'todo' });
+    assert.deepEqual(finishCard(stages({ ...all, docs: 'done' })), { step: 'archive' });
+    assert.equal(finishCard(stages({ ...all, docs: 'done' }), ['_package/Линия.zip']).step, 'archived');
+    // the archive is found in _package and is not «other»
+    fs.mkdirSync(path.join(dir, '_package'));
+    fs.writeFileSync(path.join(dir, '_package', 'Линия.zip'), 'zip');
+    const info = await projects.info('Линия');
+    assert.deepEqual(info.package.map((f) => f.rel), ['_package/Линия.zip']);
+    assert.ok(!info.other.some((f) => f.rel.startsWith('_package/')));
+    const pr = projectPrompts(info);
+    assert.match(pr.upload, /confirm: true/);
+    assert.match(pr.upload, /сверь модель/);
+    assert.match(pr.archive, /plc_package/);
+    assert.match(pr.finish, /project-docs/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('menu choices: quick clicks keep both, a changed choice reopens what was built, ids like plcstage', async () => {
+  const root = tmp();
+  try {
+    const projects = new Projects(root);
+    await projects.create('Пара', 'full');
+    const dir = path.join(root, 'Пара');
+    const ch = { languages: ['st', 'ld'], links: ['opcua', 'modbus_tcp'] };
+    const write = (data) => fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify(data));
+    const read = () => JSON.parse(fs.readFileSync(path.join(dir, 'pipeline.json'), 'utf8'));
+    write({ facts: { units: [{ id: '1', program: 'machine_expert', choices: ch }, { id: '_P2', program: 'machine_expert', choices: ch }] } });
+    // review #59: ids the plcstage accepts (digits first, underscore) are not dropped
+    assert.deepEqual(projectPipeline(dir).menus.map((m) => m.id), ['1', '_P2']);
+    // review #59: two quick choices — neither is lost
+    await Promise.all([projects.choose('Пара', '1', 'language', 'ld'), projects.choose('Пара', '1', 'link', 'modbus_tcp'),
+      projects.choose('Пара', '_P2', 'link', 'opcua')]);
+    let u = read().facts.units;
+    assert.deepEqual([u[0].language, u[0].link, u[1].link], ['ld', 'modbus_tcp', 'opcua']);
+    assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.tmp')), []);
+    // review #59: a changed link sends the program, the build and the screens of that controller back to work
+    const data = read();
+    data.units = { 1: { plc: { state: 'done' }, build: { state: 'done' }, hmi: { state: 'work' } }, _P2: { plc: { state: 'done' } } };
+    write(data);
+    const got = await projects.choose('Пара', '1', 'link', 'opcua');
+    assert.deepEqual(got.reopened, ['Программа ПЛК', 'Компиляция', 'Экраны']);
+    const after = read();
+    assert.deepEqual(['plc', 'build', 'hmi'].map((k) => after.units['1'][k].state), ['todo', 'todo', 'todo']);
+    assert.match(after.units['1'].build.note, /Modbus TCP → OPC UA/);
+    assert.equal(after.units._P2.plc.state, 'done', 'другой контроллер не трогаем');
+    // the first choice reopens nothing; the language does not touch the screens (one controller: stages)
+    write({ stages: { plc: { state: 'done' }, build: { state: 'done' }, hmi: { state: 'done' } },
+      facts: { hmi_compiled: 'да', units: [{ id: 'PLC1', program: 'machine_expert', choices: ch }] } });
+    assert.deepEqual((await projects.choose('Пара', 'PLC1', 'language', 'st')).reopened, []);
+    assert.deepEqual((await projects.choose('Пара', 'PLC1', 'language', 'ld')).reopened, ['Программа ПЛК', 'Компиляция']);
+    assert.equal(read().stages.hmi.state, 'done');
+    await projects.choose('Пара', 'PLC1', 'link', 'opcua');
+    await projects.choose('Пара', 'PLC1', 'link', 'modbus_tcp');
+    assert.equal(read().stages.hmi.state, 'todo');
+    assert.equal(read().facts.hmi_compiled, undefined, 'экраны под старую связь — не скомпилированы');
+    assert.equal(read().facts.link, 'modbus_tcp');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a changed choice moves the old archive away and never writes over the agent', async () => {
+  const root = tmp();
+  try {
+    const projects = new Projects(root);
+    await projects.create('Арх', 'full');
+    const dir = path.join(root, 'Арх');
+    const ch = { languages: ['st', 'ld'], links: ['opcua', 'modbus_tcp'] };
+    fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({ stages: { plc: { state: 'done' }, build: { state: 'done' } },
+      facts: { units: [{ id: 'PLC1', program: 'machine_expert', link: 'opcua', choices: ch }] } }));
+    fs.mkdirSync(path.join(dir, '_package'));
+    fs.writeFileSync(path.join(dir, '_package', 'Арх.zip'), 'old');
+    const got = await projects.choose('Арх', 'PLC1', 'link', 'modbus_tcp');
+    assert.equal(got.archived.length, 1);
+    assert.match(got.archived[0], /^_package\/old\/Арх\.\d+\.zip$/);
+    assert.deepEqual((await projects.info('Арх')).package, [], 'старый архив окно больше не предлагает');
+    // the agent saves while the window chooses: the window starts again from the agent's version
+    const file = path.join(dir, 'pipeline.json');
+    const real = fs.promises.readFile;
+    let n = 0;
+    fs.promises.readFile = async (...a) => {
+      const t = await real(...a);
+      if (a[0] === file && ++n === 1) {
+        const d = JSON.parse(t);
+        d.stages.hmi = { state: 'work', note: 'агент' };
+        fs.writeFileSync(file, JSON.stringify(d));
+      }
+      return t;
+    };
+    try {
+      await projects.choose('Арх', 'PLC1', 'language', 'ld');
+    } finally {
+      fs.promises.readFile = real;
+    }
+    const after = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(after.stages.hmi.note, 'агент');
+    assert.equal(after.facts.language, 'ld');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('every renderer module parses (review #59: a lost brace stopped the whole window)', () => {
+  const { spawnSync } = require('node:child_process');
+  const dir = path.join(__dirname, '..', 'renderer', 'js');
+  const out = tmp();
+  try {
+    for (const f of fs.readdirSync(dir).filter((x) => /\.(m?js)$/.test(x))) {
+      // renderer files are ES modules: check them as .mjs
+      const copy = path.join(out, f.replace(/\.js$/, '.mjs'));
+      fs.copyFileSync(path.join(dir, f), copy);
+      const r = spawnSync(process.execPath, ['--check', copy], { encoding: 'utf8' });
+      assert.equal(r.status, 0, `${f}: ${r.stderr}`);
+    }
+  } finally {
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test('the window waits for the agent lock on pipeline.json and takes over a stale one', async () => {
+  const root = tmp();
+  try {
+    const projects = new Projects(root);
+    await projects.create('Замок', 'full');
+    const dir = path.join(root, 'Замок');
+    const ch = { languages: ['st', 'ld'], links: ['opcua', 'modbus_tcp'] };
+    fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({ facts: { units: [{ id: 'PLC1', program: 'machine_expert', choices: ch }] } }));
+    const lock = path.join(dir, 'pipeline.json.lock');
+    fs.writeFileSync(lock, '1 plc_stage');
+    let saved = false;
+    const run = projects.choose('Замок', 'PLC1', 'language', 'ld').then(() => { saved = true; });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(saved, false, 'окно не пишет, пока агент держит замок');
+    fs.rmSync(lock);
+    await run;
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'pipeline.json'), 'utf8')).facts.language, 'ld');
+    assert.equal(fs.existsSync(lock), false);
+    fs.writeFileSync(lock, '1 plc_stage');
+    const old = new Date(Date.now() - 60000);
+    fs.utimesSync(lock, old, old);
+    await projects.choose('Замок', 'PLC1', 'language', 'st');
+    assert.equal(fs.existsSync(lock), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

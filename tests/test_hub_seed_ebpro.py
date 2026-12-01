@@ -1331,3 +1331,72 @@ def test_a_window_and_the_tables_come_in_pages(tmp_path):
     props = {t["name"]: t["inputSchema"]["properties"] for t in server.TOOLS}
     for name in ("cmtp_objects", "cmtp_scene", "cmtp_tags", "cmtp_links", "cmtp_labels", "cmtp_check"):
         assert {"limit", "offset"} <= set(props[name]), name
+
+
+# ---------------------------------------------------------------------------------- a new project for a panel model
+import ebpmodel  # noqa: E402
+from ebpcmtp import Project  # noqa: E402
+
+
+def _template(w=1024, h=768, number=71) -> ebpcmtp.Project:
+    """A template of EasyBuilder as File → New takes it: the model number after 02 00 FA 01 00 00 in the header,
+    the system windows and the start window 10 of the screen's size."""
+    pay = _menu_payload()
+    head = b"\x00\x00" + ebpmodel.MARK + struct.pack("<I", number)
+    p = ebpcmtp.Project.load(ebpcmtp.Project(378, "6.10.02.300", True, head + pay[len(head):]).dump())
+    for n in range(3, 11):
+        p.clone_window("Нория 1", f"WINDOW_{n:03d}", number=n)
+    for w_ in p.windows():
+        assert (w_["width"], w_["height"]) in ((1024, 768), (400, 300))
+    return p
+
+
+def test_the_panel_catalog_here_is_the_one_of_plc_kit():
+    kit = json.loads((SEED.parent / "plc-kit" / "catalog" / "panels_weintek.json").read_text(encoding="utf-8"))
+    keep = ("name", "aliases", "ebpro_id", "series", "new_project", "inch", "resolution")
+    assert ebpmodel.models() == [{k: m[k] for k in keep if k in m} for m in kit["models"]]
+
+
+def test_the_model_number_is_written_into_the_header_and_reads_back():
+    p = _template(number=71)
+    assert ebpmodel.model_of(p) == 71
+    assert ebpmodel.set_model(p, 128) == 71 and ebpmodel.model_of(_reload(p)) == 128
+    with pytest.raises(ValueError, match="номера модели"):
+        ebpmodel.set_model(_menu_project(), 128)          # no header of a template: refused, not guessed
+
+
+def test_models_are_found_as_a_document_writes_them():
+    assert ebpmodel.find_model("Панель Weintek cMT3072XH 7\"")["ebpro_id"] == 128
+    assert ebpmodel.extension(ebpmodel.find_model("cMT3090")) == ".cmtp"
+    assert ebpmodel.extension(ebpmodel.find_model("MT8071iE")) == ".emtp"
+    assert ebpmodel.find_model("нет такой") is None
+
+
+def test_a_new_project_from_zero_for_a_model_takes_the_template_of_its_screen(tmp_path):
+    """cMT3090 is 1024x768: the template of that size is taken, the model number becomes 3090's, working windows go."""
+    folder = tmp_path / "project"
+    folder.mkdir()
+    _template(number=71).save(str(folder / "template_1024x768.cmtp"))
+    out = tmp_path / "Линия.cmtp"
+    res = server._call("cmtp_new", {"model": "cMT3090", "out_file": str(out), "templates": str(folder)})
+    assert not res.get("isError"), res
+    want = ebpmodel.find_model("cMT3090")["ebpro_id"]
+    q = Project.load(str(out))
+    assert ebpmodel.model_of(q) == want and res["structuredContent"]["model"]["ebpro_id"] == want
+    assert [w["number"] for w in q.windows()][:3] == [0, 1, 2] and 10 in [w["number"] for w in q.windows()]
+    assert "Устройства в проекте нет" in res["content"][0]["text"]
+    assert Project.load(str(folder / "template_1024x768.cmtp")).payload != q.payload     # the template is not touched
+    # the wrong family, the wrong screen, no template, an unknown model: each said plainly
+    assert server._call("cmtp_new", {"model": "cMT3090", "out_file": str(tmp_path / "a.emtp"),
+                                     "templates": str(folder)})["isError"]
+    bad = server._call("cmtp_new", {"model": "cMT3072XH", "out_file": str(tmp_path / "b.cmtp"),
+                                    "templates": str(folder)})
+    assert bad["isError"] and "1024x600" in bad["content"][0]["text"]
+    assert server._call("cmtp_new", {"model": "cMT3090", "base": str(folder / "template_1024x768.cmtp"),
+                                     "out_file": str(tmp_path / "c.cmtp")})["structuredContent"]["model"]["ebpro_id"] == want
+    tpl = folder / "template_1024x768.cmtp"
+    before = tpl.read_bytes()
+    assert server._call("cmtp_new", {"model": "cMT3090", "out_file": str(tpl), "templates": str(folder)})["isError"]
+    assert tpl.read_bytes() == before                                              # the template is never written
+    assert server._call("cmtp_new", {"model": "XYZ-1", "out_file": str(tmp_path / "d.cmtp")})["isError"]
+    assert server._call("cmtp_new", {"out_file": str(tmp_path / "e.cmtp")})["isError"]

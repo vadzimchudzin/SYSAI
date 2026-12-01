@@ -15,6 +15,7 @@ from app.net import hub
 
 SEED = Path(__file__).resolve().parent.parent / "hub" / "seed" / "plc-kit"
 sys.path.append(str(SEED))          # at the end: other seed tools have a `server` module of their own
+import hwcat  # noqa: E402
 import plcbuild  # noqa: E402
 import plclink  # noqa: E402
 import plcme  # noqa: E402
@@ -24,8 +25,8 @@ import plcstage  # noqa: E402
 
 TOOLS = ["plc_info", "plc_pous", "plc_pou", "plc_variables", "plc_addresses", "plc_hmi_tags", "plc_tag_check", "plc_check", "plc_style",
          "plc_style_save", "plc_style_list", "plc_style_show",
-         "plc_link", "plc_stage_update", "plc_spec_new", "plc_spec_check", "plc_generate", "plc_export_st", "plc_build",
-         "plc_formats", "hw_panel", "hw_plc",
+         "plc_link", "plc_package", "plc_stage_update", "plc_spec_new", "plc_spec_check", "plc_generate", "plc_export_st", "plc_build",
+         "plc_formats", "hw_panel", "hw_plc", "me_devices", "plc_units", "hw_modules",
          "plc_export", "plc_project_build", "plc_project_template", "plc_io", "plc_io_map"]
 
 GVL = """VAR_GLOBAL
@@ -188,6 +189,9 @@ def test_stages_are_the_same_in_the_tool_and_in_the_window():
     assert {k: tuple(re.findall(r"'([^']+)'", v)) for k, v in re.findall(r"(\w+): \[([^\]]*)\]", skip)} == plcstage.SKIP
     scopes = js[js.index("const SCOPES = ["):js.index("];", js.index("const SCOPES = ["))]
     assert tuple(re.findall(r"\['(\w+)', ", scopes)) == plcstage.SCOPES
+    # several controllers: the stages that go once per controller and the two orders of the work
+    assert tuple(re.findall(r"'(\w+)'", re.search(r"const UNIT_STAGES = \[([^\]]+)\]", js).group(1))) == plcstage.UNIT_STAGES
+    assert tuple(re.findall(r"'(\w+)'", re.search(r"const ORDERS = \[([^\]]+)\]", js).group(1))) == plcstage.ORDERS
 
 
 def test_the_scope_of_a_project_skips_the_stages_it_leaves_out(tmp_path):
@@ -389,7 +393,7 @@ def test_server_reads_checks_and_builds(tmp_path):
         ("plc_build", {"src_dir": str(out / "st"), "out_file": str(out / "plc.xml")}), ("plc_info", {"path": str(out / "st")}),
         ("plc_info", {"path": str(tmp_path / "x.project")}), ("plc_pou", {"path": exp, "name": "Nope"}),
     ])
-    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.3.0"}
+    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.8.0"}
     assert [t["name"] for t in replies[1]["result"]["tools"]] == TOOLS
     r = [x["result"] for x in replies[2:]]
     assert json.loads(r[0]["content"][0]["text"])["pous"] == 3
@@ -686,3 +690,162 @@ def test_the_specification_is_complete_only_when_nothing_of_the_scheme_is_missin
     other.mkdir()
     r = _server([("plc_stage_update", {"project_dir": str(other), "stage": "materials", "state": "done"})])
     assert "plc_spec_new" in json.loads(r[2]["result"]["content"][0]["text"])["spec_note"]
+
+
+def test_two_controllers_go_stage_by_stage_or_one_after_another(tmp_path):
+    """Two cabinets on one object, one on Machine Expert and one on Haiwell: the program, the build and the screens go
+    once per controller. By turns («sequential») the second waits for the first; together every stage shows both."""
+    d = str(tmp_path)
+    units = [{"id": "PLC1", "title": "Шкаф 1", "controller": "TM241CE40R"},
+             {"id": "PLC2", "title": "Шкаф 2", "controller": "T60S0T", "language": "ld"}]
+    v = plcstage.update(d, facts={"units": units, "order": "sequential"})
+    assert [s["title"] for s in v["steps"]] == ["Материалы", "Решения", "ПЛК 1", "ПЛК 2", "Документы"]
+    plcstage.update(d, "materials", "done")
+    plcstage.update(d, "decisions", "done")
+    with pytest.raises(plcstage.StageError, match="unit — PLC1, PLC2"):
+        plcstage.update(d, "plc", "work")
+    with pytest.raises(plcstage.StageError, match="общий"):
+        plcstage.update(d, "docs", "work", unit="PLC1")
+    v = plcstage.update(d, "plc", "done", unit="plc1")
+    assert (v["next"], v["next_unit"]) == ("build", "PLC1")
+    with pytest.raises(plcstage.StageError, match="PLC1: hmi"):     # by turns: the second waits for the first
+        plcstage.update(d, "plc", "done", unit="PLC2")
+    v = plcstage.update(d, "build", "problem", "нет Machine Expert на этом ПК", unit="PLC1")
+    assert (v["next"], v["next_unit"]) == ("hmi", "PLC1"), "компиляция у инженера не держит работу"
+    plcstage.update(d, "hmi", "done", unit="PLC1")
+    v = plcstage.update(d, "plc", "done", unit="PLC2")
+    assert [(s["title"], s["state"]) for s in v["steps"][2:4]] == [("ПЛК 1", "problem"), ("ПЛК 2", "work")]
+    assert v["stages"][2]["state"] == "done" and [u["state"] for u in v["stages"][2]["units"]] == ["done", "done"]
+    with pytest.raises(plcstage.StageError, match="PLC2: hmi"):
+        plcstage.update(d, "docs", "done")
+    plcstage.update(d, "hmi", "done", unit="PLC2")
+    assert plcstage.update(d, "docs", "done")["stages"][5]["state"] == "done"
+    # together: the strip keeps the six stages, each with a mark per controller
+    v = plcstage.update(d, facts={"order": "parallel"})
+    assert [s["stage"] for s in v["steps"]] == [k for k, _, _ in plcstage.STAGES]
+    assert [u["title"] for u in v["stages"][3]["units"]] == ["ПЛК 1", "ПЛК 2"]
+    # the same file as the window reads it
+    raw = json.loads((tmp_path / "pipeline.json").read_text(encoding="utf-8"))
+    assert raw["units"]["PLC1"]["build"]["note"] == "нет Machine Expert на этом ПК"
+    with pytest.raises(plcstage.StageError, match="повторяется"):
+        plcstage.update(d, facts={"units": [{"id": "A"}, {"id": "a"}]})
+    with pytest.raises(plcstage.StageError, match="order"):
+        plcstage.update(d, facts={"order": "random"})
+
+
+def test_one_controller_becomes_two_and_keeps_what_was_done(tmp_path):
+    d = str(tmp_path)
+    plcstage.update(d, "materials", "done")
+    plcstage.update(d, "decisions", "done")
+    plcstage.update(d, "plc", "done")
+    v = plcstage.update(d, facts={"units": [{"controller": "TM241CE40R"}, {"controller": "AT16S0T"}]})
+    assert [u["state"] for u in v["stages"][2]["units"]] == ["done", "todo"]
+    assert (v["next"], v["next_unit"]) == ("plc", "PLC2")
+    plcstage.update(d, facts={"units": []})
+    with pytest.raises(plcstage.StageError, match="один"):
+        plcstage.update(d, "plc", "work", unit="PLC1")
+
+
+def test_first_pass_tells_program_language_and_link_of_each_controller():
+    import plcunits
+    p = plcunits.plan([{"title": "Шкаф 1", "controller": "TM241CE40R", "panel": "cMT3072XH"},
+                       {"title": "Шкаф 2", "controller": "T60S0T", "panel": "MT8071iE", "language": "st"},
+                       {"controller": "AT16S0T", "panel": "cMT3072XH"}], "sequential")
+    me, hw, at = p["units"]
+    assert me["program"] == "machine_expert" and [l["language"] for l in me["languages"]] == ["st", "ld"]
+    assert [l["language"] for l in me["languages"] if l["recommended"]] == ["st"]
+    assert [(o["link"], o["recommended"]) for o in me["links"]][0] == ("opcua", True)
+    assert hw["program"] == "haiwell_happy" and [l["language"] for l in hw["languages"]] == ["ld"]
+    assert any("ST недоступен" in x for x in hw["problems"]) and not p["ok"]
+    assert "opcua" not in {o["link"] for o in at["links"]}, "OPC UA у Haiwell в каталоге не указан — не предлагаем"
+    assert [o["link"] for o in at["links"] if o["recommended"]] == ["modbus_tcp"], "у AT есть LAN"
+    assert at["language"] == "ld", "один язык — выбран сам"
+    assert p["shared_panel"] is True
+    assert p["facts"]["order"] == "sequential" and [u["id"] for u in p["facts"]["units"]] == ["PLC1", "PLC2", "PLC3"]
+    assert "делаем по очереди" in plcunits.text(p)
+    with pytest.raises(plcunits.UnitError):
+        plcunits.plan([{"controller": "TM241CE40R", "colour": "red"}])
+    assert "M221" in plcunits.plan([{"controller": "TM221CE40R"}])["units"][0]["ask"][0]
+
+
+def test_first_pass_writes_the_menu_and_the_pipeline_keeps_it(tmp_path):
+    import plcunits
+    p = plcunits.plan([{"controller": "TM241CE40R", "panel": "cMT3072XH"}, {"controller": "AT16S0T", "panel": "cMT3072XH"}])
+    me, at = p["facts"]["units"]
+    assert me["choices"]["languages"] == ["st", "ld"] and me["choices"]["language_recommended"] == "st"
+    assert me["choices"]["links"][0] == "opcua" and me["choices"]["link_recommended"] == "opcua"
+    assert at["choices"]["languages"] == ["ld"] and "language_recommended" not in at["choices"], "Haiwell — только LD"
+    assert "opcua" not in at["choices"]["links"]
+    unknown = plcunits.plan([{"controller": "XYZ-1"}])["facts"]["units"][0]
+    assert "choices" not in unknown, "модели нет в каталоге — меню не выдумываем"
+    d = str(tmp_path)
+    got = plcstage.update(d, facts={"units": p["facts"]["units"] + [{"controller": "X", "choices": {"languages": ["st", "fbd"],
+                                                                                           "links": "opcua"}}]})
+    units = got["facts"]["units"]
+    assert units[0]["choices"] == me["choices"] and units[1]["choices"]["languages"] == ["ld"]
+    assert units[2]["choices"] == {"languages": ["st"]}, "чужое из меню отброшено"
+    assert plcstage.read(d)["facts"]["units"][1]["choices"] == at["choices"]
+
+
+def test_first_pass_text_survives_a_link_outside_the_catalog():
+    """Review #59: a unit with an unknown link (rejected by plan) must not break the text of plc_units."""
+    import plcunits
+    p = plcunits.plan([{"controller": "TM241CE40R", "panel": "cMT3072XH", "link": "ethernet"}])
+    t = plcunits.text(p)
+    assert "выбрана ethernet" in t and "не умеют оба" in t
+
+
+def test_stage_update_waits_for_the_window_lock_and_takes_over_a_stale_one(tmp_path):
+    """Review #59: the window (menu) and the agent both rewrite pipeline.json; one writer at a time."""
+    import threading, time as _t
+    import plcstage
+    lock = tmp_path / "pipeline.json.lock"
+    lock.write_text("1 window")
+    done = {}
+    th = threading.Thread(target=lambda: done.setdefault("r", plcstage.update(str(tmp_path), facts={"scope": "full"})))
+    th.start()
+    _t.sleep(0.3)
+    assert "r" not in done, "агент не пишет, пока окно держит замок"
+    lock.unlink()
+    th.join(5)
+    assert done["r"]["facts"]["scope"] == "full"
+    assert not lock.exists()
+    lock.write_text("1 window")
+    old = _t.time() - plcstage.LOCK_STALE - 5
+    os.utime(lock, (old, old))
+    assert plcstage.update(str(tmp_path), facts={"scope": "plc"})["facts"]["scope"] == "plc"
+    assert not lock.exists()
+
+
+def test_modules_are_picked_economically_and_the_limit_is_kept():
+    r = hwcat.pick_modules("TM241CE40R", {"di": 36, "do": 12})
+    assert r["config"] == "TM241CE40R + TM3DI16" and r["ok"], "12 входов сверх своих — 16-канальный, не 32"
+    r = hwcat.pick_modules("T60S0T", {"di": 110, "do": 60})
+    assert r["ok"] and r["io"]["di"] >= 121 and r["io"]["do"] >= 66 and len(r["modules"]) <= 7
+    assert all(m.startswith("H") for m in r["modules"]) and r["output"] == "transistor"
+    assert all(m.startswith("A") for m in hwcat.pick_modules("AT16S0T", {"di": 60, "do": 20})["modules"])
+    big = hwcat.pick_modules("TM241CE40R", {"di": 200, "do": 100})
+    assert not big["ok"] and "TM3XTRA1" in big["problems"][0]
+    assert "без модулей" in hwcat.pick_modules("C16S2R", {"di": 30})["problems"][0]
+    assert hwcat.pick_modules("C16S2R", {"di": 5})["ok"]
+    cmp = hwcat.compare_config("T60S0T + H40DI + 3×H64XDT", {"di": 110, "do": 50})
+    assert cmp["saved_channels"] > 0 and cmp["notes"][0].startswith("экономнее")
+    short = hwcat.compare_config("T60S0T + H40DI", {"di": 150})
+    assert "не хватает" in short["notes"][0]
+
+
+def test_every_seed_server_reports_the_version_of_its_tool_md():
+    """Review sync: plc-kit TOOL.md said 2.5.0 while its server answered 2.4.0 (haiwell-happy 1.9.0 / 1.8.0)."""
+    import re
+    from pathlib import Path
+    seeds = Path(__file__).resolve().parent.parent / "hub" / "seed"
+    off = []
+    for d in sorted(seeds.iterdir()):
+        tool, server = d / "TOOL.md", d / "server.py"
+        if not tool.exists() or not server.exists():
+            continue
+        t = re.search(r"^version:\s*(\S+)", tool.read_text(encoding="utf-8"), re.M)
+        s = re.search(r'^VERSION\s*=\s*"([^"]+)"', server.read_text(encoding="utf-8"), re.M)
+        if t and s and t.group(1) != s.group(1):
+            off.append(f"{d.name}: TOOL.md {t.group(1)}, server.py {s.group(1)}")
+    assert not off, off

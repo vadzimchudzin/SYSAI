@@ -51,6 +51,25 @@ export function decisions(pl, env = {}, pictures = []) {
   const panel = row('panel', 'Панель', panelValue, hmi.serves && facts.panel ? hmi.serves : '', 'panel', withHmi ? [screens, pics] : []);
 
   const link = row('link', 'Связь', facts.link_title, env.linkWhy || 'по моделям контроллера и панели', 'link');
+  // several controllers (two lines, two cabinets): a row per controller with its program, language, panel and link —
+  // what the agent wrote down in facts.units; what is not written stays «не выбран»
+  const units = (pl && pl.units) || [];
+  if (units.length > 1) {
+    const unitRows = units.map((u) => row(`unit_${u.id}`, u.title_short || u.id,
+      [u.title, u.controller].filter(Boolean).join(' · '), '', 'controller', [
+        row(`unit_${u.id}_program`, 'Программа', u.program_title, u.program_title ? '' : 'определится по марке контроллера'),
+        row(`unit_${u.id}_language`, 'Язык', u.language_title, u.program === 'haiwell_happy' ? 'Haiwell Happy — только LD' : '', 'language'),
+        row(`unit_${u.id}_panel`, 'Панель', u.panel, '', withHmi ? 'panel' : ''),
+        row(`unit_${u.id}_link`, 'Связь', u.link_title, '', 'link'),
+      ]));
+    const order = pl.order === 'sequential' ? 'по очереди: ПЛК 1, потом ПЛК 2…' : 'все сразу, этап за этапом';
+    const children = [row('units', 'Контроллеры', `${units.length}`, order, '', unitRows)];
+    if (withPlc && !stage('build').skipped) {
+      children.push(row('build', 'Компиляция', STATE[stage('build').state], 'для каждого контроллера в его среде'));
+    }
+    children.push(row('docs', 'Документы', DOCS[stage('docs').state], 'руководство и паспорт со снимками экранов'));
+    return row('scope', 'Объём', facts.scope_title, SCOPE_WHY[scope] || '', 'scope', children);
+  }
   const children = [controller, panel, link];
   if (withPlc && !stage('build').skipped) {
     children.push(row('build', 'Компиляция', STATE[stage('build').state], plc.program ? `в ${plc.program}` : 'в среде контроллера'));
@@ -81,4 +100,36 @@ export function workBeforeDocs(pl) {
   const stages = (pl && pl.stages) || [];
   const made = stages.filter((s) => s.stage !== 'docs' && !s.skipped);
   return made.length > 0 && made[made.length - 1].state === 'done';
+}
+
+// «Загрузить в контроллер»: after the compilation is done (stage build — done) and the scope has it. Machine Expert
+// loads through the agent (me_online download, after the engineer's yes in the window); Haiwell Happy has no script
+// to load with — the card says to load from the program itself. -> null | {can, program, why, open}
+export function uploadCard(pl, env = {}) {
+  const stages = (pl && pl.stages) || [];
+  const build = stages.find((s) => s.stage === 'build');
+  if (!build || build.skipped || build.state !== 'done') return null;
+  const plc = env.plc || {};
+  const units = (pl && pl.units) || [];
+  const programs = units.length ? units.map((u) => u.program).filter(Boolean)
+    : (pl && pl.facts && Array.isArray(pl.facts.units) ? pl.facts.units.map((u) => u.program).filter(Boolean) : []);
+  const me = plc.id === 'me' || programs.includes('machine_expert');
+  const hh = plc.id === 'hawell' || programs.includes('haiwell_happy');
+  const open = plc.ready && plc.id ? { id: plc.id, title: plc.program, file: plc.file } : null;
+  if (me) {
+    return { can: true, program: 'Machine Expert', open,
+      why: hh ? 'Machine Expert — через агента; Haiwell — из самой Haiwell Happy' : 'агент найдёт контроллер и загрузит после вашего «да»' };
+  }
+  return { can: false, program: plc.program || (hh ? 'Haiwell Happy' : 'среда контроллера'), open,
+    why: hh ? 'Haiwell Happy: окно и агент пока не загружают — откройте проект в Happy и загрузите оттуда'
+      : 'загрузите из среды контроллера' };
+}
+
+// «Завершить»: the work before the documents is done. Then the documents («Составить документацию»), then the
+// question «Архивировать?», then the archive. -> null | {step: 'finish' | 'archive' | 'archived'}
+export function finishCard(pl, packages = []) {
+  if (!workBeforeDocs(pl)) return null;
+  const docs = ((pl && pl.stages) || []).find((s) => s.stage === 'docs');
+  if (!docs || docs.state !== 'done') return { step: 'finish', docs: docs ? docs.state : 'todo' };
+  return packages.length ? { step: 'archived', file: packages[packages.length - 1] } : { step: 'archive' };
 }

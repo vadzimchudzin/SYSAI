@@ -7,6 +7,9 @@ import importlib.util
 import json
 import subprocess
 import sys
+import uuid
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -30,6 +33,8 @@ oniproj = _load("oniproj", KIT / "oniproj.py")
 sys.modules.setdefault("oniproj", oniproj)
 onitpl = _load("onitpl", KIT / "onitpl.py")
 sys.modules.setdefault("onitpl", onitpl)
+onibase = _load("onibase", KIT / "onibase.py")
+sys.modules.setdefault("onibase", onibase)
 oniscreens = _load("oniscreens", KIT / "oniscreens.py")
 
 NS = "http://schemas.flexem.com/fs/model/1"
@@ -194,7 +199,9 @@ def test_a_new_project_is_created_at_the_chosen_resolution(tmp_path):
     back = oniproj.load(tmp_path / "Line")
     assert len(back.windows) == 1 and (back.windows[0].width, back.windows[0].height) == (800, 480)
     assert back.windows[0].name == "Линия приёмки"
-    assert back.init_window == "win-main"
+    assert back.init_window == got["init_window"] == back.windows[0].id
+    uuid.UUID(back.init_window)   # ONI opens windows by GUID: «win-main» is not one
+    assert got["base"]["from_template"] is False and "не открыть" in got["base"]["note"]
     with pytest.raises(oniproj.OniError, match="уже есть"):
         oniproj.new_project(tmp_path / "Line", "Line", "800x480")
     with pytest.raises(oniproj.OniError, match="не понято"):
@@ -331,7 +338,7 @@ def test_the_emergency_stop_sits_on_the_main_screen_not_inside_a_tile(tmp_path):
     out = tmp_path / "HMI"
     oniscreens.build(_spec(), out)
     project = oniproj.load(out)
-    assert "Аварийный стоп" in [o.label for o in project.window("win-main").objects]
+    assert "Аварийный стоп" in [o.label for o in project.window(project.init_window).objects]
     assert "Аварийный стоп" not in [o.label for o in project.window("Нория 1").objects]
 
 
@@ -350,3 +357,166 @@ def test_an_unknown_resolution_is_refused(tmp_path):
 def test_a_specification_without_mechanisms_is_refused(tmp_path):
     with pytest.raises(oniscreens.ScreenError, match="ни одного механизма"):
         oniscreens.build({"mechanisms": []}, tmp_path / "HMI")
+
+
+# --- the installed ONI Visual Studio: a new project starts from the template of the panel model -------------------
+#
+# The fixture is a tiny installation written here in the same form ONI Visual Studio 3.x keeps on disk: the model
+# index (Device/HMI/HMI_index_new.CFG), the ONI brand file (Device/HMI/Custom/315.xml) with the articles of each
+# model, and the template of one model (Template/HMI/FE4070.tpl, a zip). Nothing of the real installation is in
+# the repository; `SYSAI_ONI_HOME` on a PC with ONI points at the real one.
+
+_START = "ad16075d-af58-45b3-8b28-deba24a30061"
+
+
+def _oni_install(root: Path) -> Path:
+    hmi = root / "Device" / "HMI"
+    (hmi / "Custom").mkdir(parents=True)
+    (hmi / "HMI_index_new.CFG").write_text(
+        '<?xml version="1.0" encoding="utf-8"?><HMITypes>'
+        '<HMIType ID="1005" Name="FE4070" LCD_Size="7.0" DisplaySizeX="800" DisplaySizeY="480" SubType=""></HMIType>'
+        '<HMIType ID="1050" Name="FE4097" LCD_Size="9.7" DisplaySizeX="1024" DisplaySizeY="768"></HMIType>'
+        '</HMITypes>', encoding="utf-8")
+    arr = "http://schemas.microsoft.com/2003/10/Serialization/Arrays"
+    (hmi / "Custom" / "315.xml").write_text(
+        f'<?xml version="1.0" encoding="utf-8"?><HmiOemConfig xmlns="http://schemas.gongkongfan.net/studio/hmiconfig/oem">'
+        f'<DescriptionMappings xmlns:d2p1="{arr}"><d2p1:KeyValueOfintstring><d2p1:Key>1005</d2p1:Key>'
+        f'<d2p1:Value>ETG-CP-070,ETG-A8TS-HSSN-S-070</d2p1:Value></d2p1:KeyValueOfintstring>'
+        f'<d2p1:KeyValueOfintstring><d2p1:Key>1050</d2p1:Key><d2p1:Value>ETG-CP-097</d2p1:Value>'
+        f'</d2p1:KeyValueOfintstring></DescriptionMappings><NameMappings xmlns:d2p1="{arr}">'
+        f'<d2p1:KeyValueOfintstring><d2p1:Key>1005</d2p1:Key><d2p1:Value>Resistive7"</d2p1:Value>'
+        f'</d2p1:KeyValueOfintstring></NameMappings></HmiOemConfig>', encoding="utf-8")
+    tdir = root / "Template" / "HMI"
+    (tdir / "Custom" / "315").mkdir(parents=True)
+    with zipfile.ZipFile(tdir / "FE4070.tpl", "w") as z:
+        z.writestr("FE4070.fsprj", onitpl.FSPRJ)
+        z.writestr(f"HMI/Frame/Basic/{_START}.wcfg",
+                   onitpl.WINDOW.format(uid=_START, objects="", h=480, w=800, id=1, name="Basic Window"))
+        z.writestr("HMI/Frame/Basic/sys-login.wcfg",
+                   onitpl.WINDOW.format(uid="sys-login", objects="", h=200, w=300, id=29005, name="User login"))
+        z.writestr("HMI/Frame/Keyboard/kb.wcfg",
+                   onitpl.WINDOW.format(uid="kb", objects="", h=200, w=300, id=1, name="Keyboard"))
+        z.writestr("HMI/System/ConnectInfo.cfg",
+                   f'<HMIProjectInfo xmlns="{NS}" xmlns:i="{XSI}"><DeviceId>11111111-1111-1111-1111-111111111111'
+                   '</DeviceId><EthernetConnectionInfo><EthernetHMIInfos/><EthernetPLCInfos/><InternetPLCInfos/>'
+                   '</EthernetConnectionInfo><ID>1020</ID><Name>FE6070C</Name><Version>8</Version></HMIProjectInfo>')
+        z.writestr("HMI/System/GlobalConfigInfo.cfg",
+                   f'<GlobalConfigInfo xmlns="{NS}" xmlns:i="{XSI}"><InitWindow>{_START}</InitWindow>'
+                   f'<HomeWindowId>{_START}</HomeWindowId></GlobalConfigInfo>')
+    with zipfile.ZipFile(tdir / "Custom" / "315" / "1005.ptpl", "w") as z:
+        z.writestr("HMI\\Frame\\Startup\\Startup.sscfg", "<SplashScreenConfig/>")
+    return root
+
+
+def test_the_fsprj_has_the_root_oni_writes(tmp_path):
+    """Regression: the project file was `<Project>`; ONI Visual Studio writes and reads `<FsProject>` with the
+    language and the HMI switch (Dostoevo.fsprj and every template of ONI 3.x)."""
+    oniproj.new_project(tmp_path / "P", "P", "800x480")
+    r = ET.parse(tmp_path / "P" / "P.fsprj").getroot()
+    assert r.tag == f"{{{NS}}}FsProject"
+    assert r.findtext(f"{{{NS}}}CurrentLanguageId") == "1" and r.findtext(f"{{{NS}}}EnableHMI") == "true"
+    made = oniscreens.build(_spec(), tmp_path / "S")
+    assert ET.parse(tmp_path / "S" / "S.fsprj").getroot().tag == f"{{{NS}}}FsProject"
+
+
+def test_windows_are_opened_by_guid_and_hold_their_objects_in_graphicses(tmp_path):
+    """Regression: windows were called «win-main» and kept objects straight under the window. ONI refers to a
+    window by GUID (keys, the start window) and keeps the objects in `<Graphicses>` with a window number."""
+    made = oniscreens.build(_spec(), tmp_path / "S")
+    project = oniproj.load(tmp_path / "S")
+    ids = {w.id for w in project.windows}
+    for w in project.windows:
+        uuid.UUID(w.id)
+        assert w.root.find(f"{{{NS}}}Graphicses") is not None
+        assert w.root.findtext(f"{{{NS}}}Id").isdigit()
+    assert project.init_window == made["init_window"] in ids
+    targets = [e.text for w in project.windows for e in w.root.iter(f"{{{NS}}}Window")]
+    assert targets and all(t in ids for t in targets)
+    numbers = [w.root.findtext(f"{{{NS}}}Id") for w in project.windows]
+    assert len(set(numbers)) == len(numbers)
+    assert oniscreens.build.__defaults__ and made["base"]["from_template"] is False
+
+
+def test_a_panel_article_picks_the_model_template_of_the_installed_oni(tmp_path):
+    home = _oni_install(tmp_path / "ONI")
+    got = onibase.pick("ЕTG CP 070".replace("Е", "E"), str(home))
+    assert (got["id"], got["model"], got["name"], got["w"], got["h"]) == ("1005", "FE4070", 'Resistive7"', 800, 480)
+    assert got["splash"].endswith("1005.ptpl")
+    assert onibase.pick("fe4070", str(home))["id"] == "1005"
+    with pytest.raises(onibase.BaseError, match="нет шаблона FE4097.tpl"):
+        onibase.pick("ETG-CP-097", str(home))
+    with pytest.raises(onibase.BaseError, match="модели «XX-1» нет"):
+        onibase.pick("XX-1", str(home))
+
+
+def test_screens_on_a_template_take_its_start_window_and_model(tmp_path):
+    """With the panel model the project is the template of that model: the system windows stay, the main screen
+    lies on the template's start window (number 1), the model and the PLC are in ConnectInfo, the screen size is the
+    model's — not the `resolution` given."""
+    home = _oni_install(tmp_path / "ONI")
+    out = tmp_path / "Line"
+    made = oniscreens.build(_spec(), out, resolution="1920x1080", panel="ETG-CP-070", oni_home=str(home),
+                            plc_ip="10.0.0.7")
+    assert made["base"]["from_template"] is True and made["base"]["model"] == "FE4070"
+    assert made["init_window"] == _START
+    assert (out / "Line.fsprj").is_file() and not (out / "FE4070.fsprj").exists()
+    assert (out / "HMI" / "Frame" / "Startup" / "Startup.sscfg").is_file()
+    project = oniproj.load(out)
+    assert project.window("sys-login") is not None and project.window("kb") is not None
+    main = project.window(_START)
+    assert main.name == "Линия протравливания" and (main.width, main.height) == (800, 480)
+    assert main.root.findtext(f"{{{NS}}}Id") == "1"
+    mech = project.window("Нория 1")
+    assert mech.root.findtext(f"{{{NS}}}Id") == "2" and (mech.width, mech.height) == (800, 480)
+    conn = ET.parse(out / "HMI" / "System" / "ConnectInfo.cfg").getroot()
+    assert conn.findtext(f"{{{NS}}}ID") == "1005" and conn.findtext(f"{{{NS}}}Name") == 'Resistive7"'
+    plc = conn.find(f".//{{{NS}}}InternetPLCInfo")
+    assert plc.findtext(f"{{{NS}}}PLCName") == "Modbus_TCP"
+    assert plc.findtext(f"{{{NS}}}IPAddressInputInfo/{{{NS}}}Fixed") == "10.0.0.7"
+    assert plc.findtext(f"{{{NS}}}IPPort/{{{NS}}}Constant") == "502"
+    device = plc.findtext(f"{{{NS}}}DeviceId")
+    lamps = [a for o in mech.objects for a in o.addresses]
+    assert lamps and all(device in ET.tostring(mech.root, encoding="unicode") for _ in lamps[:1])
+    assert project.devices == [{"name": "Device1", "plc": "Modbus_TCP", "id": "400", "station": "1"}]
+    assert project.check()["summary"]["error"] == 0
+
+
+def test_a_new_project_from_a_template_needs_no_resolution(tmp_path):
+    home = _oni_install(tmp_path / "ONI")
+    got = oniproj.new_project(tmp_path / "P", "P", "", title="Склад", panel="ETG-CP-070", oni_home=str(home))
+    assert got["panel"]["id"] == "800x480" and got["base"]["from_template"] is True
+    assert got["windows"][0]["name"] == "Склад"
+    with pytest.raises(oniproj.OniError, match="не пустая|уже есть"):
+        oniproj.new_project(tmp_path / "P", "P", "", panel="ETG-CP-070", oni_home=str(home))
+
+
+def test_without_an_installed_oni_a_panel_is_refused_with_what_to_do(tmp_path, monkeypatch):
+    monkeypatch.delenv("SYSAI_ONI_HOME", raising=False)
+    monkeypatch.setattr(onibase, "INSTALLED", ())
+    with pytest.raises(oniscreens.ScreenError, match="oni_home"):
+        oniscreens.build(_spec(), tmp_path / "S", panel="ETG-CP-070")
+
+
+def test_a_template_cannot_write_outside_the_project(tmp_path):
+    bad = tmp_path / "bad.tpl"
+    with zipfile.ZipFile(bad, "w") as z:
+        z.writestr("../evil.txt", "x")
+    with pytest.raises(onibase.BaseError, match="за пределами"):
+        onibase._extract(bad, tmp_path / "out")
+    assert not (tmp_path / "evil.txt").exists()
+
+
+def test_keys_of_the_template_system_windows_are_not_dead_keys(tmp_path):
+    """Regression: a project from the ONI template got ten «keys that read nothing» warnings from its own
+    keyboards and system windows. Their keys do the panel's own functions; a dead key on a user window still counts."""
+    dead = onitpl.BUTTON.format(uid="k1", z=1, x=10, y=10, w=60, h=30, text="Enter", raw="", actions="")
+    root = tmp_path / "P"
+    for folder, uid, number in (("Keyboard", "kb", 1), ("Basic", "sys-login", 29005), ("Basic", "user", 3)):
+        (root / "HMI" / "Frame" / folder).mkdir(parents=True, exist_ok=True)
+        (root / "HMI" / "Frame" / folder / f"{uid}.wcfg").write_text(
+            onitpl.WINDOW.format(uid=uid, objects=dead, h=480, w=800, id=number, name=uid), encoding="utf-8")
+    (root / "P.fsprj").write_text(onitpl.FSPRJ, encoding="utf-8")
+    p = oniproj.load(root)
+    assert {w.id: w.system for w in p.windows} == {"kb": True, "sys-login": True, "user": False}
+    dead_said = [i for i in p.check()["issues"] if "ни к чему не привязаны" in i["text"]]
+    assert [i["window"] for i in dead_said] == ["user"]

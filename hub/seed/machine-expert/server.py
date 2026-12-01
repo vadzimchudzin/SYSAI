@@ -13,9 +13,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mehost  # noqa: E402
 import mesrc  # noqa: E402
+import mefix  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "0.1.4"
+VERSION = "0.2.0"
 FILE = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
 SRC = {"type": "string", "description": r"Папка с файлами .st и project.json (её пишут и проверяют с plc-kit)"}
 TIMEOUT = {"type": "integer", "minimum": 30, "maximum": 3600,
@@ -118,20 +119,33 @@ def _json(obj):
     return json.dumps(obj, ensure_ascii=False)
 
 
-def _build_text(build: dict, source=None) -> tuple:
-    """(lines for the agent, the build with files and lines put in)."""
+def _build_text(build: dict, source=None, src_dir=None) -> tuple:
+    """(lines for the agent, the build with files and lines put in). With the folder: under every error its line of the
+    file and what it usually means (mefix), and the round of the loop «error → fix → compile again»."""
     rows = {"errors": [], "warnings": []}
     for key in rows:
         for m in build.get(key) or []:
-            rows[key].append(mesrc.place(source, m) if source else m)
+            m = mesrc.place(source, m) if source else dict(m)
+            if key == "errors":
+                said = mefix.hint(m)
+                if said:
+                    m["hint"] = said
+            rows[key].append(m)
     c = build.get("counts") or {}
     lines = [f"Компиляция: ошибок {c.get('error', 0)}, предупреждений {c.get('warning', 0)}."]
     for key, word in (("errors", "ОШИБКА"), ("warnings", "предупреждение")):
-        for m in rows[key][:40 if key == "errors" else 15]:
+        for i, m in enumerate(rows[key][:40 if key == "errors" else 15]):
             at = (f"{m['file']}:{m['file_line']}" if m.get("file_line") else m.get("file") or m.get("object") or "проект")
             where = f" ({m['object']}, {m['where']})" if m.get("where") and m.get("object") else ""
             lines.append(f"{word} {at} — {(m.get('code') + ': ') if m.get('code') else ''}{m['text']}{where}")
-    return lines, dict(build, **rows)
+            if key == "errors" and i < 12:                # the first errors in full: most of the rest follow from them
+                lines += ["    " + x for x in mefix.excerpt(src_dir, m.get("file"), m.get("file_line"))]
+                if m.get("hint"):
+                    lines.append(f"    ↳ {m['hint']}")
+    out = dict(build, **rows)
+    if src_dir:
+        out["loop"] = mefix.track(src_dir, out)
+    return lines, out
 
 
 def _run(job: dict, args: dict) -> dict:
@@ -197,7 +211,7 @@ def _call(name, args):
                 job["file"] = os.path.abspath(str(args["file"]))
             out = _run(job, args)
             res = out["result"]
-            lines, build = _build_text(res["build"], src)
+            lines, build = _build_text(res["build"], src, args["src_dir"])
             res["build"] = build
             o = res["objects"]
             head = (f"{'Создан' if name == 'me_create' else 'Обновлён'} {res['file']}"
@@ -206,14 +220,15 @@ def _call(name, args):
                     + (f"; конфигурация символов OPC UA: {res['symbols']}" if res.get("symbols") else "") + ".")
             extra = [f"В проекте есть объекты, которых нет в папке ST: {', '.join(o['extra'][:30])}."] if o.get("extra") else []
             tail = (["Ошибок нет: проект компилируется. Отметь этап build (plc_stage_update) и покажи файл инженеру (me_open)."]
-                    if build["ok"] else ["Исправь файлы .st по списку и вызови me_update — до нуля ошибок."])
+                    if build["ok"] else [mefix.advice(build["loop"])])
             return _text("\n".join([head] + extra + lines + _notes(out) + tail), data=res)
         if name == "me_build":
             src = mesrc.load_dir(args["src_dir"]) if args.get("src_dir") else None
             out = _run({"action": "build", "file": os.path.abspath(str(args["file"]))}, args)
-            lines, build = _build_text(out["result"]["build"], src)
+            lines, build = _build_text(out["result"]["build"], src, args.get("src_dir"))
             out["result"]["build"] = build
-            return _text("\n".join(lines + _notes(out)), data=out["result"])
+            tail = [mefix.advice(build["loop"])] if build.get("loop") and not build["ok"] else []
+            return _text("\n".join(lines + _notes(out) + tail), data=out["result"])
         if name == "me_export":
             if bool(args.get("out_dir")) == bool(args.get("out_file")):
                 return _text("Назови одно: out_dir (папка файлов .st) или out_file (PLCopen .xml).", True)

@@ -7,7 +7,7 @@
 // project-docs.
 import { h, icon, clear, size, when, basename, kindIcon } from './dom.js';
 import { openMenu, toast } from './ui.js';
-import { decisions, compileCard, workBeforeDocs } from './decisions.mjs';
+import { decisions, compileCard, workBeforeDocs, uploadCard, finishCard } from './decisions.mjs';
 
 const api = window.sysai;
 const STATE_TEXT = { todo: 'не начат', work: 'идёт', done: 'готов', problem: 'нужен инженер' };
@@ -26,7 +26,8 @@ function message(title, text) {
 
 // what the chip above the message box says for each button of a project (the instruction itself goes to the agent)
 const ASK_LABEL = { create: 'создать с нуля', analyze: 'разобрать готовый проект', build: 'собрать проект', docs: 'документация',
-  compiled: 'скомпилировано без ошибок', compileErrors: 'ошибки компиляции' };
+  compiled: 'скомпилировано без ошибок', compileErrors: 'ошибки компиляции', upload: 'загрузить в контроллер',
+  finish: 'завершить: составить документацию', archive: 'архивировать проект' };
 
 export class ProjectsView {
   constructor(hooks = {}) {
@@ -52,7 +53,8 @@ export class ProjectsView {
   _stamp(info) {
     const files = [...info.materials, ...info.plc, ...info.hmi, ...info.docs].map((f) => `${f.rel}:${f.size}:${f.mtime}`);
     return JSON.stringify([info.pipeline.stages.map((s) => [s.state, s.note]), info.pipeline.facts, files, info.work.files, info.work.size,
-      (info.sources || []).map((x) => [x.path, x.role]), (info.dialogs || []).map((d) => [d.id, d.messages])]);
+      (info.sources || []).map((x) => [x.path, x.role]), (info.dialogs || []).map((d) => [d.id, d.messages]),
+      (info.package || []).map((f) => `${f.rel}:${f.size}:${f.mtime}`), info.pipeline.units.map((u) => [u.id, u.language, u.link])]);
   }
 
   start() {
@@ -187,7 +189,7 @@ export class ProjectsView {
       toast(`Не удалось определить программы: ${err.message}`, 'err');
       return { error: err.message || String(err) };
     });
-    clear(this.el).append(bar, this._pipeline(info), this._decisions(info, plan), this._compile(info, plan), this._where(info, plan),
+    clear(this.el).append(bar, this._pipeline(info), this._menu(info), this._decisions(info, plan), this._compile(info, plan), this._upload(info, plan), this._where(info, plan),
       this._openers(info), this._actions(info), list);
     this._drop(list);
     if (!info.materials.length) {
@@ -269,6 +271,20 @@ export class ProjectsView {
           h('span', { text: side.program }))
           : h('span', { class: 'prog none', text: 'программы пока нет' }),
         side.what === 'Экраны' && env.resolution ? h('span', { class: 'tail', text: env.resolution }) : null);
+      const units = (info.pipeline && info.pipeline.units) || [];
+      if (units.length > 1) {
+        // several controllers: a line per controller — its program, its panel, its link (facts.units of pipeline.json)
+        for (const u of units) {
+          box.append(h('div', { class: 'pj-where-row' },
+            h('span', { class: 'w', text: u.title_short }),
+            h('span', { class: 'what', title: u.title || '', text: [u.controller || 'не выбран', u.panel].filter(Boolean).join(' · ') }),
+            h('span', { class: 'arr', text: '→' }),
+            h('span', { class: `prog${u.program_title ? '' : ' none'}`, text: u.program_title || 'программа не определена' }),
+            u.link_title ? h('span', { class: 'tail', text: u.link_title }) : null));
+        }
+        box.hidden = false;
+        return;
+      }
       box.append(row(env.plc || { what: 'ПЛК' }), row(env.hmi || { what: 'Экраны' }));
       if (env.link) box.append(h('div', { class: 'pj-where-note', text: `Связь: ${String(env.link).toUpperCase()}` }));
       if (!(env.plc && env.plc.fact) || !(env.hmi && env.hmi.fact)) {
@@ -320,25 +336,44 @@ export class ProjectsView {
   // step is not work to do and is not a button.
   _pipeline(info) {
     const pl = info.pipeline;
-    const live = pl.stages.filter((s) => !s.skipped);
-    const current = live.find((s) => s.state === 'problem') || live.find((s) => s.state === 'work')
-      || live.find((s) => s.stage === pl.next);
+    // several controllers by turns: a step per controller (ПЛК 1, ПЛК 2…); together — the stages with a mark per controller
+    const all = pl.steps || pl.stages;
+    const live = all.filter((s) => !s.skipped);
+    const isNext = (s) => (s.stage === 'unit' ? s.unit === pl.next_unit && ['plc', 'build', 'hmi'].includes(pl.next) : s.stage === pl.next);
+    const current = live.find((s) => s.state === 'problem') || live.find((s) => s.state === 'work') || live.find(isNext);
+    const ask = (stage, unit, label) => this.hooks.ask && this.hooks.ask(
+      (info.prompts.unitStages && unit && info.prompts.unitStages[unit] && info.prompts.unitStages[unit][stage]) || info.prompts.stages[stage],
+      { name: info.name, path: info.path, label });
+    const marks = (s) => (s.units && s.units.length ? h('span', { class: 'pj-units' }, ...s.units.map((u) => h('i', {
+      class: `pj-unit ${u.state}`, title: `${u.title}${u.name ? ` · ${u.name}` : ''}: ${STATE_TEXT[u.state]}${u.note ? `\n${u.note}` : ''}`,
+    }))) : null);
     let n = 0;
-    const steps = h('div', { class: 'pj-steps' }, ...pl.stages.map((s) => {
+    const steps = h('div', { class: 'pj-steps' }, ...all.map((s) => {
       if (s.skipped) {
         return h('div', { class: 'pj-step skipped', title: `${s.title}: не делаем — объём проекта «${pl.facts.scope_title || ''}»` },
           h('span', { class: 'n' }, h('i', { text: '–' })), h('span', { class: 't', text: s.title }));
       }
       n += 1;
+      const unitStep = s.stage === 'unit';
+      // a step of a controller asks for its next stage not done yet; the parts are in the hint
+      const part = unitStep ? (s.parts.find((p) => !p.skipped && p.state !== 'done') || s.parts.find((p) => !p.skipped) || s.parts[0]) : null;
+      const hint = unitStep
+        ? `${s.title}${s.goal ? ` · ${s.goal}` : ''}: ${STATE_TEXT[s.state]}.\n`
+          + s.parts.map((p) => `${p.title}: ${p.skipped ? 'не делаем' : STATE_TEXT[p.state]}${p.note ? ` — ${p.note}` : ''}`).join('\n')
+          + `\nНажмите — поручить агенту: «${part.title}» для ${s.title}.`
+        : `${s.title}: ${STATE_TEXT[s.state]}. ${s.goal}.${s.note ? `\n${s.note}` : ''}\nНажмите — поручить этот этап агенту.`;
       return h('button', {
-        class: `pj-step ${s.state}${current && current.stage === s.stage ? ' cur' : ''}`,
-        title: `${s.title}: ${STATE_TEXT[s.state]}. ${s.goal}.${s.note ? `\n${s.note}` : ''}\nНажмите — поручить этот этап агенту.`,
-        onclick: () => this.hooks.ask && this.hooks.ask(info.prompts.stages[s.stage], { name: info.name, path: info.path, label: `этап «${s.title}»` }),
+        class: `pj-step ${s.state}${current && current === s ? ' cur' : ''}${unitStep ? ' unit' : ''}`,
+        title: hint,
+        onclick: () => (unitStep ? ask(part.stage, s.unit, `этап «${part.title}» · ${s.title}`) : ask(s.stage, '', `этап «${s.title}»`)),
       }, h('span', { class: 'n' }, s.state === 'done' ? icon('check', 'sm') : s.state === 'problem' ? icon('alert', 'sm') : h('i', { text: String(n) })),
-      h('span', { class: 't', text: s.title }));
+      h('span', { class: 't', text: s.title }), marks(s));
     }));
-    const note = current && (current.note || pl.started) ? h('div', { class: `pj-note ${current.state}` },
-      h('b', { text: `${current.title}: ${STATE_TEXT[current.state]}` }), current.note ? h('span', { text: current.note }) : null) : null;
+    const noteOf = current && current.stage === 'unit'
+      ? (current.parts.find((p) => p.state === 'problem') || current.parts.find((p) => p.state === 'work') || {}).note || ''
+      : current && current.note;
+    const note = current && (noteOf || pl.started) ? h('div', { class: `pj-note ${current.state}` },
+      h('b', { text: `${current.title}: ${STATE_TEXT[current.state]}` }), noteOf ? h('span', { text: noteOf }) : null) : null;
     return h('div', { class: 'pj-pipe' }, steps, note);
   }
 
@@ -397,6 +432,76 @@ export class ProjectsView {
     return box;
   }
 
+  // «Выбор»: the menu of every controller, built by the window from the first pass (plc_units → facts.units choices):
+  // the languages its program accepts and the links both devices can do, «рекомендую» on the one to take. What cannot
+  // be picked is shown greyed out with the reason (Haiwell Happy — ST), and the main process refuses it too.
+  _menu(info) {
+    const menus = (info.pipeline && info.pipeline.menus) || [];
+    if (!menus.length) return h('div', { hidden: true });
+    const pick = async (m, key, o) => {
+      if (!o.available || o.chosen) return;
+      // the work already done for the old choice is not valid for the new one: the window says so first
+      const done = (info.pipeline.stages || []).filter((s) => ['plc', 'build', 'hmi'].includes(s.stage) && s.state !== 'todo');
+      const was = m[key].find((x) => x.chosen);
+      if (was && done.length) {
+        const ask = await api.ui.confirm({ kind: 'warning', title: 'Изменить выбор',
+          message: `${m.title}: ${was.title} → ${o.title}?`,
+          detail: 'Программа, компиляция и экраны этого контроллера, сделанные под прежний выбор, вернутся в работу — их нужно будет переделать.',
+          buttons: ['Отмена', 'Изменить'], defaultId: 0, cancelId: 0 }).catch(() => ({ response: 0 }));
+        if (ask.response !== 1) return;
+      }
+      try {
+        const done = await api.projects.choose(info.name, m.id, key, o.value);
+        toast(`${m.title}: ${key === 'language' ? 'язык' : 'связь'} — ${done.title}`
+          + `${done.reopened.length ? `. Переделать: ${done.reopened.join(', ')}` : ''}`, done.reopened.length ? 'warn' : 'ok', 5000);
+        this.open(info.name, true);
+      } catch (err) {
+        toast(err.message, 'err', 6000);
+      }
+    };
+    const line = (m, key, label) => (m[key].length ? h('div', { class: 'pj-menu-row' }, h('span', { class: 'k', text: label }),
+      ...m[key].map((o) => h('button', {
+        class: `pj-chip${o.chosen ? ' on' : ''}${o.available ? '' : ' off'}`, type: 'button', disabled: !o.available,
+        title: o.available ? (o.chosen ? 'Выбрано' : 'Нажмите — выбрать') : `Нельзя: ${o.why}`,
+        onclick: () => pick(m, key, o),
+      }, h('span', { text: o.title }), o.recommended ? h('i', { class: 'pj-rec', text: 'рекомендую' }) : null))) : null);
+    return h('div', { class: 'pj-menu' }, h('div', { class: 'pj-tree-hd' }, h('span', { text: 'Выбор' }),
+      h('span', { text: 'по первому прогону: что умеют контроллер и панель' })),
+    ...menus.map((m) => h('div', { class: 'pj-menu-unit' },
+      h('b', { text: `${m.title}${m.name ? ` · ${m.name}` : ''}${m.program_title ? ` → ${m.program_title}` : ''}` }),
+      line(m, 'language', 'Язык'), line(m, 'link', 'Связь'))));
+  }
+
+  // «Загрузить в контроллер»: after the compilation. The window asks the engineer first (a native question: the
+  // controller stops, people may be next to the machine), then the agent loads through Machine Expert.
+  _upload(info, planned) {
+    const box = h('div', { class: 'pj-compile', hidden: true });
+    planned.then((plan) => {
+      if (!plan || plan.error) return;
+      const card = uploadCard(info.pipeline, (plan && plan.environment) || {});
+      if (!card) return;
+      const go = async () => {
+        const ask = await api.ui.confirm({
+          kind: 'warning', title: 'Загрузить в контроллер',
+          message: `Загрузить программу проекта «${info.name}» в контроллер?`,
+          detail: 'Агент найдёт контроллер в сети, сверит модель с проектом и загрузит программу через Machine Expert. '
+            + 'Контроллер остановится на время загрузки. Запускать его агент не будет без вашего отдельного слова.\n\n'
+            + 'Убедитесь, что рядом с оборудованием никто не работает.',
+          buttons: ['Отмена', 'Загрузить'], defaultId: 0, cancelId: 0,
+        }).catch(() => ({ response: 0 }));
+        if (ask.response === 1) this.ask('upload');
+      };
+      box.append(h('div', { class: 'pj-compile-q' }, icon('play', 'sm'),
+        h('div', {}, h('b', { text: 'Скомпилировано — загрузить в контроллер?' }), h('span', { text: card.why }))),
+      h('div', { class: 'pj-compile-acts' },
+        card.can ? h('button', { class: 'btn sm primary', onclick: go }, icon('play', 'sm'), h('span', { text: 'Загрузить в контроллер' })) : null,
+        card.open ? h('button', { class: 'open-app', onclick: () => this.openIn(card.open) },
+          h('img', { src: `img/format-${card.open.id}.svg`, alt: '' }), h('span', { text: `Открыть в ${card.open.title}` })) : null));
+      box.hidden = false;
+    });
+    return box;
+  }
+
   _actions(info) {
     const pl = info.pipeline;
     const stage = (key) => pl.stages.find((s) => s.stage === key);
@@ -406,11 +511,34 @@ export class ProjectsView {
     const ready = workBeforeDocs(pl);
     const docsDone = stage('docs').state === 'done';
     const acts = h('div', { class: 'pj-acts' });
-    if (ready && !docsDone) {
+    // «Завершить» → «Составить документацию» → «Архивировать?» → the archive (decisions.mjs: finishCard)
+    const fin = finishCard(pl, (info.package || []).map((f) => f.rel));
+    if (fin && fin.step === 'finish') {
+      const offer = h('div', { class: 'pj-offer' }, icon('check', 'lg'),
+        h('div', {}, h('b', { text: 'Проект собран' }),
+          h('span', { text: fin.docs === 'work' ? 'Документация составляется.' : 'Завершить: документация, потом архив для заказчика.' })));
+      const docsBtn = h('button', { class: 'btn primary', onclick: () => this.ask('finish') }, icon('book', 'sm'), h('span', { text: 'Составить документацию' }));
+      if (this.finishing === info.name || fin.docs !== 'todo') {
+        offer.append(docsBtn);
+      } else {
+        offer.append(h('button', { class: 'btn primary', onclick: () => { this.finishing = info.name; this.open(info.name, true); } },
+          icon('check', 'sm'), h('span', { text: 'Завершить' })));
+      }
+      acts.append(offer);
+    } else if (fin && fin.step === 'archive') {
       acts.append(h('div', { class: 'pj-offer' }, icon('book', 'lg'),
-        h('div', {}, h('b', { text: 'Проект собран. Сделать документацию?' }),
-          h('span', { text: 'Руководство пользователя и паспорт — по вашему образцу из материалов.' })),
-        h('button', { class: 'btn primary', onclick: () => this.ask('docs') }, h('span', { text: 'Создать документацию' }))));
+        h('div', {}, h('b', { text: 'Документация готова. Архивировать?' }),
+          h('span', { text: 'Программа, экраны, документы и отчёт о проверке — в один архив для заказчика.' })),
+        h('button', { class: 'btn primary', onclick: () => this.ask('archive') }, h('span', { text: 'Архивировать' })),
+        h('button', { class: 'btn soft', onclick: () => api.shell.reveal(info.docs[0] ? info.docs[0].path : info.path) },
+          h('span', { text: 'Открыть папку' }))));
+    } else if (fin && fin.step === 'archived') {
+      const zip = (info.package || []).find((f) => f.rel === fin.file);
+      acts.append(h('div', { class: 'pj-offer' }, icon('check', 'lg'),
+        h('div', {}, h('b', { text: 'Проект в архиве' }), h('span', { text: fin.file })),
+        zip ? h('button', { class: 'btn soft', onclick: () => api.shell.reveal(zip.path) }, h('span', { text: 'Показать архив' })) : null,
+        h('button', { class: 'btn soft', title: 'Собрать архив заново, например после правок', onclick: () => this.ask('archive') },
+          h('span', { text: 'Архивировать заново' }))));
     }
     const label = !pl.started ? 'Создать проект' : docsDone ? 'Проект готов — пройти ещё раз' : `Продолжить: ${next ? next.title.toLowerCase() : 'проект'}`;
     acts.append(h('button', { class: `btn ${ready && !docsDone ? 'soft' : 'primary'}`,

@@ -255,9 +255,24 @@ class MEProject:
 
     @staticmethod
     def _doc_text(part):
+        """The text of a declaration / implementation. Machine Expert 2.x keeps it whole (TextBlobForSerialisation);
+        projects saved by older versions keep it line by line (TextLines: {Id, Tag, Text}) — read both."""
         if part is None or not isinstance(part, M.Obj) or part.is_null or 'TextDocument' not in part:
             return None
-        return part['TextDocument']['TextBlobForSerialisation']
+        doc = part['TextDocument']
+        if 'TextBlobForSerialisation' in doc:
+            return doc['TextBlobForSerialisation']
+        lines = doc.get('TextLines')
+        if isinstance(lines, M.Coll):
+            return '\n'.join(str(x.get('Text') or '') if isinstance(x, M.Obj) else str(x or '') for x in lines)
+        return None
+
+    @staticmethod
+    def _whole_text(part, who: str) -> None:
+        """Writing is only into the whole-text form: a line-by-line document (an older save) is refused, not mixed."""
+        if 'TextBlobForSerialisation' not in part['TextDocument']:
+            raise ProjectError(f'текст объекта {who} записан построчно (проект старой версии Machine Expert): '
+                               'откройте и сохраните его в Machine Expert 2.x, потом правьте')
 
     def text(self, ref):
         """-> (declaration | None, implementation | None, language): language is 'st' or the type of a graphic body."""
@@ -578,10 +593,12 @@ class MEProject:
         if declaration is not None:
             if 'Interface' not in o or decl_old is None:
                 raise ProjectError(f'у объекта {n.name} нет текстового объявления')
+            self._whole_text(o['Interface'], n.name)
             o['Interface']['TextDocument']['TextBlobForSerialisation'] = self._norm(declaration)
         if implementation is not None:
             if lang != 'st':
                 raise ProjectError(f'объект {n.name} в проекте написан не на ST')
+            self._whole_text(o['Implementation'], n.name)
             o['Implementation']['TextDocument']['TextBlobForSerialisation'] = self._norm(implementation)
         decl, impl = self._doc_text(o.get('Interface')), self._doc_text(o.get('Implementation')) if lang == 'st' else None
         last = self._lines(n.guid, decl, impl)

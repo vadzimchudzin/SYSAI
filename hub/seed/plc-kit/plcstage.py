@@ -4,9 +4,11 @@ The agent marks where the work is (the tool `plc_stage_update`); the window «А
 stages over the project, and the next agent (or the same one tomorrow) reads it instead of guessing. The stages go in
 this order; a stage is `todo`, `work`, `done` or `problem` (something the engineer must settle — the note says what).
 """
+import contextlib
 import datetime
 import json
 import os
+import time
 
 FILE = 'pipeline.json'
 STAGES = [
@@ -19,7 +21,15 @@ STAGES = [
 ]
 STATES = ('todo', 'work', 'done', 'problem')
 FACTS = ('scope', 'controller', 'panel', 'resolution', 'link', 'language', 'style', 'machine_expert', 'project_file', 'hmi_file',
-         'doc_file')
+         'doc_file', 'units', 'order')
+# An object with several controllers (two lines, two cabinets — one on Machine Expert, the other on Haiwell): the
+# fact `units` lists them ([{id, title, controller, panel, language, link, …}], see plcunits), and these stages go once
+# per controller — «ПЛК 1 · Программа», «ПЛК 2 · Программа»… Materials, decisions and documents stay one for the object.
+# `order`: parallel — every controller stage by stage (the strip shows a stage with a mark per controller);
+# sequential — one controller to the end, then the next (the strip gets a step per controller: ПЛК 1, ПЛК 2…).
+UNIT_STAGES = ('plc', 'build', 'hmi')
+ORDERS = ('parallel', 'sequential')
+UNIT_FIELDS = ('id', 'title', 'controller', 'panel', 'language', 'link', 'cabinet', 'src', 'program')
 # The scope of a project, chosen when it is created: the whole of it, only the PLC program, only the panel screens.
 # The stages a scope leaves out are skipped: they are not work to do, and a later stage closes without them.
 # No scope written down — the whole project (projects made before the scope existed).
@@ -27,6 +37,8 @@ SCOPES = ('full', 'plc', 'hmi')
 SKIP = {'full': (), 'plc': ('hmi',), 'hmi': ('plc', 'build')}
 # The language of the PLC program: ST (text) or LD (ladder). Which one a controller's program accepts — plc_formats.
 LANGUAGES = ('st', 'ld')
+# The links of a panel and a controller (the same as plclink: OPCUA, MODBUS_TCP, MODBUS_RTU).
+LINKS = ('opcua', 'modbus_tcp', 'modbus_rtu')
 
 
 def skipped(facts: dict) -> tuple:
@@ -56,15 +68,173 @@ def read(project_dir: str) -> dict:
         out['stages'][key] = {'state': state, 'note': str(s.get('note') or '')[:500], 'updated': str(s.get('updated') or '')}
     facts = data.get('facts') if isinstance(data.get('facts'), dict) else {}
     out['facts'] = {k: facts[k] for k in FACTS if facts.get(k) not in (None, '')}
+    try:
+        units = _units(out['facts'].get('units'))
+    except StageError:
+        units = []
+    if units:
+        out['facts']['units'] = units
+    else:
+        out['facts'].pop('units', None)
+    if out['facts'].get('order') not in ORDERS:
+        out['facts'].pop('order', None)
+    saved = data.get('units') if isinstance(data.get('units'), dict) else {}
+    out['units'] = {}
+    if len(units) > 1:
+        for u in units:
+            src = saved.get(u['id']) if isinstance(saved.get(u['id']), dict) else {}
+            row = {}
+            for key in UNIT_STAGES:
+                s = src.get(key) if isinstance(src.get(key), dict) else {}
+                row[key] = {'state': s.get('state') if s.get('state') in STATES else 'todo',
+                            'note': str(s.get('note') or '')[:500], 'updated': str(s.get('updated') or '')}
+            out['units'][u['id']] = row
+        for key in UNIT_STAGES:
+            out['stages'][key] = _together([out['units'][u['id']][key] for u in units])
     return out
 
 
-def update(project_dir: str, stage: str = '', state: str = '', note=None, facts=None) -> dict:
-    """Mark a stage and / or write down facts (the controller, the panel, the link…); the whole pipeline back."""
+def _units(value) -> list:
+    """The controllers of the object as written in the facts; a broken list is refused, not half-read."""
+    if value in (None, '', []):
+        return []
+    if not isinstance(value, list):
+        raise StageError('units — список контроллеров: [{"id": "PLC1", "controller": "TM241CE40R", …}, …]')
+    out, seen = [], set()
+    for n, u in enumerate(value, 1):
+        if not isinstance(u, dict):
+            raise StageError(f'units: контроллер {n} — объект {{"id", "controller", "panel", …}}')
+        x = {k: str(u[k]).strip() for k in UNIT_FIELDS if u.get(k) not in (None, '')}
+        x['id'] = x.get('id') or f'PLC{n}'
+        ch = _choices(u.get('choices'))
+        if ch:
+            x['choices'] = ch
+        if not x['id'].replace('_', '').isalnum() or not x['id'].isascii() or len(x['id']) > 16:
+            raise StageError(f'units: id «{x["id"]}» — латиница и цифры, например PLC{n}')
+        if x['id'].lower() in seen:
+            raise StageError(f'units: id «{x["id"]}» повторяется')
+        if x.get('language') and x['language'] not in LANGUAGES:
+            raise StageError(f'units: {x["id"]}: language — st или ld')
+        seen.add(x['id'].lower())
+        out.append(x)
+    return out
+
+
+def _choices(value) -> dict:
+    """The menu of a controller as plc_units wrote it (languages, links, the recommended ones); anything else is dropped."""
+    if not isinstance(value, dict):
+        return {}
+    out = {}
+    langs = [x for x in value.get('languages') or [] if x in LANGUAGES] if isinstance(value.get('languages'), list) else []
+    links = [x for x in value.get('links') or [] if x in LINKS] if isinstance(value.get('links'), list) else []
+    if langs:
+        out['languages'] = langs
+        if value.get('language_recommended') in langs:
+            out['language_recommended'] = value['language_recommended']
+    if links:
+        out['links'] = links
+        if value.get('link_recommended') in links:
+            out['link_recommended'] = value['link_recommended']
+    return out
+
+
+def _together(rows: list) -> dict:
+    """A stage of several controllers as one: done when all are, a problem when any is, at work when any started."""
+    states = [r['state'] for r in rows]
+    state = 'done' if all(s == 'done' for s in states) else 'problem' if 'problem' in states else \
+        'work' if any(s in ('work', 'done') for s in states) else 'todo'
+    last = max(rows, key=lambda r: r['updated'] or '') if rows else {'note': '', 'updated': ''}
+    return {'state': state, 'note': last['note'], 'updated': last['updated']}
+
+
+def units_of(data: dict) -> list:
+    """The controllers whose stages go one by one (empty for an object with one controller)."""
+    units = data['facts'].get('units') or []
+    return units if len(units) > 1 else []
+
+
+LOCK_STALE = 30   # seconds: a lock left by a crashed writer is taken over after this
+
+
+@contextlib.contextmanager
+def locked(project_dir: str, wait: float = 10.0):
+    """One writer of pipeline.json at a time: the agent (here) and the window (menu choices, lib/projects.js) both
+    read the whole file and write it back, so each holds pipeline.json.lock from the read to the rename."""
+    path = os.path.join(project_dir, FILE + '.lock')
+    end = time.monotonic() + wait
+    while True:
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, f'{os.getpid()} plc_stage'.encode())
+            os.close(fd)
+            break
+        except FileExistsError:
+            try:
+                if time.time() - os.path.getmtime(path) > LOCK_STALE:
+                    os.remove(path)
+                    continue
+            except OSError:
+                continue
+            if time.monotonic() > end:
+                raise StageError('ход проекта сейчас пишет окно (выбор в меню) — повторите через секунду')
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def update(project_dir: str, stage: str = '', state: str = '', note=None, facts=None, unit: str = '') -> dict:
+    """Mark a stage and / or write down facts; the whole pipeline back. See _update."""
+    if not os.path.isdir(project_dir):
+        raise StageError(f'нет папки проекта {project_dir}')
+    with locked(project_dir):
+        return _update(project_dir, stage, state, note, facts, unit)
+
+
+def _update(project_dir: str, stage: str = '', state: str = '', note=None, facts=None, unit: str = '') -> dict:
+    """Mark a stage and / or write down facts (the controller, the panel, the link…); the whole pipeline back.
+    With several controllers (facts.units) the stages plc, build, hmi are marked per controller: `unit` — its id."""
     if not os.path.isdir(project_dir):
         raise StageError(f'нет папки проекта {project_dir}')
     data = read(project_dir)
     now = datetime.datetime.now().replace(microsecond=0).isoformat()
+    if isinstance(facts, dict) and ('units' in facts or 'order' in facts):
+        # the controllers first: a stage of the same call is marked against the new list
+        if 'units' in facts:
+            units = _units(facts['units'])
+            data['facts']['units'] = units
+            if not units:
+                data['facts'].pop('units', None)
+        if 'order' in facts:
+            if facts['order'] in (None, ''):
+                data['facts'].pop('order', None)
+            elif facts['order'] not in ORDERS:
+                raise StageError('order: parallel (все контроллеры этап за этапом) или sequential (по очереди: ПЛК 1, ПЛК 2…)')
+            else:
+                data['facts']['order'] = facts['order']
+        data = _rebuild(data)
+        facts = {k: v for k, v in facts.items() if k not in ('units', 'order')}
+    multi = units_of(data)
+    unit = str(unit or '').strip()
+    if unit and not stage:
+        raise StageError('назовите этап (stage) для контроллера')
+    if stage and multi and stage in UNIT_STAGES:
+        ids = [u['id'] for u in multi]
+        match = next((i for i in ids if i.lower() == unit.lower()), '')
+        if not match:
+            raise StageError(f'этап «{stage}» отмечается для каждого контроллера: unit — ' + ', '.join(ids))
+        _mark_unit(data, stage, match, state, note, facts, now)
+        stage = ''
+        state = ''
+        note = None
+    elif unit and stage and stage not in UNIT_STAGES:
+        raise StageError(f'этап «{stage}» общий для объекта: без unit')
+    elif unit and not multi:
+        raise StageError('контроллер в проекте один: unit не нужен (несколько — факт units)')
     if stage:
         if stage not in data['stages']:
             raise StageError(f'нет этапа «{stage}»; этапы: ' + ', '.join(k for k, _, _ in STAGES))
@@ -76,6 +246,10 @@ def update(project_dir: str, stage: str = '', state: str = '', note=None, facts=
             late = [k for k in order[:order.index(stage)] if data['stages'][k]['state'] not in ('done',) and k not in skip]
             # the documentation may be made without the build: the engineer may compile later
             late = [k for k in late if not (stage in ('hmi', 'docs') and k == 'build')]
+            if multi:
+                late = [k for k in late if k not in UNIT_STAGES]
+                if stage == 'docs':
+                    late += _units_not_done(data, multi, skip)
             if late:
                 raise StageError('этап нельзя закрыть раньше предыдущих: не готовы ' + ', '.join(late))
         data['stages'][stage] = {'state': state, 'note': str(data['stages'][stage]['note'] if note is None else note)[:500],
@@ -94,7 +268,11 @@ def update(project_dir: str, stage: str = '', state: str = '', note=None, facts=
                 data['facts'].pop(k, None)
             else:
                 data['facts'][k] = v if isinstance(v, (str, int, float, list)) else str(v)
-    tmp = os.path.join(project_dir, FILE + '.tmp')
+    data.setdefault('units', {})
+    if not data['units']:
+        data.pop('units')
+    # a temporary name of its own: the window writes the same pipeline.json (the menu) and must not share it
+    tmp = os.path.join(project_dir, f'{FILE}.{os.getpid()}.tmp')
     with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
         f.write('\n')
@@ -126,9 +304,108 @@ def extra(project_dir: str, limit: int = 200) -> list:
     return out
 
 
+def _rebuild(data: dict) -> dict:
+    """Keep the per-controller states in step with facts.units (a new controller — todo, a removed one — gone)."""
+    units = units_of(data)
+    old = data.get('units') or {}
+    if units and not old:
+        # one controller became several: the first one keeps what was done for the project so far
+        old = {units[0]['id']: {k: dict(data['stages'][k]) for k in UNIT_STAGES}}
+    data['units'] = {}
+    for u in units:
+        row = old.get(u['id']) or {}
+        data['units'][u['id']] = {k: row.get(k) or {'state': 'todo', 'note': '', 'updated': ''} for k in UNIT_STAGES}
+    if units:
+        for key in UNIT_STAGES:
+            data['stages'][key] = _together([data['units'][u['id']][key] for u in units])
+    return data
+
+
+def _units_not_done(data: dict, units: list, skip: tuple, upto: int = None) -> list:
+    """«ПЛК 2: plc» — what of the controllers (the first `upto` of them) is not done yet; the build may wait."""
+    out = []
+    for n, u in enumerate(units[:upto] if upto is not None else units, 1):
+        for key in UNIT_STAGES:
+            if key in skip or key == 'build':
+                continue
+            if data['units'][u['id']][key]['state'] != 'done':
+                out.append(f'{u["id"]}: {key}')
+    return out
+
+
+def _mark_unit(data, stage, uid, state, note, facts, now):
+    if state not in STATES:
+        raise StageError('state: todo (не начат), work (идёт), done (готов), problem (нужен инженер)')
+    units = units_of(data)
+    skip = skipped(dict(data['facts'], **(facts if isinstance(facts, dict) else {})))
+    if state == 'done':
+        late = [k for k in ('materials', 'decisions') if data['stages'][k]['state'] != 'done' and k not in skip]
+        row = data['units'][uid]
+        for k in UNIT_STAGES[:UNIT_STAGES.index(stage)]:
+            if k in skip or (stage == 'hmi' and k == 'build'):
+                continue
+            if row[k]['state'] != 'done':
+                late.append(f'{uid}: {k}')
+        if data['facts'].get('order') == 'sequential':
+            n = [u['id'] for u in units].index(uid)
+            late += _units_not_done(data, units, skip, upto=n)
+        if late:
+            raise StageError('этап нельзя закрыть раньше предыдущих: не готовы ' + ', '.join(late))
+    old = data['units'][uid][stage]
+    data['units'][uid][stage] = {'state': state, 'note': str(old['note'] if note is None else note)[:500], 'updated': now}
+    data['stages'][stage] = _together([data['units'][u['id']][stage] for u in units])
+
+
+def unit_title(units: list, uid: str) -> str:
+    n = [u['id'] for u in units].index(uid) + 1
+    return f'ПЛК {n}'
+
+
 def view(data: dict) -> dict:
-    """The pipeline with the titles of the stages and the stage to do next."""
+    """The pipeline with the titles of the stages and the stage to do next.
+
+    With several controllers: every stage plc / build / hmi carries `units` ([{unit, title, state, note}]); `steps` is
+    the strip as the window draws it — for the order sequential a step per controller (ПЛК 1, ПЛК 2…) between the
+    decisions and the documents; `next_unit` — the controller of the next stage."""
     skip = skipped(data['facts'])
+    units = units_of(data)
     rows = [{'stage': k, 'title': title, 'goal': goal, **data['stages'][k], 'skipped': k in skip} for k, title, goal in STAGES]
-    nxt = next((r['stage'] for r in rows if r['state'] != 'done' and not r['skipped']), '')
-    return {'stages': rows, 'facts': data['facts'], 'next': nxt, 'scope': data['facts'].get('scope') or 'full'}
+    nxt, nxt_unit = '', ''
+    seq = data['facts'].get('order') == 'sequential'
+    if units:
+        for r in rows:
+            if r['stage'] in UNIT_STAGES:
+                r['units'] = [{'unit': u['id'], 'title': unit_title(units, u['id']), 'name': u.get('title') or '',
+                               **data['units'][u['id']][r['stage']]} for u in units]
+        pending = []   # (stage, unit) in the order of the work
+        head = [(r['stage'], '') for r in rows if r['stage'] in ('materials', 'decisions')]
+        tail = [('docs', '')]
+        if seq:
+            body = [(k, u['id']) for u in units for k in UNIT_STAGES]
+        else:
+            body = [(k, u['id']) for k in UNIT_STAGES for u in units]
+        for key, uid in head + body + tail:
+            if key in skip:
+                continue
+            st = data['units'][uid][key]['state'] if uid else data['stages'][key]['state']
+            if st != 'done':
+                pending.append((key, uid, st))
+        # a build waiting for the engineer (problem) does not hold the next controller up: the work goes on past it
+        go = next((p for p in pending if not (p[0] == 'build' and p[2] == 'problem')), pending[0] if pending else None)
+        if go:
+            nxt, nxt_unit = go[0], go[1]
+    else:
+        nxt = next((r['stage'] for r in rows if r['state'] != 'done' and not r['skipped']), '')
+    steps = rows
+    if units and seq:
+        steps = [r for r in rows if r['stage'] in ('materials', 'decisions')]
+        for u in units:
+            parts = [{'stage': k, 'title': t, **data['units'][u['id']][k], 'skipped': k in skip}
+                     for k, t, _ in STAGES if k in UNIT_STAGES]
+            agg = _together([p for p in parts if not p['skipped']] or parts)
+            steps.append({'stage': 'unit', 'unit': u['id'], 'title': unit_title(units, u['id']),
+                          'goal': ' · '.join(x for x in (u.get('title'), u.get('controller')) if x),
+                          **agg, 'skipped': False, 'parts': parts})
+        steps += [r for r in rows if r['stage'] == 'docs']
+    return {'stages': rows, 'steps': steps, 'facts': data['facts'], 'next': nxt, 'next_unit': nxt_unit,
+            'scope': data['facts'].get('scope') or 'full', 'order': data['facts'].get('order') or 'parallel'}

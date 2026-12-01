@@ -144,6 +144,49 @@ def test_create_fix_update_export(tmp_path):
     assert r[4]["isError"] and "нет файла проекта" in r[4]["content"][0]["text"]
 
 
+def test_the_loop_error_fix_compile_again(tmp_path):
+    """The agent gets the line of the file and what the error means; the round of the loop is counted by the folder,
+    a fix that changed nothing stops the loop, a clean build ends it."""
+    import mefix
+    src = _src(tmp_path, BAD_MAIN)
+    project = tmp_path / "out" / "Line.project"
+    r = _server(tmp_path, [("me_create", {"src_dir": str(src), "out_file": str(project)})])
+    text = r[0]["content"][0]["text"]
+    assert "> 7 | step := @@nope;" in text and "  6 | Noria_1(run := Start_1);" in text
+    assert "↳ имя не объявлено" in text and "Круг 1 из 6: ошибок 1." in text
+    build = r[0]["structuredContent"]["build"]
+    assert build["errors"][0]["hint"].startswith("имя не объявлено") and build["loop"]["round"] == 1
+    assert (src / mefix.STATE).is_file()
+    # the agent «fixes» something else: the same error again — stop and show the engineer
+    (src / "Main.st").write_text(BAD_MAIN.replace("step + 1", "step + 2") + "\n", encoding="utf-8")
+    r = _server(tmp_path, [("me_update", {"file": str(project), "src_dir": str(src)})])
+    text = r[0]["content"][0]["text"]
+    assert r[0]["structuredContent"]["build"]["loop"] == {"round": 2, "before": 1, "now": 1, "same": True, "stop": True}
+    assert "Те же ошибки" in text and "me_open" in text and "Исправь файлы" not in text
+    # a real fix: clean, the round is gone
+    (src / "Main.st").write_text(MAIN + "\n", encoding="utf-8")
+    r = _server(tmp_path, [("me_update", {"file": str(project), "src_dir": str(src)})])
+    assert r[0]["structuredContent"]["build"]["ok"] and "Ошибок нет" in r[0]["content"][0]["text"]
+    assert not (src / mefix.STATE).exists()
+
+
+def test_hints_excerpts_and_the_round_limit(tmp_path):
+    import mefix
+    assert mefix.hint({"code": "C0032", "text": "Cannot convert type 'INT' to type 'BOOL'"}).startswith("типы не сходятся")
+    assert mefix.hint({"code": "", "text": "Не удается преобразовать тип 'INT' в тип 'BOOL'"}).startswith("типы не сходятся")
+    assert mefix.hint({"code": "", "text": "'END_IF' expected instead of 'END_PROGRAM'"}).startswith("синтаксис")
+    assert mefix.hint({"code": "C0018", "text": "x"}).startswith("сюда нельзя присвоить")
+    assert mefix.hint({"code": "C9999", "text": "something new"}) == ""
+    (tmp_path / "A.st").write_text("a\nb\nc\n", encoding="utf-8")
+    assert mefix.excerpt(str(tmp_path), "A.st", 1) == ["> 1 | a", "  2 | b"]
+    assert mefix.excerpt(str(tmp_path), "A.st", 40) == [] and mefix.excerpt(str(tmp_path), "none.st", 1) == []
+    loop = None
+    for n in range(mefix.MAX_ROUNDS):     # every build a different error: the loop still ends after MAX_ROUNDS
+        loop = mefix.track(str(tmp_path), {"errors": [{"object": "Main", "code": "C0046", "text": f"x{n}"}]})
+    assert loop["round"] == mefix.MAX_ROUNDS and loop["stop"] and not loop["same"] and "Остановись" in mefix.advice(loop)
+    assert mefix.track(str(tmp_path), {"errors": []})["now"] == 0 and not (tmp_path / mefix.STATE).exists()
+
+
 def test_template_keeps_what_the_engineer_configured(tmp_path):
     src = _src(tmp_path, link=False)
     template = tmp_path / "template.project"
