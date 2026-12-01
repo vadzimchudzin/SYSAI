@@ -440,3 +440,17 @@ def test_the_photo_menu_opens_from_the_keyboard(client):
     eid = _person_id()
     page = client.get(f"/employees?edit={eid}").text
     assert 'data-emp-photo tabindex="0"' in page
+
+
+def test_an_employee_removed_while_the_model_reads_is_reported(monkeypatch):
+    from app import questionnaire
+    eid = _person_id()
+
+    def read_and_remove(text, name):
+        with SessionLocal() as s:
+            s.delete(s.get(Employee, eid))
+            s.commit()
+        return {"communication_style": "x", "context": "", "facts": []}
+    monkeypatch.setattr(questionnaire, "analyse", read_and_remove)
+    with pytest.raises(questionnaire.QuestionnaireError):
+        questionnaire.apply(eid, "Люблю чай".encode(), "a.txt")

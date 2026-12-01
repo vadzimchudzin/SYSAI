@@ -111,6 +111,8 @@ def apply(employee_id: int, data: bytes, filename: str, author: str = "") -> dic
         found = None
     with SessionLocal() as s:
         e = s.get(Employee, employee_id)
+        if e is None:  # removed while the model was reading
+            raise QuestionnaireError("Сотрудник не найден")
         if found is None:  # the whole text, in parts: nothing of what the person wrote is lost
             flat = " ".join(text.split())
             for i in range(0, len(flat), NOTE_PART):
