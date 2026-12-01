@@ -25,6 +25,7 @@ import json
 import os
 import re
 
+import plcchan
 import plcspec
 import plcst
 
@@ -139,6 +140,11 @@ def _comment(text) -> str:
 
 def _model(data: dict) -> dict:
     """The specification as the generator needs it; everything doubtful is an error here, not in the ST."""
+    controller = str((data.get('project') or {}).get('controller') or '') if isinstance(data.get('project'), dict) else ''
+    chans = plcchan.known(controller) if controller else None
+    if chans and chans['program'] == 'haiwell_happy':
+        raise GenError(f'{controller} — контроллер Haiwell: его программа — LD в Haiwell Happy, её пишет hawell_export '
+                       '{spec_file, out_dir} (инструмент haiwell-happy), а не plc_generate (ST для Machine Expert)')
     got = plcspec.check(data)
     errors = [f"{i['where']}: {i['text']}" for i in got['issues'] if i['level'] == 'error']
     if errors:

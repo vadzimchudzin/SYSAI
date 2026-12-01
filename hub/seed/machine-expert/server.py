@@ -16,7 +16,7 @@ import mesrc  # noqa: E402
 import mefix  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 FILE = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
 SRC = {"type": "string", "description": r"Папка с файлами .st и project.json (её пишут и проверяют с plc-kit)"}
 TIMEOUT = {"type": "integer", "minimum": 30, "maximum": 3600,
@@ -56,11 +56,13 @@ TOOLS = [
         "Новый файл .project из папки ST: объекты (типы, списки переменных, блоки, программы), задачи из project.json, "
         "при связи OPC UA — «Конфигурация символов»; затем компиляция. Основа — template_file (шаблон проекта компании: "
         "контроллер, модули, библиотеки уже настроены — так надёжнее) или controller (модель из репозитория, например "
-        "TM241CE40R; без неё берётся controller из project.json). В ответе: что создано и ошибки компилятора с файлом "
+        "TM241CE40R или «TM241CE40T + 2×TM3DI32K» — модули TM3 встанут на шину Module_1, Module_2…; без неё берётся controller из project.json). В ответе: что создано и ошибки компилятора с файлом "
         ".st и строкой.",
         {"src_dir": SRC, "out_file": {"type": "string", "description": r"Куда записать .project (в разрешённой на запись папке)"},
          "template_file": {"type": "string", "description": "Шаблон: готовый .project с контроллером и модулями"},
-         "controller": {"type": "string", "description": "Модель контроллера, если шаблона нет"},
+         "controller": {"type": "string", "description": "Модель контроллера с модулями по порядку на шине, если шаблона "
+                                                          "нет: «TM241CE40T + 2×TM3DI32K + TM3DQ16T» — модули встанут "
+                                                          "Module_1, Module_2…, как их пишет plc_channels"},
          "device_name": {"type": "string", "description": "Имя контроллера в дереве (по умолчанию MyController)"},
          "overwrite": {"type": "boolean", "description": "Заменить файл, если он уже есть"}, "timeout_s": TIMEOUT},
         ("src_dir", "out_file")),
@@ -160,6 +162,24 @@ def _notes(out: dict) -> list:
     return [f"Замечание: {w}" for w in out.get("warnings") or []]
 
 
+def _me_tree(controller: str):
+    """«TM241CE40T + 2×TM3DI32K + TM3DQ16T» -> ("TM241CE40T", [{model, type, id, version}] of the TM3 modules by the
+    catalog of plc-kit (ME 2.2 device repository)). Without the catalog or with an unknown module — the controller alone:
+    Machine Expert finds it in its own repository, the modules are added by the engineer."""
+    kit = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plc-kit")
+    if kit not in sys.path:
+        sys.path.append(kit)
+    try:
+        import hwcat
+        found = hwcat.find_controller(controller)
+        if not found.get("cpu") or found["cpu"].get("vendor") != "Schneider Electric":
+            return controller.split("+")[0].strip(), []
+        tree = hwcat.me_device_tree(found["cpu"]["model"], [m["model"] for m in found["modules"]])
+        return found["cpu"]["model"], tree["io_bus"]
+    except Exception:  # noqa: BLE001 — the controller alone is still a project
+        return controller.split("+")[0].strip(), []
+
+
 def _missing(name, args):
     """Что не передали. Агент должен получить «нужны параметры: path — Полный путь…», а не «не хватает поля»:
     схема инструмента уже говорит, что это за поле, — скажем это агенту, чтобы он исправился с первого раза."""
@@ -172,7 +192,18 @@ def _missing(name, args):
         return ""
     props = schema.get("properties") or {}
     said = "; ".join(f"{k} — {props.get(k, {}).get('description', '')}".rstrip(" —") for k in need)
-    return f"инструменту {name} нужны параметры: {said}"
+    hint = NEXT.get((name, need[0]), "")
+    return f"инструменту {name} нужны параметры: {said}" + (f". {hint}" if hint else "")
+
+
+# what a missing parameter means for the chain: the call that gives it, not a question to the engineer
+NEXT = {
+    ("me_create", "src_dir"): "Пустого проекта me_create не делает: проект собирается из папки ST. Сначала программа — "
+                              "plc-kit: plc_generate {project_dir, unit} пишет _work/st (у нескольких контроллеров "
+                              "_work/st/<unit>) с project.json, где уже есть контроллер и модули; затем me_create "
+                              "{src_dir: эта папка, out_file: plc/<имя>.project}. Шаблон для этого не нужен.",
+    ("me_update", "src_dir"): "src_dir — папка ST, из которой обновить проект (после plc_generate — _work/st).",
+}
 
 
 def _call(name, args):
@@ -202,10 +233,14 @@ def _call(name, args):
                     return _text("out_file: нужен файл с расширением .project", True)
                 controller = str(args.get("controller") or src["controller"] or "")
                 if not args.get("template_file") and not controller:
-                    return _text("Нужна основа проекта: template_file (шаблон .project с контроллером и модулями) или "
-                                 "controller (модель, например TM241CE40R) — либо controller в project.json.", True)
+                    return _text("Нужна основа проекта: controller (модель с модулями, например «TM241CE40T + 2×TM3DI32K + "
+                                 "TM3DQ16T») или template_file (шаблон .project) — либо controller в project.json "
+                                 "(его пишет plc_generate из project.controller спецификации).", True)
+                model, modules = controller, []
+                if not args.get("template_file"):
+                    model, modules = _me_tree(controller)
                 job.update(file=os.path.abspath(out_file), template_file=str(args.get("template_file") or ""),
-                           controller=controller, device_name=str(args.get("device_name") or ""),
+                           controller=model, modules=modules, device_name=str(args.get("device_name") or ""),
                            overwrite=bool(args.get("overwrite")))
             else:
                 job["file"] = os.path.abspath(str(args["file"]))

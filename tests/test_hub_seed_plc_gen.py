@@ -174,4 +174,5 @@ def test_the_server_generates_and_says_what_is_left_to_a_person(tmp_path):
     assert said["structuredContent"]["io_map"]["count"] == 11
     assert json.loads(r[3]["result"]["content"][0]["text"])["summary"]["error"] == 0
     bad = base._server([("plc_generate", {"project_dir": str(tmp_path / "нет")})])[2]["result"]
-    assert bad["isError"] and "не читается" in bad["content"][0]["text"]
+    # no specification yet: the answer names the call that makes one — never «give me a template»
+    assert bad["isError"] and "plc_spec_new" in bad["content"][0]["text"] and "не нужен" in bad["content"][0]["text"]

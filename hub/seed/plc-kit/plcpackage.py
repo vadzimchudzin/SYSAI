@@ -73,6 +73,11 @@ def collect(project_dir: str) -> dict:
             found['notes'].append('_work/spec/' + note)
         elif os.path.isfile(os.path.join(project_dir, note)):
             found['notes'].append(note)
+    spec_dir = os.path.join(project_dir, '_work', 'spec')   # one specification per controller: PLC1.spec.json …
+    if os.path.isdir(spec_dir):
+        for name in sorted(os.listdir(spec_dir)):
+            if name.endswith('.spec.json') and name != 'project.spec.json':
+                found['notes'].append('_work/spec/' + name)
     return found
 
 
@@ -102,19 +107,22 @@ def check(project_dir: str, pipeline: dict, found: dict | None = None) -> dict:
             issues.append({'stage': key, 'title': title, 'state': st['state'], 'note': st['note']})
         if key in MANUAL and st['state'] == 'done':
             manual.append(MANUAL[key])
-    spec_file = plcspec.path_of(project_dir)
+    units = [u['id'] for u in pipeline['facts'].get('units') or []]
+    specs = plcspec.files(project_dir, units)
     spec = None
-    if os.path.isfile(spec_file):
+    for unit, spec_file in specs:   # one for the project, or one per controller (_work/spec/PLC1.spec.json)
+        who = f' {unit}' if unit else ''
         try:
-            spec = plcspec.check(plcspec.load(spec_file))['summary']
+            got = plcspec.check(plcspec.load(spec_file))['summary']
         except plcspec.SpecError as exc:
             issues.append({'stage': 'materials', 'title': STAGE_TITLES['materials'], 'state': 'problem',
-                           'note': f'спецификация не читается: {exc}'})
-        else:
-            if not spec.get('complete'):
-                issues.append({'stage': 'materials', 'title': STAGE_TITLES['materials'], 'state': 'problem',
-                               'note': 'спецификация неполная: plc_spec_check покажет, чего не хватает'})
-    else:
+                           'note': f'спецификация{who} не читается: {exc}'})
+            continue
+        spec = got if spec is None else {**spec, 'complete': spec.get('complete') and got.get('complete')}
+        if not got.get('complete'):
+            issues.append({'stage': 'materials', 'title': STAGE_TITLES['materials'], 'state': 'problem',
+                           'note': f'спецификация{who} неполная: plc_spec_check покажет, чего не хватает'})
+    if not specs:
         issues.append({'stage': 'materials', 'title': STAGE_TITLES['materials'], 'state': 'problem',
                        'note': 'нет спецификации (_work/spec/project.spec.json)'})
     ready = not issues

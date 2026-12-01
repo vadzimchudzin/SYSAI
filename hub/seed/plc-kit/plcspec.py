@@ -20,14 +20,23 @@ channel (it comes over the network or is not wired yet — the check says so).
 
 `check` answers what a compiler never will: is anything of the scheme missing (the counts), does every mechanism have
 all the signals of its kind, does one channel carry two signals, does an input sit on an output, do the interlocks
-name mechanisms that exist — and, with the template, do the channels exist in the controller at all."""
+name mechanisms that exist — and do the channels exist in the controller at all: in the template when it is given,
+otherwise in the controller and the modules `project.controller` names, by the catalog (plcchan) — so the channels are
+written and checked before there is any template.
+
+Several controllers on one object (facts.units: PLC1, PLC2 …) have a specification each: `_work/spec/PLC1.spec.json`.
+A Haiwell controller names its channels by the address: «X12», «Y3» («PLC.X12» is the same)."""
 import json
 import os
 import re
 
+import plcchan
+
 LINKS = ('opcua', 'modbus_tcp', 'modbus_rtu')
 ID = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,39}$')
 CHANNEL = re.compile(r'([A-Za-z_][\w]*)\.(%?[A-Za-z]{1,3}\d+(?:\.\d+)?)$')
+HAIWELL = re.compile(r'(?:[A-Za-z_]\w*\.)?([XYxy])(\d{1,4})$')
+UNIT = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,15}$')
 FILE = os.path.join('_work', 'spec', 'project.spec.json')
 MAX_BYTES = 2_000_000
 
@@ -50,16 +59,42 @@ class SpecError(Exception):
     pass
 
 
-def path_of(project_dir: str) -> str:
-    return os.path.join(project_dir, FILE)
+def path_of(project_dir: str, unit: str = '') -> str:
+    """The specification of the project, or of one of its controllers (`unit` — PLC1, PLC2 … from facts.units)."""
+    unit = str(unit or '').strip()
+    if not unit:
+        return os.path.join(project_dir, FILE)
+    if not UNIT.match(unit):
+        raise SpecError(f'unit «{unit}» — id контроллера из facts.units латиницей: PLC1, PLC2')
+    return os.path.join(project_dir, '_work', 'spec', f'{unit}.spec.json')
 
 
-def new(out_file: str, name: str = '', overwrite: bool = False) -> dict:
-    """An empty specification with two kinds of mechanisms as an example of how a kind is written."""
+def files(project_dir: str, units=()) -> list:
+    """The specifications the project has: [(unit or '', path)] — the common one and one per controller of `units`
+    (the ids of facts.units) that is there."""
+    out = []
+    if os.path.isfile(path_of(project_dir)):
+        out.append(('', path_of(project_dir)))
+    for u in units or ():
+        try:
+            f = path_of(project_dir, u)
+        except SpecError:
+            continue
+        if os.path.isfile(f):
+            out.append((u, f))
+    return out
+
+
+def new(out_file: str, name: str = '', overwrite: bool = False, project=None) -> dict:
+    """An empty specification with two kinds of mechanisms as an example of how a kind is written. `project` — what is
+    already decided (the controller, the panel, the link of a unit from facts.units) goes into the project section."""
     if os.path.exists(out_file) and not overwrite:
         raise SpecError(f'файл уже есть: {out_file} (overwrite — заменить)')
     data = json.loads(json.dumps(SKELETON))
     data['project']['name'] = str(name or '')[:120]
+    for key, value in (project or {}).items():
+        if key in data['project'] and str(value or '').strip():
+            data['project'][key] = str(value).strip()[:200]
     os.makedirs(os.path.dirname(os.path.abspath(out_file)), exist_ok=True)
     with open(out_file, 'w', encoding='utf-8', newline='\n') as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
@@ -88,10 +123,11 @@ def _role(item) -> str:
 
 
 def _direction(channel: str) -> str:
-    """'in' / 'out' / '' by the name of a channel: I0, IW3, %IX0.1 — an input, Q5, QW1 — an output."""
+    """'in' / 'out' / '' by the name of a channel: I0, IW3, %IX0.1 — an input, Q5, QW1 — an output; Haiwell X12 — an
+    input, Y3 — an output."""
     m = CHANNEL.match(channel)
-    name = m.group(2).lstrip('%').upper() if m else ''
-    return 'in' if name.startswith('I') else 'out' if name.startswith('Q') else ''
+    name = (m.group(2) if m else channel if HAIWELL.match(channel) else '').lstrip('%').upper()
+    return 'in' if name.startswith(('I', 'X')) else 'out' if name.startswith(('Q', 'Y')) else ''
 
 
 def signals(data: dict) -> list:
@@ -114,7 +150,9 @@ def signals(data: dict) -> list:
 
 def check(data: dict, channels=None) -> dict:
     """-> {'summary': {...}, 'issues': [{level, where, text}]}. `channels` — the rows of `plcproj.io` of the template
-    (or of the built project): then every channel of the specification is looked up in the controller."""
+    (or of the built project): then every channel of the specification is looked up in the controller. Without them
+    the channels are looked up in the catalog by `project.controller` (plcchan): the processor always, the modules when
+    the controller names them («TM241CE40T + 2×TM3DI32K»)."""
     issues = []
 
     def add(level, where, text):
@@ -239,9 +277,18 @@ def check(data: dict, channels=None) -> dict:
 
     rows = signals(data)
     used = {}
-    known = None
+    known, source, catalog = None, '', None
     if channels is not None:
         known = {f"{r['device']}.{r['channel']}".lower(): r for r in channels}
+        source = 'template'
+    elif str(project.get('controller') or '').strip():
+        catalog = plcchan.known(str(project['controller']))
+        if catalog:
+            known = {r['spec'].lower(): r for r in catalog['rows']}
+            source = 'catalog'
+    haiwell = bool(catalog and catalog['program'] == 'haiwell_happy')
+    strict = {'di', 'dq'} if catalog and not haiwell and not catalog['modules'] else None
+    unchecked = set()
     no_channel = 0
     for r in rows:
         where = f"{r['owner']}.{r['role']}" if r['owner'] else r['role']
@@ -250,18 +297,35 @@ def check(data: dict, channels=None) -> dict:
             no_channel += 1
             continue
         ch = ch.lstrip('!').strip()   # «!DI.I11» — a normally closed contact: the generator puts NOT on it
-        if not CHANNEL.match(ch):
-            add('error', where, f'канал «{ch}» — нужно «Устройство.Канал», как в plc_io: DI.I0, Module_5.I12, DQ.Q3 '
-                                '(«!» впереди — нормально замкнутый контакт)')
+        if haiwell:
+            h = HAIWELL.match(ch)
+            if not h:
+                add('error', where, f'канал «{ch}» — у Haiwell канал — это адрес: X0 (вход), Y3 (выход), «!X5» — '
+                                    'нормально замкнутый; какие есть у контроллера и модулей — plc_channels')
+                continue
+            ch = f'{h.group(1).upper()}{int(h.group(2))}'
+        elif not CHANNEL.match(ch):
+            if plcchan.is_address(ch):
+                add('error', where, f'«{ch}» — адрес, а не имя канала: пишите «Устройство.Канал» — DI.I3 (вход 3 '
+                                    'процессора), DQ.Q0, Module_1.I12; все имена по контроллеру — plc_channels')
+            else:
+                add('error', where, f'канал «{ch}» — нужно «Устройство.Канал», как в plc_io: DI.I0, Module_5.I12, DQ.Q3 '
+                                    '(«!» впереди — нормально замкнутый контакт); все имена по контроллеру — plc_channels')
             continue
         used.setdefault(ch.lower(), []).append((where, bool(r['owner'])))
         way = _direction(ch)
         if way and r['dir'] in ('in', 'out') and way != r['dir']:
             add('error', where, f"{'вход' if r['dir'] == 'in' else 'выход'} стоит на канале {ch} — это "
                                 f"{'выход' if way == 'out' else 'вход'} контроллера")
-        if known is not None:
+        if known is not None and source == 'catalog' and strict is not None \
+                and ch.split('.')[0].lower() not in strict:
+            unchecked.add(ch.split('.')[0])   # a module the controller does not name: its channels are not known yet
+        elif known is not None:
             row = known.get(ch.lower())
-            if row is None:
+            if row is None and source == 'catalog':
+                add('error', where, f"канала {ch} у {project.get('controller')} нет (по каталогу; plc_channels покажет, "
+                                    'какие есть)')
+            elif row is None:
                 add('error', where, f'канала {ch} в контроллере шаблона нет (plc_io покажет, какие есть)')
             elif row.get('direction') in ('input', 'output') and r['dir'] in ('in', 'out') \
                     and (row['direction'] == 'input') != (r['dir'] == 'in'):
@@ -277,6 +341,10 @@ def check(data: dict, channels=None) -> dict:
                                        'уберите повтор из signals, у механизма канал уже есть')
             else:
                 add('error', 'каналы', f'на канале {ch} два сигнала: {names}')
+    if unchecked:
+        add('warning', 'каналы', f"модули {', '.join(sorted(unchecked))} в project.controller не названы — их каналы не "
+                                 "проверены: допишите модули по порядку на шине («TM241CE40T + 2×TM3DI32K + TM3DQ16T», "
+                                 "Module_1 — первый), plc_channels покажет их каналы")
     if no_channel:
         add('warning', 'каналы', f'сигналов без канала: {no_channel} — они придут по сети или ещё не разведены; проверьте по схеме')
 
@@ -302,9 +370,13 @@ def check(data: dict, channels=None) -> dict:
                'inputs': sum(1 for r in rows if r['dir'] == 'in'), 'outputs': sum(1 for r in rows if r['dir'] == 'out'),
                'by_type': dict(sorted(by_type.items(), key=lambda kv: -kv[1])), 'without_channel': no_channel,
                'errors': levels['error'], 'warnings': levels['warning'], 'complete': levels['error'] == 0}
-    if free is not None:
+    if free is not None and source == 'template':
         summary['template_channels'] = len(known)
         summary['template_channels_free'] = free
+    summary['channels_checked_by'] = source or 'none'
+    if source == 'catalog':
+        summary['controller_channels'] = len(known)
+        summary['controller_channels_free'] = free
     return {'summary': summary, 'issues': issues}
 
 

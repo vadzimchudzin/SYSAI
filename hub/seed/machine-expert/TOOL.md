@@ -2,7 +2,7 @@
 name: machine-expert
 kind: mcp
 description: Ведёт EcoStruxure Machine Expert на ПК инженера его же скриптовым интерфейсом — создаёт файл .project из папки ST (plc-kit), компилирует и возвращает ошибки компилятора с файлом и строкой, достаёт программу из любого .project (и закрытого), находит контроллеры в сети, входит в контроллер или симуляцию, загружает проект, читает и пишет переменные. Только Windows, нужен установленный Machine Expert.
-version: 0.2.0
+version: 0.3.0
 run: python server.py
 platform: windows
 timeout: 3700
