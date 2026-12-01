@@ -26,9 +26,10 @@ import plcstage  # noqa: E402
 import plcunits  # noqa: E402
 import plcstyle  # noqa: E402
 import plctpl  # noqa: E402
+import mekit  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.10.0"
+VERSION = "2.11.0"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
@@ -510,7 +511,17 @@ def _auto_template(src_dir: str):
         return None
     if got["program"] != "machine_expert":
         return None
-    return plctpl.pick(got["controller"], got["modules"], _project_of(src_dir))
+    r = plctpl.pick(got["controller"], got["modules"], _project_of(src_dir))
+    if not r["match"]:      # no project with this cabinet: put the device tree together from the kit
+        stem = "_".join([plctpl.model(got["controller"])] + [plctpl.model(m) for m in got["modules"]])[:150]
+        base = _project_of(src_dir) or os.path.dirname(os.path.abspath(src_dir))
+        out = os.path.join(base, "_work", "templates", "kit_" + stem + ".project")
+        try:
+            built = mekit.compose(got["controller"], got["modules"], out, overwrite=True)
+            r["match"] = {**plctpl.describe(out), "kit": True, "partial": built["partial"]}
+        except mekit.KitError as exc:
+            r["kit_error"] = str(exc)
+    return r
 
 
 def _no_spec(base: str, unit: str, file: str) -> str:
@@ -779,14 +790,18 @@ def _call(name, args):
                     tf = auto["match"]["file"]
                     rep = plcproj.create(p, tf, out, bool(args.get("overwrite")), bool(args.get("keep_program")),
                                          str(args.get("io") or "clear"))
-                    head = (f"Новый проект → {out} (шаблон из библиотеки {os.path.basename(tf)}, контроллер "
-                            f"{rep['controller'] or '—'})")
+                    head = (f"Новый проект → {out} (" + ("контроллер и модули собраны с нуля по набору устройств "
+                            "plc-kit — Machine Expert откроет и скомпилирует, это проверка" + ("; в наборе не все каналы модулей: "
+                            + "; ".join(auto["match"]["partial"]) + " — остальные каналы назначьте в Machine Expert"
+                            if auto["match"].get("partial") else "") if auto["match"].get("kit") else
+                            f"шаблон из библиотеки {os.path.basename(tf)}") + f", контроллер {rep['controller'] or '—'})")
                 elif not os.path.isfile(out):
                     near = (auto or {}).get("closest") or []
                     near_txt = ("; ближайшие шаблоны в библиотеке: " + "; ".join(
                         f"{t['name']} ({_tpl_diff(t)})" for t in near[:3])) if near else ""
+                    kit_err = (auto or {}).get("kit_error")
                     return _text(f"Файла {out} нет, а шаблона с тем же контроллером и модулями в библиотеке нет"
-                                 f"{near_txt} (plc_templates). Без шаблона plc_project_build только обновляет готовый файл. "
+                                 f"{near_txt} (plc_templates)" + (f"; собрать с нуля нельзя: {kit_err}" if kit_err else "") + ". Без шаблона plc_project_build только обновляет готовый файл. "
                                  "Новый проект без шаблона: me_create {src_dir, out_file} на ПК с Machine Expert (me_find) — "
                                  "контроллер и модули он возьмёт из project.json папки. Есть готовый проект с тем же "
                                  "контроллером — plc_project_template, потом сюда с template_file. Нет ни того ни другого — "
@@ -861,6 +876,10 @@ def _call(name, args):
                 return _text(f"{got['controller']} — Haiwell: шаблон Machine Expert не нужен, программу пишет hawell_export.",
                              data={"match": None})
             r = plctpl.pick(got["controller"], got["modules"], pd, str(args.get("folder") or ""))
+            kit = mekit.kits()
+            can_kit = plctpl.model(got["controller"]) in kit and not [m for m in got["modules"] if plctpl.model(m) not in
+                                                                       mekit.BUS_ONLY and plctpl.model(m) not in mekit.models()["modules"]]
+            r["kit"] = can_kit
             want = got["controller"] + (" + " + ", ".join(got["modules"]) if got["modules"] else "")
             if r["match"]:
                 txt = (f"Подходит {r['match']['name']} ({r['match']['file']}): {want}. plc_project_build без template_file "
@@ -868,8 +887,10 @@ def _call(name, args):
             else:
                 txt = (f"Шаблона для {want} в библиотеке нет (шаблонов {r['count']})."
                        + ("" if not r["closest"] else " Ближайшие: " + "; ".join(f"{t['name']} — {_tpl_diff(t)}" for t in r["closest"][:3]) + ".")
-                       + " Программа и спецификация от шаблона не зависят. Проект: me_create на ПК с Machine Expert, "
-                         "иначе этап build — problem, дальше экраны.")
+                       + (" Не страшно: plc_project_build соберёт контроллер и модули с нуля по набору устройств plc-kit."
+                          if can_kit else " Набор устройств plc-kit (" + ", ".join(mekit.models()["controllers"] +
+                          mekit.models()["modules"]) + ") этого состава не покрывает: me_create на ПК с Machine Expert, "
+                          "иначе этап build — problem, дальше экраны."))
             return _text(txt, data={**r, "want": want})
         if name == "plc_project_template":
             out_t, clear = str(args.get("out_file") or ""), bool(args.get("clear_io"))

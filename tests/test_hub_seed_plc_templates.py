@@ -108,3 +108,61 @@ def test_build_without_template_file_takes_the_library_template(tmp_path):
     assert out.is_file() and "Main" in [n.name for n in P.MEProject.open(str(out)).objects()]
     miss = r_miss["content"][0]["text"]
     assert "нет" in miss and "Ближайшие" in miss and "лишние TM3DQ32TK" in miss and "нет TM3DI32K" in miss
+
+
+# ------------------------------------------------------------------------------------- from nothing: the device kit
+import mekit  # noqa: E402
+import meproject  # noqa: E402
+
+
+def test_the_kit_holds_the_controller_and_modules_and_no_customer_data():
+    k = mekit.models()
+    assert k["controllers"] == ["TM241CE40T"] and {"TM3DI16K", "TM3DI32K", "TM3DQ32TK"} <= set(k["modules"])
+    a = M.Project.open(open(mekit.kits()["TM241CE40T"], "rb").read())
+    text = "\n".join(a.storage.strings.values())
+    assert "Application." not in text and not any("\u0400" <= ch <= "\u04ff" for ch in text)
+    p = meproject.MEProject.open(mekit.kits()["TM241CE40T"])
+    assert not [n for n in p.objects() if n.kind in p.PROGRAM_KINDS] and not [r for r in p.io_channels() if r["variable"]]
+
+
+def test_compose_builds_the_cabinet_with_fresh_ids_in_bus_order(tmp_path):
+    out = tmp_path / "x.project"
+    r = mekit.compose("TM241CE40T/U", ["TM3DI32K", "TM3XTRA1", "TM3DI16K", "TM3DI32K"], str(out))
+    assert r["devices"] == ["Module_1", "Module_2", "Module_3"] and r["partial"] == []
+    d = plctpl.describe(str(out))
+    assert d["modules"] == ["TM3DI32K", "TM3DI16K", "TM3DI32K"] and d["order_known"]
+    p = meproject.MEProject.open(str(out))
+    mods = [n for n in p.objects() if n.name.startswith("Module_")]
+    lm = {n.name: M.format_node(p.object(n)) for n in mods}
+    guids = lambda t: set(__import__("re").findall(r"Lm\w*Guid: \S+ = '([0-9a-f-]{36})'", "\n".join(t)))  # noqa: E731
+    assert not guids(lm["Module_1"]) & guids(lm["Module_3"])       # two TM3DI32K: own logical GUIDs each
+    rows = {}
+    for row in p.io_channels():
+        rows.setdefault(row["device"], set()).add(row["channel"])
+    assert {f"I{i}" for i in range(32)} <= rows["Module_1"] and {f"I{i}" for i in range(16)} <= rows["Module_2"]
+    p.set_io("Module_3", "I31", "x")      # a channel of the new module takes a variable
+    try:
+        mekit.compose("TM241CE40R", ["TM3DI32K"], str(tmp_path / "y.project"))
+        raise AssertionError
+    except mekit.KitError as e:
+        assert "TM241CE40R" in str(e)
+
+
+def test_build_without_any_template_composes_the_cabinet(tmp_path):
+    """Regression: with an empty library and no Machine Expert the build stopped on «нет шаблона»."""
+    st = tmp_path / "proj" / "_work" / "st"
+    st.mkdir(parents=True)
+    (st / "project.json").write_text(json.dumps({"name": "Line", "controller": "TM241CE40T + 2×TM3DI32K + TM3DI16K",
+                                                 "tasks": [{"name": "MAST", "interval": "20ms", "pous": ["Main"]}]}))
+    (st / "Main.st").write_text("PROGRAM Main\nVAR\n\tx: BOOL;\nEND_VAR\n\nx := NOT x;\n", encoding="utf-8")
+    env = {**__import__("os").environ, "SYSAI_ME_TEMPLATES": str(tmp_path / "empty")}
+    env.pop("SYSAI_HOME", None)
+    out = tmp_path / "proj" / "plc" / "Line.project"
+    r_pick, r_build = _server([("plc_templates", {"controller": "TM241CE40T + 2×TM3DI32K + TM3DI16K"}),
+                               ("plc_project_build", {"src_dir": str(st), "out_file": str(out)})], env)
+    assert "соберёт контроллер и модули с нуля" in r_pick["content"][0]["text"]
+    text = r_build["content"][0]["text"]
+    assert not r_build.get("isError"), text
+    assert "собраны с нуля" in text and "сходится" in text
+    d = plctpl.describe(str(out))
+    assert plctpl.model(d["controller"]) == "TM241CE40T" and d["modules"] == ["TM3DI32K", "TM3DI32K", "TM3DI16K"]

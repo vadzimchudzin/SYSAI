@@ -2,7 +2,7 @@
 name: plc-kit
 kind: mcp
 description: Читает, проверяет и собирает программу ПЛК Schneider Machine Expert / CODESYS на языках ST и LD без Machine Expert — в том числе сам файл .project (читает любой и пишет настоящий из папки ST и шаблона), программы, блоки, переменные, адреса Modbus, каналы ввода-вывода, теги для панели (Modbus и OPC UA), стиль проекта, PLCopen XML; спецификация объекта и программа по ней; решает связь панели и контроллера по моделям из ТЗ и ведёт этапы проекта «под ключ». Экраны панели — не здесь: ONI это oni-project, EasyBuilder это ebpro-cmtp, Haiwell Happy это haiwell-happy.
-version: 2.10.0
+version: 2.11.0
 run: python server.py
 platform: any
 tools: plc_info, plc_pous, plc_pou, plc_variables, plc_addresses, plc_hmi_tags, plc_tag_check, plc_check, plc_style, plc_style_save, plc_style_list, plc_style_show, plc_link, plc_package, plc_stage_update, plc_spec_new, plc_spec_check, plc_generate, plc_export_st, plc_build, plc_formats, hw_panel, hw_plc, plc_channels, plc_templates, me_devices, plc_units, hw_modules, plc_export, plc_project_build, plc_project_template, plc_io, plc_io_map
@@ -311,6 +311,14 @@ POU на лестнице пишется в том же `.st`: объявлен�
 ответ называет ближайшие и чем они отличаются. Готовый проект → в библиотеку: `plc_project_template {path,
 to_library: true}` (программа вынута, каналы очищены). Шаблоны — проекты компании: они лежат на ПК и на диске, не в
 этом репозитории.
+
+**С нуля, без шаблона.** Нет подходящего шаблона — `plc_project_build` собирает контроллер и модули сам из набора
+устройств `catalog/me_kit/<контроллер>.project` (`mekit`): объекты устройств Machine Expert одной модели совпадают
+байт в байт, кроме своих GUID, имени и переменных на каналах, поэтому набор хранит по одному чистому объекту на
+модель, а сборка даёт каждому модулю новые GUID и имя `Module_N` по порядку на шине. Сейчас в наборе TM241CE40T и
+TM3DI16K, TM3DI32K, TM3DQ32TK, TM3DQ16TK (у TM3DQ16TK в наборе 5 каналов из 16 — остальные назначаются в Machine
+Expert). Набор без программы и без данных заказчиков; пополняется `tools/re/me_kit.py` из любого проекта с нужными
+моделями. Machine Expert на стенде — проверка: открыть и скомпилировать.
 
 Объект устройства (контроллер TM241 и модули TM3 на шине) берёт идентификаторы из репозитория устройств
 Machine Expert 2.2: `me_devices` с `controller` и `modules` по порядку даёт `type`, `id`, `version` каждого
