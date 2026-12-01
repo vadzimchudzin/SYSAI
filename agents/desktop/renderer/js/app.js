@@ -540,7 +540,11 @@ function keepGoing(conv, stopReason) {
   const lastText = last && last.type === 'agent' ? last.text : '';
   if (!shouldNudge({ stopReason, lastText, nudges: conv.nudges || 0, queued: (conv.queue || []).length })) return;
   conv.nudges = (conv.nudges || 0) + 1;
-  setTimeout(() => { if (!conv.running) send({ text: NUDGE_TEXT, files: [] }, conv, { auto: true }); }, 600);
+  // разговор удалили за эти 600 мс — не толкаем: удалённый разговор не должен снова запускать инструменты
+  setTimeout(() => {
+    if (conv.running || S.convs.get(conv.id) !== conv) return;
+    send({ text: NUDGE_TEXT, files: [] }, conv, { auto: true });
+  }, 600);
 }
 
 // Ход кончился: первое из очереди этого разговора уходит само (после «Остановить» и ошибки — нет, ждёт человека).

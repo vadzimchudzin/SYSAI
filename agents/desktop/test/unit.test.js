@@ -3076,4 +3076,5 @@ test('рой: человек не даёт рою задание в окне, п
   assert.ok(!tool.LEAD_MARK.startsWith('Сота роя'));
   const app = fs.readFileSync(path.join(__dirname, '../renderer/js/app.js'), 'utf8');
   assert.match(app, /keepGoing\(conv, stopReason\)/);
+  assert.match(app, /S\.convs\.get\(conv\.id\) !== conv\) return;/, 'удалённый разговор не толкаем');
 });
