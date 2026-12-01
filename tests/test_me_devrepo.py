@@ -51,6 +51,8 @@ def test_unknown_or_missing_device_is_an_error():
         hwcat.me_device('TM3DIA8')  # in the catalogue, no device in the ME 2.2 repository
     with pytest.raises(hwcat.MeDeviceError):
         hwcat.me_device_tree('XYZ', [])
+    with pytest.raises(hwcat.MeDeviceError):
+        hwcat.me_device_tree('TM241CE40R', ['TM241CE24T'])  # a controller is not an IO-bus module
 
 
 def test_me_devices_tool_on_the_server():

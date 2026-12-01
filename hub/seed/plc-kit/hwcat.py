@@ -373,7 +373,10 @@ def me_device_tree(controller: str, modules: list) -> dict:
         raise MeDeviceError(f'{cpu["model"]}: модулей TM3 {len(io)}, можно не больше {limit}'
                             + ('' if expanded else ' (14 — с TM3XTRA1 + TM3XREC1)'))
     tree = {'controller': dict(model=cpu['model'], **me_device(cpu['model'])), 'io_bus': []}
+    known = {norm(x['model']) for x in doc.get('modules', [])}
     for slot, m in enumerate(modules, 1):
+        if norm(m) not in known:
+            raise MeDeviceError(f'{m}: это не модуль TM3 из каталога (слот {slot})')
         row = me_device(m)
         tree['io_bus'].append(dict(slot=slot, model=norm(m), **row))
     return tree
