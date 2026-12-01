@@ -373,6 +373,9 @@ def me_device_tree(controller: str, modules: list) -> dict:
         raise MeDeviceError(f'{cpu["model"]}: модулей TM3 {len(io)}, можно не больше {limit}'
                             + ('' if expanded else ' (14 — с TM3XTRA1 + TM3XREC1)'))
     if expanded:
+        tx, rx = bus.index('TM3XTRA1'), bus.index('TM3XREC1')
+        if rx != tx + 1:
+            raise MeDeviceError(f'{cpu["model"]}: TM3XREC1 должен идти сразу после TM3XTRA1')
         local = [m for m in bus[:bus.index('TM3XTRA1')] if m in io]
         per = cpu.get('max_modules') or 7
         if len(local) > per or len(io) - len(local) > per:

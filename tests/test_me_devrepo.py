@@ -45,6 +45,10 @@ def test_device_tree_order_and_limits():
         hwcat.me_device_tree('TM241CE40R', ['TM3DI16'] * 8)
     with pytest.raises(hwcat.MeDeviceError):  # 8 local before the bus extension
         hwcat.me_device_tree('TM241CE40R', ['TM3DI16'] * 8 + ['TM3XTRA1', 'TM3XREC1'])
+    with pytest.raises(hwcat.MeDeviceError):  # receiver before transmitter / modules between them
+        hwcat.me_device_tree('TM241CE40R', ['TM3XREC1', 'TM3XTRA1'])
+    with pytest.raises(hwcat.MeDeviceError):
+        hwcat.me_device_tree('TM241CE40R', ['TM3XTRA1', 'TM3DI16', 'TM3XREC1'])
     assert len(hwcat.me_device_tree('TM241CE40R', ['TM3DI16'] * 7 + ['TM3XTRA1', 'TM3XREC1', 'TM3DI8'])['io_bus']) == 10
 
 
