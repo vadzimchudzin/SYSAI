@@ -36,7 +36,7 @@ export const WINDOW_TOOL = { show_file: 'Показывает файл', open_fi
 const TOOL_WORDS = {
   plc_stage_update: 'этап', plc_generate: 'пишет программу', plc_project_build: 'собирает проект', plc_build: 'собирает',
   plc_check: 'проверяет программу', plc_spec_check: 'проверяет спецификацию', plc_spec_new: 'новая спецификация',
-  plc_io_map: 'распределяет каналы', plc_channels: 'каналы контроллера', plc_hmi_tags: 'теги панели', me_build: 'компилирует', me_create: 'создаёт проект',
+  plc_io_map: 'распределяет каналы', plc_channels: 'каналы контроллера', plc_templates: 'ищет шаблон', plc_hmi_tags: 'теги панели', me_build: 'компилирует', me_create: 'создаёт проект',
   me_update: 'обновляет проект', me_online: 'контроллер', me_scan: 'ищет контроллеры', me_open: 'открывает проект',
   me_export: 'достаёт программу', plc_read: 'читает переменные', plc_watch: 'наблюдает', plc_scan: 'ищет в сети',
   cmtp_render: 'рисует окно', cmtp_edit: 'правит проект', cmtp_check: 'проверяет экраны', cmtp_scene: 'читает окно',

@@ -2,10 +2,10 @@
 name: plc-kit
 kind: mcp
 description: Читает, проверяет и собирает программу ПЛК Schneider Machine Expert / CODESYS на языках ST и LD без Machine Expert — в том числе сам файл .project (читает любой и пишет настоящий из папки ST и шаблона), программы, блоки, переменные, адреса Modbus, каналы ввода-вывода, теги для панели (Modbus и OPC UA), стиль проекта, PLCopen XML; спецификация объекта и программа по ней; решает связь панели и контроллера по моделям из ТЗ и ведёт этапы проекта «под ключ». Экраны панели — не здесь: ONI это oni-project, EasyBuilder это ebpro-cmtp, Haiwell Happy это haiwell-happy.
-version: 2.9.0
+version: 2.10.0
 run: python server.py
 platform: any
-tools: plc_info, plc_pous, plc_pou, plc_variables, plc_addresses, plc_hmi_tags, plc_tag_check, plc_check, plc_style, plc_style_save, plc_style_list, plc_style_show, plc_link, plc_package, plc_stage_update, plc_spec_new, plc_spec_check, plc_generate, plc_export_st, plc_build, plc_formats, hw_panel, hw_plc, plc_channels, me_devices, plc_units, hw_modules, plc_export, plc_project_build, plc_project_template, plc_io, plc_io_map
+tools: plc_info, plc_pous, plc_pou, plc_variables, plc_addresses, plc_hmi_tags, plc_tag_check, plc_check, plc_style, plc_style_save, plc_style_list, plc_style_show, plc_link, plc_package, plc_stage_update, plc_spec_new, plc_spec_check, plc_generate, plc_export_st, plc_build, plc_formats, hw_panel, hw_plc, plc_channels, plc_templates, me_devices, plc_units, hw_modules, plc_export, plc_project_build, plc_project_template, plc_io, plc_io_map
 requires: python>=3.11
 ---
 # ПЛК: Machine Expert / CODESYS, языки ST и LD
@@ -302,6 +302,15 @@ POU на лестнице пишется в том же `.st`: объявлен�
 период не как `20ms`. Имя, которого нет в проекте, — предупреждение: оно может быть из библиотеки.
 
 ## Файл `.project`: новый проект без Machine Expert
+
+**Библиотека шаблонов.** `plc_templates` ищет готовые `.project` без программы в папках `SYSAI_ME_TEMPLATES`,
+`<SYSAI>/templates/me`, `<проект>/materials`, `<проект>/_work/templates` и по `controller` (или `project_dir` + `unit`)
+называет подходящий: тот же контроллер (TM241CE40T/U = TM241CE40T) и те же модули TM3 на шине по порядку.
+Модель берётся из самого файла (`DefaultDeviceInfo.OrderNumber`), имя файла не важно. `plc_project_build` без
+`template_file` и без готового `out_file` берёт подходящий шаблон сам (`io: clear` по умолчанию). Нет подходящего —
+ответ называет ближайшие и чем они отличаются. Готовый проект → в библиотеку: `plc_project_template {path,
+to_library: true}` (программа вынута, каналы очищены). Шаблоны — проекты компании: они лежат на ПК и на диске, не в
+этом репозитории.
 
 Объект устройства (контроллер TM241 и модули TM3 на шине) берёт идентификаторы из репозитория устройств
 Machine Expert 2.2: `me_devices` с `controller` и `modules` по порядку даёт `type`, `id`, `version` каждого

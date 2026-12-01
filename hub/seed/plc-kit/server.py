@@ -25,9 +25,10 @@ import plcspec  # noqa: E402
 import plcstage  # noqa: E402
 import plcunits  # noqa: E402
 import plcstyle  # noqa: E402
+import plctpl  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.9.0"
+VERSION = "2.10.0"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
@@ -274,6 +275,16 @@ TOOLS = [
          "project_dir": {"type": "string", "description": "Или папка проекта"}, "unit": UNIT,
          "all": {"type": "boolean", "description": "Вернуть все каналы списком (rows), а не только первый и последний"}},
         ()),
+    _ro("plc_templates", "Библиотека шаблонов Machine Expert",
+        "Шаблоны .project (контроллер с модулями, без программы), которые агент берёт сам, а не спрашивает у инженера. "
+        "Ищет в папках SYSAI_ME_TEMPLATES, <SYSAI>/templates/me, <проект>/materials и <проект>/_work/templates. "
+        "С controller (или project_dir + unit — тогда project.controller спецификации) — какой шаблон подходит: "
+        "тот же контроллер и те же модули на шине по порядку; иначе — ближайшие и чем они отличаются. "
+        "plc_project_build без template_file берёт подходящий шаблон отсюда сам.",
+        {"controller": {"type": "string", "description": "«TM241CE40T + 3×TM3DI32K + TM3DQ32TK»"},
+         "project_dir": {"type": "string"}, "unit": UNIT,
+         "folder": {"type": "string", "description": "Ещё папка с шаблонами (например, папка с диска)"}},
+        ()),
     _ro("me_devices", "Дерево устройств Machine Expert 2.2: TM241 и модули TM3",
         "Идентификаторы устройств Machine Expert 2.2 (type, id, version из репозитория устройств ME 2.2) для "
         "контроллера TM241 и модулей TM3 на шине, по порядку слотов. Проверяет лимит: 7 модулей, 14 с TM3XTRA1 + "
@@ -350,7 +361,9 @@ TOOLS = [
         "переназначьте plc_io_map; clear_io — снять переменные со всех каналов (чистый шаблон).",
         {"path": PROJECT, "out_file": {"type": "string", "description": r"Куда записать шаблон .project"},
          "overwrite": {"type": "boolean"},
-         "clear_io": {"type": "boolean", "description": "Снять переменные со всех каналов ввода-вывода"}}, ("path", "out_file")),
+         "clear_io": {"type": "boolean", "description": "Снять переменные со всех каналов ввода-вывода"},
+         "to_library": {"type": "boolean", "description": "Положить в библиотеку шаблонов (plc_templates): каналы "
+                        "очищаются, имя — по контроллеру и модулям; out_file не нужен"}}, ("path",)),
     _ro("plc_io", "Каналы ввода-вывода",
         "Каналы контроллера и модулей из файла .project с переменными на них: устройство, канал (I0, Q3, IW0…), "
         "направление, тип, описание, переменная. «Application.Имя» — переменная программы; new_variable — переменную "
@@ -458,6 +471,46 @@ def _controller_of(args) -> tuple:
             return said, os.path.relpath(spec_file, base).replace(os.sep, "/")
     said = _decided(base, unit).get("controller", "")
     return (said, "pipeline.json facts") if said else ("", "")
+
+
+def _project_of(path: str) -> str:
+    """The project folder of a path inside it (the folder that holds _work), or ''."""
+    d = os.path.abspath(path or "")
+    while d and os.path.dirname(d) != d:
+        if os.path.isdir(os.path.join(d, "_work")):
+            return d
+        d = os.path.dirname(d)
+    return ""
+
+
+def _tpl_diff(t: dict) -> str:
+    d = t.get("diff") or {}
+    parts = []
+    if d.get("missing"):
+        parts.append("нет " + ", ".join(d["missing"]))
+    if d.get("extra"):
+        parts.append("лишние " + ", ".join(d["extra"]))
+    if d.get("order"):
+        parts.append(d["order"])
+    return "; ".join(parts) or "тот же состав"
+
+
+def _auto_template(src_dir: str):
+    """The library template for the controller of project.json in the ST folder, or None when it names none."""
+    try:
+        with open(os.path.join(src_dir, "project.json"), encoding="utf-8") as f:
+            ctl = str((json.load(f) or {}).get("controller") or "")
+    except (OSError, ValueError):
+        return None
+    if not ctl.strip():
+        return None
+    try:
+        got = plcchan.channels(ctl)
+    except plcchan.ChannelError:
+        return None
+    if got["program"] != "machine_expert":
+        return None
+    return plctpl.pick(got["controller"], got["modules"], _project_of(src_dir))
 
 
 def _no_spec(base: str, unit: str, file: str) -> str:
@@ -603,7 +656,9 @@ def _call(name, args):
             if rep["signals_without_channel"]:
                 lines.append("Сигналы без канала: " + ", ".join(rep["signals_without_channel"][:30]))
             lines += [f"Замечание: {n}" for n in rep["notes"][:20]]
-            lines.append("Дальше — файл .project (этап build), одно из: (1) Machine Expert на этом ПК (me_find) — me_create "
+            lines.append("Дальше — файл .project (этап build), одно из: (0) шаблон из библиотеки — plc_templates "
+                         f"{{controller}} или сразу plc_project_build {{src_dir: {out_dir}, out_file: plc/<имя>.project}} "
+                         "без template_file: подходящий шаблон (тот же контроллер и модули) он возьмёт сам; (1) Machine Expert на этом ПК (me_find) — me_create "
                          f"{{src_dir: {out_dir}, out_file: plc/<имя>.project}}: проект по модели контроллера с модулями, "
                          "шаблон не нужен; (2) есть готовый проект с тем же контроллером — plc_project_template, затем "
                          "plc_project_build {src_dir, template_file, out_file, io: clear} и plc_io_map с changes из io_map; "
@@ -719,16 +774,29 @@ def _call(name, args):
                                      str(args.get("io") or "keep"))
                 head = f"Новый проект → {out} (шаблон {os.path.basename(args['template_file'])}, контроллер {rep['controller'] or '—'})"
             else:
-                if not os.path.isfile(out):
-                    return _text(f"Файла {out} нет, а без template_file plc_project_build только обновляет готовый файл. "
+                auto = None if os.path.isfile(out) else _auto_template(args["src_dir"])
+                if auto and auto["match"]:
+                    tf = auto["match"]["file"]
+                    rep = plcproj.create(p, tf, out, bool(args.get("overwrite")), bool(args.get("keep_program")),
+                                         str(args.get("io") or "clear"))
+                    head = (f"Новый проект → {out} (шаблон из библиотеки {os.path.basename(tf)}, контроллер "
+                            f"{rep['controller'] or '—'})")
+                elif not os.path.isfile(out):
+                    near = (auto or {}).get("closest") or []
+                    near_txt = ("; ближайшие шаблоны в библиотеке: " + "; ".join(
+                        f"{t['name']} ({_tpl_diff(t)})" for t in near[:3])) if near else ""
+                    return _text(f"Файла {out} нет, а шаблона с тем же контроллером и модулями в библиотеке нет"
+                                 f"{near_txt} (plc_templates). Без шаблона plc_project_build только обновляет готовый файл. "
                                  "Новый проект без шаблона: me_create {src_dir, out_file} на ПК с Machine Expert (me_find) — "
                                  "контроллер и модули он возьмёт из project.json папки. Есть готовый проект с тем же "
                                  "контроллером — plc_project_template, потом сюда с template_file. Нет ни того ни другого — "
                                  "программа в папке готова: этап build — problem («нужен ПК с Machine Expert или "
                                  "проект-образец»), работа идёт дальше, к экранам.", True,
-                                 {"written": False, "next": ["me_create", "plc_project_template", "plc_stage_update"]})
-                rep = plcproj.update(out, p)
-                head = f"Проект обновлён → {out}"
+                                 {"written": False, "closest": near[:3],
+                                  "next": ["me_create", "plc_project_template", "plc_stage_update"]})
+                else:
+                    rep = plcproj.update(out, p)
+                    head = f"Проект обновлён → {out}"
             _CACHE.clear()
             lines = [head, f"создано {len(rep['created'])}, обновлено {len(rep['updated'])}, без изменений {len(rep['kept'])}"
                      + (f", вынуто из шаблона {len(rep['removed'])} ({', '.join(rep['removed'][:30])}"
@@ -770,8 +838,52 @@ def _call(name, args):
                 io_rep[key] = io_rep[key][:50]
             rep["ok"] = not bad
             return _text("\n".join(lines), data=rep)
+        if name == "plc_templates":
+            ctl, src = ("", "")
+            if args.get("controller") or args.get("project_dir"):
+                try:
+                    ctl, src = _controller_of(args)
+                except Exception:
+                    ctl, src = "", ""
+            pd = str(args.get("project_dir") or "")
+            if not ctl:
+                rows = plctpl.scan(pd, str(args.get("folder") or ""))
+                ok = [r for r in rows if not r.get("error")]
+                lines = [f"Шаблонов в библиотеке: {len(ok)}" + (f" (не прочитано {len(rows) - len(ok)})" if len(rows) > len(ok) else "")]
+                lines += [f"- {r['name']}: {r['controller']} + {', '.join(r['modules']) or 'без модулей'}"
+                          + ("" if r["order_known"] else " (модули переименованы)") for r in ok[:40]]
+                if not ok:
+                    lines.append("Папки: " + "; ".join(plctpl.folders(pd, str(args.get("folder") or ""))) +
+                                 ". Положите туда шаблоны (plc_project_template с to_library) — тогда сборка берёт их сама.")
+                return _text("\n".join(lines), data={"templates": rows, "folders": plctpl.folders(pd, str(args.get("folder") or ""))})
+            got = plcchan.channels(ctl)
+            if got["program"] != "machine_expert":
+                return _text(f"{got['controller']} — Haiwell: шаблон Machine Expert не нужен, программу пишет hawell_export.",
+                             data={"match": None})
+            r = plctpl.pick(got["controller"], got["modules"], pd, str(args.get("folder") or ""))
+            want = got["controller"] + (" + " + ", ".join(got["modules"]) if got["modules"] else "")
+            if r["match"]:
+                txt = (f"Подходит {r['match']['name']} ({r['match']['file']}): {want}. plc_project_build без template_file "
+                       "возьмёт его сам.")
+            else:
+                txt = (f"Шаблона для {want} в библиотеке нет (шаблонов {r['count']})."
+                       + ("" if not r["closest"] else " Ближайшие: " + "; ".join(f"{t['name']} — {_tpl_diff(t)}" for t in r["closest"][:3]) + ".")
+                       + " Программа и спецификация от шаблона не зависят. Проект: me_create на ПК с Machine Expert, "
+                         "иначе этап build — problem, дальше экраны.")
+            return _text(txt, data={**r, "want": want})
         if name == "plc_project_template":
-            rep = plcproj.template(args["path"], args["out_file"], bool(args.get("overwrite")), bool(args.get("clear_io")))
+            out_t, clear = str(args.get("out_file") or ""), bool(args.get("clear_io"))
+            if args.get("to_library") and not out_t:
+                d = plctpl.describe(args["path"])
+                lib = plctpl.library_dir(_project_of(args["path"]))
+                if not lib:
+                    return _text("Папки библиотеки нет: задайте SYSAI_ME_TEMPLATES или out_file.", True)
+                os.makedirs(lib, exist_ok=True)
+                stem = "_".join([plctpl.model(d["controller"]) or "ME"] + [plctpl.model(m) for m in d["modules"]])
+                out_t, clear = os.path.join(lib, stem[:150] + ".project"), True
+            if not out_t:
+                return _text("Нужен out_file или to_library: true.", True)
+            rep = plcproj.template(args["path"], out_t, bool(args.get("overwrite")), clear)
             left = rep["channels_with_variables"]
             return _text(f"Шаблон → {rep['out_file']}: контроллер {rep['controller'] or '—'}, устройств {len(rep['devices'])}, "
                          f"задачи {', '.join(rep['tasks']) or '—'}, каналов ввода-вывода {rep['channels']}; вынуто объектов "
