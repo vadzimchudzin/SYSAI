@@ -8,8 +8,10 @@ import pytest
 from app import agent_skills, ai_character, avatars, injection, model_tiers, settings_store, storage
 from app.db import Employee, Note, SessionLocal
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 64
-JPEG = b"\xff\xd8\xff\xe0" + b"\0" * 64
+# the smallest pictures that are whole: a PNG with its header and end chunk, a JPEG with a frame and its end marker
+PNG = (b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + b"\0" * 17 + b"\0\0\0\x0aIDAT" + b"\0" * 14
+       + b"\0\0\0\0IEND\xaeB`\x82")
+JPEG = b"\xff\xd8\xff\xe0" + b"\0" * 20 + b"\xff\xc0" + b"\0" * 60 + b"\xff\xd9"
 
 
 # ----------------------------------------------------------------------------- character
@@ -345,3 +347,96 @@ def test_the_director_says_yes_only_to_what_reaches_many_people_at_once():
     assert agent_skills.route({"type": "remind", "to": "all", "at": None, "topic": "x"}, boss) == "confirm"
     assert agent_skills.route({"type": "meeting_alert_switch", "alert_id": 1, "on": True}, boss) == "confirm"
     assert agent_skills.route({"type": "approve_meeting", "meeting_id": 1}, boss) == "confirm"
+
+
+# ----------------------------------------------------------------------------- review of PR #62
+def test_after_midnight_is_night_not_day():
+    assert ai_character.part_of_day(dt.datetime(2026, 12, 1, 2, 0)) == "ночь"
+    assert ai_character.part_of_day(dt.datetime(2026, 12, 1, 13, 0)) == "день"
+
+
+def test_a_picture_cut_after_its_first_bytes_is_refused(s3):
+    for broken in (b"\xff\xd8\xff", JPEG[:40], PNG[:30], b"RIFF\xff\0\0\0WEBPVP8 "):
+        with pytest.raises(avatars.AvatarError):
+            avatars.check(broken)
+    settings_store.set_many({"ai_photo_key": ""})
+    key = avatars.set_ai_photo(PNG)
+    with pytest.raises(avatars.AvatarError):
+        avatars.set_ai_photo(b"\xff\xd8\xff")
+    assert avatars.ai_key() == key and key in s3.files  # the good photo stays
+
+
+def test_choosing_the_built_in_light_model_beats_the_old_agent_model():
+    settings_store.set_many({"agent_model": "openai/gpt-5-mini"})
+    out = model_tiers.clean({"tier_light": model_tiers.BUILT_IN["light"], "tier_base": "light", "tier_max": "light"})
+    settings_store.set_many(out)
+    assert model_tiers.models()["light"] == model_tiers.BUILT_IN["light"]
+
+
+def test_the_circle_shows_the_level_of_the_message_she_is_thinking_about(monkeypatch):
+    from app import ai_presence, userbot
+    from app.db import ConversationMessage
+    monkeypatch.setattr(userbot, "ai_mode", lambda: True)
+    monkeypatch.setattr(userbot, "me", lambda: {"name": "Алиса"})
+    with SessionLocal() as s:
+        s.add(ConversationMessage(chat_id="5", message_id=1, role="user", status="agent_done", text="a",
+                                  result={"tier": "light"}))
+        s.add(ConversationMessage(chat_id="5", message_id=2, role="user", status="agent_pending", text="b",
+                                  result={"tier": "high"}))
+        s.commit()
+    assert ai_presence.view()["tier"] == "high"
+
+
+def _person_id(name="Ника"):
+    with SessionLocal() as s:
+        e = Employee(name=name)
+        s.add(e)
+        s.commit()
+        return e.id
+
+
+def test_a_broken_docx_is_explained_not_a_server_error(client):
+    eid = _person_id()
+    r = client.post(f"/employees/{eid}/questionnaire", files={"file": ("a.docx", b"PK\x03\x04broken", "application/zip")},
+                    follow_redirects=False)
+    assert r.status_code == 303 and "%D0%BF%D0%BE%D0%B2%D1%80%D0%B5%D0%B6%D0%B4%D1%91%D0%BD" in r.headers["location"]
+
+
+def test_a_long_questionnaire_without_a_model_is_kept_whole():
+    from app import questionnaire
+    eid = _person_id()
+    text = " ".join(f"ответ{i}" for i in range(900))
+    assert questionnaire.apply(eid, text.encode(), "a.txt")["analysed"] is False
+    with SessionLocal() as s:
+        kept = " ".join(n.text for n in s.query(Note).filter_by(employee_id=eid, source="анкета").order_by(Note.id))
+    assert "ответ0 " in kept and "ответ899" in kept
+
+
+def test_a_scan_without_a_vision_model_is_kept_for_later(monkeypatch, s3):
+    from app import doctext, llm, questionnaire
+    eid = _person_id()
+
+    def no_vision(*a, **kw):
+        raise llm.LLMError("нет модели")
+    monkeypatch.setattr(doctext, "extract", no_vision)
+    out = questionnaire.apply(eid, b"%PDF-1.4 scan", "анкета.pdf")
+    assert out["analysed"] is False and out["kept"] in s3.files
+    with SessionLocal() as s:
+        assert "ждёт разбора" in s.query(Note).filter_by(employee_id=eid, source="анкета").one().text
+
+
+@pytest.mark.parametrize("answer", ['{"facts": "Болеет за Динамо"}', '{"facts": 5}', '[1, 2]'])
+def test_a_strange_model_answer_does_not_spoil_the_memory(monkeypatch, answer):
+    from app import llm, questionnaire
+    monkeypatch.setattr(llm, "chat", lambda *a, **kw: answer)
+    eid = _person_id()
+    assert questionnaire.apply(eid, "Люблю чай".encode(), "a.txt")["analysed"] is False
+    with SessionLocal() as s:
+        texts = [n.text for n in s.query(Note).filter_by(employee_id=eid, source="анкета")]
+    assert len(texts) == 1 and "Люблю чай" in texts[0]
+
+
+def test_the_photo_menu_opens_from_the_keyboard(client):
+    eid = _person_id()
+    page = client.get(f"/employees?edit={eid}").text
+    assert 'data-emp-photo tabindex="0"' in page

@@ -200,3 +200,4 @@
 .emp-photo-act.danger { color: var(--red, #e5484d); }
 .emp-photo-act svg { width: 15px; height: 15px; }
 .emp-photo-off { margin: 0 16px 8px; }
+.emp-photo:focus-visible { outline: 2px solid var(--clay, #c98179); outline-offset: 3px; border-radius: 50%; }

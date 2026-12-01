@@ -65,3 +65,4 @@
   .ai-grid { grid-template-columns: 1fr; }
   .ai-dial { grid-template-columns: 1fr 1fr 24px; }
 }
+.ai-hero-pic:focus-visible { outline: 2px solid var(--accent, #c98179); outline-offset: 4px; border-radius: 50%; }

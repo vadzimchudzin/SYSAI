@@ -1457,12 +1457,15 @@ async def employee_questionnaire(request: Request, eid: int, file: UploadFile = 
     guard_admin(request)
     from . import questionnaire
     try:
-        found = questionnaire.apply(eid, await file.read(10 * 1024 * 1024), file.filename or "",
-                                    author=current_user(request).get("username", ""))
+        from starlette.concurrency import run_in_threadpool
+        data = await file.read(10 * 1024 * 1024)
+        # the model may think for a minute: off the event loop, so other pages keep answering
+        found = await run_in_threadpool(questionnaire.apply, eid, data, file.filename or "",
+                                        current_user(request).get("username", ""))
     except questionnaire.QuestionnaireError as exc:
         return RedirectResponse(f"/employees?edit={eid}&photo_msg=" + quote(str(exc)), 303)
     text = ("Анкета разобрана: манера общения и факты добавлены в карточку и память" if found["analysed"]
-            else "Анкета сохранена в память; разобрать её не удалось — нет модели")
+            else "Анкета сохранена; разобрать её сейчас не удалось — модель недоступна")
     return RedirectResponse(f"/employees?edit={eid}&photo_msg=" + quote(text), 303)
 
 

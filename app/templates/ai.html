@@ -3,7 +3,7 @@
 {% block body %}
 {% set t = today %}
 <section class="ai-hero">
-  <div class="ai-hero-pic">
+  <div class="ai-hero-pic" tabindex="0" role="button" aria-haspopup="menu" aria-label="Фото: открыть меню">
     {% if photo %}<img src="/avatars/ai" alt="Фото ИИ-сотрудницы">{% else %}<span>{{ ai_name[:1] }}</span>{% endif %}
     <i class="ai-dot {{ 'on' if account.connected }}" title="{{ 'аккаунт Telegram подключён' if account.connected else 'аккаунт Telegram не подключён' }}"></i>
     <div class="ai-pop" role="menu">

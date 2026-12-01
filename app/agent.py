@@ -1231,6 +1231,8 @@ def _process(row_id: int) -> None:
                                                      moment=dt.datetime.now(userbot._zone()))
         seen_text = injection.neutralize(text)
         tier, model = model_tiers.pick(text, files=len(_received_ids(result)), suspicious=bool(tricks))
+        result["tier"] = tier
+        _store(row_id, result)  # the A2A circle shows the level while she is still thinking
         while True:
             try:
                 decision = decide(ctx, seen_text, person, model=model, label=f"message {row_id}",

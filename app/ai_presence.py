@@ -28,7 +28,8 @@ def view(stamp=None) -> dict:
         last = (s.query(ConversationMessage).filter(ConversationMessage.role == "assistant")
                 .order_by(ConversationMessage.id.desc()).first())
         recent_user = (s.query(ConversationMessage)
-                       .filter(ConversationMessage.role == "user", ConversationMessage.status == "agent_done")
+                       .filter(ConversationMessage.role == "user",
+                               ConversationMessage.status.in_(("agent_done",) + WAITING))
                        .order_by(ConversationMessage.id.desc()).first())
     answered = _aware(last.created_at) if last is not None else None
     active = bool(waiting) or bool(answered and answered >= since)

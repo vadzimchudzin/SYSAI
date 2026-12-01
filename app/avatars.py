@@ -28,6 +28,21 @@ def kind_of(data: bytes) -> str:
     return ""
 
 
+def whole(data: bytes, kind: str) -> bool:
+    """Is the picture complete, not only its first bytes? (No image library on the server: the structure is checked —
+    a JPEG has a frame and its end marker, a PNG its header and end chunk, a WebP the size its RIFF header says.)"""
+    if kind == "jpeg":
+        tail = data[-64:].rstrip(b"\0")
+        return len(data) > 64 and tail.endswith(b"\xff\xd9") and any(
+            b"\xff" + bytes([m]) in data for m in (0xC0, 0xC1, 0xC2))
+    if kind == "png":
+        return len(data) > 45 and data[12:16] == b"IHDR" and b"IEND" in data[-12:]
+    if kind == "webp":
+        size = int.from_bytes(data[4:8], "little")
+        return len(data) > 20 and size + 8 in (len(data), len(data) - 1) and data[12:15] == b"VP8"
+    return False
+
+
 def check(data: bytes) -> str:
     if not data:
         raise AvatarError("Файл пустой")
@@ -36,6 +51,8 @@ def check(data: bytes) -> str:
     kind = kind_of(data)
     if not kind:
         raise AvatarError("Нужна картинка JPEG, PNG или WebP")
+    if not whole(data, kind):
+        raise AvatarError("Картинка повреждена или загрузилась не до конца")
     return kind
 
 

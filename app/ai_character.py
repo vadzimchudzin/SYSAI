@@ -80,7 +80,7 @@ def manner(character: dict | None = None) -> str:
 
 def part_of_day(moment: dt.datetime) -> str:
     h = moment.hour
-    return "утро" if 5 <= h < 12 else "день" if h < 17 else "вечер" if h < 23 else "ночь"
+    return "утро" if 5 <= h < 12 else "день" if 12 <= h < 17 else "вечер" if 17 <= h < 23 else "ночь"
 
 
 def greeting_hint(*, director: bool, already_talking: bool, moment: dt.datetime) -> str:

@@ -100,7 +100,8 @@ def clean(form) -> dict:
             raise ValueError(f"Некорректный идентификатор модели уровня «{TIER_RU[tier]}»")
         if tier == "free" and value and value != "openrouter/free" and not value.endswith(":free"):
             raise ValueError("Для уровня «Обычный» нужна openrouter/free или модель с суффиксом :free")
-        if value and value != BUILT_IN[tier]:
+        # «Лёгкий» is kept even when it equals the built-in model: otherwise the older agent_model would take over
+        if value and (tier == "light" or value != BUILT_IN[tier]):
             tiers[tier] = value
     b = str(form.get("tier_base") or "light")
     m = str(form.get("tier_max") or "medium")
