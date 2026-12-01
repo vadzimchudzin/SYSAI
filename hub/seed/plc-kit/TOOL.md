@@ -2,10 +2,10 @@
 name: plc-kit
 kind: mcp
 description: Читает, проверяет и собирает программу ПЛК Schneider Machine Expert / CODESYS на языках ST и LD без Machine Expert — в том числе сам файл .project (читает любой и пишет настоящий из папки ST и шаблона), программы, блоки, переменные, адреса Modbus, каналы ввода-вывода, теги для панели (Modbus и OPC UA), стиль проекта, PLCopen XML; спецификация объекта и программа по ней; решает связь панели и контроллера по моделям из ТЗ и ведёт этапы проекта «под ключ». Экраны панели — не здесь: ONI это oni-project, EasyBuilder это ebpro-cmtp, Haiwell Happy это haiwell-happy.
-version: 2.6.1
+version: 2.8.0
 run: python server.py
 platform: any
-tools: plc_info, plc_pous, plc_pou, plc_variables, plc_addresses, plc_hmi_tags, plc_tag_check, plc_check, plc_style, plc_style_save, plc_style_list, plc_style_show, plc_link, plc_package, plc_stage_update, plc_spec_new, plc_spec_check, plc_generate, plc_export_st, plc_build, plc_formats, hw_panel, hw_plc, plc_units, hw_modules, plc_export, plc_project_build, plc_project_template, plc_io, plc_io_map
+tools: plc_info, plc_pous, plc_pou, plc_variables, plc_addresses, plc_hmi_tags, plc_tag_check, plc_check, plc_style, plc_style_save, plc_style_list, plc_style_show, plc_link, plc_package, plc_stage_update, plc_spec_new, plc_spec_check, plc_generate, plc_export_st, plc_build, plc_formats, hw_panel, hw_plc, me_devices, plc_units, hw_modules, plc_export, plc_project_build, plc_project_template, plc_io, plc_io_map
 requires: python>=3.11
 ---
 # ПЛК: Machine Expert / CODESYS, языки ST и LD
@@ -291,6 +291,12 @@ POU на лестнице пишется в том же `.st`: объявлен�
 период не как `20ms`. Имя, которого нет в проекте, — предупреждение: оно может быть из библиотеки.
 
 ## Файл `.project`: новый проект без Machine Expert
+
+Объект устройства (контроллер TM241 и модули TM3 на шине) берёт идентификаторы из репозитория устройств
+Machine Expert 2.2: `me_devices` с `controller` и `modules` по порядку даёт `type`, `id`, `version` каждого
+устройства и проверяет лимит модулей (7, с TM3XTRA1 + TM3XREC1 — 14). Каталог: `catalog/plc_schneider.json`,
+поле `me_device`, источник — `me_device_source`; обновить — `tools/re/me_devrepo.py <папка V2.2\Devices>`.
+Сами файлы `device.xml` Schneider в репозиторий не кладём. Нет описания в ME 2.2: TM3DIA8, TM3XFHSC202G, TM3XHSC202G.
 
 ```
 _work/st/               папка ST: project.json + *.st         (пишет агент, проверяет plc_check)

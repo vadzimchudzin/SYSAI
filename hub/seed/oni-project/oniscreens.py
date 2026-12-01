@@ -15,6 +15,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import onibase
 import oniproj
 import onitpl
 
@@ -106,11 +107,10 @@ def _esc(text: str) -> str:
             .replace('"', "&quot;"))
 
 
-def _window_xml(window_id: str, name: str, width: int, height: int, objects: list) -> bytes:
-    head = ('<HMIWindowInfo xmlns="%s" xmlns:i="%s"><UniqueId>%s</UniqueId><Name>%s</Name>'
-            '<Width>%d</Width><Height>%d</Height><GraphicsName/>'
-            % (NS.strip("{}"), XSI, window_id, _esc(name), width, height))
-    return (head + "".join(objects) + "</HMIWindowInfo>").encode("utf-8")
+def _window_xml(window_id: str, name: str, width: int, height: int, objects: list, number: int = 1) -> bytes:
+    """Окно так, как его пишет ONI: объекты внутри `<Graphicses>`, номер окна и GUID."""
+    return onitpl.WINDOW.format(uid=window_id, objects="".join(objects), h=height, w=width, id=number,
+                                name=_esc(name)).encode("utf-8")
 
 
 def _role_ru(role: str) -> str:
@@ -171,12 +171,17 @@ def _params_of(m: dict) -> list:
 
 
 def build(spec: dict, out, resolution: str = "1024x768", device: str = "Modbus_TCP",
-          title: str = "", start_bit: int = 0, start_word: int = 1001) -> dict:
+          title: str = "", start_bit: int = 0, start_word: int = 1001, panel: str = "",
+          oni_home: str = "", plc_ip: str = "192.168.0.10", plc_port: int = 502) -> dict:
     """Собрать проект экранов из спецификации.
 
-    -> {'project', 'panel', 'windows': [...], 'map': [...], 'unwired': [...]}. `map` — карта адресов: что за
-    сигнал, бит это или слово, какой регистр. `unwired` — сигналы без канала в спецификации: на экране они
-    есть, но читать им нечего, и это сказано, а не спрятано.
+    -> {'project', 'panel', 'windows': [...], 'map': [...], 'unwired': [...], 'base'}. `map` — карта адресов:
+    что за сигнал, бит это или слово, какой регистр. `unwired` — сигналы без канала в спецификации: на экране
+    они есть, но читать им нечего, и это сказано, а не спрятано.
+
+    `panel` — модель панели (артикул ONI): тогда проект начинается с шаблона этой модели из установленной ONI
+    Visual Studio (`onibase`) — системные окна, модель в ConnectInfo, разрешение по модели, а `resolution`
+    не нужен. Без `panel` проект собирается без шаблона, и `base` в ответе говорит, что ONI может его не открыть.
     """
     if not isinstance(spec, dict):
         raise ScreenError("спецификация не прочитана: нужен разобранный project.spec.json")
@@ -194,11 +199,21 @@ def build(spec: dict, out, resolution: str = "1024x768", device: str = "Modbus_T
     root = Path(str(out))
     if (root / "HMI" / "Frame").exists() and list((root / "HMI" / "Frame").rglob("*.wcfg")):
         raise ScreenError(f"в папке уже есть проект экранов: {root}")
+    base = None
+    if str(panel or "").strip():
+        try:
+            chosen = onibase.pick(panel, oni_home or None)
+            base = onibase.unpack(chosen, root, root.name)
+        except onibase.BaseError as exc:
+            raise ScreenError(str(exc)) from None
+        one = oniproj.resolution_of(chosen["w"], chosen["h"])
     (root / "HMI" / "Frame" / "Basic").mkdir(parents=True, exist_ok=True)
     (root / "HMI" / "System").mkdir(parents=True, exist_ok=True)
 
     device_id = str(uuid.uuid4())
     width, height = one["w"], one["h"]
+    main_id = onibase.start_window(root) or onibase.window_guid(root.name, "main")
+    win_of = {}
     head = str(title or (spec.get("project") or {}).get("name") or "Мнемосхема")
 
     bit, word = int(start_bit), int(start_word)
@@ -271,14 +286,15 @@ def build(spec: dict, out, resolution: str = "1024x768", device: str = "Modbus_T
         if alarm:
             objs.append(_lamp(x + 140, y + 48, 22, device_id, alarm["addr"]["register"], alarm["addr"]["bit"]))
             objs.append(_text(x + 168, y + 48, 110, 22, _role_ru(alarm["role"]), z=2, fs=13))
-        objs.append(_nav(x + tile_w - 100, y + 44, 88, 32, "Открыть", f"win-{p['id']}"))
-    windows.append(("win-main", head, objs))
+        win_of[p["id"]] = onibase.window_guid(root.name, "mech:" + p["id"])
+        objs.append(_nav(x + tile_w - 100, y + 44, 88, 32, "Открыть", win_of[p["id"]]))
+    windows.append((main_id, head, objs))
 
     # --- экран на каждый механизм: сигналы лампами, задание числом, пуск и стоп
     for p in plan:
         objs = [_text(24, 16, width - 200, 40, p["title"], z=1, fs=24),
                 _line(24, 62, width - 48, z=1),
-                _nav(width - 140, 16, 116, 34, "Назад", "win-main")]
+                _nav(width - 140, 16, 116, 34, "Назад", main_id)]
         y = 84
         for s in p["signals"]:
             if y + 30 > height - 90:
@@ -298,37 +314,37 @@ def build(spec: dict, out, resolution: str = "1024x768", device: str = "Modbus_T
             y += 34
         objs.append(_button(24, height - 68, 140, 40, "Пуск", device_id, p["start"]["register"], p["start"]["bit"]))
         objs.append(_button(180, height - 68, 140, 40, "Стоп", device_id, p["stop"]["register"], p["stop"]["bit"]))
-        windows.append((f"win-{p['id']}", p["title"], objs))
+        windows.append((win_of.get(p["id"]) or onibase.window_guid(root.name, "mech:" + p["id"]), p["title"], objs))
 
+    taken = onibase.numbers_in_use(root, skip={w for w, _, _ in windows})
+    free = (n for n in range(1, onibase.SYSTEM_WINDOWS) if n not in taken)
     for window_id, name, objs in windows:
+        number = next(free)
         (root / "HMI" / "Frame" / "Basic" / f"{window_id}.wcfg").write_bytes(
-            _window_xml(window_id, name, width, height, objs))
+            _window_xml(window_id, name, width, height, objs, number))
 
-    fsprj = ('<Project xmlns="%s" xmlns:i="%s"><Version>1.0</Version>'
-             '<SoftwareVersion>2.8.11916.0</SoftwareVersion></Project>' % (NS.strip("{}"), XSI))
-    (root / f"{root.name}.fsprj").write_bytes(fsprj.encode("utf-8"))
-
-    conn = ('<HMIProjectInfo xmlns="%s" xmlns:i="%s"><DeviceId>%s</DeviceId>'
-            '<EthernetConnectionInfo><EthernetHMIInfos/><EthernetPLCInfos/><InternetPLCInfos>'
-            '<InternetPLCInfo><DeviceAlias>Device1</DeviceAlias><PLCName>%s</PLCName><PLCID>400</PLCID>'
-            '<DefaultStation>1</DefaultStation></InternetPLCInfo></InternetPLCInfos></EthernetConnectionInfo>'
-            '</HMIProjectInfo>' % (NS.strip("{}"), XSI, device_id, _esc(device)))
-    (root / "HMI" / "System" / "ConnectInfo.cfg").write_bytes(conn.encode("utf-8"))
-
-    glob = ('<GlobalConfigInfo xmlns="%s" xmlns:i="%s"><InitWindow>win-main</InitWindow></GlobalConfigInfo>'
-            % (NS.strip("{}"), XSI))
-    (root / "HMI" / "System" / "GlobalConfigInfo.cfg").write_bytes(glob.encode("utf-8"))
+    onibase.write_system(root, main_id, device_id, device, plc_ip, plc_port)
 
     made = oniproj.Project(root)
-    return {"project": str(root), "panel": made.panel(), "title": head,
-            "windows": [w.as_dict() for w in made.windows],
-            "objects": sum(len(w.objects) for w in made.windows),
+    ours = {w for w, _, _ in windows}
+    return {"project": str(root), "panel": made.panel(), "title": head, "init_window": main_id,
+            "windows": [w.as_dict() for w in made.windows if w.id in ours],
+            "objects": sum(len(w.objects) for w in made.windows if w.id in ours),
             "addresses": len(made.addresses()), "map": addr_map, "unwired": unwired,
-            "devices": made.devices}
+            "devices": made.devices, "base": _base_said(base)}
+
+
+def _base_said(base) -> dict:
+    if base:
+        return dict(base, from_template=True,
+                    note=f"проект начат с шаблона ONI {base['model']} (модель {base['name']}, ID {base['id']})")
+    return {"from_template": False,
+            "note": "проект собран без шаблона модели: системных окон и модели панели в нём нет, ONI Visual Studio "
+                    "может его не открыть. Дайте panel (артикул ONI) и папку ONI Visual Studio (oni_home)"}
 
 
 def screens(spec_file, out, resolution: str = "1024x768", device: str = "Modbus_TCP",
-            title: str = "") -> dict:
+            title: str = "", panel: str = "", oni_home: str = "", plc_ip: str = "192.168.0.10") -> dict:
     """То же, но спецификация читается из файла — так это зовёт инженер."""
     import json
     p = Path(str(spec_file))
@@ -338,4 +354,5 @@ def screens(spec_file, out, resolution: str = "1024x768", device: str = "Modbus_
         spec = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise ScreenError(f"спецификация не читается: {exc}") from None
-    return build(spec, out, resolution=resolution, device=device, title=title)
+    return build(spec, out, resolution=resolution, device=device, title=title, panel=panel, oni_home=oni_home,
+                 plc_ip=plc_ip or "192.168.0.10")
