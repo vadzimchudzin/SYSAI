@@ -26,13 +26,13 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import (accounts, agent, agent_checks, agent_skills, assistant, audio_archive, bitrix, bitrix_sync, calendars, cases, dialog_memory, diarization_eval, diarization_runs, diarize, doc_intake, doc_templates, doctext, entities, mail, mail_folders, mail_reply, mail_route, memory, org_tree, transcribe, config, llm, deadlines, meeting_alerts, participants, pipeline, progress,
+from . import (accounts, agent, agent_checks, agent_skills, ai_character, avatars, model_tiers, assistant, audio_archive, bitrix, bitrix_sync, calendars, cases, dialog_memory, diarization_eval, diarization_runs, diarize, doc_intake, doc_templates, doctext, entities, mail, mail_folders, mail_reply, mail_route, memory, org_tree, transcribe, config, llm, deadlines, meeting_alerts, participants, pipeline, progress,
                progress_board, render, report_archive, settings_store, speaker_hints, speaker_id, tables, voice_memory, voice_relabel, gdrive,
                server_watch, storage, stt_compare, telegram, transcript_edit, userbot, notion, voice, voice_diagram)
 from .analyze import mmss
 from .transcript_sections import group_transcript
 from .ui_icons import ICONS
-from .db import (AgentCheckCase, Artifact, BitrixLink, Case, ConversationEscalation, Delivery, Document, DocumentTransfer, Note, PersonMemory, Skill, Department, Employee, EmployeeDepartment, OrgRelation, EmployeeVoiceSample, Meeting, Recording, ReportVersion, SessionLocal, Task, TelegramChat, User,
+from .db import (AgentCheckCase, Artifact, BitrixLink, Case, ConversationEscalation, ConversationMessage, Delivery, Document, DocumentTransfer, Note, PersonMemory, Skill, Department, Employee, EmployeeDepartment, OrgRelation, EmployeeVoiceSample, Meeting, Recording, ReportVersion, SessionLocal, Task, TelegramChat, User,
                  init_db, now)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -1311,6 +1311,172 @@ def _note_view(n, people, departments) -> dict:
             "source": memory.SOURCE_RU.get(n.source, n.source), "meeting_id": n.meeting_id, "at": n.created_at,
             "author": n.author or "", "edited": n.edited_by or "", "kind": n.kind,
             "about": people.get(n.employee_id) or (f"отдел {departments[n.department_id]}" if n.department_id in departments else "компания")}
+
+
+# ----------------------------------------------------------------------------- the AI employee: her own tab
+def _ai_today() -> dict:
+    """What she did today: answers, levels of models, ignored strangers, suspicious messages."""
+    start = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=24)
+    out = {"answered": 0, "ignored": 0, "suspicious": 0, "tiers": {t: 0 for t in model_tiers.TIERS}}
+    with SessionLocal() as s:
+        rows = s.query(ConversationMessage).filter(ConversationMessage.role == "user",
+                                                   ConversationMessage.created_at >= start).all()
+        for row in rows:
+            result = row.result or {}
+            if row.status == "agent_ignored":
+                out["ignored"] += 1
+                continue
+            if row.status == "agent_done":
+                out["answered"] += 1
+            if result.get("tier") in out["tiers"]:
+                out["tiers"][result["tier"]] += 1
+            if result.get("suspicious"):
+                out["suspicious"] += 1
+    return out
+
+
+def _ai_context(request: Request) -> dict:
+    status = userbot.status()
+    me_ = status.get("me") or {}
+    groups = []
+    rows = _builtin_skills()
+    for g in _skill_groups(rows):
+        groups.append({"title": g["title"], "skills": [{"title": r["title"], "hint": r["hint"], "on": r["on"],
+                                                        "who": r["who_short"], "done": r["done"]} for r in g["skills"]]})
+    return {"character": ai_character.current(), "dials": ai_character.DIALS, "dial_ru": ai_character.DIAL_RU,
+            "dial_hint": ai_character.DIAL_HINT, "tiers": model_tiers.TIERS, "tier_ru": model_tiers.TIER_RU,
+            "tier_hint": model_tiers.TIER_HINT, "tier_models": model_tiers.models(), "tier_built_in": model_tiers.BUILT_IN,
+            "tier_base": model_tiers.base(), "tier_max": model_tiers.ceiling(), "account": status,
+            "ai_name": me_.get("name") or me_.get("first_name") or "ИИ-сотрудница",
+            "photo": bool(avatars.ai_key()), "storage_on": storage.configured(), "tools": groups,
+            "today": _ai_today(), "spent": round(llm.spent_today(), 2),
+            "director_set": bool(settings_store.get("director_chat_ids") or settings_store.get("admin_chat_ids")),
+            "extra_persona": settings_store.get("persona") or ""}
+
+
+@app.get("/ai", response_class=HTMLResponse)
+def ai_view(request: Request, msg: str = "", error: str = ""):
+    guard_admin(request)
+    return page(request, "ai.html", msg=msg, error=error, **_ai_context(request))
+
+
+@app.post("/ai/settings")
+async def ai_settings_save(request: Request):
+    guard_admin(request)
+    form = await request.form()
+    try:
+        values = model_tiers.clean(form)
+    except ValueError as exc:
+        return RedirectResponse("/ai?error=" + quote(str(exc)), 303)
+    values["ai_character"] = ai_character.clean(form)
+    values["persona"] = str(form.get("persona") or "").strip()[:600]
+    settings_store.set_many(values)
+    return RedirectResponse("/ai?msg=" + quote("Сохранено: характер и модели применятся со следующего сообщения"), 303)
+
+
+@app.post("/ai/tiers")
+async def ai_tiers_quick(request: Request):
+    """The levels of models from the A2A map: only the base and the ceiling, the models stay as set on /ai."""
+    guard_admin(request)
+    form = await request.form()
+    base, top = str(form.get("tier_base") or ""), str(form.get("tier_max") or "")
+    back = "/agents/a2a" if form.get("back") == "a2a" else "/ai"
+    if base not in model_tiers.TIERS or top not in model_tiers.TIERS:
+        return RedirectResponse(back + "?error=" + quote("Нет такого уровня модели"), 303)
+    if model_tiers.TIERS.index(top) < model_tiers.TIERS.index(base):
+        top = base
+    settings_store.set_many({"ai_tier_base": base, "ai_tier_max": top})
+    return RedirectResponse(back + "?msg=" + quote(f"Модели: {model_tiers.TIER_RU[base]} → до {model_tiers.TIER_RU[top]}"), 303)
+
+
+@app.post("/ai/photo")
+async def ai_photo_upload(request: Request, photo: UploadFile = File(...)):
+    guard_admin(request)
+    try:
+        avatars.set_ai_photo(await photo.read(avatars.MAX_BYTES + 1))
+    except (avatars.AvatarError, storage.StorageError) as exc:
+        return RedirectResponse("/ai?error=" + quote(str(exc)), 303)
+    return RedirectResponse("/ai?msg=" + quote("Фото обновлено"), 303)
+
+
+@app.post("/ai/photo/telegram")
+def ai_photo_telegram(request: Request):
+    guard_admin(request)
+    try:
+        key = avatars.ai_photo_from_telegram()
+    except (avatars.AvatarError, storage.StorageError) as exc:
+        return RedirectResponse("/ai?error=" + quote(str(exc)), 303)
+    if not key:
+        return RedirectResponse("/ai?error=" + quote("В Telegram-аккаунте нет фото или он не подключён"), 303)
+    return RedirectResponse("/ai?msg=" + quote("Фото взято из Telegram"), 303)
+
+
+@app.get("/avatars/ai")
+def ai_photo_view(request: Request):
+    guard(request)
+    link = avatars.url(avatars.ai_key(), expires=900)
+    if not link:
+        raise HTTPException(404, "Фото нет")
+    return RedirectResponse(link, 302, headers={"Cache-Control": "private, max-age=600"})
+
+
+@app.get("/avatars/employee/{eid}")
+def employee_photo_view(request: Request, eid: int):
+    guard(request)
+    with SessionLocal() as s:
+        e = s.get(Employee, eid)
+        key = (e.photo_key or "") if e is not None else ""
+    link = avatars.url(key, expires=900)
+    if not link:
+        raise HTTPException(404, "Фото нет")
+    return RedirectResponse(link, 302, headers={"Cache-Control": "private, max-age=600"})
+
+
+@app.post("/employees/{eid}/photo")
+async def employee_photo_upload(request: Request, eid: int, photo: UploadFile = File(...)):
+    guard_admin(request)
+    with SessionLocal() as s:
+        e = s.get(Employee, eid)
+        if e is None:
+            raise HTTPException(404, "Сотрудник не найден")
+        old = e.photo_key or ""
+        try:
+            new = avatars.put(f"employee-{eid}", await photo.read(avatars.MAX_BYTES + 1))
+        except (avatars.AvatarError, storage.StorageError) as exc:
+            return RedirectResponse(f"/employees?edit={eid}&photo_msg=" + quote(str(exc)), 303)
+        e.photo_key = new
+        s.commit()
+    if old and old != new:
+        avatars.drop(old)
+    return RedirectResponse(f"/employees?edit={eid}&photo_msg=" + quote("Фото сохранено"), 303)
+
+
+@app.post("/employees/{eid}/questionnaire")
+async def employee_questionnaire(request: Request, eid: int, file: UploadFile = File(...)):
+    """A filled staff questionnaire: the AI employee reads it and remembers how to talk to the person."""
+    guard_admin(request)
+    from . import questionnaire
+    try:
+        found = questionnaire.apply(eid, await file.read(10 * 1024 * 1024), file.filename or "",
+                                    author=current_user(request).get("username", ""))
+    except questionnaire.QuestionnaireError as exc:
+        return RedirectResponse(f"/employees?edit={eid}&photo_msg=" + quote(str(exc)), 303)
+    text = ("Анкета разобрана: манера общения и факты добавлены в карточку и память" if found["analysed"]
+            else "Анкета сохранена в память; разобрать её не удалось — нет модели")
+    return RedirectResponse(f"/employees?edit={eid}&photo_msg=" + quote(text), 303)
+
+
+@app.post("/employees/{eid}/photo/delete")
+def employee_photo_delete(request: Request, eid: int):
+    guard_admin(request)
+    with SessionLocal() as s:
+        e = s.get(Employee, eid)
+        if e is None:
+            raise HTTPException(404, "Сотрудник не найден")
+        old, e.photo_key = e.photo_key or "", ""
+        s.commit()
+    avatars.drop(old)
+    return RedirectResponse(f"/employees?edit={eid}&photo_msg=" + quote("Фото удалено"), 303)
 
 
 @app.get("/memory", response_class=HTMLResponse)
@@ -3704,9 +3870,10 @@ def _render_fragment(request, name: str, **ctx) -> str:
 
 @app.get("/employees", response_class=HTMLResponse)
 def employees_view(request: Request, edit: int = 0, add: int = 0, voice_msg: str = "", tab: str = "",
-                   saved: str = ""):
+                   saved: str = "", photo_msg: str = ""):
     guard_admin(request)
-    return page(request, "employees.html", **_employees_context(request, edit, bool(add), voice_msg, tab, saved))
+    return page(request, "employees.html", photo_msg=photo_msg[:200], storage_on=storage.configured(),
+                **_employees_context(request, edit, bool(add), voice_msg, tab, saved))
 
 
 @app.get("/employees/panel", response_class=HTMLResponse)
@@ -3716,7 +3883,7 @@ def employees_panel(request: Request, edit: int = 0, add: int = 0, tab: str = ""
     ctx = _employees_context(request, edit, bool(add), tab=tab)
     if edit and ctx["panel_employee"] is None:
         raise HTTPException(404, "Сотрудник не найден")
-    return page(request, "_employee_panel.html", **ctx)
+    return page(request, "_employee_panel.html", storage_on=storage.configured(), **ctx)
 
 
 def _employee_store(form, id, name, aliases, position, department, competencies, responsibilities, context,

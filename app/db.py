@@ -180,6 +180,7 @@ class Employee(Base):
     # How the assistant addresses the person: the name to use («Анна Сергеевна») and «ты» or «вы» ("" = by the persona).
     address_as = Column(String(120), default="")
     address_form = Column(String(3), default="")
+    photo_key = Column(String(300), default="")  # the avatar in the S3 storage (avatars.py)
 
     def alias_list(self):
         return [a.strip() for a in (self.aliases or "").split(",") if a.strip()]
@@ -1316,6 +1317,7 @@ def init_db():
     _add_column_if_missing("employees", "address_form", "address_form VARCHAR(3) DEFAULT ''")
     _add_column_if_missing("case_waits", "escalated_to", "escalated_to JSON")
     _add_column_if_missing("employees", "email", "email VARCHAR(200) DEFAULT ''")
+    _add_column_if_missing("employees", "photo_key", "photo_key VARCHAR(300) DEFAULT ''")
     _add_column_if_missing("tasks", "created_at", "created_at TIMESTAMP")
     _add_column_if_missing("tasks", "done_at", "done_at TIMESTAMP")
     _ensure_voice_sample_constraints()

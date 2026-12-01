@@ -8,7 +8,7 @@
 {% set nav_open = (nav_cookie if nav_cookie else 'work').split('.') %}
 {% set on_work = path.startswith('/meetings') or path.startswith('/progress') or path.startswith('/calendar') or path.startswith('/reminders') or path == '/app/new' %}
 {% set on_company = path.startswith('/employees') or path.startswith('/departments') or path.startswith('/entities') or path.startswith('/documents') or path.startswith('/tables') %}
-{% set on_ai = path.startswith('/skills') or path.startswith('/memory') %}
+{% set on_ai = path.startswith('/skills') or path.startswith('/memory') or path == '/ai' %}
 {% set on_net = path.startswith('/agents') or path.startswith('/hub') or path.startswith('/files') %}
 {% set on_admin = path.startswith('/admin') or path.startswith('/integrations') or path.startswith('/settings') %}
 {% macro nav(href, ic, label, on, tip='') %}<a class="nav{{ ' on' if on }}" href="{{ href }}" title="{{ tip or label }}"{% if on %} aria-current="page"{% endif %}>{{ icon(ic) }}<span class="nav-t">{{ label }}</span>{% if caller is defined %}{{ caller() }}{% endif %}</a>{% endmacro %}
@@ -40,6 +40,7 @@
       {{ nav('/tables', 'table', 'Таблицы', path.startswith('/tables')) }}
     {% endcall %}
     {% call group('ai', 'ИИ-сотрудник', on_ai, nav_open) %}
+      {{ nav('/ai', 'bot', 'Она сама', path == '/ai', 'Характер, модели, права, фото и инструменты ИИ-сотрудницы') }}
       {{ nav('/skills', 'spark', 'Навыки', path.startswith('/skills'), 'Что ИИ-сотрудник делает сам в чатах') }}
       {{ nav('/memory', 'brain', 'Память', path.startswith('/memory')) }}
     {% endcall %}

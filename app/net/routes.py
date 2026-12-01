@@ -441,6 +441,11 @@ async def swarm_save(request: Request, agent_id: int):
 
 
 # ============================================================================= pages: the team of agents (A2A)
+def _ai_tiers() -> dict:
+    from .. import model_tiers
+    return {"tiers": model_tiers.TIERS, "ru": model_tiers.TIER_RU, "base": model_tiers.base(), "max": model_tiers.ceiling()}
+
+
 @router.get("/agents/a2a", response_class=HTMLResponse)
 def a2a_page(request: Request, msg: str = "", error: str = "", m: str = ""):
     """«A2A»: живая карта — агенты и сервисы SYSAI, нити обменов, совместная работа отдела, журнал, права."""
@@ -448,7 +453,7 @@ def a2a_page(request: Request, msg: str = "", error: str = "", m: str = ""):
     data = a2a.board(me)
     chosen = next((x for x in data["missions"] + data["recent"] if str(x["id"]) == m), None)
     return _page(request, "net/a2a.html", board=data, chosen=chosen, msg=msg, error=error, me=me,
-                 traits=a2a.TRAITS, trait_ru=a2a.TRAIT_RU, boss=data["boss"])
+                 traits=a2a.TRAITS, trait_ru=a2a.TRAIT_RU, boss=data["boss"], ai_tiers=_ai_tiers())
 
 
 @router.get("/agents/a2a/live")

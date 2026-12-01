@@ -30,7 +30,7 @@ WHO_RU = {"anyone": "любой собеседник", "employee": "сотруд
           "reviewer": "проверяющий", "assign": "проверяющий с полным доступом",
           "order": "кому можно поручать — в карточке сотрудника",
           "mail": "кому передают письма и руководители (когда почта подключена)",
-          "leader": "директор, админ и проверяющие"}
+          "leader": "директор, админ и проверяющие", "director": "только директор (и админ)"}
 # To whom a person may give orders in the chat (the employee card; "" = by the access level).
 ORDER_SCOPES = ("all", "department", "self")
 SCOPE_RU = {"": "по уровню доступа", "all": "всем", "department": "своему отделу", "self": "только себе"}
@@ -44,7 +44,8 @@ LIMITS = ("leaders", "director")
 LIMIT_RU = {"": "как задумано", "leaders": "только руководители (проверяющие и директор)", "director": "только директор"}
 # Short words for the Skills page (the full ones stay in the hints): a long option made the selects as wide as a column.
 WHO_SHORT = {"anyone": "любой собеседник", "employee": "сотрудники", "full": "полный доступ", "reviewer": "проверяющие",
-             "assign": "проверяющие", "order": "сотрудники", "mail": "сотрудники", "leader": "руководители"}
+             "assign": "проверяющие", "order": "сотрудники", "mail": "сотрудники", "leader": "руководители",
+             "director": "директор"}
 WHO_NOTE = {"assign": "с полным доступом", "order": "кому поручать — в карточке", "mail": "когда почта подключена"}
 LIMIT_SHORT = {"": "как задумано", "leaders": "руководители", "director": "директор"}
 MODE_SHORT = {"auto": "сразу", "approve": "с одобрением", "suggest": "только предложить"}
@@ -56,7 +57,8 @@ GROUPS = (("Задачи и поручения", ("set_deadline", "task_status",
           ("Вопросы и решения руководителя", ("ask_reviewer", "relay_answer", "approve_case", "cancel_case")),
           ("Совещания", ("approve_meeting", "reject_meeting")),
           ("Документы и файлы", ("make_document", "deliver_files", "team_report")),
-          ("Почта", ("mail_reply", "mail_pass")))
+          ("Почта", ("mail_reply", "mail_pass")),
+          ("Сам SYSAI", ("sysai_change",)))
 TRANSPORTS = ("json", "tools")
 TRANSPORT_RU = {"json": "ответ в JSON", "tools": "вызов функций"}
 WALL = r"нет доступа|недостаточно прав|нет прав|запрещено|не уполномочен"
@@ -405,6 +407,22 @@ SKILLS = {s.name: s for s in (
            "note": _str("почему, коротко, если сказали"),
            "remember": {"type": "boolean", "description": "true — запомнить: письма этого отправителя всегда ему"}},
           ("mail_id",), who="mail"),
+    Skill("sysai_change", "Изменить SYSAI", "Только директор: поправить карточку сотрудника, характер и модели "
+          "ИИ-сотрудницы, название компании, общую память",
+          "директор просит изменить что-то в самом SYSAI: карточку сотрудника (employee_field: position, "
+          "responsibilities, competencies, context, communication_style, address_as, address_form), характер "
+          "(character: warmth, energy, emoji, humor, formality — числа 1..5, about — текст), уровни моделей "
+          "(tiers: base, max — free|light|medium|high), название компании (company_name) или общий факт в память "
+          "(memory). Никто, кроме директора, такого просить не может",
+          '{"type":"sysai_change","area":"employee|character|tiers|company|memory","employee_id":ID или null,'
+          '"field":"имя поля","value":"новое значение"}',
+          {"area": _str("что меняется", ("employee", "character", "tiers", "company", "memory")),
+           "employee_id": _int("ID сотрудника из team (только для area=employee)"),
+           "field": _str("поле: для employee — position, responsibilities, competencies, context, "
+                         "communication_style, address_as, address_form; для character — warmth, energy, emoji, "
+                         "humor, formality, about; для tiers — base или max"),
+           "value": _str("новое значение")},
+          ("area", "value"), who="director"),
 )}
 
 MEMORY_TOOL = {"type": "function", "function": {
@@ -472,6 +490,8 @@ def available(skill: Skill, person: Person) -> bool:
         return bool(person.reviewer and person.full)
     if skill.who == "leader":
         return person.leader
+    if skill.who == "director":  # changing SYSAI itself: the director (or an admin) and nobody else
+        return bool(person.director)
     if skill.who == "mail":  # the letters of the company box (mail_route.py, mail_reply.py)
         return (person.employee is not None or person.full) and (not person.switches
                                                                  or bool(settings_store.get("mail_enabled")))
@@ -499,6 +519,10 @@ SAFE = {"note", "set_deadline", "task_status", "ask_reviewer", "silence_choice",
         "make_document", "confirm_document", "mail_reply", "confirm_mail_reply"}
 # Always important: many people at once, files and data about people, the settings of SYSAI.
 IMPORTANT = {"approve_meeting", "deliver_files", "team_report", "meeting_alert_switch", "meeting_alert_edit"}
+# The director's requests run at once; only what reaches many people at once is retold first: a protocol to everybody,
+# a meeting alert switched on or changed (the incident of «Сияй»: the whole company got «meeting!» at once), and a mass
+# reminder (to all, to the reviewers, or to many people) — see director_confirms().
+DIRECTOR_CONFIRMS = {"approve_meeting", "meeting_alert_switch", "meeting_alert_edit"}
 # The leaders' answers to what the assistant brought them (a question, a case, a protocol, a task without an
 # executor): the decision itself, done at once. Sending a protocol to everybody is still a mass message («да»).
 DECISIONS = {"reject_meeting", "approve_case", "cancel_case", "relay_answer", "assign_task", "mail_pass"}
@@ -550,13 +574,30 @@ def risk(action: dict, person: Person, chat: str = "", sender: dict | None = Non
     return "touches"
 
 
+def director_confirms(action: dict, chat: str = "", sender: dict | None = None) -> bool:
+    """Is this request of the director a message to many people at once (retold first, done on his «да»)?"""
+    kind = action.get("type")
+    if kind in DIRECTOR_CONFIRMS:
+        return True
+    if kind != "remind" or action.get("to") == "me":
+        return False
+    to = action.get("to")
+    if to in ("all", "reviewers"):
+        return True
+    count = remind_count(to, chat, sender) if chat else len(to or [])
+    return count >= mass_threshold() or (count > 1 and (action.get("now") or not action.get("at")))
+
+
 def route(action: dict, person: Person, chat: str = "", sender: dict | None = None) -> str:
     """auto (at once) | confirm (retold by the code, done on the person's own «да») | reviewers | commanders (a case
-    that waits for their approval). The director and the admins command; the reviewers confirm their own work and
-    send anything else important up; everybody else goes through the reviewers."""
+    that waits for their approval). The director's word is enough: what he asks is done at once, without «скажите да»;
+    only a message to many people at once is retold first. The reviewers confirm their own work and send anything else
+    important up; everybody else goes through the reviewers."""
     level = risk(action, person, chat, sender)
     if level == "safe" or (action.get("type") in DECISIONS and person.leader):
         return "auto"
+    if person.director:
+        return "confirm" if director_confirms(action, chat, sender) else "auto"
     if person.commander:
         return "confirm"
     if person.reviewer:
@@ -564,6 +605,11 @@ def route(action: dict, person: Person, chat: str = "", sender: dict | None = No
     return "reviewers"
 
 
+IMPORTANT_DIRECTOR = ("Это директор: его просьбы ты выполняешь сразу, без «скажите да» и без пересказа — просто делай "
+                      "действием и коротко скажи, что сделала. Только то, что разом уйдёт многим людям (рассылка "
+                      "протокола, напоминание всем или многим, включение и правка уведомлений о совещаниях), код сам "
+                      "перескажет и сделает после его «да» — в этом случае не пиши, что уже сделала. Если чего-то не "
+                      "хватает, спроси одно, самое важное.")
 IMPORTANT_COMMANDER = ("Важное (напоминание или сообщение другим людям, рассылка, пересылка файлов, отчёт о людях, "
                        "одобрение протокола, настройки SYSAI) код не делает сразу: он сам перескажет человеку кому, что и "
                        "когда и сделает только после его «да». Поэтому в reply не пиши, что уже сделала или отправила, и "
@@ -582,6 +628,8 @@ IMPORTANT_OTHERS = ("Ты свободно разговариваешь с эт�
 
 def approval_hint(person: Person) -> dict:
     """For the model: what happens to this person's important requests, and which skills wait for the director."""
+    if person.director:
+        return {"important_requests": IMPORTANT_DIRECTOR}
     if person.commander:
         return {"important_requests": IMPORTANT_COMMANDER}
     if person.reviewer:
@@ -740,6 +788,8 @@ def check(action: dict, ctx: dict, person: Person, approvers=None) -> str:
         return f"{kind}: {action['_error']}"
     if kind in SKILLS and why_not(kind, person):
         return f"{kind}: {why_not(kind, person)}"
+    if kind == "sysai_change":
+        return sysai_change_error(action, person)
     if kind == "set_deadline":
         if employee is None:
             return "set_deadline доступно только сотруднику"
@@ -1087,6 +1137,8 @@ def denied(action: dict, person: Person) -> bool:
     employee = person.employee
     if kind in SKILLS and not allowed_skill(kind, person):
         return True
+    if kind == "sysai_change":
+        return not person.director
     if kind in ("team_report", "assign_task", "deliver_files"):
         return not person.full
     if kind == "remind":
@@ -1154,6 +1206,9 @@ def execute(action: dict, chat: str, employee_id, author: str, sender: dict | No
     """Carries out one checked action now."""
     from . import assistant, pipeline
     kind = action["type"]
+    if kind == "sysai_change":
+        apply_sysai_change(action, author)
+        return
     with SessionLocal() as s:
         if kind == "set_deadline":
             task = _task(s, action["task_id"])
@@ -1498,3 +1553,72 @@ def run(action: dict, chat: str, person: Person, author: str, sender: dict | Non
     if action.get("_recap"):  # written by the code itself (a need: what was written down and whom it asked)
         outcome["recap"] = action["_recap"]
     return outcome
+
+
+# ----------------------------------------------------------------------------- sysai_change (the director only)
+EMPLOYEE_FIELDS = {"position": 200, "responsibilities": 4000, "competencies": 4000, "context": 4000,
+                   "communication_style": 4000, "address_as": 120, "address_form": 3}
+
+
+def sysai_change_error(action: dict, person: Person) -> str:
+    """Why the change cannot be made ("" = it can). The code checks the rank, not the model: nobody but the director."""
+    from . import ai_character, model_tiers
+    if not person.director:
+        return "sysai_change: менять SYSAI может только директор"
+    area, field, value = action.get("area"), str(action.get("field") or ""), action.get("value")
+    if area == "employee":
+        if not isinstance(action.get("employee_id"), int):
+            return "sysai_change: нужен employee_id сотрудника из team"
+        if field not in EMPLOYEE_FIELDS:
+            return "sysai_change: поле карточки — одно из " + ", ".join(EMPLOYEE_FIELDS)
+        if field == "address_form" and str(value) not in ("ты", "вы", ""):
+            return "sysai_change: address_form — «ты» или «вы»"
+        with SessionLocal() as s:
+            if s.get(Employee, action["employee_id"]) is None:
+                return "sysai_change: сотрудник не найден"
+        return ""
+    if area == "character":
+        if field == "about":
+            return ""
+        if field not in ai_character.DIALS:
+            return "sysai_change: черта характера — одна из " + ", ".join(ai_character.DIALS + ("about",))
+        return "" if str(value).strip() in ("1", "2", "3", "4", "5") else "sysai_change: значение черты 1..5"
+    if area == "tiers":
+        if field not in ("base", "max") or str(value) not in model_tiers.TIERS:
+            return "sysai_change: tiers — field base или max, value free|light|medium|high"
+        return ""
+    if area in ("company", "memory"):
+        return "" if str(value or "").strip() else "sysai_change: пустое значение"
+    return "sysai_change: area — employee, character, tiers, company или memory"
+
+
+def apply_sysai_change(action: dict, author: str) -> None:
+    from . import ai_character, memory as company_memory, model_tiers
+    area, field, value = action["area"], str(action.get("field") or ""), str(action.get("value") or "").strip()
+    if area == "employee":
+        with SessionLocal() as s:
+            e = s.get(Employee, action["employee_id"])
+            setattr(e, field, value[:EMPLOYEE_FIELDS[field]])
+            _remember(s, f"Директор изменил в карточке «{field}»: {value[:300]}", employee_id=e.id, author=author)
+            s.commit()
+        return
+    if area == "character":
+        c = ai_character.current()
+        c[field] = value[:600] if field == "about" else int(value)
+        settings_store.set_many({"ai_character": c})
+        return
+    if area == "tiers":
+        key = "ai_tier_base" if field == "base" else "ai_tier_max"
+        values = {key: value}
+        if field == "base" and model_tiers.TIERS.index(value) > model_tiers.TIERS.index(model_tiers.ceiling()):
+            values["ai_tier_max"] = value
+        settings_store.set_many(values)
+        return
+    if area == "company":
+        settings_store.set_many({"company_name": value[:200]})
+        return
+    with SessionLocal() as s:  # memory: a fact for everybody (the shared memory of the company)
+        _remember(s, value[:800], kind="fact", source="director", author=author)
+        s.commit()
+    if hasattr(company_memory, "invalidate"):
+        company_memory.invalidate()

@@ -184,3 +184,19 @@
   .emp-layout.emp-js .emp-panel.card, .emp-layout.emp-js .emp-backdrop { transition: none; }
 }
 .emp-layout .empty-state-icon svg.i { width: 34px; height: 34px; stroke: var(--clay); stroke-width: 1.5; }
+
+/* the employee's photo (kept in S3): the circle, and a menu that opens on hover or focus */
+.emp-photo { position: relative; flex: none; }
+.emp-ava-img { object-fit: cover; padding: 0; background: var(--line, #333); }
+.emp-photo-menu { position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; min-width: 170px; display: grid; gap: 2px;
+  padding: 6px; border-radius: 12px; background: var(--card, #1b1b1f); border: 1px solid var(--line, #2a2a30);
+  box-shadow: 0 12px 30px rgb(0 0 0 / .28); opacity: 0; visibility: hidden; transform: translateY(-4px);
+  transition: opacity .16s ease, transform .16s ease, visibility .16s; }
+.emp-photo:hover .emp-photo-menu, .emp-photo:focus-within .emp-photo-menu { opacity: 1; visibility: visible; transform: none; }
+.emp-photo-menu form { margin: 0; }
+.emp-photo-act { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 9px; border: 0; border-radius: 8px;
+  background: none; color: inherit; font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.emp-photo-act:hover, .emp-photo-act:focus-visible { background: var(--hover, rgb(255 255 255 / .06)); }
+.emp-photo-act.danger { color: var(--red, #e5484d); }
+.emp-photo-act svg { width: 15px; height: 15px; }
+.emp-photo-off { margin: 0 16px 8px; }

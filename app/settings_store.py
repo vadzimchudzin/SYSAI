@@ -28,6 +28,11 @@ DEFAULTS = {
     "digest_last_sent": "",          # the day / week already covered         # see everything, never asked or reported to by the assistant (access.py)      # contacts (besides the reviewers) who may ask "who does what" and get reports
     "persona": "",                   # how the AI employee talks; empty = built-in default
     "agent_model": "google/gemini-2.5-flash",
+    "ai_character": {},              # the AI employee's dials 1..5 and a free text (ai_character.py)
+    "ai_tiers": {},                  # tier -> model id (model_tiers.py); empty = the built-in choice
+    "ai_tier_base": "light",         # the tier ordinary messages go to
+    "ai_tier_max": "medium",         # the highest tier a message that needs thinking may go to
+    "ai_photo_key": "",              # the AI employee's picture in the storage (A2A, her tab)
     "agent_transport": "json",       # how the AI employee asks for actions: json (an answer with "actions") | tools
     "agent_skill_modes": {},         # skill -> auto | approve | suggest (Skills page); nothing set = everything runs at once
     "agent_skills_off": [],          # skills turned off on the Skills page (for everybody)

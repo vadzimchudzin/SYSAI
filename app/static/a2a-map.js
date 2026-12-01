@@ -338,6 +338,7 @@
     focus(focusOn);
     stats();
     approvals();
+    aiPresence();
     if (!fitted) { fit(); fitted = true; }
     if (logFor != null) showLog(logFor);
     paint(performance.now());
@@ -678,6 +679,22 @@
     for (const [k, v] of Object.entries(c)) { const el = document.querySelector(`[data-stat="${k}"]`); if (el) el.textContent = v; }
   }
 
+  /* ---------------- the AI employee: a circle with her Telegram picture, only while she works ---------------- */
+  function aiPresence() {
+    const box = document.querySelector('[data-a2a-ai]');
+    if (!box) return;
+    const ai = board.ai || {};
+    box.hidden = !ai.active;
+    if (!ai.active) return;
+    const pic = box.querySelector('[data-ai-pic]');
+    if (pic) {
+      pic.innerHTML = ai.photo ? `<img src="${esc(ai.photo)}" alt="">` : `<span>${esc(ai.initials || 'ИИ')}</span>`;
+    }
+    const name = box.querySelector('[data-ai-name]'); if (name) name.textContent = ai.name || 'ИИ-сотрудница';
+    const what = box.querySelector('[data-ai-what]'); if (what) what.textContent = ai.doing || 'работает';
+    const tier = box.querySelector('[data-ai-tier]'); if (tier) tier.textContent = ai.tier_ru ? `модель: ${ai.tier_ru}` : '';
+  }
+
   /* ---------------- approvals (a superuser lets an agent of another department in) ---------------- */
   function approvals() {
     const box = document.querySelector('[data-a2a-approvals]');
@@ -918,6 +935,7 @@
         stale = Boolean(selected && !insp.hidden);
         freshInspector();
       } else { takeLogs(skyOf()); feed(); freshInspector(); }
+      aiPresence();
     } catch (err) { lost(err); }
   }
   function freshInspector() {
