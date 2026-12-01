@@ -9,6 +9,7 @@ The server alone decides who is free, who leads and where the tasks of a departe
 helper's Hermes session and shows the person what the agent is busy with."""
 import datetime as dt
 import hashlib
+import logging
 import random
 import re
 
@@ -19,6 +20,8 @@ from ..db import Department, Employee, SessionLocal, User, now
 from . import journal as net_journal
 from .models import (NetA2AEvent, NetA2AMember, NetA2AMission, NetA2APersona, NetA2ATask, NetAgent, NetEvent,
                      NetMemory, NetSpend)
+
+log = logging.getLogger("sysai.a2a")
 
 TRAITS = ("helpful", "curious", "careful", "social", "stamina")
 TRAIT_RU = {"helpful": "отзывчивость", "curious": "любопытство", "careful": "осторожность", "social": "общительность",
@@ -1430,10 +1433,11 @@ def board(user: dict) -> dict:
         try:
             from .. import ai_presence
             ai = ai_presence.view(stamp, boss=boss, visible=visible)
+            if ai.get("active"):
+                groups.setdefault("ИИ-сотрудница", []).insert(0, with_ai(flow, ai))
         except Exception:  # noqa: BLE001  the map works without her circle
+            log.exception("her circle on the A2A map")
             ai = {"active": False}
-        if ai.get("active"):
-            groups.setdefault("ИИ-сотрудница", []).insert(0, with_ai(flow, ai))
         return {"boss": boss, "groups": groups, "missions": missions, "flows": flow, "ai": ai,
                 "recent": [mission_view(s, m, events=10) for m in recent], "approvals": approvals,
                 "settings": {"on": enabled(), "idle_minutes": idle_minutes(), "max_members": max_members(),
@@ -1454,12 +1458,12 @@ def with_ai(flow: dict, ai: dict) -> dict:
             sky["nodes"].append(dict(n))
     sky.setdefault("uses", []).extend(ai.get("uses") or [])
     flow.setdefault("links", []).extend(ai.get("links") or [])
-    key = str(ai["id"])
+    key = str(ai.get("id", -1))
     sky.setdefault("logs", {})[key] = ai.get("log") or []
     sky.setdefault("agents", {})[key] = {"swarm": {"on": False, "cells": 0, "at": 0, "bees": []}, "subs": []}
     sky["feed"] = sorted((sky.get("feed") or []) + (ai.get("log") or []),
                          key=lambda f: (str(f.get("at") or ""), str(f.get("key"))), reverse=True)[:FEED_SIZE]
-    return {"agent_id": ai["id"], "agent": "siyai", "name": ai["name"], "person": "", "user_id": None,
+    return {"agent_id": ai.get("id", -1), "agent": "siyai", "name": ai["name"], "person": "", "user_id": None,
             "department_id": None, "character": "", "traits": {}, "lend": False, "window": False, "own_busy": False,
             "free": False, "why": ai.get("doing", ""), "mission": None, "mine": False, "department": "ИИ-сотрудница",
             "ai": True, "photo": ai.get("photo", ""), "initials": ai.get("initials", ""), "doing": ai.get("doing", ""),

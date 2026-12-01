@@ -335,13 +335,15 @@ def test_levels_from_the_a2a_map_keep_the_ceiling_above_the_base(client):
 
 def test_the_a2a_map_carries_her_circle_and_the_level_menu(client, net_on, monkeypatch):
     from app import ai_presence
-    monkeypatch.setattr(ai_presence, "view", lambda stamp=None: {"active": True, "name": "Алиса", "initials": "А",
+    monkeypatch.setattr(ai_presence, "view", lambda stamp=None, **kw: {"active": True, "name": "Алиса", "initials": "А",
                                                                 "photo": "", "doing": "отвечает", "tier": "light",
                                                                 "tier_ru": "Лёгкий"})
     page = client.get("/agents/a2a").text
     assert "data-a2a-ai" in page and "Алиса" in page and 'action="/ai/tiers"' in page
     live = client.get("/agents/a2a/live").json()
     assert live["ai"]["active"] is True and live["ai"]["name"] == "Алиса"
+    star = [p for p in live["groups"]["ИИ-сотрудница"] if p.get("ai")]  # her star on the field, with her log
+    assert star and star[0]["name"] == "Алиса" and "-1" in live["flows"]["map"]["logs"]
 
 
 def test_the_director_says_yes_only_to_what_reaches_many_people_at_once():
