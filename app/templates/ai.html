@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% block title %}ИИ-сотрудница — SYSAI{% endblock %}
+{% extends "base.html" %}{% block title %}{{ ai_name }} — SYSAI{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ asset('ai.css') }}">{% endblock %}
 {% block body %}
 {% set t = today %}
@@ -16,7 +16,7 @@
     </div>
   </div>
   <div class="ai-hero-t">
-    <span class="ai-kicker">ИИ-сотрудница · подчиняется директору</span>
+    <span class="ai-kicker">ИИ-сотрудница · имя как в Telegram · подчиняется директору</span>
     <h1>{{ ai_name }}</h1>
     <p class="muted">Ведёт совещания и поручения, отвечает людям в Telegram, помнит каждого и доводит вопросы до конца. Менять сам SYSAI ей может поручить только директор. Незнакомым людям она не отвечает.</p>
     {% if not director_set %}<p class="ai-warn">Директор не указан: пока важные поручения подтверждают проверяющие. <a href="/settings">Указать директора →</a></p>{% endif %}
@@ -42,8 +42,29 @@
     {% endfor %}
     <label class="f">О себе (по желанию)
       <textarea name="char_about" rows="2" maxlength="600" placeholder="Например: любит порядок в задачах, болеет за команду, знает всех по именам">{{ character.about }}</textarea></label>
+    <label class="f">Образец переписки (по желанию)
+      <textarea name="char_sample" rows="5" maxlength="4000" placeholder="Вставьте кусок живой переписки, в духе которой ей общаться: манеру, длину сообщений, словечки она переймёт, факты и имена — нет">{{ character.sample }}</textarea></label>
     <label class="f">Дополнительно о манере
       <textarea name="persona" rows="2" maxlength="600" placeholder="Например: к директору обращается по имени и отчеству">{{ extra_persona }}</textarea></label>
+  </section>
+
+  <section class="card ai-card">
+    <h2>Когда отвечает</h2>
+    <p class="small muted">Этим людям она отвечает сразу, в любое время: ночью и в выходные тоже. Можно просто написать ей и поговорить.</p>
+    <div class="ai-checks">
+      {% for r in talk_roles %}
+      <label class="ai-check"><input type="checkbox" name="talk_anytime_{{ r }}" value="1"{{ ' checked' if r in talk.anytime }}> {{ talk_role_ru[r] }}</label>
+      {% endfor %}
+    </div>
+    <label class="f">Всем остальным
+      <select name="talk_others">
+        <option value="work"{{ ' selected' if talk.others == 'work' }}>только в рабочие часы (не ночью и не в выходные)</option>
+        <option value="night"{{ ' selected' if talk.others == 'night' }}>в любой день, кроме ночи</option>
+      </select></label>
+    <p class="small muted">Рабочие часы и выходные задаются в <a href="/settings">настройках</a> (тихие часы). Сообщения, пришедшие вне рабочего времени, она не теряет: ответит утром.</p>
+    <h2>Как пишет</h2>
+    <label class="ai-check"><input type="checkbox" name="talk_split" value="1"{{ ' checked' if talk.split }}> Несколькими короткими сообщениями, улыбка «)))» — отдельным, как человек</label>
+    <p class="small muted">Списки и длинные ответы по делу уходят одним сообщением.</p>
   </section>
 
   <section class="card ai-card">

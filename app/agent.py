@@ -23,7 +23,7 @@ import time
 
 from sqlalchemy.exc import IntegrityError
 
-from . import (access, agent_skills, ai_character, cases, injection, model_tiers, deadlines, dialog_memory, doc_intake, doc_templates, entities,
+from . import (access, agent_skills, ai_agents, ai_character, ai_talk, cases, injection, model_tiers, deadlines, dialog_memory, doc_intake, doc_templates, entities,
                meeting_alerts, memory as company_memory, llm, orders, pending, privacy, reminders, settings_store,
                transcribe, userbot, voice)
 from .db import (ConversationEscalation, ConversationMessage, Document, Employee, Meeting, Note, PersonMemory, SessionLocal,
@@ -189,8 +189,8 @@ def handle_incoming(msg: dict) -> None:
     if row_id is None:
         return
     _link_case(row_id)
-    if userbot.quiet_until(answering=True) is not None:
-        return  # the reply waits in the queue until the quiet hours end (see run_pending); a day off does not hold it
+    if ai_talk.wait_until(_result_of(row_id)) is not None:
+        return  # the reply waits in the queue (run_pending): the night for everybody but those answered at any hour
     if _testing():
         process(row_id)
     else:
@@ -200,11 +200,17 @@ def handle_incoming(msg: dict) -> None:
 
 
 # ----------------------------------------------------------------------------- bursts: an album or a few quick messages
-BURST_QUIET = 4.0   # seconds without a new message from this person before answering
+BURST_QUIET = 2.5   # seconds without a new message from this person before answering
 BURST_MAX = 15.0    # but never wait longer than this after the first one
 BURST_WINDOW = 60   # messages further apart than this are separate conversations
 _BURSTS: dict = {}  # chat -> (timer, first_at)
 _BURSTS_LOCK = threading.Lock()
+
+
+def _result_of(row_id: int) -> dict:
+    with SessionLocal() as s:
+        row = s.get(ConversationMessage, row_id)
+        return dict(row.result or {}) if row is not None else {}
 
 
 def chat_of(row_id: int) -> str:
@@ -359,15 +365,14 @@ def run_pending() -> None:
     """Retries messages that could not be answered yet (model unavailable, Telegram hiccup)."""
     if not userbot.ai_mode():
         return
-    if userbot.quiet_until(answering=True) is not None:
-        return
     limit = now() - dt.timedelta(seconds=RETRY_AFTER)
     moment = now().isoformat()
     with SessionLocal() as s:
         ids = [r.id for r in s.query(ConversationMessage).filter(
             ConversationMessage.role == "user", ConversationMessage.status == "agent_pending",
             ConversationMessage.created_at < limit).order_by(ConversationMessage.id).all()
-            if str((r.result or {}).get("retry_at") or "") <= moment]
+            if str((r.result or {}).get("retry_at") or "") <= moment
+            and ai_talk.wait_until(r.result or {}) is None]  # the night holds only those not answered at any hour
     for row_id in ids:
         process(row_id) if _testing() else POOL.submit(process, row_id)
 
@@ -385,7 +390,8 @@ def process(row_id: int) -> None:
                 if s.get(ConversationMessage, row_id).status != "agent_pending":
                     row_id = lead  # this message went into an earlier one: answer that one
         try:
-            _process(row_id)
+            with ai_talk.anytime_for(chat, ai_talk.anytime(_result_of(row_id))):
+                _process(row_id)
         except Exception as exc:  # noqa: BLE001
             log.warning("message %s not answered yet: %s", row_id, exc)
             with SessionLocal() as s:
@@ -1226,6 +1232,11 @@ def _process(row_id: int) -> None:
             ctx["suspicious_input"], ctx["suspicious_input_rule"] = tricks, injection.WARNING
             log.warning("message %s: suspicious input %s", row_id, tricks)
             result["suspicious"] = tricks
+        agents = ai_agents.look(text, employee_id=person.employee_id, everyone=bool(director or full))
+        if agents:  # «что делает агент Ивана?»: the network is read before she answers, A2A draws her threads to them
+            ctx["agents"], ctx["agents_rule"] = agents, ai_agents.RULE
+        result["agents_seen"] = [a["agent_id"] for a in agents]
+        result["base_hits"] = len(ctx.get("known_facts") or [])
         talking = bool((ctx.get("conversation") or {}).get("already_talking"))
         ctx["greeting"] = ai_character.greeting_hint(director=director, already_talking=talking,
                                                      moment=dt.datetime.now(userbot._zone()))
@@ -1269,15 +1280,19 @@ def _process(row_id: int) -> None:
                 log.warning("message %s: personal data taken out of the reply: %d item(s)", row_id, len(taken))
         result["actions_done"] = True
         _store(row_id, result)
-    if decision["reply"] and not result.get("reply_sent"):  # 4. answer
-        sent = userbot.send_message(chat, decision["reply"], answering=True)
-        with SessionLocal() as s:
-            s.add(ConversationMessage(chat_id=chat, message_id=sent["message_id"], role="assistant", status="agent_done",
-                                      text=decision["reply"][:4000], result={}))
-            try:
-                s.commit()
-            except IntegrityError:
-                s.rollback()
+    if decision["reply"] and not result.get("reply_sent"):  # 4. answer: a few short messages, as a person writes
+        parts = ai_talk.split_reply(decision["reply"])
+        for part in parts[int(result.get("reply_parts") or 0):]:  # after a failure only the rest goes
+            sent = userbot.send_message(chat, part, answering=True)
+            with SessionLocal() as s:
+                s.add(ConversationMessage(chat_id=chat, message_id=sent["message_id"], role="assistant",
+                                          status="agent_done", text=part[:4000], result={}))
+                try:
+                    s.commit()
+                except IntegrityError:
+                    s.rollback()
+            result["reply_parts"] = int(result.get("reply_parts") or 0) + 1
+            _store(row_id, result)
         result["reply_sent"] = True
         _store(row_id, result)
     outcomes = result.get("outcomes") or []

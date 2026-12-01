@@ -822,6 +822,7 @@ def test_a_message_that_met_the_spent_daily_limit_waits_and_is_answered_when_the
 
 
 def test_an_answer_is_held_at_night_but_not_on_a_day_off(tgacc, model, monkeypatch):
+    settings_store.set_many({"ai_talk": {"anytime": ["director"], "others": "night", "split": True}})
     seen = []
     monkeypatch.setattr(agent.userbot, "quiet_until", lambda *a, **kw: seen.append(kw.get("answering")))
     make_meeting(task_status="sent")

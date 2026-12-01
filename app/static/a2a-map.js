@@ -100,7 +100,7 @@
       for (const n of nodes) if (!seen.has(n.agent_id)) walk(n);
     });
     const rest = [...who.values()].filter((p) => !seen.has(p.agent_id))
-      .sort((a, b) => (a.department || '').localeCompare(b.department || '') || (b.free - a.free) || a.name.localeCompare(b.name));
+      .sort((a, b) => (Boolean(b.ai) - Boolean(a.ai)) || (a.department || '').localeCompare(b.department || '') || (b.free - a.free) || a.name.localeCompare(b.name));
     for (const p of rest) order.push(p.agent_id);
     for (const id of order) if (!who.has(id)) {
       const mm = member.get(id);
@@ -254,6 +254,15 @@
       sw.on ? `<em class="a2a-k swarm" title="рой: потоков сейчас / ячеек, одновременно ${sw.at || 0}">рой ${streams}/${sw.cells || 0}</em>` : '',
       (own.subs || []).length ? `<em class="a2a-k" title="субагенты за последние 30 минут">субагенты ${(own.subs || []).length}</em>` : ''].join('');
     const key = n ? `data-member="${n.id}" data-mission="${mm.mission.id}"` : '';
+    if (p.ai) {   // Сияй: her picture in the star, the line of what she does, the model she thinks with
+      const pic = p.photo ? `<img src="${esc(p.photo)}" alt="">` : `<span>${esc(p.initials || 'С')}</span>`;
+      return `<div class="a2a-agent is-ai is-work" data-agent="${id}" style="left:${at.x - 130}px;top:${at.y - 18}px" tabindex="0" role="button" aria-label="${esc(p.name)}: ${esc(p.doing)}">
+      <div class="a2a-ai-star">${pic}</div>
+      <div class="a2a-name"><b>${esc(p.name)}</b></div>
+      <div class="a2a-sub">ИИ-сотрудница${p.tier_ru ? ' · ' + esc(p.tier_ru) : ''}</div>
+      <div class="a2a-doing" data-doing title="${esc(p.doing)}">${esc(p.doing)}</div>
+    </div>`;
+    }
     return `<div class="a2a-agent is-${cls}${lead ? ' is-leader' : ''}${sw.on ? ' is-swarm' : ''}" data-agent="${id}" ${key} style="left:${at.x - 130}px;top:${at.y - 18}px" tabindex="0" role="button" aria-label="${esc(p.name)}: ${esc(doing)}">
       <div class="a2a-name"><b>${esc(p.name)}</b></div>
       <div class="a2a-sub">${esc(p.department || '')}${p.person ? ' · ' + esc(p.person) : ''}</div>
@@ -690,7 +699,7 @@
     if (pic) {
       pic.innerHTML = ai.photo ? `<img src="${esc(ai.photo)}" alt="">` : `<span>${esc(ai.initials || 'ИИ')}</span>`;
     }
-    const name = box.querySelector('[data-ai-name]'); if (name) name.textContent = ai.name || 'ИИ-сотрудница';
+    const name = box.querySelector('[data-ai-name]'); if (name) name.textContent = ai.name || 'Сияй';
     const what = box.querySelector('[data-ai-what]'); if (what) what.textContent = ai.doing || 'работает';
     const tier = box.querySelector('[data-ai-tier]'); if (tier) tier.textContent = ai.tier_ru ? `модель: ${ai.tier_ru}` : '';
   }
@@ -843,6 +852,15 @@
     } else if (sel.kind === 'agent') {
       const p = who.get(Number(sel.id));
       if (!p) return close();
+      if (p.ai) {
+        html = head(p.name, `ИИ-сотрудница · ${p.doing || ''}`, [['ok', 'на связи'], ['', p.tier_ru ? `модель: ${p.tier_ru}` : '']])
+          + `<div class="org-insp-body">${agentSky(p.agent_id).replace('Журнал агента', 'Цепочка Сияй').replace('за сутки', 'за 30 минут')}
+          <section class="org-insp-section"><p class="org-insp-note">Кто ей пишет, к какой памяти и базе она обращается, каких агентов спрашивает и какие навыки запускает.</p><a class="btn sm ghost" href="/ai">Её настройки →</a></section></div>`;
+        insp.innerHTML = html; delete insp.dataset.dirty; insp.hidden = false;
+        insp.querySelector('.org-insp-close').addEventListener('click', close);
+        markSelected(); focus(pinned());
+        return;
+      }
       html = head(p.name, `${p.agent} · ${p.person} · ${p.department}`, [p.free ? ['ok', 'свободен'] : ['', p.why]])
         + `<div class="org-insp-body">${agentSky(p.agent_id)}${personSection(p)}</div>`;
     } else {
@@ -924,8 +942,10 @@
       // the ages grow every second; the logs come with the pulse — neither is a change worth rebuilding the field for
       const sig = (b) => JSON.stringify(b, (k, v) => (['age', 'feed', 'logs', 'cursor'].includes(k) ? undefined : v));
       const changed = sig(next) !== sig(board);
+      const aiSeen = new Set((logs.get(-1) || []).map((x) => x.key));
       board = next;
       fetchedAt = performance.now();
+      const aiNew = ((skyOf().logs || {})['-1'] || []).filter((f) => !aiSeen.has(f.key) && f.age != null && f.age < 12);
       if (liveChip) liveChip.classList.remove('is-off');
       if (changed) {
         const keep = { ...view };
@@ -935,6 +955,7 @@
         stale = Boolean(selected && !insp.hidden);
         freshInspector();
       } else { takeLogs(skyOf()); feed(); freshInspector(); }
+      aiNew.reverse().forEach((f, i) => setTimeout(() => pulseOf(f), i * 140));   // her chain lights up step by step
       aiPresence();
     } catch (err) { lost(err); }
   }

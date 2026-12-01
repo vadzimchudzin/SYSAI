@@ -16,7 +16,7 @@ JPEG = b"\xff\xd8\xff\xe0" + b"\0" * 20 + b"\xff\xc0" + b"\0" * 60 + b"\xff\xd9"
 
 # ----------------------------------------------------------------------------- character
 def test_character_defaults_and_clamps_broken_values():
-    assert ai_character.current() == {**{k: ai_character.DEFAULTS[k] for k in ai_character.DIALS}, "about": ""}
+    assert ai_character.current() == {**{k: ai_character.DEFAULTS[k] for k in ai_character.DIALS}, "about": "", "sample": ""}
     settings_store.set_many({"ai_character": {"warmth": 9, "emoji": "x", "humor": 1, "about": "любит порядок"}})
     c = ai_character.current()
     assert c["warmth"] == 5 and c["emoji"] == ai_character.DEFAULTS["emoji"] and c["humor"] == 1
@@ -239,9 +239,13 @@ def test_her_tab_saves_character_and_levels(client):
     assert page.status_code == 200 and "Характер" in page.text and "Модели" in page.text and "Инструменты" in page.text
     form = {"char_warmth": "5", "char_energy": "2", "char_emoji": "1", "char_humor": "4", "char_formality": "2",
             "char_about": "болеет за команду", "persona": "", "tier_free": "openrouter/free", "tier_light": "",
-            "tier_medium": "", "tier_high": "", "tier_base": "light", "tier_max": "high"}
+            "tier_medium": "", "tier_high": "", "tier_base": "light", "tier_max": "high",
+            "talk_anytime_director": "1", "talk_anytime_admin": "1", "talk_others": "work", "talk_split": "1"}
+    assert "Когда отвечает" in page.text and "Сияй" in page.text  # the menu: her name, «Сияй» without an account
     r = client.post("/ai/settings", data=form, follow_redirects=False)
     assert r.status_code == 303 and "error" not in r.headers["location"]
+    from app import ai_talk
+    assert ai_talk.current() == {"anytime": ["director", "admin"], "others": "work", "split": True}
     assert ai_character.current()["warmth"] == 5 and ai_character.current()["about"] == "болеет за команду"
     assert model_tiers.ceiling() == "high"
     bad = client.post("/ai/settings", data={**form, "tier_free": "anthropic/claude-opus-4.8"}, follow_redirects=False)

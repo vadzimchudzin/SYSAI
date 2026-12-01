@@ -35,7 +35,7 @@
     {% set ai = board.ai or {} %}
     <div class="a2a-ai" data-a2a-ai {% if not ai.active %}hidden{% endif %} tabindex="0" title="ИИ-сотрудница сейчас работает">
       <span class="a2a-ai-pic" data-ai-pic>{% if ai.photo %}<img src="{{ ai.photo }}" alt="">{% else %}<span>{{ ai.initials or 'ИИ' }}</span>{% endif %}</span>
-      <span class="a2a-ai-t"><b data-ai-name>{{ ai.name or 'ИИ-сотрудница' }}</b><small data-ai-what>{{ ai.doing or 'работает' }}</small><small data-ai-tier>{% if ai.tier_ru %}модель: {{ ai.tier_ru }}{% endif %}</small></span>
+      <span class="a2a-ai-t"><b data-ai-name>{{ ai.name or 'Сияй' }}</b><small data-ai-what>{{ ai.doing or 'работает' }}</small><small data-ai-tier>{% if ai.tier_ru %}модель: {{ ai.tier_ru }}{% endif %}</small></span>
       {% if boss and ai_tiers %}
       <form class="a2a-ai-menu" method="post" action="/ai/tiers">
         <input type="hidden" name="back" value="a2a">
