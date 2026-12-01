@@ -13,7 +13,9 @@ function parsed(v) {
 export function planFromTool(data) {
   const d = data || {};
   const name = String(d.title || d.name || (d.rawInput && d.rawInput.name) || '').toLowerCase();
-  if (!/(^|[^a-z])todo/.test(name) && !(d.rawInput && Array.isArray(parsed(d.rawInput).todos))) return null;
+  const input = parsed(d.rawInput);
+  // rawInput — не JSON или 'null': не план, и событие инструмента не должно оборваться
+  if (!/(^|[^a-z])todo/.test(name) && !(input && Array.isArray(input.todos))) return null;
   for (const src of [d.rawOutput, d.rawInput]) {
     const v = parsed(src);
     const list = v && (Array.isArray(v.todos) ? v.todos : Array.isArray(v) ? v : null);

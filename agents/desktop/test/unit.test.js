@@ -3101,6 +3101,8 @@ test('livebar: список дел Hermes (todo) становится плано
   assert.equal(plan[1].content, 'Механизмы');
   assert.ok(planFromTool({ title: 'todo', rawOutput: JSON.stringify({ todos: [{ content: 'A', status: 'pending' }] }) }));
   assert.equal(planFromTool({ title: 'terminal', rawInput: { command: 'ls' } }), null, 'чужой инструмент — не план');
+  assert.equal(planFromTool({ title: 'terminal', rawInput: 'null' }), null, 'rawInput «null» не роняет разбор');
+  assert.equal(planFromTool({ title: 'terminal', rawInput: 'ls -la' }), null, 'rawInput не JSON не роняет разбор');
   const composer = fs.readFileSync(path.join(__dirname, '../renderer/js/composer.js'), 'utf8');
   assert.match(composer, /this\.plan, this\.live, this\.box/, 'строка — между планом и полем ввода');
 });
