@@ -333,3 +333,47 @@ def compare_config(config: str, need: dict, reserve: float = 0.1) -> dict:
     return {'given': {'config': config, 'io': given['io'], 'modules': [m['model'] for m in g_mod],
                       'problems': given['problems']},
             'proposal': prop, 'saved_channels': saved_ch, 'saved_modules': saved_mod, 'notes': notes}
+
+
+class MeDeviceError(ValueError):
+    pass
+
+
+def me_device(model: str) -> dict:
+    """Machine Expert 2.2 device identification for a Schneider model: {'type', 'id', 'version'}.
+
+    From the ME 2.2 device repository (catalog `me_device_source`). Raises MeDeviceError when the model is
+    unknown or the repository has no device for it.
+    """
+    key = norm(model)
+    for row in _load('plc_schneider.json').get('cpus', []) + _load('plc_schneider.json').get('modules', []):
+        if norm(row['model']) == key:
+            if not row.get('me_device'):
+                raise MeDeviceError(f'{row["model"]}: нет описания устройства в репозитории Machine Expert 2.2')
+            return dict(row['me_device'])
+    raise MeDeviceError(f'{model}: модели нет в каталоге Schneider')
+
+
+def me_device_tree(controller: str, modules: list) -> dict:
+    """Device tree for a Machine Expert 2.2 project: TM241 controller and TM3 modules on its IO bus, in order.
+
+    Returns {'controller': {model, type, id, version}, 'io_bus': [{slot, model, type, id, version}, …]}.
+    Checks the limits from the catalog: up to 7 TM3 modules locally, 14 with TM3XTRA1 + TM3XREC1; bus
+    modules (TM3XTRA1/TM3XREC1) do not count. Raises MeDeviceError on an unknown model or too many modules.
+    """
+    doc = _load('plc_schneider.json')
+    cpu = next((c for c in doc.get('cpus', []) if norm(c['model']) == norm(controller)), None)
+    if cpu is None:
+        raise MeDeviceError(f'{controller}: контроллера нет в каталоге Schneider')
+    bus = [norm(m) for m in modules]
+    io = [m for m in bus if m not in ('TM3XTRA1', 'TM3XREC1') and not m.startswith('TM3BC')]
+    expanded = 'TM3XTRA1' in bus and 'TM3XREC1' in bus
+    limit = cpu.get('max_modules_with_bus_expansion' if expanded else 'max_modules') or 7
+    if len(io) > limit:
+        raise MeDeviceError(f'{cpu["model"]}: модулей TM3 {len(io)}, можно не больше {limit}'
+                            + ('' if expanded else ' (14 — с TM3XTRA1 + TM3XREC1)'))
+    tree = {'controller': dict(model=cpu['model'], **me_device(cpu['model'])), 'io_bus': []}
+    for slot, m in enumerate(modules, 1):
+        row = me_device(m)
+        tree['io_bus'].append(dict(slot=slot, model=norm(m), **row))
+    return tree

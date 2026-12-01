@@ -93,6 +93,7 @@
 
 | Что | Пункт |
 |---|---|
+| **ME 2.2: идентификаторы устройств TM241 / TM3 из репозитория устройств** (`этот`): `tools/re/me_devrepo.py` читает `V2.2\Devices` (DeviceIdentification + OrderNumber), в `plc_schneider.json` у 78 из 81 моделей поле `me_device`; `hwcat.me_device_tree` и инструмент `me_devices` дают дерево TM241 + TM3 по слотам с проверкой лимита 7/14. Снимает B10. Запись дерева в `.project` и проверка в самой ME — следующий шаг. plc-kit 2.8.0 | П4 |
 | **ONI: новый проект из шаблона модели установленной ONI Visual Studio 3.x** (`этот`): `oni_new_project` и `oni_screens` с `panel` (артикул ONI) распаковывают шаблон модели (`Template/HMI/<модель>.tpl`, системные окна, клавиатуры, заставка ONI), модель в `ConnectInfo.cfg` — по файлам самой ONI (`Device/HMI/Custom/315.xml`, `HMI_index_new.CFG`). По образцу ONI и Достоево исправлены `.fsprj` (`FsProject`), окна (GUID, номер, `<Graphicses>`), ПЛК (`InternetPLCInfo` с IP и портом), `HomeWindowId`. Каталог ONI: `oni_model`/`oni_id`, +18 артикулов, разрешение OEM-A8TS-070. Сверено на установке: 41 из 44 артикулов → проект с 0 замечаний `oni_check`. Открытие в самой ONI не проверено. oni-project 1.2.0, plc-kit 2.7.0 | П4 |
 
 ## Сделано 28.11 (ветка `feat/catalogs-compile`, PR #55)
