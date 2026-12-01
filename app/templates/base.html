@@ -1,7 +1,7 @@
 {% from "_logo.html" import logo %}{% from "_icons.html" import icon %}<!doctype html>
 <html lang="ru" data-theme="{{ 'light' if request.cookies.get('sysai_theme') == 'light' else 'dark' }}" class="{{ 'side-mini' if request.cookies.get('sysai_side') == 'mini' }}"><head>{% include "_head.html" %}<link rel="stylesheet" href="{{ asset('sidebar.css') }}"><title>{% block title %}SYSAI{% endblock %}</title>{% block head %}{% endblock %}</head>
 {% set path = request.url.path %}
-{% set is_org_map = path == '/departments' and request.query_params.get('view') != 'list' %}
+{% set is_org_map = (path == '/departments' and request.query_params.get('view') != 'list') or path == '/agents/a2a' %}
 {% set boss = me and me.role == 'superuser' %}
 {# the left menu: groups that fold; the open ones are kept in a cookie, the group of the open page is always open #}
 {% set nav_cookie = request.cookies.get('sysai_nav') %}
@@ -46,7 +46,8 @@
     {% endif %}
     {% if net_on %}
     {% call group('net', 'Сеть агентов', on_net, nav_open) %}
-      {{ nav('/agents', 'bot', 'Агенты' if boss else 'Мой агент', path.startswith('/agents') and not path.startswith('/agents/access') and not path.startswith('/agents/spend') and not path.startswith('/agents/swarm')) }}
+      {{ nav('/agents', 'bot', 'Агенты' if boss else 'Мой агент', path.startswith('/agents') and not path.startswith('/agents/access') and not path.startswith('/agents/spend') and not path.startswith('/agents/swarm') and not path.startswith('/agents/a2a')) }}
+      {{ nav('/agents/a2a', 'team', 'A2A', path.startswith('/agents/a2a'), 'A2A: живая карта — агенты и сервисы, кто кому помогает, миссии, журнал и права') }}
       {% if boss %}{{ nav('/agents/swarm', 'comb', 'Рой агентов', path.startswith('/agents/swarm'), 'Рой агентов: кому включён и сколько агентов работают разом') }}{% endif %}
       {{ nav('/agents/spend', 'coins', 'Расходы', path.startswith('/agents/spend'), 'Сколько стоили нейронки агентов и на что') }}
       {{ nav('/hub', 'box', 'Хаб', path.startswith('/hub'), 'SYSAI_Hub: навыки и инструменты, которые берут агенты') }}

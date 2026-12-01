@@ -103,6 +103,11 @@ DEFAULTS = {
     "agents_models": {},             # tier → model behind sysai/cheap|mid|strong|vision ("" = the default of gateway.py)
     "agents_hub_hosts": ["sysat.by", "se.com", "schneider-electric.com", "localhost", "127.0.0.1"],  # sites scripts of skills may call
     "agents_mcp_per_minute": 120,    # MCP calls of one agent per minute
+    # A2A — the agents of a department as a team (app/net/a2a.py, docs/opo/A2A.md)
+    "a2a_on": True,                  # agents may call each other for help
+    "a2a_idle_minutes": 10,          # the person silent longer — the agent is free to help
+    "a2a_max_helpers": 12,           # agents in one mission at most
+    "a2a_max_depth": 3,              # helpers of helpers: the depth of the tree
     "agents_embed_model": "",        # the model of /v1/embeddings for the shared memory ("" = gateway.EMBED_DEFAULT)
     "agents_fallback": None,         # tier → the spare model ("" = none); None — the defaults of gateway.py
     "agents_soul": None,             # the character of the agents (SOUL.md): {"common", "departments"}; None — soul.py

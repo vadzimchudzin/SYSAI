@@ -231,6 +231,59 @@
       undo: async () => ({}), reload: async () => {}, close: async () => {}, easybuilder: async () => {}, pointer: () => {},
       onState: on('canvas:state'), onCursors: on('canvas:cursors'), onEdited: on('canvas:edited'), onFocus: on('canvas:focus') },
     win: { overlay: async () => {}, logs: async () => '', onShow: on('ui:show'), onNotice: on('ui:notice') },
+    // ?scene=a2a — агент помогает команде (плашка «Агент занят задачей» и лог); ?scene=a2a-lead — к агенту пришли на
+    // помощь (карточки помощников сбоку появляются по одной). Состояние — как его шлёт lib/a2a.js главного процесса.
+    a2a: (() => {
+      const subs = new Set();
+      const t0 = Date.now() - 12 * 60000;
+      const me = { name: 'Ирина', character: 'дотошная, всё перепроверяет', traits: { helpful: 0.82, careful: 0.78 } };
+      const lines = [
+        'пришёл на помощь к Вадим: «Спецификация элеватора Благовещенск»', '▸ a2a_status', '▸ files_read: Э3 Схема электрическая.pdf',
+        'Лист 3: насосы Н1–Н4, по 2 DI и 1 DO на каждый', '▸ plc_check', '▸ a2a_note', 'Нашла: у Н3 нет сигнала «авария ПЧ» — в ТЗ п.4.2 он есть',
+        '▸ a2a_report: «Лист 3 Э3» — в работе', 'Сверяю лист 4: задвижки З1–З6',
+      ];
+      let state = { on: true, me, helping: false, member: null, lead: [], log: [], since: t0 };
+      const push = () => subs.forEach((fn) => fn(state));
+      if (scene === 'a2a') {
+        state = { ...state, helping: true, since: t0,
+          member: { id: 7, state: 'working', role: 'helper', leader: 'Вадим', parent: 'Вадим',
+            mission: { id: 3, title: 'Спецификация элеватора Благовещенск', goal: '96 сигналов, 12 механизмов по Э3 и перечню' },
+            tasks: [{ id: 11, title: 'Лист 3 Э3: насосы', state: 'work' }, { id: 12, title: 'Лист 4 Э3: задвижки', state: 'todo' }] },
+          log: lines.slice(0, 5).map((text, i) => ({ at: t0 + i * 90000, text })) };
+        let i = 5;
+        const timer = setInterval(() => {
+          if (i >= lines.length) { clearInterval(timer); return; }
+          state = { ...state, log: [...state.log, { at: Date.now(), text: lines[i++] }] };
+          push();
+        }, 700);
+      }
+      if (scene === 'a2a-lead') {
+        const helpers = [
+          { id: 2, agent_id: 2, name: 'Ирина', state: 'working', doing: 'Сверяю лист 4 Э3: задвижки З1–З6', parent: 1 },
+          { id: 3, agent_id: 3, name: 'Альгерд', state: 'working', doing: '▸ plc_project_build: FB насосов', swarm: true, parent: 1 },
+          { id: 4, agent_id: 4, name: 'Дмитрий', state: 'invited', doing: '', parent: 1 },
+          { id: 5, agent_id: 5, name: 'Сергей', state: 'working', doing: 'Проверяю адреса модулей TM3', parent: 3 },
+        ];
+        const tasks = [{ id: 11, member_id: 2, title: 'Лист 3–4 Э3', state: 'work' }, { id: 12, member_id: 3, title: 'FB насосов', state: 'done' },
+          { id: 13, member_id: 3, title: 'FB задвижек', state: 'work' }, { id: 14, member_id: 5, title: 'Адреса TM3', state: 'work' }];
+        const mission = (n) => ({ id: 3, title: 'Проект элеватора Благовещенск целиком', goal: 'ТЗ → ПЛК → экраны',
+          nodes: [{ id: 1, agent_id: 1, name: 'Вадим', state: 'leader', parent: null }, ...helpers.slice(0, n)], tasks });
+        state = { ...state, me: { ...me, name: 'Вадим' }, member: { id: 1, state: 'leader', role: 'leader', mission: { id: 3, title: 'Проект элеватора' }, tasks: [] } };
+        let n = 0;
+        const timer = setInterval(() => {
+          n += 1;
+          state = { ...state, lead: [mission(n)] };
+          push();
+          if (n >= helpers.length) clearInterval(timer);
+        }, 600);
+      }
+      return {
+        state: async () => state,
+        recall: async () => { state = { ...state, helping: false, member: null }; push(); emit('ui:notice', { text: 'Агент вернулся к вам: хозяин вернул агента кнопкой', kind: 'ok' }); return true; },
+        owner: async () => true,
+        onState: (fn) => { subs.add(fn); return () => subs.delete(fn); },
+      };
+    })(),
     pathForFile: () => '',
   };
   localStorage.setItem('sysai.session.last', scene === 'empty' ? '' : scene === 'kept' ? 's-kept' : 's-work');

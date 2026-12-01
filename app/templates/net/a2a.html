@@ -1,0 +1,74 @@
+{% extends "base.html" %}{% block title %}A2A — SYSAI{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ asset('org-map.css') }}"><link rel="stylesheet" href="{{ asset('a2a.css') }}">{% endblock %}
+{% block body %}
+{% set c = board.counts %}
+<section class="org-map-panel org-studio a2a-studio a2a-poster" id="a2a-map">
+  <header class="org-map-heading org-studio-head">
+    <div class="org-map-heading-main">
+      <div class="org-map-heading-copy">
+        <span class="org-studio-kicker"><i class="org-studio-tile" aria-hidden="true"></i>Agent-to-Agent · карта зависимостей</span>
+        <h2>A2A <em>— обращения агентов отдела в реальном времени</em></h2>
+      </div>
+      <ul class="org-studio-stats" aria-label="Сводка" data-a2a-stats>
+        <li><b data-stat="agents">{{ c.agents }}</b><span>{{ plural(c.agents, 'агент', 'агента', 'агентов') }}</span></li>
+        <li><b data-stat="free">{{ c.free }}</b><span>свободны</span></li>
+        <li><b data-stat="busy">{{ c.busy }}</b><span>в совместной работе</span></li>
+        <li class="{{ 'is-warn' if board.approvals else '' }}"><b data-stat="missions">{{ c.missions }}</b><span>{{ plural(c.missions, 'работа', 'работы', 'работ') }} идёт</span></li>
+      </ul>
+      <nav class="org-map-top-actions" aria-label="Команда">
+        <span class="a2a-live-chip" data-a2a-live title="Обмены приходят каждую секунду, карта перестраивается каждые 5 секунд"><i></i>вживую</span>
+        {% if not board.settings.on %}<span class="pill red" title="A2A выключено в настройках">выключена</span>{% endif %}
+        {% if boss %}<button class="btn sm" type="button" data-a2a-settings>Настройки A2A</button>{% endif %}
+        <a class="btn sm ghost" href="/agents">Агенты</a>
+      </nav>
+    </div>
+    {% if msg %}<div class="a2a-flash" role="status">{{ msg }}</div>{% endif %}
+    {% if error %}<div class="a2a-flash warn" role="alert">{{ error }}</div>{% endif %}
+  </header>
+
+  <div class="org-map-stage" id="a2a-stage">
+    <div class="org-map-scroll" id="a2a-scroll" tabindex="0" aria-label="Карта A2A: колесо — масштаб, перетаскивание пустого места — перемещение">
+      <canvas class="a2a-sky" id="a2a-sky" aria-hidden="true"></canvas>
+      <div class="org-map-canvas a2a-canvas" id="a2a-canvas"></div>
+    </div>
+
+    <aside class="a2a-feed" data-a2a-feed aria-live="off" hidden></aside>
+    <div class="a2a-approvals" data-a2a-approvals {% if not board.approvals %}hidden{% endif %}></div>
+
+    <div class="org-map-toolbar" role="toolbar" aria-label="Масштаб">
+      <button type="button" data-zoom="out" title="Мельче (−)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+      <span class="org-zoom-value" data-zoom-value>100%</span>
+      <button type="button" data-zoom="in" title="Крупнее (+)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+      <span class="sep"></span>
+      <button type="button" data-zoom="fit" title="Показать всю карту (F)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span class="lbl">Вписать</span></button>
+    </div>
+
+    <aside class="a2a-hlog" data-a2a-hover-log aria-live="off" hidden></aside>
+
+    <div class="org-map-legend a2a-legend" aria-label="Обозначения">
+      <div class="a2a-lg-row">
+        <span><i class="a2a-lg-star"></i> агент</span>
+        <span><i class="a2a-lg-hair"></i> зависимость за сутки</span>
+        <span><i class="a2a-lg-pulse"></i> импульс — обмен</span>
+        <span><i class="a2a-lg-hair team"></i> агент ↔ агент</span>
+      </div>
+      <div class="a2a-lg-row">
+        <span><i class="a2a-lg-halo"></i> рой включён</span>
+        <span><i class="a2a-lg-sub"></i> субагент</span>
+      </div>
+      <div class="a2a-lg-row a2a-lg-kinds">
+        <span style="--c:#a8acb2">сервер</span><span style="--c:#0a84ff">файлы</span><span style="--c:#ffd60a">память</span><span style="--c:#34c759">хаб и навыки</span><span style="--c:#ff7a00">рой</span><span style="--c:#2aabee">Telegram</span><span style="--c:#f5f5f5">модели</span><span style="--c:#ff3b30">A2A</span>
+      </div>
+      <details class="org-map-help"><summary>Как читать карту</summary>
+        <p class="org-map-hint">В центре — агенты отдела. Слева — инструменты MCP, которые они вызывают. Справа — модели шлюза, банки памяти, навыки хаба и папки хранилища. Каждая линия — реальное обращение за сутки; чем чаще, тем больше линий в пучке. Когда обмен происходит, линия даёт импульс, а рядом с агентом на секунду появляется значок того, к чему он обратился. Рой — оранжевый контур вокруг агента, лучи к ячейкам и линии от каждого потока к его модели. Субагенты — малые квадраты над агентом со своими линиями к моделям. Красные линии между агентами — совместная работа: поручения, статусы, отчёты. Наведите на агента — его линии ярче, остальное приглушено, рядом открывается журнал. Клик — подробности и права.</p>
+      </details>
+    </div>
+
+    <aside class="org-inspector a2a-inspector" id="a2a-inspector" aria-live="polite" hidden></aside>
+    <div class="org-toast" id="a2a-toast" role="status" aria-live="polite"></div>
+  </div>
+  <script type="application/json" id="a2a-board">{{ board|tojson }}</script>
+  <script type="application/json" id="a2a-meta">{{ {"me": {"id": me.id, "username": me.username, "boss": boss}, "chosen": chosen.id if chosen else None, "traits": traits, "trait_ru": trait_ru}|tojson }}</script>
+</section>
+<script src="{{ asset('a2a-map.js') }}" defer></script>
+{% endblock %}
