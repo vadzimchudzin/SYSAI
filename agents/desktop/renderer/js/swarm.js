@@ -130,32 +130,9 @@ export class SwarmPanel {
     }
 
     if (!st || st.stage === 'idle') {
-      const q = h('textarea', { rows: '3', class: 'swarm-q', placeholder: 'Что проверить: например «сверь адреса в спецификации с Э3»',
-        spellcheck: 'true' });
-      q.value = String(this.questionOf() || '').trim();
-      const cells = h('input', { type: 'range', min: '4', max: String(Math.max(4, this.allowed.cells)), step: '1', value: String(this.cellsWanted) });
-      const num = h('b', { class: 'comb-num', text: String(this.cellsWanted) });
-      cells.addEventListener('input', () => { this.cellsWanted = Number(cells.value); this.cellsChosen = this.cellsWanted; num.textContent = cells.value; });
-      this.box.append(
-        h('p', { class: 'swarm-text', text: `Разрешение профиля: до ${this.allowed.cells} сот. Каждая сота — отдельный агент со своей частью работы; в конце арбитр сведёт ответы и назовёт спорные.` }),
-        h('div', { class: 'swarm-row' }, h('label', { class: 'swarm-label', text: 'Задача' }), q),
-        h('div', { class: 'swarm-row' }, h('label', { class: 'swarm-label', text: 'Соты' }), cells, num),
-        this.note ? h('div', { class: 'comb-err', text: this.note }) : null,
-        h('div', { class: 'swarm-actions' },
-          h('button', { class: 'btn primary', text: 'Запустить рой', onclick: async () => {
-            const text = q.value.trim();
-            if (!text) { this.note = 'нужна задача: что проверять'; this.draw(); return; }
-            this.note = '';
-            try {
-              const state = await this.api.swarm.start({ question: text, cells: this.cellsWanted, minutes: this.minutes,
-                project: this.projectOf() || '' });
-              this.apply(state);
-            } catch (err) {
-              this.note = err.message || String(err);
-              this.draw();
-            }
-          } })));
-      q.focus();
+      // Задание рою человек не даёт: агент сам решает, нужен ли рой и на сколько сот (swarm_start), в пределах
+      // «Рой: вкл» под полем ввода и доступов. Здесь — только ход и итог роя, который агент запустил.
+      this.box.append(h('p', { class: 'swarm-text', text: `Рой запускает сам агент, когда работу выгодно разделить: до ${this.allowed.cells} сот по доступам. Здесь видно, как соты работают и что нашли.` }));
       return;
     }
 

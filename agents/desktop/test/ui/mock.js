@@ -320,8 +320,6 @@
   }
   if (scene === 'swarm') {
     setTimeout(() => { const b = document.querySelector('.comb-btn'); if (b) b.click(); }, 700);
-    setTimeout(() => { const q = document.querySelector('.swarm-q'); if (q) { q.value = 'сверь адреса в спецификации с Э3'; q.dispatchEvent(new Event('input', { bubbles: true })); } }, 900);
-    setTimeout(() => { const b = [...document.querySelectorAll('.swarm-card .btn')].find((x) => /Запустить/.test(x.textContent)); if (b) b.click(); }, 1100);
     setTimeout(() => { const c = document.querySelector('.comb-grid .cell.done'); if (c) c.click(); }, 4200);
   }
   if (scene === 'panel') {    // экраны: формат панели; разрешение — по модели из каталога, вопрос только про неизвестную модель

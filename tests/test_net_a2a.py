@@ -739,6 +739,14 @@ def test_a_bee_of_the_window_is_counted_as_the_swarm():
     assert gateway.draft(tagged).role == "workers"
 
 
+def test_the_planner_and_the_arbiter_of_a_swarm_are_not_bees():
+    """4 cells showed as 6-8 bees: the planner and the arbiter are the swarm's coordinator (role=lead), not bees."""
+    from app.net import gateway
+    lead = {"model": "sysai/cheap", "messages": [{"role": "user",
+            "content": "Координатор роя SYSAI — делит работу и сводит ответы сот.\nРаздели на 4 части"}]}
+    assert gateway.draft(lead).role == "lead"
+
+
 def test_a_status_request_reaches_the_whole_branch_on_the_map(team):
     from app.net import a2a
     a2a.ask_help(team["vadim"]["ctx"], "Ветка", count=1)

@@ -362,9 +362,10 @@ export class Composer {
 
   // Соты: включены ли они для профиля (тогда значок есть) и идёт ли рой сейчас (тогда он светится)
   updateSwarm({ on = false, busy = false } = {}) {
-    this.combBtn.hidden = !on;
+    // значок сот — окно хода роя, который запустил агент: виден, только пока рой работает
+    this.combBtn.hidden = !(on && busy);
     this.combBtn.classList.toggle('busy', Boolean(on && busy));
-    this.combBtn.title = busy ? 'Соты: рой работает' : on ? 'Соты: рой агентов' : 'Соты выключены в доступах';
+    this.combBtn.title = 'Соты: рой работает — посмотреть ход';
   }
 
   update() {
