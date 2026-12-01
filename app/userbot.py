@@ -29,6 +29,9 @@ log = logging.getLogger("sysai.userbot")
 PAUSE_RANGE = (2.0, 6.0)        # seconds between two outgoing messages (looks like a person, protects the account)
 DAILY_LIMIT = 150               # outgoing messages per rolling 24 hours; the real load is 20-100 a week
 TYPING_MAX = 6.0                # seconds of the "typing..." indicator before a long message
+ANSWER_PAUSE = (0.4, 1.2)       # an answer to somebody who is waiting: a person replies quickly in a live chat
+ANSWER_TYPING_MAX = 3.0         # …and does not "type" for long before each short message
+ME_REFRESH = 600                # seconds between two readings of the account's own name (renamed in Telegram)
 MAX_VOICE_SECONDS = 600            # longer voice messages are not recognised (cost, and a meeting belongs in the panel)
 MAX_VOICE_BYTES = 15 * 1024 * 1024
 MAX_DOCUMENT_BYTES = 20 * 1024 * 1024  # files people send for cases (kept in the database)
@@ -488,6 +491,14 @@ class TelethonBackend:
             return {"message_id": message.id, "user_id": self._user_id(entity)}
         return self._call(go)
 
+    def whoami(self):
+        """The account's name as Telegram shows it now (renamed in the app — the panel and A2A follow)."""
+        async def go():
+            me = await self._online().get_me()
+            return {"id": me.id, "name": " ".join(x for x in (me.first_name, me.last_name) if x),
+                    "first_name": me.first_name or "", "username": me.username or "", "phone": me.phone or ""}
+        return self._call(go)
+
     def own_photo(self):
         """The account's own profile picture (JPEG bytes), or b"" when there is none."""
         async def go():
@@ -659,6 +670,32 @@ def me() -> dict:
     return dict(_state["me"] or {})
 
 
+_me_read_at = [0.0]
+
+
+def refresh_me(force: bool = False) -> dict:
+    """Reads the account's own name again (at most every ME_REFRESH seconds): a new name set in Telegram shows in the
+    panel, in the menu and on the A2A map without reconnecting."""
+    if not ready() or (not force and time.time() - _me_read_at[0] < ME_REFRESH):
+        return me()
+    _me_read_at[0] = time.time()
+    try:
+        info = getattr(_backend(), "whoami", lambda: None)()
+    except Exception as exc:  # noqa: BLE001  the old name stays until the next try
+        log.info("own name not read: %s", exc)
+        return me()
+    if info and info != _state["me"]:
+        _state["me"] = info
+        settings_store.set_many({"userbot_me": info})
+    return me()
+
+
+def display_name() -> str:
+    """Her name everywhere in SYSAI: as in Telegram, «Сияй» while there is no account."""
+    m = me() or settings_store.get("userbot_me") or {}
+    return str(m.get("name") or m.get("first_name") or "").strip() or "Сияй"
+
+
 def own_photo() -> bytes:
     """The AI employee's Telegram picture (b"" when the account is not connected or has none)."""
     if not ready():
@@ -773,6 +810,7 @@ def watchdog(on_message=None) -> None:
         except Exception:  # noqa: BLE001
             alive = False
         if alive:
+            refresh_me()
             return
         _state["connected"] = False
         log.warning("Telegram account lost its connection, reconnecting")
@@ -971,7 +1009,9 @@ def _guard_send(urgent: bool = False, answering: bool = False, ref=None):
     now = time.time()
     if now < _paused_until[0]:
         raise telegram.TelegramError("Telegram ограничил отправку с аккаунта. Сообщения не уходят, пока не закончится пауза.")
-    until = None if urgent else quiet_until(answering=answering)  # asked for at a given time: not held back
+    from . import ai_talk
+    held = urgent or (answering and ai_talk.is_anytime_chat(ref))  # asked for at a time, or a person answered anytime
+    until = None if held else quiet_until(answering=answering)
     if until is not None:
         raise QuietHours((until - dt.datetime.now(dt.timezone.utc)).total_seconds())
     busy = 0.0 if urgent or answering else _busy_for(ref)
@@ -986,14 +1026,17 @@ def _guard_send(urgent: bool = False, answering: bool = False, ref=None):
         raise telegram.TelegramError("Достигнут суточный лимит исходящих сообщений аккаунта")
 
 
-def _pace(typing_chars: int = 0) -> float:
-    """Sleeps a human-looking pause between outgoing messages; returns the seconds to show "typing..."."""
+def _pace(typing_chars: int = 0, answering: bool = False) -> float:
+    """Sleeps a human-looking pause between outgoing messages; returns the seconds to show "typing...".
+    An answer to somebody waiting goes almost at once: the long pauses are for the messages she starts herself."""
     if config.TESTING:
         return 0.0
-    wait = _last_send[0] + random.uniform(*PAUSE_RANGE) - time.time()
+    wait = _last_send[0] + random.uniform(*(ANSWER_PAUSE if answering else PAUSE_RANGE)) - time.time()
     if wait > 0:
         time.sleep(wait)
-    return min(TYPING_MAX, 0.6 + typing_chars / 45) if typing_chars else 0.0
+    if not typing_chars:
+        return 0.0
+    return min(ANSWER_TYPING_MAX if answering else TYPING_MAX, 0.4 + typing_chars / (70 if answering else 45))
 
 
 def _record_send():
@@ -1015,7 +1058,7 @@ def send_message(chat_id, text: str, buttons=None, reply_to=None, urgent: bool =
     with _send_lock:
         _guard_send(urgent, answering, chat_id)
         try:
-            result = _backend().send(str(chat_id), text, reply_to=reply_to, typing=_pace(len(text)),
+            result = _backend().send(str(chat_id), text, reply_to=reply_to, typing=_pace(len(text), answering),
                                      **({"html": True} if html else {}))
         except PeerFlood as exc:
             _flood(exc)

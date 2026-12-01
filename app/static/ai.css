@@ -66,3 +66,7 @@
   .ai-dial { grid-template-columns: 1fr 1fr 24px; }
 }
 .ai-hero-pic:focus-visible { outline: 2px solid var(--accent, #c98179); outline-offset: 4px; border-radius: 50%; }
+.ai-checks { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0 12px; }
+.ai-check { display: flex; align-items: center; gap: 8px; font-size: 14px; padding: 4px 0; cursor: pointer; }
+.ai-check input { accent-color: var(--accent, #c98179); }
+.ai-card h2 + .ai-check { margin-top: 4px; }

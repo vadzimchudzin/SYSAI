@@ -26,7 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import (accounts, agent, agent_checks, agent_skills, ai_character, avatars, model_tiers, assistant, audio_archive, bitrix, bitrix_sync, calendars, cases, dialog_memory, diarization_eval, diarization_runs, diarize, doc_intake, doc_templates, doctext, entities, mail, mail_folders, mail_reply, mail_route, memory, org_tree, transcribe, config, llm, deadlines, meeting_alerts, participants, pipeline, progress,
+from . import (accounts, agent, agent_checks, agent_skills, ai_character, ai_talk, avatars, model_tiers, assistant, audio_archive, bitrix, bitrix_sync, calendars, cases, dialog_memory, diarization_eval, diarization_runs, diarize, doc_intake, doc_templates, doctext, entities, mail, mail_folders, mail_reply, mail_route, memory, org_tree, transcribe, config, llm, deadlines, meeting_alerts, participants, pipeline, progress,
                progress_board, render, report_archive, settings_store, speaker_hints, speaker_id, tables, voice_memory, voice_relabel, gdrive,
                server_watch, storage, stt_compare, telegram, transcript_edit, userbot, notion, voice, voice_diagram)
 from .analyze import mmss
@@ -108,6 +108,7 @@ def plural(count, one: str, few: str, many: str) -> str:
 
 
 tpl.env.globals.update(plural=plural)
+tpl.env.globals.update(ai_display_name=lambda: userbot.display_name())  # her name in the menu: as in Telegram
 
 
 def action_line(action) -> str:
@@ -1347,7 +1348,8 @@ def _ai_context(request: Request) -> dict:
             "dial_hint": ai_character.DIAL_HINT, "tiers": model_tiers.TIERS, "tier_ru": model_tiers.TIER_RU,
             "tier_hint": model_tiers.TIER_HINT, "tier_models": model_tiers.models(), "tier_built_in": model_tiers.BUILT_IN,
             "tier_base": model_tiers.base(), "tier_max": model_tiers.ceiling(), "account": status,
-            "ai_name": me_.get("name") or me_.get("first_name") or "ИИ-сотрудница",
+            "ai_name": me_.get("name") or me_.get("first_name") or userbot.display_name(),
+            "talk": ai_talk.current(), "talk_roles": ai_talk.ROLES, "talk_role_ru": ai_talk.ROLE_RU,
             "photo": bool(avatars.ai_key()), "storage_on": storage.configured(), "tools": groups,
             "today": _ai_today(), "spent": round(llm.spent_today(), 2),
             "director_set": bool(settings_store.get("director_chat_ids") or settings_store.get("admin_chat_ids")),
@@ -1369,6 +1371,7 @@ async def ai_settings_save(request: Request):
     except ValueError as exc:
         return RedirectResponse("/ai?error=" + quote(str(exc)), 303)
     values["ai_character"] = ai_character.clean(form)
+    values["ai_talk"] = ai_talk.clean(form)
     values["persona"] = str(form.get("persona") or "").strip()[:600]
     settings_store.set_many(values)
     return RedirectResponse("/ai?msg=" + quote("Сохранено: характер и модели применятся со следующего сообщения"), 303)

@@ -411,7 +411,8 @@ SKILLS = {s.name: s for s in (
           "ИИ-сотрудницы, название компании, общую память",
           "директор просит изменить что-то в самом SYSAI: карточку сотрудника (employee_field: position, "
           "responsibilities, competencies, context, communication_style, address_as, address_form), характер "
-          "(character: warmth, energy, emoji, humor, formality — числа 1..5, about — текст), уровни моделей "
+          "(character: warmth, energy, emoji, humor, formality, initiative — числа 1..5, about — текст, sample — "
+          "образец переписки, в духе которой ей общаться), уровни моделей "
           "(tiers: base, max — free|light|medium|high), название компании (company_name) или общий факт в память "
           "(memory). Никто, кроме директора, такого просить не может",
           '{"type":"sysai_change","area":"employee|character|tiers|company|memory","employee_id":ID или null,'
@@ -420,7 +421,7 @@ SKILLS = {s.name: s for s in (
            "employee_id": _int("ID сотрудника из team (только для area=employee)"),
            "field": _str("поле: для employee — position, responsibilities, competencies, context, "
                          "communication_style, address_as, address_form; для character — warmth, energy, emoji, "
-                         "humor, formality, about; для tiers — base или max"),
+                         "humor, formality, initiative, about, sample; для tiers — base или max"),
            "value": _str("новое значение")},
           ("area", "value"), who="director"),
 )}
@@ -1578,10 +1579,10 @@ def sysai_change_error(action: dict, person: Person) -> str:
                 return "sysai_change: сотрудник не найден"
         return ""
     if area == "character":
-        if field == "about":
+        if field in ("about", "sample"):
             return ""
         if field not in ai_character.DIALS:
-            return "sysai_change: черта характера — одна из " + ", ".join(ai_character.DIALS + ("about",))
+            return "sysai_change: черта характера — одна из " + ", ".join(ai_character.DIALS + ("about", "sample"))
         return "" if str(value).strip() in ("1", "2", "3", "4", "5") else "sysai_change: значение черты 1..5"
     if area == "tiers":
         if field not in ("base", "max") or str(value) not in model_tiers.TIERS:
@@ -1604,7 +1605,8 @@ def apply_sysai_change(action: dict, author: str) -> None:
         return
     if area == "character":
         c = ai_character.current()
-        c[field] = value[:600] if field == "about" else int(value)
+        c[field] = (value[:600] if field == "about" else value[:ai_character.SAMPLE_MAX] if field == "sample"
+                    else int(value))
         settings_store.set_many({"ai_character": c})
         return
     if area == "tiers":

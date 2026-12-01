@@ -29,6 +29,7 @@ DEFAULTS = {
     "persona": "",                   # how the AI employee talks; empty = built-in default
     "agent_model": "google/gemini-2.5-flash",
     "ai_character": {},              # the AI employee's dials 1..5 and a free text (ai_character.py)
+    "ai_talk": {},                   # whom she answers at any hour, how she cuts a reply into messages (ai_talk.py)
     "ai_tiers": {},                  # tier -> model id (model_tiers.py); empty = the built-in choice
     "ai_tier_base": "light",         # the tier ordinary messages go to
     "ai_tier_max": "medium",         # the highest tier a message that needs thinking may go to

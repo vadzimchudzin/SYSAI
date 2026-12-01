@@ -9,6 +9,7 @@ The server alone decides who is free, who leads and where the tasks of a departe
 helper's Hermes session and shows the person what the agent is busy with."""
 import datetime as dt
 import hashlib
+import logging
 import random
 import re
 
@@ -19,6 +20,8 @@ from ..db import Department, Employee, SessionLocal, User, now
 from . import journal as net_journal
 from .models import (NetA2AEvent, NetA2AMember, NetA2AMission, NetA2APersona, NetA2ATask, NetAgent, NetEvent,
                      NetMemory, NetSpend)
+
+log = logging.getLogger("sysai.a2a")
 
 TRAITS = ("helpful", "curious", "careful", "social", "stamina")
 TRAIT_RU = {"helpful": "отзывчивость", "curious": "любопытство", "careful": "осторожность", "social": "общительность",
@@ -1429,8 +1432,11 @@ def board(user: dict) -> dict:
                      scope=None if boss else (mine_depts, visible))
         try:
             from .. import ai_presence
-            ai = ai_presence.view(stamp)
+            ai = ai_presence.view(stamp, boss=boss, visible=visible)
+            if ai.get("active"):
+                groups.setdefault("ИИ-сотрудница", []).insert(0, with_ai(flow, ai))
         except Exception:  # noqa: BLE001  the map works without her circle
+            log.exception("her circle on the A2A map")
             ai = {"active": False}
         return {"boss": boss, "groups": groups, "missions": missions, "flows": flow, "ai": ai,
                 "recent": [mission_view(s, m, events=10) for m in recent], "approvals": approvals,
@@ -1438,6 +1444,30 @@ def board(user: dict) -> dict:
                              "max_depth": max_depth()},
                 "counts": {"agents": len(people), "free": sum(1 for p in people if p["free"]),
                            "busy": sum(1 for p in people if p["mission"]), "missions": len(missions)}}
+
+
+def with_ai(flow: dict, ai: dict) -> dict:
+    """Сияй as one more star of the field: her nodes, her threads, her log; returns her card for the groups."""
+    sky = flow.setdefault("map", {})
+    have = {n["id"]: n for n in sky.setdefault("nodes", [])}
+    for n in ai.get("nodes") or []:
+        if n["id"] in have:  # a model the agents use too: one node, her uses added
+            have[n["id"]]["w"] += n["w"]
+            have[n["id"]]["live"] = have[n["id"]].get("live") or n["live"]
+        else:
+            sky["nodes"].append(dict(n))
+    sky.setdefault("uses", []).extend(ai.get("uses") or [])
+    flow.setdefault("links", []).extend(ai.get("links") or [])
+    key = str(ai.get("id", -1))
+    sky.setdefault("logs", {})[key] = ai.get("log") or []
+    sky.setdefault("agents", {})[key] = {"swarm": {"on": False, "cells": 0, "at": 0, "bees": []}, "subs": []}
+    sky["feed"] = sorted((sky.get("feed") or []) + (ai.get("log") or []),
+                         key=lambda f: (str(f.get("at") or ""), str(f.get("key"))), reverse=True)[:FEED_SIZE]
+    return {"agent_id": ai.get("id", -1), "agent": "siyai", "name": ai["name"], "person": "", "user_id": None,
+            "department_id": None, "character": "", "traits": {}, "lend": False, "window": False, "own_busy": False,
+            "free": False, "why": ai.get("doing", ""), "mission": None, "mine": False, "department": "ИИ-сотрудница",
+            "ai": True, "photo": ai.get("photo", ""), "initials": ai.get("initials", ""), "doing": ai.get("doing", ""),
+            "tier_ru": ai.get("tier_ru", "")}
 
 
 def set_settings(on, idle, members, depth, by: str) -> dict:

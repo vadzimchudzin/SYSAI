@@ -40,7 +40,7 @@
       {{ nav('/tables', 'table', 'Таблицы', path.startswith('/tables')) }}
     {% endcall %}
     {% call group('ai', 'ИИ-сотрудник', on_ai, nav_open) %}
-      {{ nav('/ai', 'bot', 'Она сама', path == '/ai', 'Характер, модели, права, фото и инструменты ИИ-сотрудницы') }}
+      {{ nav('/ai', 'bot', ai_display_name(), path == '/ai', 'Сияй: характер, когда отвечает, модели, права и фото') }}
       {{ nav('/skills', 'spark', 'Навыки', path.startswith('/skills'), 'Что ИИ-сотрудник делает сам в чатах') }}
       {{ nav('/memory', 'brain', 'Память', path.startswith('/memory')) }}
     {% endcall %}

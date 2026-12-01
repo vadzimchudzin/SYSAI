@@ -159,6 +159,37 @@ def traffic(stop, pause=1.5):
         stop.wait(pause)
 
 
+def siyai(stop, pause=4.0):
+    """Сияй talks: somebody writes to her, she reads the conversation memory and the base, asks a model, looks at the
+    agents when the message is about them, runs a skill — her star and her threads show on the field."""
+    from app import userbot
+    from app.db import ConversationMessage, SessionLocal, now
+    from app.net.models import NetAgent
+    userbot.ai_mode = lambda: True
+    userbot._state["me"] = {"id": 1, "name": "Сияй", "first_name": "Сияй"}
+    rnd = random.Random(5)
+    with SessionLocal() as s:
+        agent_ids = [a.id for a in s.query(NetAgent).order_by(NetAgent.id)]
+    lines = (("директор", {"director": True}, "что сейчас делает агент Ирины?", [agent_ids[1]], []),
+             ("сотрудник", {"employee_id": 3}, "напомни про смету в пятницу", [], [{"type": "remind"}]),
+             ("проверяющий", {"reviewer": True}, "кто из агентов свободен?", agent_ids[2:5], []),
+             ("сотрудник", {"employee_id": 4}, "что мы решили по насосу Н2?", [], []))
+    n = 0
+    while not stop.is_set():
+        who, roles, text, seen, actions = lines[n % len(lines)]
+        n += 1
+        with SessionLocal() as s:
+            chat = str(40 + n % 4)
+            s.add(ConversationMessage(chat_id=chat, message_id=1000 + n, role="user", status="agent_done", text=text,
+                                      result={**roles, "name": who, "model": "google/gemini-2.5-flash", "tier": "light",
+                                              "base_hits": rnd.randint(0, 4), "agents_seen": seen,
+                                              "decision": {"actions": actions, "recalled": "смета" if n % 3 == 0 else ""}}))
+            s.add(ConversationMessage(chat_id=chat, message_id=5000 + n, role="assistant", status="agent_done",
+                                      text="ок)", created_at=now()))
+            s.commit()
+        stop.wait(pause)
+
+
 def serve(port=8765):
     import uvicorn
     from app.main import app
@@ -200,6 +231,8 @@ if __name__ == "__main__":
     srv = serve()
     stop = threading.Event()
     threading.Thread(target=traffic, args=(stop, float(os.environ.get("A2A_DEMO_PAUSE", "1.5"))), daemon=True).start()
+    if os.environ.get("A2A_DEMO_SIYAI"):
+        threading.Thread(target=siyai, args=(stop,), daemon=True).start()
     if "--shot" in sys.argv:
         out = sys.argv[sys.argv.index("--shot") + 1]
         shot(out)

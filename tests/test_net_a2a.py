@@ -759,3 +759,22 @@ def test_a_status_request_reaches_the_whole_branch_on_the_map(team):
     board = a2a.board({"id": team["vadim"]["user_id"], "role": "superuser", "username": "sysai"})
     links = {(l["a"], l["b"]): l for l in board["flows"]["links"]}
     assert links[(f"agent:{team['vadim']['id']}", f"agent:{team[deep]['id']}")]["w"] >= 1  # the grandchild was asked too
+
+
+def test_siyai_reads_the_agents_and_their_open_joint_work_only(team):
+    """Сияй, asked «что делает агент Ирины?», sees the open joint work; after it is closed — nothing stale."""
+    from app import ai_agents
+    from app.net import a2a
+    a2a.ask_help(team["vadim"]["ctx"], "Экраны элеватора", count=3)
+    box = a2a.poll(team["irina"]["ctx"], {"ready": True, "owner_idle": 3600})
+    a2a.join(team["irina"]["ctx"], box["member"]["id"])
+    a2a.doing(team["irina"]["ctx"], "рисую окно насоса")
+    assert ai_agents.look("как дела со сметой?", everyone=True) == []
+    got = ai_agents.look("что сейчас делает Ирина?", everyone=True)
+    irina = got[0]
+    assert irina["name"] == "Ирина" and irina["joint_work"] == "Экраны элеватора" and irina["doing"] == "рисую окно насоса"
+    a2a.close(team["vadim"]["ctx"], "готово")
+    irina = ai_agents.look("что сейчас делает агент Ирина?", everyone=True)[0]
+    assert irina["name"] == "Ирина" and irina["joint_work"] == "" and irina["doing"] == ""
+    # an employee sees only the agents of his own computer
+    assert ai_agents.look("что делает агент Ирины?", employee_id=None) == []
