@@ -1281,7 +1281,10 @@ def _process(row_id: int) -> None:
         result["actions_done"] = True
         _store(row_id, result)
     if decision["reply"] and not result.get("reply_sent"):  # 4. answer: a few short messages, as a person writes
-        parts = ai_talk.split_reply(decision["reply"])
+        if not isinstance(result.get("reply_chunks"), list):  # cut once: a retry sends the same parts even if the
+            result["reply_chunks"] = ai_talk.split_reply(decision["reply"])  # splitting setting changed meanwhile
+            _store(row_id, result)
+        parts = result["reply_chunks"]
         for part in parts[int(result.get("reply_parts") or 0):]:  # after a failure only the rest goes
             sent = userbot.send_message(chat, part, answering=True)
             with SessionLocal() as s:

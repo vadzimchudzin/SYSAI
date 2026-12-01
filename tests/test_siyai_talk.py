@@ -145,3 +145,46 @@ def test_the_director_can_give_her_a_sample_and_initiative():
         agent_skills.apply_sysai_change(action, "директор")
     c = ai_character.current()
     assert c["sample"] == "— привет)) как сам?" and c["initiative"] == 5
+
+
+def test_one_audience_per_person_the_highest_flag_decides():
+    """`_accept` sets the flags cumulatively: a director is a reviewer too. Unticking «Директор» must hold him."""
+    settings_store.set_many({"quiet_from_hour": 21, "quiet_to_hour": 9,
+                             "ai_talk": {"anytime": ["reviewer"], "others": "work"}})
+    director = {"director": True, "reviewer": True, "full_access": True}
+    assert ai_talk.roles_of(director) == {"director"}
+    assert ai_talk.wait_until(director, NIGHT) is not None
+    assert ai_talk.wait_until({"reviewer": True, "full_access": True}, NIGHT) is None
+    settings_store.set_many({"ai_talk": {"anytime": ["full"], "others": "work"}})
+    assert ai_talk.wait_until(director, NIGHT) is not None and ai_talk.wait_until({"full_access": True}, NIGHT) is None
+
+
+def test_a_retry_sends_the_parts_cut_the_first_time(tgacc, model, monkeypatch):  # noqa: F811
+    """The splitting switch changed between a failed send and the retry: the rest of the first cut goes, nothing twice."""
+    make_meeting(task_status="sent")
+    model.decisions.append({"reply": "Первое.\n\nВторое.\n\nИ третье, последнее)))", "actions": []})
+    real = userbot.send_message
+    calls = {"n": 0}
+
+    def flaky(chat, text, **kw):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise userbot.telegram.TelegramError("сеть")
+        return real(chat, text, **kw)
+    monkeypatch.setattr(userbot, "send_message", flaky)
+    agent.handle_incoming(incoming(text="как дела?"))
+    settings_store.set_many({"ai_talk": {"split": False}})
+    monkeypatch.setattr(userbot, "send_message", real)
+    with SessionLocal() as s:
+        row_id = s.query(ConversationMessage).filter_by(role="user", status="agent_pending").one().id
+    agent.process(row_id)  # the retry
+    texts = [m[1] for m in tgacc.sent]
+    assert texts[-4:] == ["Первое.", "Второе.", "И третье, последнее", ")))"]
+
+
+def test_an_action_not_run_yet_draws_no_thread():
+    at = dt.datetime(2026, 12, 1, 16, 0, tzinfo=dt.timezone.utc)
+    rows = [(6, "42", at, "agent_pending", {"employee_id": 3, "decision": {"actions": [{"type": "remind"}]},
+                                             "outcomes": []})]
+    got = ai_presence.chain(rows, {}, at)
+    assert not any(n["id"] == "ai:skill:remind" for n in got["nodes"])

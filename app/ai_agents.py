@@ -43,25 +43,30 @@ def look(text: str, *, employee_id=None, everyone: bool = False, stamp=None) -> 
             agents = [a for a in agents if employee_id is not None and a.employee_id == employee_id]
         names = [a.name for a in agents]
         if not agents or not wanted(text, names + [a2a._display(s, a, a2a.persona(s, a)) for a in agents]):
+            s.commit()
             return []
         depts = {d.id: d.name for d in s.query(Department).all()}
         low = (text or "").lower()
-        named = [a for a in agents if a.name.lower() in low]  # the agent asked about by name goes first
+        shown = {a.id: a2a._display(s, a, a2a.persona(s, a)) for a in agents}
+        # the agent asked about by name (its own or the one in the department) goes first, before the list is cut
+        named = [a for a in agents if a.name.lower() in low or (len(shown[a.id]) >= 4 and shown[a.id].lower() in low)]
         out = []
         for a in (named + [a for a in agents if a not in named])[:MAX_AGENTS]:
             row = a2a.persona(s, a)
             seen = _aware(a.last_seen_at)
-            member = (s.query(NetA2AMember).filter(NetA2AMember.agent_id == a.id,
-                                                   NetA2AMember.state.in_(("working", "leader"))).first())
+            member = (s.query(NetA2AMember).join(NetA2AMission, NetA2AMission.id == NetA2AMember.mission_id)
+                      .filter(NetA2AMember.agent_id == a.id, NetA2AMember.state.in_(("working", "leader")),
+                              NetA2AMission.status == "open")
+                      .order_by(NetA2AMember.id.desc()).first())  # only an open joint work: a closed one is history
             mission = s.get(NetA2AMission, member.mission_id) if member is not None else None
             user = s.get(User, a.user_id)
             free, why = a2a._free(s, a, row, stamp)
-            out.append({"agent_id": a.id, "name": a2a._display(s, a, row), "agent": a.name,
+            out.append({"agent_id": a.id, "name": shown[a.id], "agent": a.name,
                         "person": (user.display_name or user.username) if user else "",
                         "department": depts.get(a.department_id, ""),
                         "online": bool(seen and (stamp - seen).total_seconds() <= ONLINE_SECONDS),
                         "doing": (member.doing or "") if member is not None else "",
-                        "joint_work": mission.title if mission is not None and mission.status == "open" else "",
+                        "joint_work": mission.title if mission is not None else "",
                         "free": bool(free), "why_busy": "" if free else why})
         s.commit()  # the personas created for the view
         return out

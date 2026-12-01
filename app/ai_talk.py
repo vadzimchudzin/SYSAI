@@ -38,18 +38,16 @@ def clean(form) -> dict:
 
 
 def roles_of(result: dict) -> set:
-    """The roles of the person who wrote, from the row `agent._accept` saved."""
+    """The one audience of the person who wrote, from the row `agent._accept` saved. Its flags are cumulative (an admin
+    is a director, a director a reviewer, a reviewer has full access), so the highest one decides: unticking
+    «Директор» keeps the director waiting even while «Проверяющие» stays ticked."""
     r = result or {}
-    out = set()
-    if r.get("admin"):
-        out.add("admin")
-    if r.get("director"):
-        out.add("director")
-    if r.get("reviewer"):
-        out.add("reviewer")
+    for flag, role in (("admin", "admin"), ("director", "director"), ("reviewer", "reviewer")):
+        if r.get(flag):
+            return {role}
     if r.get("full_access") and not r.get("observer"):
-        out.add("full")
-    return out
+        return {"full"}
+    return set()
 
 
 def anytime(result: dict) -> bool:

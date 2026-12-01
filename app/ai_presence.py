@@ -145,8 +145,10 @@ def chain(rows, replies, stamp, *, boss: bool = False, visible=None) -> dict:
             if not kind or kind == "recall":
                 continue
             title = _skill_title(kind)
-            done = (result.get("outcomes") or [{}] * (i + 1))
-            ok = (done[i] or {}).get("done", True) if i < len(done) and isinstance(done[i], dict) else True
+            done = result.get("outcomes") or []
+            if i >= len(done):  # not run yet (or waiting for a retry): no thread until it has an outcome
+                continue
+            ok = (done[i] or {}).get("done", True) if isinstance(done[i], dict) else True
             touch(f"ai:skill:{kind}", "sysai", title, at, "навык Сияй")
             line(f"{row_id}sk{i}", at, f"ai:skill:{kind}", "sysai", f"навык — {title}", ok)
         if status == "agent_done" and replies.get(chat) and newest.get(chat) == row_id:  # her last reply, once
