@@ -339,3 +339,13 @@ def test_the_whole_corpus_is_read_and_written_back():
     assert whole == len(files), f"{len(files) - whole} files do not read whole"
     assert written["same"] >= 2300 and not [x for x in written if x.startswith("not written")]
     assert written["different"] <= 6
+
+
+def test_a_comment_line_above_the_first_instruction_does_not_change_the_layout():
+    """Ревью #55: «контакт» искался в первой непустой строке, а это мог быть комментарий над сетью. Тогда
+    `// пуск` сверху превращал нарисованный контакт SM0 в шину, а `// контакт …` сверху — шину в контакт."""
+    _, drawn, _ = gpcprog.compile_network(["LD SM0 // контакт", "MOV K0, V0"], 0)
+    _, rail, _ = gpcprog.compile_network(["LD SM0", "MOV K0, V0"], 0)
+    _, drawn2, _ = gpcprog.compile_network(["// пуск насоса", "LD SM0 // контакт", "MOV K0, V0"], 0)
+    _, rail2, _ = gpcprog.compile_network(["// контакт аварии", "LD SM0", "MOV K0, V0"], 0)
+    assert drawn2 == drawn and rail2 == rail

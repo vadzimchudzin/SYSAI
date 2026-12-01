@@ -2504,9 +2504,27 @@ test('a compile in the vendor program is seen by what it leaves next to the proj
   assert.equal(path.basename(apps.compiledSince('easybuilder', dir, since).file), 'Line.cxob');
   assert.equal(apps.compiledSince('hawell', dir, since), null);     // Happy leaves no known trace: buttons only
   assert.equal(apps.compiledSince('me', path.join(dir, 'nope'), since), null);
+  // a neighbour project in the same folder compiled: not the one that was opened
+  put('Other.Application.compileinfo', 100);
+  assert.equal(apps.compiledSince('me', dir, since, null, path.join(dir, 'Line.project')).file,
+    path.join(dir, 'Line.Application.compileinfo'));
+  assert.equal(apps.compiledSince('me', dir, since, null, path.join(dir, 'Third.project')), null);
+  assert.equal(apps.compiledSince('easybuilder', dir, since, null, path.join(dir, 'Other.emtp')), null);
+  // a project whose name starts like the opened one: Line.Backup is not Line
+  put('Line.Backup.Application.compileinfo', 50);
+  put('Line.Backup.cxob', 50);
+  assert.equal(apps.compiledSince('me', dir, since, null, path.join(dir, 'Line.project')).file,
+    path.join(dir, 'Line.Application.compileinfo'));
+  assert.equal(apps.compiledSince('easybuilder', dir, since, null, path.join(dir, 'Line.emtp')).file,
+    path.join(dir, 'Line.cxob'));
+  assert.equal(path.basename(apps.compiledSince('me', dir, since, null, path.join(dir, 'Line.Backup.project')).file),
+    'Line.Backup.Application.compileinfo');
   // the page hears it and tells the agent; the main process watches what it opened
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
   assert.ok(main.includes("send('apps:compiled'") && main.includes('watchCompile(r)'));
+  assert.ok(main.includes('compiledSince(opened.id, dir, since, null, opened.file)'));
+  const card = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'app.js'), 'utf8');
+  assert.ok(card.includes('sameFile(ev.file, open.file)'));     // the card of another project does not fire
   const preload = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8');
   assert.ok(preload.includes("onCompiled: on('apps:compiled')"));
 });

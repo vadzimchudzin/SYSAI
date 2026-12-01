@@ -107,8 +107,9 @@ def _resolve_types(networks, declaration):
             return ('box', spec)
         return tuple(fix(x) if isinstance(x, (tuple, list)) else x for x in t)
 
+    # a network written without `coils` is its own coil (`_Net.network`): its `expr` is resolved too
     return [{'coils': [dict(c, expr=fix(c.get('expr'))) for c in (n.get('coils') or [])],
-             **{k: v for k, v in n.items() if k != 'coils'}} for n in networks]
+             **{k: (fix(v) if k == 'expr' else v) for k, v in n.items() if k != 'coils'}} for n in networks]
 
 
 def ticks(dt=None) -> int:
@@ -901,6 +902,7 @@ class MEProject:
         `gvls`, `pous`, `tasks`, `link`). With `clean` what the project held before is taken out first (the project
         was a template or a donor); otherwise objects are matched by name: found ones get the new text, new ones
         are added, the rest stay. -> {'created', 'updated', 'removed', 'kept', 'skipped', 'warnings', 'tasks'}."""
+        import meld
         rep = {'created': [], 'updated': [], 'removed': [], 'kept': [], 'skipped': [], 'warnings': [], 'tasks': []}
         drawn = [x['name'] for x in source.pous if x.get('language', 'st') != 'st']
         if clean:
@@ -988,11 +990,15 @@ class MEProject:
             for c in x.get('children') or []:
                 old = have.get(c['name'].lower())
                 if c.get('part') == 'method':
+                    if old and old.kind != 'method':
+                        raise ProjectError(f"{n.name}.{c['name']}: в проекте это {old.kind}, а в папке — method")
                     if old:
                         self.set_text(old, c.get('declaration') or '', c.get('body') or '')
                     else:
                         self.add_method(n, c['name'], c.get('declaration') or f"METHOD {c['name']}\n", c.get('body') or '')
                 elif c.get('part') == 'property':
+                    if old and old.kind != 'property':
+                        raise ProjectError(f"{n.name}.{c['name']}: в проекте это {old.kind}, а в папке — property")
                     if old:
                         self.set_text(old, c.get('declaration') or None, None)
                         seen = set()

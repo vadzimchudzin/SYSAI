@@ -209,6 +209,6 @@ def test_element_and_text_placement_and_box_parameters_survive_a_round_trip():
         assert [i["bounds"] for i in net["items"]] == ["10, 20, 0, 0", "0, 0, 0, 0", "90, 20, 0, 0"]
         box = net["items"][1]
         assert box["texts"] == ["TON", "IN", "PT", "Q"]
-        assert box["text_meta"][0] == {"bounds": "40, 20, 0, 0", "modifiable": False}
+        assert box["text_meta"][0] == {"bounds": "40, 20, 0, 0", "modifiable": False, "group": None}
         params = box["parameters"]["InnerList"]
         assert [t["Text"] for t in params] == ["P1"]

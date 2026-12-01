@@ -155,7 +155,8 @@ class _P:
                 raise LdSourceError(f'{self.where}: не закрыт вызов {name}(')
             self.take()
             return ('box', {'type': name, 'instance': name if any(pins) else None,
-                            'pins': [p for p in pins if p] if any(pins) else [],
+                            # positional arguments keep their empty slot: `F(A, IN2 := B)` — IN2 is B, not A
+                            'pins': pins if any(pins) else [],
                             'inputs': inputs})
         up = name.upper()
         if up in ('TRUE', 'FALSE'):
@@ -225,9 +226,12 @@ def _has_raw(t):
     if isinstance(t, tuple):
         if t[0] == 'raw':
             return True
-        return any(_has_raw(x) for x in t[1:] if isinstance(x, (tuple, list)))
+        return any(_has_raw(x) for x in t[1:] if isinstance(x, (tuple, list, dict)))
     if isinstance(t, list):
         return any(_has_raw(x) for x in t)
+    if isinstance(t, dict):
+        # a box spec: a raw element on one of its inputs is still raw
+        return any(_has_raw(x) for x in t.values() if isinstance(x, (tuple, list, dict)))
     return False
 
 
@@ -267,16 +271,20 @@ def _expr_text(t):
             pin = pins[i] if i < len(pins) else None
             args.append(f'{pin} := {body}' if pin else body)
         head_name = s.get('instance') or s['type']
-        head = f"{head_name}({', '.join(args)})" if args else head_name
+        # a call keeps its brackets even without arguments: `F` alone would read back as a contact
+        head = f"{head_name}({', '.join(args)})"
+        who = s.get('instance') or s['type']
         if s.get('bits'):
-            raise LdUnsupported(f"у блока «{s.get('instance') or s['type']}» отрицание или фронт на самом блоке — "
+            raise LdUnsupported(f"у блока «{who}» отрицание или фронт на самом блоке — "
                                 f"лестница текстом этого не выражает, блок остаётся как есть")
-        every = list(s.get('outputs') or ())
-        outs = [o for o in every if o]
-        if outs and every[:len(outs)] != outs:
-            raise LdUnsupported(f"у блока «{s.get('instance') or s['type']}» выход пропущен перед подключённым — "
-                                f"текстом не выразить, на каком выводе что, блок остаётся как есть")
-        return ' AND '.join([head] + outs) if outs else head
+        if s.get('en') is not None or s.get('eno') is not None:
+            raise LdUnsupported(f"у блока «{who}» подключены EN / ENO — лестница текстом их не выражает, "
+                                f"блок остаётся как есть")
+        if any(o for o in (s.get('outputs') or ())):
+            # `BOX(...) AND OUT` reads back as a contact OUT, and the box stops writing it
+            raise LdUnsupported(f"у блока «{who}» подключены выходы — лестница текстом не выражает, что блок "
+                                f"пишет справа, блок остаётся как есть")
+        return head
     return '(* элемент, которого нет в тексте *)'
 
 
@@ -288,6 +296,9 @@ def render(networks):
     """
     lines = []
     for net in networks:
+        if net.get('out_commented'):
+            raise LdUnsupported(f"сеть «{net.get('comment') or net.get('id') or ''}» отключена — лестница текстом "
+                                f"этого не выражает, блок остаётся как есть")
         coils = net.get('coils') or []
         if not coils:
             if net.get('comment'):
@@ -311,6 +322,9 @@ def render(networks):
                 lines.append(f"(* {' '.join(str(net['comment']).split())} *)")
             parts = []
             for c in group:
+                if c.get('flags') in ('jump', 'return'):
+                    raise LdUnsupported(f"катушка «{c['var']}» — переход или возврат, лестница текстом их не "
+                                        f"выражает, блок остаётся как есть")
                 prefix = {'set': '(S) ', 'reset': '(R) '}.get(c.get('flags')) or ''
                 if c.get('negated'):
                     prefix = '(N) '

@@ -59,11 +59,11 @@ def find_panel(text: str, limit: int = 5) -> dict:
         if any(norm(n) == q for n in _names(r)):
             return {'found': True, 'panel': r, 'candidates': [], 'note': None}
     # the model is a word inside a longer text («Панель Weintek cMT3072XH 7"»)
-    for r in rows:
-        for n in _names(r):
-            nn = norm(n)
-            if len(nn) >= 6 and nn in q:
-                return {'found': True, 'panel': r, 'candidates': [], 'note': f'в тексте найдено «{n}»'}
+    # the longest name found wins: «cMT3072X» in the text is cMT3072X (800x480), not the cMT3072 inside it
+    hits = [(len(norm(n)), r, n) for r in rows for n in _names(r) if len(norm(n)) >= 6 and norm(n) in q]
+    if hits:
+        _, r, n = max(hits, key=lambda h: h[0])
+        return {'found': True, 'panel': r, 'candidates': [], 'note': f'в тексте найдено «{n}»'}
     inch = None
     m = re.search(r'(\d{1,2}(?:[.,]\d)?)\s*(?:"|”|″|дюйм|inch|\'\')', str(text))
     if m:
@@ -99,8 +99,13 @@ def _split_config(text: str) -> list:
         part = part.strip()
         if not part:
             continue
-        m = re.match(r'(\d+)\s*[x×хX*]\s*(.+)', part)
-        n, name = (int(m.group(1)), m.group(2)) if m else (1, part)
+        m = re.match(r'(\d+)\s*[x×хX*]\s*(.+)', part)            # «2×H64XDT»
+        if m:
+            n, name = int(m.group(1)), m.group(2)
+        else:
+            m = re.match(r'(.+?)\s*[x×хX*]\s*(\d+)$', part)       # «TM3DI16 ×2»
+            n, name = (int(m.group(2)), m.group(1)) if m and re.search(r'\s|[×*]', part[len(m.group(1)):]) \
+                else (1, part)
         items += [name.strip()] * n
     return items
 
@@ -114,24 +119,37 @@ def find_controller(text: str) -> dict:
     by = {}
     for r in rows:
         by.setdefault(norm(r['model']), r)
-        for v in re.split(r'/', r['model']):
-            by.setdefault(norm(re.sub(r'[RT]/[RT]$', '', v)), r)
+        # «B20M0R/T» is two models, B20M0R and B20M0T: the part after the slash replaces the end of the first
+        parts = r['model'].split('/')
+        for v in parts[1:]:
+            by.setdefault(norm(parts[0][:len(parts[0]) - len(v)] + v), r)
+        by.setdefault(norm(parts[0]), r)
     found, unknown = [], []
     for name in _split_config(text):
         r = by.get(norm(name)) or by.get(norm(re.sub(r'-E$', '', name, flags=re.I)))
         (found if r else unknown).append(r or name)
-    cpu = next((r for r in found if r['role'] == 'cpu'), None)
+    cpus = [r for r in found if r['role'] == 'cpu']
+    cpu = cpus[0] if cpus else None
     mods = [r for r in found if r['role'] == 'module']
     problems = []
     if not cpu:
         problems.append('процессора среди названного нет — первым должен идти CPU (T60S0T, TM241CE40T …)')
-    io = {k: sum(int(r.get(k) or 0) for r in found) for k in ('di', 'do', 'ai', 'ao')}
+    if len(cpus) > 1:
+        problems.append(f"названо {len(cpus)} процессора ({', '.join(c['model'] for c in cpus)}) — в одной "
+                        f"конфигурации один CPU; каналы посчитаны только для {cpu['model']}")
+    # channels of the one controller: its CPU and its modules (a second CPU is a mistake, not more channels)
+    io = {k: sum(int(r.get(k) or 0) for r in ([cpu] if cpu else []) + mods) for k in ('di', 'do', 'ai', 'ao')}
     limit = None
     counted = [m for m in mods if m.get('kind') not in ('bus_expansion', 'bus_coupler')]
     if cpu:
         if cpu['vendor'] == 'Schneider Electric':
-            bus = any(m['model'] in ('TM3XTRA1', 'TM3XREC1') for m in mods)
-            limit = cpu.get('max_modules_with_bus_expansion' if bus else 'max_modules')
+            # the 14-module bus needs both ends: the transmitter TM3XTRA1 and the receiver TM3XREC1
+            tra = any(m['model'] == 'TM3XTRA1' for m in mods)
+            rec = any(m['model'] == 'TM3XREC1' for m in mods)
+            if tra != rec:
+                problems.append(f"для расширения шины нужны оба модуля TM3XTRA1 и TM3XREC1, названо только "
+                                f"{'TM3XTRA1' if tra else 'TM3XREC1'}")
+            limit = cpu.get('max_modules_with_bus_expansion' if tra and rec else 'max_modules')
         else:
             limit = cpu.get('max_modules')
         if limit == 0 and counted:
@@ -141,6 +159,9 @@ def find_controller(text: str) -> dict:
             how = '' if cpu['vendor'] != 'Schneider Electric' or limit == 14 else \
                 ' (до 14 — с модулями шины TM3XTRA1 + TM3XREC1)'
             problems.append(f"на {cpu['model']} ставится не больше {limit} модулей{how}, названо {len(counted)}")
+        elif limit is None and counted:
+            problems.append(f"сколько модулей ставится на {cpu['model']}, в каталоге нет — названо {len(counted)}, "
+                            f"уточнить у инженера")
         other = {m['vendor'] for m in mods} - {cpu['vendor']}
         if other:
             problems.append(f"модули другой марки ({', '.join(sorted(other))}) с процессором {cpu['vendor']}")

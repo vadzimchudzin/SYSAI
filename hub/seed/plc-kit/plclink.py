@@ -170,9 +170,12 @@ def decide(controller_model: str = '', panel_model: str = '', wish: str = '', te
             if can_opcua:
                 link = OPCUA
             else:
-                who = [n for n, x in (('контроллер ' + c['model'], c), ('панель ' + p['model'], p)) if not x.get('opcua')]
-                ask.append('Названа связь OPC UA, но её не умеет: ' + ', '.join(who) + '. Менять оборудование или '
-                           'делать Modbus?')
+                # `opcua: None` is «not known» (ONI): that one is asked above, not reported as unable
+                who = [n for n, x in (('контроллер ' + c['model'], c), ('панель ' + p['model'], p))
+                       if x.get('opcua') is False]
+                if who:
+                    ask.append('Названа связь OPC UA, но её не умеет: ' + ', '.join(who) + '. Менять оборудование '
+                               'или делать Modbus?')
         elif wish == MODBUS_RTU:
             link = MODBUS_RTU
         elif wish in (MODBUS_TCP, 'modbus'):
