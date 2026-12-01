@@ -8,7 +8,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 
-const { Projects, prompts, STAGES } = require('../../lib/projects');
+const { Projects, prompts, STAGES, UNIT_STAGES } = require('../../lib/projects');
 
 const ROOT = path.join(__dirname, '..', '..', 'renderer');
 const STATIC = path.join(__dirname, '..', '..', '..', '..', 'app', 'static');
@@ -42,6 +42,17 @@ function demo() {
     materials: { state: 'done', note: '9 механизмов по перечню' }, decisions: { state: 'done' },
     hmi: { state: 'work', note: 'Окна из пака «ОПО»; теги беру из программы, которая уже есть в materials' },
   }, facts: { scope: 'hmi', panel: 'cMT3072X', resolution: [800, 480], link: 'modbus_tcp' } }, null, 2));
+  // ?scene=units — два шкафа на объекте, по очереди: ПЛК 1 (Machine Expert) ждёт компиляции у инженера, ПЛК 2 (Haiwell) в работе
+  const two = path.join(DEMO, 'ЛПЗС Достоево — два шкафа');
+  for (const p of ['materials', 'plc', 'hmi', 'docs']) fs.mkdirSync(path.join(two, p), { recursive: true });
+  if (!fs.existsSync(path.join(two, 'materials', 'Э3 ЕФБШ-621.01.pdf'))) fs.writeFileSync(path.join(two, 'materials', 'Э3 ЕФБШ-621.01.pdf'), 'x'.repeat(1900000));
+  fs.writeFileSync(path.join(two, 'pipeline.json'), JSON.stringify({ stages: {
+    materials: { state: 'done', note: 'Две линии: приёмка и сушка, у каждой свой шкаф' }, decisions: { state: 'done' },
+  }, facts: { scope: 'full', order: 'sequential', units: [
+    { id: 'PLC1', title: 'ШУ-1 приёмка', controller: 'TM241CE40R', program: 'machine_expert', language: 'st', link: 'opcua', panel: 'cMT3072XH' },
+    { id: 'PLC2', title: 'ШУ-2 сушка', controller: 'T60S0T', program: 'haiwell_happy', language: 'ld', link: 'modbus_rtu', panel: 'MT8071iE' }] },
+  units: { PLC1: { plc: { state: 'done' }, build: { state: 'problem', note: 'Компиляция ждёт Machine Expert на ПК инженера' }, hmi: { state: 'done' } },
+    PLC2: { plc: { state: 'work', note: 'LD: 14 механизмов, маршруты в блоке «Маршруты»' } } } }, null, 2));
   return new Projects(DEMO);
 }
 
@@ -51,7 +62,9 @@ const RPC = {
   'projects:info': async (name) => {
     const info = await projects.info(String(name || ''));
     const { stage, ...pr } = prompts(info);
-    return { ...info, prompts: { ...pr, stages: Object.fromEntries(STAGES.map(([key]) => [key, stage(key)])) } };
+    const unitStages = Object.fromEntries(((info.pipeline && info.pipeline.units) || []).map((u) => [u.id,
+      Object.fromEntries(UNIT_STAGES.map((key) => [key, stage(key, u.id)]))]));
+    return { ...info, prompts: { ...pr, stages: Object.fromEntries(STAGES.map(([key]) => [key, stage(key)])), unitStages } };
   },
   'projects:create': (name, scope) => projects.create(String(name || ''), String(scope || 'full')),
   'projects:dialog': () => ({}),

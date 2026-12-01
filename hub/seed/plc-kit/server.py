@@ -18,13 +18,15 @@ import plclink  # noqa: E402
 import plcme  # noqa: E402
 import plcformats  # noqa: E402
 import plcgen  # noqa: E402
+import plcpackage  # noqa: E402
 import plcproj  # noqa: E402
 import plcspec  # noqa: E402
 import plcstage  # noqa: E402
+import plcunits  # noqa: E402
 import plcstyle  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.3.1"
+VERSION = "2.8.1"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
@@ -142,6 +144,15 @@ TOOLS = [
          "panel": {"type": "string", "description": "Модель панели, например cMT3072X или MT8071iE"},
          "wish": {"type": "string", "description": "Связь, названная заказчиком: OPC UA, Modbus TCP, Modbus RTU"},
          "text": {"type": "string", "description": "Текст ТЗ или спецификации: модели и связь будут найдены в нём"}}, ()),
+    _rw("plc_package", "Пакет заказчику",
+        "Собрать всё для отправки заказчику в _package/<имя>/ и архив <имя>.zip: программа (plc/), проект панели "
+        "(hmi/), документы (docs/), спецификация и заметки. Каждый файл с контрольной суммой (manifest.json), отчёт "
+        "PACKAGE.md — что проверено машиной и что инженер должен проверить вручную. Статус «готов к отправке» только "
+        "когда все этапы объёма закрыты и компиляция подтверждена этапом build; иначе — черновик с причинами. "
+        "Вызывать после plc_stage_update.",
+        {"project_dir": {"type": "string", "description": r"Папка проекта, например C:\Users\me\Documents\SYSAI Проекты\Линия 1"},
+         "name": {"type": "string", "description": "Имя пакета (по умолчанию — имя папки проекта)"}},
+        ("project_dir",)),
     _rw("plc_stage_update", "Отметить этап проекта",
         "Ход проекта «под ключ» в pipeline.json папки проекта — его показывает окно «Агент SYSAI» полосой этапов: "
         "materials, decisions, plc, build, hmi, docs. state: work (начал), done (готов), problem (нужен инженер — в "
@@ -149,12 +160,17 @@ TOOLS = [
         "machine_expert, project_file, hmi_file, doc_file. scope — объём проекта, его выбирает человек при создании: "
         "full (полностью), plc (только ПЛК — этап hmi пропущен), hmi (только экраны — пропущены plc и build); "
         "пропущенный этап (skipped) не мешает закрыть следующие и не бывает next. language — st или ld. "
-        "Без stage — только прочитать ход и записать facts. В ответе extra — лишние "
+        "Без stage — только прочитать ход и записать facts. Несколько контроллеров на объекте (две линии, два шкафа): "
+        "facts.units — их список из plc_units, facts.order — parallel (все сразу, этап за этапом) или sequential (по "
+        "очереди: полоса получает шаги «ПЛК 1», «ПЛК 2»…); тогда plc, build, hmi отмечаются для каждого: unit — его id "
+        "(PLC1, PLC2), а в ответе next_unit — чей этап следующий. В ответе extra — лишние "
         "файлы в plc/, hmi/, docs/ (там только результат: .project, проект панели, .docx): перенесите их в _work/.",
         {"project_dir": {"type": "string", "description": r"Папка проекта, например C:\Users\me\Documents\SYSAI Проекты\Линия 1"},
          "stage": {"type": "string", "enum": [k for k, _, _ in plcstage.STAGES]},
          "state": {"type": "string", "enum": list(plcstage.STATES)},
          "note": {"type": "string", "description": "Одна-две фразы: что сделано или что мешает"},
+         "unit": {"type": "string", "description": "Контроллер (id из facts.units: PLC1, PLC2…) — для plc, build, hmi, "
+                                                   "когда контроллеров несколько"},
          "facts": {"type": "object", "description": "Например {\"controller\": \"TM241CE40R\", \"link\": \"opcua\"}"}},
         ("project_dir",)),
     _rw("plc_spec_new", "Новая спецификация проекта",
@@ -236,6 +252,40 @@ TOOLS = [
         {"config": {"type": "string", "description": "Процессор и модули: «T60S0T + H40DI + 2×H64XDT»"},
          "vendor": {"type": "string", "description": "haiwell или schneider — при выводе списка"}},
         ()),
+    _ro("me_devices", "Дерево устройств Machine Expert 2.2: TM241 и модули TM3",
+        "Идентификаторы устройств Machine Expert 2.2 (type, id, version из репозитория устройств ME 2.2) для "
+        "контроллера TM241 и модулей TM3 на шине, по порядку слотов. Проверяет лимит: 7 модулей, 14 с TM3XTRA1 + "
+        "TM3XREC1. Нужен, чтобы собрать проект без донора: объект устройства берёт эти type/id/version. Ошибка — "
+        "модели нет в каталоге или для неё нет описания в ME 2.2.",
+        {"controller": {"type": "string", "description": "Контроллер: «TM241CE40R»"},
+         "modules": {"type": "array", "items": {"type": "string"}, "description": "Модули TM3 по порядку: [\"TM3DI16\", \"TM3DQ16T\"]"}},
+        ("controller",)),
+    _ro("plc_units", "Первый прогон: контроллеры объекта",
+        "Быстрый первый прогон по схемам и ТЗ: какие контроллеры на объекте (у каждой линии / шкафа — свой), в какой "
+        "среде делается каждый (Schneider M241/M251/M262 — Machine Expert, языки ST и LD; Haiwell — Haiwell Happy, "
+        "только LD), какие связи умеют контроллер и панель вместе и какую рекомендую (OPC UA, Modbus TCP, Modbus RTU), "
+        "разрешение панели; что не сходится (problems) и что спросить (ask). Ответ facts — записать в pipeline "
+        "(plc_stage_update facts) после того, как человек выбрал язык и связь в карточках. units — по одному на "
+        "контроллер: {id, title, controller, panel, language, link, cabinet, src}; order — parallel или sequential.",
+        {"units": {"type": "array", "items": {"type": "object"},
+                   "description": "[{\"title\": \"Шкаф 1 · приёмка\", \"controller\": \"TM241CE40R\", \"panel\": "
+                                  "\"cMT3072XH\", \"src\": \"Э3 лист 2\"}, {\"controller\": \"T60S0T\", …}]"},
+         "order": {"type": "string", "enum": list(plcunits.ORDERS)}},
+        ("units",)),
+    _ro("hw_modules", "Модули расширения под каналы объекта — экономно",
+        "Подобрать модули расширения под число каналов объекта: сначала каналы процессора, на остаток — модули его "
+        "серии (Haiwell T/H/N — H и S, AT/AH/AC — A; Modicon — TM3), так чтобы лишних каналов было меньше всего, а при "
+        "равенстве — меньше модулей (на 12 входов — 16-канальный, не 32). reserve — запас (0.1 = 10 %, по умолчанию). "
+        "Предел модулей процессора проверяется; не влезло — меньше модулей покрупнее, иначе problems. С given — "
+        "сравнить с конфигурацией из документов и сказать, где модуль больше нужного.",
+        {"controller": {"type": "string", "description": "Процессор: «T60S0T», «TM241CE40R»"},
+         "di": {"type": "integer", "minimum": 0}, "do": {"type": "integer", "minimum": 0},
+         "ai": {"type": "integer", "minimum": 0}, "ao": {"type": "integer", "minimum": 0},
+         "reserve": {"type": "number", "minimum": 0, "maximum": 1, "description": "Запас каналов: 0.1 — 10 %"},
+         "output": {"type": "string", "enum": ["relay", "transistor"],
+                    "description": "Выходы модулей: реле или транзистор (по умолчанию — как у процессора)"},
+         "given": {"type": "string", "description": "Конфигурация из документов для сравнения: «T60S0T + H40DI + 2×H64XDT»"}},
+        ("controller",)),
     _rw("plc_export", "Сохранить программу в формате",
         "Записать программу в выбранном формате: format — me, oni или hawell (plc_formats покажет, что готово). "
         "Для me это тот же сборщик, что plc_project_build: src_dir, template_file, out_file. Формат, который ещё "
@@ -393,6 +443,29 @@ def _call(name, args):
                     "machine-expert (me_create по папке ST, me_build).")
             return _text(text, data={"written": True, "out_file": out, "errors": errors[:200], "warnings": warn[:200],
                                      "skipped": skipped})
+        if name == "plc_units":
+            got = plcunits.plan(args.get("units"), args.get("order") or "parallel")
+            return _text(plcunits.text(got), data=got)
+        if name == "hw_modules":
+            need = {k: args.get(k) or 0 for k in ("di", "do", "ai", "ao")}
+            reserve = args.get("reserve", 0.1)
+            if args.get("given"):
+                got = hwcat.compare_config(args["given"], need, reserve)
+                prop = got["proposal"] or {}
+                lines = [f"В документах: {args['given']} — каналы " + ", ".join(
+                    f"{k.upper()} {v}" for k, v in (got["given"].get("io") or {}).items() if v)]
+                if prop.get("config"):
+                    lines.append(f"Экономно: {prop['config']}")
+                lines += got["notes"] or ["названная конфигурация не больше нужного"]
+                return _text("\n".join(lines), data=got)
+            got = hwcat.pick_modules(args["controller"], need, reserve, args.get("output") or "")
+            if not got.get("cpu"):
+                return _text("\n".join(got["problems"]), True, data=got)
+            lines = [got["config"], "каналы: " + ", ".join(
+                f"{k.upper()} {got['io'][k]} (нужно {got['need'][k]}, запас +{got['spare'][k]})"
+                for k in ("di", "do", "ai", "ao") if got["need"][k] or got["io"][k])]
+            lines += [f"✗ {p}" for p in got["problems"]]
+            return _text("\n".join(lines), data=got)
         if name == "plc_link":
             d = plclink.decide(args.get("controller") or "", args.get("panel") or "", args.get("wish") or "", args.get("text") or "")
             head = (f"Связь: {d['link_ru']}" + ("" if d["sure"] else " (уточнить)") if d["link"] else "Связь решить нельзя")
@@ -465,9 +538,12 @@ def _call(name, args):
                 changes = plcspec.io_changes(data)
                 out["io_map"] = {"count": len(changes), "changes": changes[:PAGE_MAX]}
             return _text(_json(out))  # an incomplete specification is the answer the call asked for, not a failure
+        if name == "plc_package":
+            got = plcpackage.build(args["project_dir"], args.get("name") or "")
+            return _text(_json(got))
         if name == "plc_stage_update":
             got = plcstage.update(args["project_dir"], args.get("stage") or "", args.get("state") or "",
-                                  args.get("note"), args.get("facts"))
+                                  args.get("note"), args.get("facts"), args.get("unit") or "")
             spec_file = plcspec.path_of(args["project_dir"])
             if os.path.isfile(spec_file):  # the specification is what the stages after «materials» are made from
                 try:
@@ -629,6 +705,15 @@ def _call(name, args):
                     for x in rows]
             part, meta = _page(rows, args)
             return _text(_json({"rows": part, **meta}), data={"rows": part, **meta})
+        if name == "me_devices":
+            try:
+                t = hwcat.me_device_tree(args["controller"], args.get("modules") or [])
+            except hwcat.MeDeviceError as e:
+                return _text(str(e), is_error=True)
+            lines = [f"{t['controller']['model']}: type {t['controller']['type']}, id {t['controller']['id']}, "
+                     f"version {t['controller']['version']}"]
+            lines += [f"  {m['slot']}. {m['model']}: type {m['type']}, id {m['id']}, version {m['version']}" for m in t["io_bus"]]
+            return _text("\n".join(lines), data=t)
         if name == "hw_plc":
             if args.get("config"):
                 r = hwcat.find_controller(args["config"])
@@ -757,7 +842,8 @@ def _call(name, args):
             files = plcbuild.write_dir(p, args["out_dir"])
             return _text(f"Записано файлов: {len(files)} → {args['out_dir']}", data={"files": files})
         return _text(f"нет инструмента {name}", True)
-    except (plcme.PlcError, plcproj.ProjectFileError, plcstage.StageError, plcspec.SpecError, plcgen.GenError) as exc:
+    except (plcunits.UnitError, plcme.PlcError, plcproj.ProjectFileError, plcstage.StageError, plcspec.SpecError, plcgen.GenError,
+            plcpackage.PackageError) as exc:
         return _text(str(exc), True)
     except KeyError as exc:
         return _text(f"не хватает поля {exc}", True)

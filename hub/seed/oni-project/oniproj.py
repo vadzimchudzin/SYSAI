@@ -237,6 +237,15 @@ class Window:
         self.height = _int(root, "Height")
         self.name = self._name()
 
+    @property
+    def system(self) -> bool:
+        """A window of the ONI template itself: keyboards and system windows, or a Basic window numbered from 29000
+        (login, user rights, recipe and project export — ONI 3.x numbers them so)."""
+        if self.folder in ("Keyboard", "System", "Startup"):
+            return True
+        number = _text(self.root, "Id")
+        return number.isdigit() and int(number) >= 29000
+
     def _name(self) -> str:
         """A window has no name of its own: the first text on it is the best handle, the GUID is the identity."""
         for o in sorted(self.objects, key=lambda o: (o.z, o.y, o.x)):
@@ -345,6 +354,9 @@ class Project:
         """What is wrong with the screens, one line per window rather than one per object.
 
         A screen is a drawing: an object that hangs a few points over the edge is normal and is not reported.
+        The system windows of the ONI template (keyboards, login, recipe export — `Window.system`) are not checked
+        for keys that read nothing: their keys do the panel's own functions, and every new project would otherwise
+        start with ten false warnings.
         What is reported: an object entirely outside the window, an object more than 20 points over the edge,
         and a switch or a number that reads nothing — those are the ones that show a dead screen.
         """
@@ -358,7 +370,8 @@ class Project:
                     outside.append(o)
                 elif o.x + o.w > w.width + 20 or o.y + o.h > w.height + 20:
                     over.append(o)
-                if o.type in ("SwitchInfo", "NumericCharInfo") and not o.addresses and not o.navigates:
+                if (o.type in ("SwitchInfo", "NumericCharInfo") and not o.addresses and not o.navigates
+                        and not w.system):
                     dead.append(o)
             where = f"окно «{w.name or w.id}» ({w.id[:8]})"
             if outside:
@@ -426,69 +439,65 @@ def _el(parent, tag, text=None, **attrs):
 
 
 def new_project(path, name: str, resolution: str = "1024x768", device: str = "Modbus_TCP",
-                title: str = "") -> dict:
-    """Новый проект экранов под выбранное разрешение.
+                title: str = "", panel: str = "", oni_home: str = "", plc_ip: str = "192.168.0.10") -> dict:
+    """Новый проект экранов под выбранную панель.
 
-    Панели разные, и экран под 1024×768 на 800×480 не влезает — поэтому разрешение приходит сюда, а не берётся
-    из константы. Создаётся папка проекта: `<имя>.fsprj`, одно окно нужного размера, описание ПЛК и стартовое
-    окно. Структура снята с настоящего проекта Достоево.
+    Лучший путь — `panel` (артикул ONI, например ETG-CP-070) и установленная ONI Visual Studio (`oni_home` или
+    SYSAI_ONI_HOME): проект распаковывается из шаблона этой модели — так делает сама ONI на «Новый проект», с
+    системными окнами, клавиатурами и моделью панели в ConnectInfo, а разрешение берётся по модели. Без `panel`
+    проект собирается по `resolution` без шаблона: `.fsprj` как у ONI (`FsProject`), одно окно, ПЛК и стартовое
+    окно — и ответ говорит, что системных окон в нём нет.
 
-    Чего это не гарантирует: что ONI Visual Studio откроет файл без замечаний — программы здесь нет, проверить
+    Чего это не гарантирует: что ONI Visual Studio откроет проект без замечаний — программы здесь нет, проверить
     нечем. Поэтому `plc_formats` честно говорит `write: false` для ONI, пока это не проверено на панели.
     """
-    key = str(resolution or "").strip().lower().replace("х", "x").replace("×", "x")
-    if "x" not in key:
-        raise OniError(f"разрешение «{resolution}» не понято: нужно вида 1024x768")
-    try:
-        one = resolution_of(*[int(x) for x in key.split("x", 1)])
-    except ValueError:
-        raise OniError(f"разрешение «{resolution}» не понято: нужно вида 1024x768") from None
+    import onibase
+    import onitpl
+
     root = Path(str(path))
     if (root / f"{name}.fsprj").exists():
         raise OniError(f"проект уже есть: {root / (name + '.fsprj')}")
+    base = None
+    if str(panel or "").strip():
+        try:
+            chosen = onibase.pick(panel, oni_home or None)
+            base = onibase.unpack(chosen, root, name)
+        except onibase.BaseError as exc:
+            raise OniError(str(exc)) from None
+        one = resolution_of(chosen["w"], chosen["h"])
+    else:
+        key = str(resolution or "").strip().lower().replace("х", "x").replace("×", "x")
+        if "x" not in key:
+            raise OniError(f"разрешение «{resolution}» не понято: нужно вида 1024x768")
+        try:
+            one = resolution_of(*[int(x) for x in key.split("x", 1)])
+        except ValueError:
+            raise OniError(f"разрешение «{resolution}» не понято: нужно вида 1024x768") from None
+        if root.exists() and list(root.glob("*.fsprj")):
+            raise OniError(f"в папке уже есть проект: {next(root.glob('*.fsprj'))}")
+        root.mkdir(parents=True, exist_ok=True)
+        (root / f"{name}.fsprj").write_bytes(onitpl.FSPRJ.encode("utf-8"))
     (root / "HMI" / "Frame" / "Basic").mkdir(parents=True, exist_ok=True)
     (root / "HMI" / "System").mkdir(parents=True, exist_ok=True)
 
-    fsprj = ET.Element(NS + "Project")
-    _el(fsprj, "Version", "1.0")
-    _el(fsprj, "SoftwareVersion", "2.8.11916.0")
-    (root / f"{name}.fsprj").write_bytes(_serialize(fsprj))
-
-    win = ET.Element(NS + "HMIWindowInfo")
-    _el(win, "UniqueId", "win-main")
-    _el(win, "Name", "Basic Window")
-    _el(win, "Width", one["w"])
-    _el(win, "Height", one["h"])
-    _el(win, "GraphicsName")
+    main_id = onibase.start_window(root) or onibase.window_guid(name, "main")
+    objects = []
     if title:
-        obj = ET.SubElement(win, NS + "GraphicsBase", {"{%s}type" % XSI_URI: "StaticTextInfo"})
-        _el(obj, "GraphicsName", "Static Text")
-        _el(obj, "UniqueId", "t-title")
-        _el(obj, "ZIndex", 0)
-        info = _el(obj, "NormalInfo")
-        pos = _el(info, "Position")
-        for k, v in (("X", 20), ("Y", 16), ("Width", min(600, one["w"] - 40)), ("Height", 32)):
-            _el(pos, k, v)
-        texts = _el(info, "StaticTextContentInfos")
-        content = _el(texts, "StaticTextContentInfo")
-        _el(content, "LabelContent", title)
-    (root / "HMI" / "Frame" / "Basic" / "win-main.wcfg").write_bytes(_serialize(win))
-
-    conn = ET.Element(NS + "ConnectInfo")
-    plc = _el(conn, "InternetPLCInfo")
-    _el(plc, "DeviceAlias", "Device1")
-    _el(plc, "PLCName", device)
-    _el(plc, "PLCID", "400")
-    _el(plc, "DefaultStation", "1")
-    (root / "HMI" / "System" / "ConnectInfo.cfg").write_bytes(_serialize(conn))
-
-    glob = ET.Element(NS + "GlobalConfigInfo")
-    _el(glob, "InitWindow", "win-main")
-    (root / "HMI" / "System" / "GlobalConfigInfo.cfg").write_bytes(_serialize(glob))
+        objects.append(onitpl.TEXT.format(uid=onibase.window_guid(name, "title"), z=1, x=20, y=16,
+                                          w=min(600, one["w"] - 40), h=32, text=onibase._esc(title), fs=20,
+                                          fc="#FF1F2933"))
+    (root / "HMI" / "Frame" / "Basic" / f"{main_id}.wcfg").write_bytes(onitpl.WINDOW.format(
+        uid=main_id, objects="".join(objects), h=one["h"], w=one["w"], id=1,
+        name=onibase._esc(title or "Basic Window")).encode("utf-8"))
+    onibase.write_system(root, main_id, onibase.window_guid(name, "plc"), device, plc_ip, 502)
 
     made = Project(root)
-    return {"project": str(root), "name": name, "panel": made.panel(),
-            "windows": [w.as_dict() for w in made.windows], "devices": made.devices}
+    return {"project": str(root), "name": name, "panel": made.panel(), "init_window": main_id,
+            "windows": [w.as_dict() for w in made.windows if w.id == main_id], "devices": made.devices,
+            "base": base and dict(base, from_template=True) or {
+                "from_template": False,
+                "note": "без шаблона модели: системных окон и модели панели нет, ONI Visual Studio может проект "
+                        "не открыть. Дайте panel (артикул ONI) и папку ONI Visual Studio (oni_home)"}}
 
 
 def load(path) -> Project:

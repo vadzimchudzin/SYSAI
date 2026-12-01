@@ -1,0 +1,1271 @@
+{
+ "note": "Модели панелей Weintek для нового проекта без образца — копия полей каталога plc-kit/catalog/panels_weintek.json (тест сверяет). ebpro_id — номер модели в файле проекта EasyBuilder.",
+ "program_version": "6.10.02.421",
+ "models": [
+  {
+   "name": "MT8050iE",
+   "aliases": [
+    "MT8051iE"
+   ],
+   "ebpro_id": 92,
+   "series": "iE Series",
+   "new_project": true,
+   "inch": 4.3,
+   "resolution": "480x272"
+  },
+  {
+   "name": "MT8051iP",
+   "aliases": [
+    "MT8052iP",
+    "MT8052iP (V1e)"
+   ],
+   "ebpro_id": 43,
+   "series": "iP Series",
+   "new_project": true,
+   "inch": 4.3,
+   "resolution": "480x272"
+  },
+  {
+   "name": "MT8053iE",
+   "aliases": [],
+   "ebpro_id": 100,
+   "series": "iE Series",
+   "new_project": true,
+   "inch": 4.3,
+   "resolution": "480x272"
+  },
+  {
+   "name": "MT8070iE",
+   "aliases": [
+    "MT8100iE"
+   ],
+   "ebpro_id": 90,
+   "series": "iE Series",
+   "new_project": true,
+   "inch": 7.0,
+   "resolution": "800x480"
+  },
+  {
+   "name": "MT8071iE",
+   "aliases": [
+    "MT8101iE"
+   ],
+   "ebpro_id": 96,
+   "series": "iE Series",
+   "new_project": true,
+   "inch": 7.0,
+   "resolution": "800x480"
+  },
+  {
+   "name": "MT8071iP",
+   "aliases": [
+    "MT8071iP2",
+    "MT8072iP",
+    "MT8072iP (V2)",
+    "MT8072iP (V2e)"
+   ],
+   "ebpro_id": 41,
+   "series": "iP Series",
+   "new_project": true,
+   "inch": 7.0,
+   "resolution": "800x480"
+  },
+  {
+   "name": "MT8073iE",
+   "aliases": [],
+   "ebpro_id": 97,
+   "series": "iE Series",
+   "new_project": true,
+   "inch": 7.0,
+   "resolution": "800x480"
+  },
+  {
+   "name": "MT8090XE",
+   "aliases": [
+    "MT8091XE"
+   ],
+   "ebpro_id": 62,
+   "series": "XE Series",
+   "new_project": true,
+   "inch": 9.7,
+   "resolution": "1024x768"
+  },
+  {
+   "name": "MT8092XE",
+   "aliases": [],
+   "ebpro_id": 63,
+   "series": "XE Series",
+   "new_project": true,
+   "inch": 9.7,
+   "resolution": "1024x768"
+  },
+  {
+   "name": "MT8102iE",
+   "aliases": [],
+   "ebpro_id": 98,
+   "series": "iE Series",
+   "new_project": true,
+   "inch": 10.1,
+   "resolution": "1024x600"
+  },
+  {
+   "name": "MT8102iP",
+   "aliases": [
+    "MT8106iP",
+    "MT8106iP (V2)"
+   ],
+   "ebpro_id": 44,
+   "series": "iP Series",
+   "new_project": true,
+   "inch": 10.1,
+   "resolution": "1024x600"
+  },
+  {
+   "name": "MT8102iQ",
+   "aliases": [],
+   "ebpro_id": 55,
+   "series": "iP Series",
+   "new_project": true,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "MT8103iE",
+   "aliases": [],
+   "ebpro_id": 99,
+   "series": "iE Series",
+   "new_project": true,
+   "inch": 10.1,
+   "resolution": "1024x600"
+  },
+  {
+   "name": "MT8121XE",
+   "aliases": [
+    "MT8150XE"
+   ],
+   "ebpro_id": 61,
+   "series": "XE Series",
+   "new_project": true,
+   "inch": 12.1,
+   "resolution": "1024x768"
+  },
+  {
+   "name": "TK6071iP",
+   "aliases": [],
+   "ebpro_id": 45,
+   "series": "TK Series",
+   "new_project": true,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT-FHD",
+   "aliases": [],
+   "ebpro_id": 112,
+   "series": "cMT Series",
+   "new_project": true
+  },
+  {
+   "name": "cMT-FHDX-220",
+   "aliases": [],
+   "ebpro_id": 134,
+   "series": "cMT X Series - Advanced",
+   "new_project": true,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT-FHDX-820",
+   "aliases": [],
+   "ebpro_id": 159,
+   "series": "cMT X Series - Advanced",
+   "new_project": true,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT-G02",
+   "aliases": [
+    "cMT-G02X"
+   ],
+   "ebpro_id": 75,
+   "series": "IIoT Gateway Series",
+   "new_project": true,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT-G03",
+   "aliases": [],
+   "ebpro_id": 110,
+   "series": "IIoT Gateway Series",
+   "new_project": true,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT-G04",
+   "aliases": [],
+   "ebpro_id": 111,
+   "series": "IIoT Gateway Series",
+   "new_project": true,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT-HDM",
+   "aliases": [],
+   "ebpro_id": 76,
+   "series": "cMT Series",
+   "new_project": true
+  },
+  {
+   "name": "cMT-SVR-100",
+   "aliases": [
+    "cMT-SVR-100 (V2)",
+    "cMT-SVR-102"
+   ],
+   "ebpro_id": 70,
+   "series": "cMT Series",
+   "new_project": true
+  },
+  {
+   "name": "cMT-SVR-200",
+   "aliases": [
+    "cMT-SVR-200 (V2)",
+    "cMT-SVR-202"
+   ],
+   "ebpro_id": 79,
+   "series": "cMT Series",
+   "new_project": true
+  },
+  {
+   "name": "cMT-SVRX-820",
+   "aliases": [
+    "cMT-SVRX-822"
+   ],
+   "ebpro_id": 165,
+   "series": "cMT X Series - Advanced",
+   "new_project": true,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT1106X",
+   "aliases": [],
+   "ebpro_id": 153,
+   "series": "cMT X Series - Basic",
+   "new_project": true,
+   "inch": 10.1,
+   "resolution": "1024x600"
+  },
+  {
+   "name": "cMT2058XH",
+   "aliases": [],
+   "ebpro_id": 185,
+   "series": "cMT X Series - Standard",
+   "new_project": true,
+   "inch": 4.3,
+   "resolution": "800x480"
+  },
+  {
+   "name": "cMT2078X",
+   "aliases": [
+    "cMT2078X (V2)"
+   ],
+   "ebpro_id": 142,
+   "series": "cMT X Series - Standard",
+   "new_project": true,
+   "inch": 7.0,
+   "resolution": "800x480"
+  },
+  {
+   "name": "cMT2102X",
+   "aliases": [],
+   "ebpro_id": 189,
+   "series": "cMT X Series - Standard",
+   "new_project": true,
+   "inch": 10.1,
+   "resolution": "1024x600"
+  },
+  {
+   "name": "cMT2108X",
+   "aliases": [
+    "cMT2108X2"
+   ],
+   "ebpro_id": 149,
+   "series": "cMT X Series - Standard",
+   "new_project": true,
+   "inch": 10.1,
+   "resolution": "1024x600"
+  },
+  {
+   "name": "cMT2108X2 (V2)",
+   "aliases": [],
+   "ebpro_id": 173,
+   "series": "cMT X Series - Standard",
+   "new_project": true,
+   "inch": 10.1,
+   "resolution": "1024x600"
+  },
+  {
+   "name": "cMT2128X",
+   "aliases": [],
+   "ebpro_id": 171,
+   "series": "cMT X Series - Standard",
+   "new_project": true,
+   "inch": 12.1,
+   "resolution": "1024x768"
+  },
+  {
+   "name": "cMT2158X",
+   "aliases": [],
+   "ebpro_id": 145,
+   "series": "cMT X Series - Standard",
+   "new_project": true,
+   "inch": 15.0,
+   "resolution": "1024x768"
+  },
+  {
+   "name": "cMT2158X (V2)",
+   "aliases": [],
+   "ebpro_id": 179,
+   "series": "cMT X Series - Standard",
+   "new_project": true,
+   "inch": 15.0,
+   "resolution": "1024x768"
+  },
+  {
+   "name": "cMT2166X",
+   "aliases": [],
+   "ebpro_id": 155,
+   "series": "cMT X Series - Standard",
+   "new_project": true,
+   "inch": 15.6,
+   "resolution": "1920x1080"
+  },
+  {
+   "name": "cMT2168X",
+   "aliases": [],
+   "ebpro_id": 187,
+   "series": "cMT X Series - Standard",
+   "new_project": true,
+   "inch": 15.6,
+   "resolution": "1920x1080"
+  },
+  {
+   "name": "cMT3071",
+   "aliases": [],
+   "ebpro_id": 72,
+   "series": "cMT Series",
+   "new_project": true,
+   "inch": 7.0,
+   "resolution": "800x480"
+  },
+  {
+   "name": "cMT3072",
+   "aliases": [],
+   "ebpro_id": 77,
+   "series": "cMT Series",
+   "new_project": true,
+   "inch": 7.0,
+   "resolution": "1024x600"
+  },
+  {
+   "name": "cMT3072X",
+   "aliases": [
+    "cMT3072X2",
+    "cMT3072X2 (V2)"
+   ],
+   "ebpro_id": 119,
+   "series": "cMT X Series - Advanced",
+   "new_project": true,
+   "inch": 7.0,
+   "resolution": "800x480"
+  },
+  {
+   "name": "cMT3072XH",
+   "aliases": [
+    "cMT3072XH2",
+    "cMT3072XH2 (V2)",
+    "cMT3072XHT",
+    "cMT3072XHT (V2)"
+   ],
+   "ebpro_id": 128,
+   "series": "cMT X Series - Advanced",
+   "new_project": true,
+   "inch": 7.0,
+   "resolution": "1024x600"
+  },
+  {
+   "name": "cMT3072XH3",
+   "aliases": [],
+   "ebpro_id": 195,
+   "series": "cMT X Series - Advanced",
+   "new_project": true,
+   "inch": 7.0,
+   "resolution": "1024x600"
+  },
+  {
+   "name": "cMT3072XP",
+   "aliases": [
+    "cMT3072XP (V2)"
+   ],
+   "ebpro_id": 183,
+   "series": "cMT X Series - Advanced",
+   "new_project": true,
+   "inch": 7.0,
+   "resolution": "1024x600"
+  },
+  {
+   "name": "cMT3090",
+   "aliases": [],
+   "ebpro_id": 74,
+   "series": "cMT Series",
+   "new_project": true,
+   "inch": 9.7,
+   "resolution": "1024x768"
+  },
+  {
+   "name": "cMT3092X",
+   "aliases": [],
+   "ebpro_id": 114,
+   "series": "cMT X Series - Advanced",
+   "new_project": true,
+   "inch": 9.7,
+   "resolution": "1024x768"
+  },
+  {
+   "name": "cMT3092X (V2)",
+   "aliases": [],
+   "ebpro_id": 181,
+   "series": "cMT X Series - Advanced",
+   "new_project": true,
+   "inch": 9.7,
+   "resolution": "1024x768"
+  },
+  {
+   "name": "cMT3102X",
+   "aliases": [],
+   "ebpro_id": 151,
+   "series": "cMT X Series - Advanced",
+   "new_project": true,
+   "inch": 10.1,
+   "resolution": "1024x600"
+  },
+  {
+   "name": "cMT3102X (V2)",
+   "aliases": [
+    "cMT3102X (R)"
+   ],
+   "ebpro_id": 175,
+   "series": "cMT X Series - Advanced",
+   "new_project": true,
+   "inch": 10.1,
+   "resolution": "1024x600"
+  },
+  {
+   "name": "cMT3103",
+   "aliases": [],
+   "ebpro_id": 78,
+   "series": "cMT Series",
+   "new_project": true,
+   "inch": 10.1,
+   "resolution": "1024x600"
+  },
+  {
+   "name": "cMT3106XM",
+   "aliases": [],
+   "ebpro_id": 191,
+   "series": "cMT X Series - Advanced",
+   "new_project": true,
+   "inch": 10.1,
+   "resolution": "1024x600"
+  },
+  {
+   "name": "cMT3108XH",
+   "aliases": [],
+   "ebpro_id": 161,
+   "series": "cMT X Series - Advanced",
+   "new_project": true,
+   "inch": 10.1,
+   "resolution": "1280x800"
+  },
+  {
+   "name": "cMT3108XP",
+   "aliases": [],
+   "ebpro_id": 169,
+   "series": "cMT X Series - Advanced",
+   "new_project": true,
+   "inch": 10.1,
+   "resolution": "1280x800"
+  },
+  {
+   "name": "cMT3151",
+   "aliases": [],
+   "ebpro_id": 71,
+   "series": "cMT Series",
+   "new_project": true,
+   "inch": 15.0,
+   "resolution": "1024x768"
+  },
+  {
+   "name": "cMT3152X",
+   "aliases": [],
+   "ebpro_id": 115,
+   "series": "cMT X Series - Advanced",
+   "new_project": true,
+   "inch": 15.0,
+   "resolution": "1024x768"
+  },
+  {
+   "name": "cMT3152X (V2)",
+   "aliases": [],
+   "ebpro_id": 182,
+   "series": "cMT X Series - Advanced",
+   "new_project": true,
+   "inch": 15.0,
+   "resolution": "1024x768"
+  },
+  {
+   "name": "cMT3161X",
+   "aliases": [],
+   "ebpro_id": 116,
+   "series": "cMT X Series - Standard",
+   "new_project": true,
+   "inch": 15.6,
+   "resolution": "1920x1080"
+  },
+  {
+   "name": "cMT3162X",
+   "aliases": [],
+   "ebpro_id": 117,
+   "series": "cMT X Series - Advanced",
+   "new_project": true,
+   "inch": 15.6,
+   "resolution": "1920x1080"
+  },
+  {
+   "name": "cMT3162X (V2)",
+   "aliases": [],
+   "ebpro_id": 177,
+   "series": "cMT X Series - Advanced",
+   "new_project": true,
+   "inch": 15.6,
+   "resolution": "1920x1080"
+  },
+  {
+   "name": "cMT3218XP",
+   "aliases": [],
+   "ebpro_id": 193,
+   "series": "cMT X Series - Advanced",
+   "new_project": true,
+   "inch": 21.5,
+   "resolution": "1920x1080"
+  },
+  {
+   "name": "eMT3070",
+   "aliases": [],
+   "ebpro_id": 52,
+   "series": "eMT Series",
+   "new_project": true,
+   "inch": 7.0,
+   "resolution": "800x480"
+  },
+  {
+   "name": "eMT3105",
+   "aliases": [],
+   "ebpro_id": 50,
+   "series": "eMT Series",
+   "new_project": true,
+   "inch": 10.4,
+   "resolution": "800x600"
+  },
+  {
+   "name": "eMT3120",
+   "aliases": [
+    "eMT3150"
+   ],
+   "ebpro_id": 51,
+   "series": "eMT Series",
+   "new_project": true,
+   "inch": 12.1,
+   "resolution": "1024x768"
+  },
+  {
+   "name": "mTV-100",
+   "aliases": [],
+   "ebpro_id": 80,
+   "series": "mTV Series",
+   "new_project": true,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "CT107",
+   "aliases": [],
+   "ebpro_id": 56,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "CT110",
+   "aliases": [],
+   "ebpro_id": 57,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "MT6070iE",
+   "aliases": [],
+   "ebpro_id": 91,
+   "series": null,
+   "new_project": false,
+   "inch": 7.0,
+   "resolution": "800x480"
+  },
+  {
+   "name": "MT6071iE",
+   "aliases": [],
+   "ebpro_id": 95,
+   "series": null,
+   "new_project": false,
+   "inch": 7.0,
+   "resolution": "800x480"
+  },
+  {
+   "name": "MT6102iQ",
+   "aliases": [],
+   "ebpro_id": 47,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "MT6103iP",
+   "aliases": [],
+   "ebpro_id": 42,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "MT8072iEH",
+   "aliases": [],
+   "ebpro_id": 101,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "MT8150iE",
+   "aliases": [],
+   "ebpro_id": 94,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "MT8150iE2",
+   "aliases": [],
+   "ebpro_id": 93,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "TK6051iP",
+   "aliases": [],
+   "ebpro_id": 48,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "TK6071iQ",
+   "aliases": [],
+   "ebpro_id": 46,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "TK8071iP",
+   "aliases": [],
+   "ebpro_id": 49,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT-CTRL01",
+   "aliases": [],
+   "ebpro_id": 113,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT-FHDX-520",
+   "aliases": [],
+   "ebpro_id": 135,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT-FHDX-920",
+   "aliases": [],
+   "ebpro_id": 160,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT-G01",
+   "aliases": [],
+   "ebpro_id": 73,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT-G05",
+   "aliases": [],
+   "ebpro_id": 132,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT-G06",
+   "aliases": [],
+   "ebpro_id": 133,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT-SVRX-220",
+   "aliases": [],
+   "ebpro_id": 147,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT-SVRX-520",
+   "aliases": [],
+   "ebpro_id": 148,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT-SVRX-830",
+   "aliases": [],
+   "ebpro_id": 167,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT-SVRX-920",
+   "aliases": [],
+   "ebpro_id": 166,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT-SVRX-930",
+   "aliases": [],
+   "ebpro_id": 168,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT1107X",
+   "aliases": [],
+   "ebpro_id": 154,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT2058X",
+   "aliases": [],
+   "ebpro_id": 163,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT2059X",
+   "aliases": [],
+   "ebpro_id": 164,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT2059XH",
+   "aliases": [],
+   "ebpro_id": 186,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT2079X",
+   "aliases": [],
+   "ebpro_id": 143,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT2105X",
+   "aliases": [],
+   "ebpro_id": 190,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT2108X2Li",
+   "aliases": [],
+   "ebpro_id": 198,
+   "series": null,
+   "new_project": false,
+   "inch": 10.1,
+   "resolution": "1024x600"
+  },
+  {
+   "name": "cMT2108X2V2",
+   "aliases": [],
+   "ebpro_id": 173,
+   "series": null,
+   "new_project": false,
+   "inch": 10.1,
+   "resolution": "1024x600"
+  },
+  {
+   "name": "cMT2109X",
+   "aliases": [],
+   "ebpro_id": 150,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT2109X2Li",
+   "aliases": [],
+   "ebpro_id": 199,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT2109X2V2",
+   "aliases": [],
+   "ebpro_id": 174,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT2129X",
+   "aliases": [],
+   "ebpro_id": 172,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT2158XV2",
+   "aliases": [],
+   "ebpro_id": 179,
+   "series": null,
+   "new_project": false,
+   "inch": 15.0,
+   "resolution": "1024x768"
+  },
+  {
+   "name": "cMT2159X",
+   "aliases": [],
+   "ebpro_id": 146,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT2159XV2",
+   "aliases": [],
+   "ebpro_id": 180,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT2166XLi",
+   "aliases": [],
+   "ebpro_id": 200,
+   "series": null,
+   "new_project": false,
+   "inch": 15.6,
+   "resolution": "1920x1080"
+  },
+  {
+   "name": "cMT2167X",
+   "aliases": [],
+   "ebpro_id": 156,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT2167XLi",
+   "aliases": [],
+   "ebpro_id": 201,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT2168XLi",
+   "aliases": [],
+   "ebpro_id": 202,
+   "series": null,
+   "new_project": false,
+   "inch": 15.6,
+   "resolution": "1920x1080"
+  },
+  {
+   "name": "cMT2169X",
+   "aliases": [],
+   "ebpro_id": 188,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT2169XLi",
+   "aliases": [],
+   "ebpro_id": 203,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3070X",
+   "aliases": [],
+   "ebpro_id": 125,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3071X",
+   "aliases": [],
+   "ebpro_id": 118,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3075X",
+   "aliases": [],
+   "ebpro_id": 137,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3075XH",
+   "aliases": [],
+   "ebpro_id": 138,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3075XH3",
+   "aliases": [],
+   "ebpro_id": 196,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3075XHC3",
+   "aliases": [],
+   "ebpro_id": 197,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3075XP",
+   "aliases": [],
+   "ebpro_id": 184,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3090X",
+   "aliases": [],
+   "ebpro_id": 123,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3091X",
+   "aliases": [],
+   "ebpro_id": 120,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3092XV2",
+   "aliases": [],
+   "ebpro_id": 181,
+   "series": null,
+   "new_project": false,
+   "inch": 9.7,
+   "resolution": "1024x768"
+  },
+  {
+   "name": "cMT3095X",
+   "aliases": [],
+   "ebpro_id": 139,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3098X",
+   "aliases": [],
+   "ebpro_id": 144,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3102XM",
+   "aliases": [],
+   "ebpro_id": 191,
+   "series": null,
+   "new_project": false,
+   "inch": 10.1,
+   "resolution": "1024x600"
+  },
+  {
+   "name": "cMT3102XV2",
+   "aliases": [],
+   "ebpro_id": 175,
+   "series": null,
+   "new_project": false,
+   "inch": 10.1,
+   "resolution": "1024x600"
+  },
+  {
+   "name": "cMT3105X",
+   "aliases": [],
+   "ebpro_id": 152,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3105XM",
+   "aliases": [],
+   "ebpro_id": 192,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3105XV2",
+   "aliases": [],
+   "ebpro_id": 176,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3109XH",
+   "aliases": [],
+   "ebpro_id": 162,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3109XP",
+   "aliases": [],
+   "ebpro_id": 170,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3150X",
+   "aliases": [],
+   "ebpro_id": 124,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3151X",
+   "aliases": [],
+   "ebpro_id": 121,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3152XV2",
+   "aliases": [],
+   "ebpro_id": 182,
+   "series": null,
+   "new_project": false,
+   "inch": 15.0,
+   "resolution": "1024x768"
+  },
+  {
+   "name": "cMT3155X",
+   "aliases": [],
+   "ebpro_id": 140,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3160X",
+   "aliases": [],
+   "ebpro_id": 122,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3162XV2",
+   "aliases": [],
+   "ebpro_id": 177,
+   "series": null,
+   "new_project": false,
+   "inch": 15.6,
+   "resolution": "1920x1080"
+  },
+  {
+   "name": "cMT3165X",
+   "aliases": [],
+   "ebpro_id": 136,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3165XV2",
+   "aliases": [],
+   "ebpro_id": 178,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3168X",
+   "aliases": [],
+   "ebpro_id": 157,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3169X",
+   "aliases": [],
+   "ebpro_id": 158,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  },
+  {
+   "name": "cMT3219XP",
+   "aliases": [],
+   "ebpro_id": 194,
+   "series": null,
+   "new_project": false,
+   "inch": null,
+   "resolution": null
+  }
+ ]
+}

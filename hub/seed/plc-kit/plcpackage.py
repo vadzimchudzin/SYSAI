@@ -1,0 +1,189 @@
+"""«Пакет заказчику»: one folder and one zip with everything the customer gets, and the report of what was checked.
+
+The package takes what the project already holds: the program (plc/), the panel project (hmi/), the documents (docs/),
+the specification and the notes — and writes _package/<name>/ with a manifest (sha256 of every file), PACKAGE.md (what
+is in it, what the machine checked, what the engineer must still check by hand) and <name>.zip. The status is decided
+from the pipeline: «готов к отправке» only when every stage in the scope is done, the compilation in Machine Expert is
+confirmed by the engineer (stage build done) and nothing is left open; everything else is a draft with the reasons.
+"""
+import datetime
+import hashlib
+import json
+import os
+import re
+import shutil
+import zipfile
+
+import plcstage
+import plcspec
+
+PACKAGE_DIR = '_package'
+ARTIFACTS = {
+    'plc': ('.project', '.projectarchive', '.st'),
+    'hmi': ('.cmtp', '.emtp', '.cxob', '.exob'),
+    'docs': ('.docx', '.pdf', '.xlsx'),
+}
+NOTES = ('project.md', 'project.spec.json')
+# Things nothing in the tool can prove: the customer hears about them in the report, not as a green tick.
+MANUAL = {
+    'build': 'Компиляция проекта Machine Expert в самой программе (инженер нажал «Скомпилировать», ошибок нет).',
+    'hmi': 'Открытие проекта панели в EasyBuilder / ONI и проверка тегов на панели.',
+    'plc': 'Проверка логики программы на контроллере или в симуляторе.',
+}
+STAGE_TITLES = {k: t for k, t, _ in plcstage.STAGES}
+
+
+class PackageError(ValueError):
+    pass
+
+
+def _name(project_dir: str, name: str) -> str:
+    base = name or os.path.basename(os.path.normpath(project_dir)) or 'project'
+    safe = re.sub(r'[^0-9A-Za-zА-Яа-яЁё._-]+', '_', base).strip('._') or 'project'
+    # «release.zip» and «release» would share one archive: the suffix is not part of the name
+    safe = re.sub(r'\.zip$', '', safe, flags=re.IGNORECASE).strip('._') or 'project'
+    return safe[:80]
+
+
+def _sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def collect(project_dir: str) -> dict:
+    """What the project holds for the customer: result files by folder, and the notes. Drafts (_work/) are left out."""
+    found = {'plc': [], 'hmi': [], 'docs': [], 'notes': []}
+    for part, exts in ARTIFACTS.items():
+        root = os.path.join(project_dir, part)
+        if not os.path.isdir(root):
+            continue
+        for base, dirs, files in os.walk(root):
+            dirs[:] = sorted(d for d in dirs if not d.startswith(('.', '_')))
+            for name in sorted(files):
+                if name.startswith(('.', '~$')) or not name.lower().endswith(exts):
+                    continue
+                found[part].append(os.path.relpath(os.path.join(base, name), project_dir).replace(os.sep, '/'))
+    for note in NOTES:
+        # the working copy of a note wins: the verdict checks _work/spec/project.spec.json, so the customer gets
+        # exactly the specification that was checked
+        if os.path.isfile(os.path.join(project_dir, '_work', 'spec', note)):
+            found['notes'].append('_work/spec/' + note)
+        elif os.path.isfile(os.path.join(project_dir, note)):
+            found['notes'].append(note)
+    return found
+
+
+# What the customer must find in the package for each scope: the program for a PLC project, the panel project for
+# the screens, both for the whole project. A package without them is never «готов к отправке».
+REQUIRED = {'full': ('plc', 'hmi'), 'plc': ('plc',), 'hmi': ('hmi',)}
+PART_TITLES = {'plc': 'программа ПЛК (plc/: .project, .projectarchive или .st)',
+               'hmi': 'проект панели (hmi/: .cmtp, .emtp, .cxob или .exob)'}
+
+
+def check(project_dir: str, pipeline: dict, found: dict | None = None) -> dict:
+    """The verdict: what is ready, what is open, what only the engineer can confirm."""
+    facts = pipeline['facts']
+    skip = plcstage.skipped(facts)
+    scope = facts.get('scope') or 'full'
+    issues, manual = [], []
+    found = collect(project_dir) if found is None else found
+    for part in REQUIRED.get(scope, REQUIRED['full']):
+        if not found.get(part):
+            issues.append({'stage': part, 'title': STAGE_TITLES.get(part, part), 'state': 'problem',
+                           'note': f'в пакете нет результата: {PART_TITLES[part]}'})
+    for key, title, _ in plcstage.STAGES:
+        if key in skip:
+            continue
+        st = pipeline['stages'][key]
+        if st['state'] != 'done':
+            issues.append({'stage': key, 'title': title, 'state': st['state'], 'note': st['note']})
+        if key in MANUAL and st['state'] == 'done':
+            manual.append(MANUAL[key])
+    spec_file = plcspec.path_of(project_dir)
+    spec = None
+    if os.path.isfile(spec_file):
+        try:
+            spec = plcspec.check(plcspec.load(spec_file))['summary']
+        except plcspec.SpecError as exc:
+            issues.append({'stage': 'materials', 'title': STAGE_TITLES['materials'], 'state': 'problem',
+                           'note': f'спецификация не читается: {exc}'})
+        else:
+            if not spec.get('complete'):
+                issues.append({'stage': 'materials', 'title': STAGE_TITLES['materials'], 'state': 'problem',
+                               'note': 'спецификация неполная: plc_spec_check покажет, чего не хватает'})
+    else:
+        issues.append({'stage': 'materials', 'title': STAGE_TITLES['materials'], 'state': 'problem',
+                       'note': 'нет спецификации (_work/spec/project.spec.json)'})
+    ready = not issues
+    return {'ready': ready, 'status': 'готов к отправке' if ready else 'черновик', 'scope': scope,
+            'issues': issues, 'manual': manual, 'spec': spec}
+
+
+def _report(name: str, verdict: dict, files: list, now: str) -> str:
+    lines = [f'# Пакет заказчику — {name}', '', f'Собран: {now}', '',
+             f'**Статус: {verdict["status"]}** (объём проекта: {verdict["scope"]})', '']
+    if verdict['issues']:
+        lines += ['## Открыто', '']
+        for it in verdict['issues']:
+            note = f' — {it["note"]}' if it['note'] else ''
+            lines.append(f'- {it["title"]}: {it["state"]}{note}')
+        lines.append('')
+    lines += ['## Что проверено машиной', '',
+              f'- Файлов в пакете: {len(files)}, у каждого контрольная сумма SHA-256 в manifest.json.',
+              f'- Спецификация: {"механизмов " + str(verdict["spec"]["mechanisms"]) + ", сигналов " + str(verdict["spec"]["signals"]) if verdict["spec"] else "нет"}.',
+              '']
+    lines += ['## Что инженеру проверить вручную', '']
+    lines += [f'- {m}' for m in verdict['manual']] or ['- Ничего не отмечено. Пакет не отправлять без проверки.']
+    lines += ['', '## Что в пакете', '']
+    for f in files:
+        lines.append(f'- `{f["path"]}` ({f["bytes"]} байт)')
+    return '\n'.join(lines) + '\n'
+
+
+def build(project_dir: str, name: str = '') -> dict:
+    if not os.path.isdir(project_dir):
+        raise PackageError(f'нет папки проекта {project_dir}')
+    pipeline = plcstage.read(project_dir)
+    found = collect(project_dir)
+    if not any(found[p] for p in ('plc', 'hmi', 'docs')):
+        raise PackageError('в папках plc/, hmi/, docs/ нет результатов: собирать нечего')
+    verdict = check(project_dir, pipeline, found)
+    pname = _name(project_dir, name)
+    out_root = os.path.join(project_dir, PACKAGE_DIR)
+    out = os.path.join(out_root, pname)
+    if os.path.isdir(out):
+        shutil.rmtree(out)
+    os.makedirs(out)
+    now = datetime.datetime.now().replace(microsecond=0).isoformat()
+
+    files = []
+    sources = [(p, os.path.join(project_dir, p)) for part in ('plc', 'hmi', 'docs') for p in found[part]]
+    sources += [(n, os.path.join(project_dir, n)) for n in found['notes']]
+    for rel, src in sources:
+        dst_rel = rel.replace('_work/spec/', 'spec/')
+        dst = os.path.join(out, dst_rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy2(src, dst)
+        files.append({'path': dst_rel, 'bytes': os.path.getsize(dst), 'sha256': _sha256(dst)})
+
+    report = _report(pname, verdict, files, now)
+    with open(os.path.join(out, 'PACKAGE.md'), 'w', encoding='utf-8', newline='\n') as f:
+        f.write(report)
+    manifest = {'name': pname, 'built': now, 'status': verdict['status'], 'scope': verdict['scope'],
+                'issues': verdict['issues'], 'manual': verdict['manual'], 'files': files}
+    with open(os.path.join(out, 'manifest.json'), 'w', encoding='utf-8', newline='\n') as f:
+        json.dump(manifest, f, ensure_ascii=False, indent=2)
+        f.write('\n')
+
+    archive = os.path.join(out_root, pname + '.zip')
+    with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
+        for base, _, names in os.walk(out):
+            for n in sorted(names):
+                full = os.path.join(base, n)
+                z.write(full, os.path.join(pname, os.path.relpath(full, out)).replace(os.sep, '/'))
+    return {'status': verdict['status'], 'ready': verdict['ready'], 'folder': os.path.join(PACKAGE_DIR, pname),
+            'archive': os.path.join(PACKAGE_DIR, pname + '.zip'), 'files': len(files), 'issues': verdict['issues'],
+            'manual': verdict['manual']}

@@ -15,15 +15,21 @@ import oniproj  # noqa: E402
 import oniscreens  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 PATH = {"type": "string", "description": r"Папка проекта экранов ONI (в ней <имя>.fsprj), например C:\Projects\line\hmi"}
+PANEL = {"type": "string", "description": "Модель панели: артикул ONI (ETG-CP-070, ETC-A8TS-HSSE-P-070…) или "
+                                          "модель-шаблон (FE4070, поле oni_model в hw_panel). С ней проект начинается с шаблона модели"}
+ONI_HOME = {"type": "string", "description": r"Папка установленной ONI Visual Studio, например "
+                                             r"C:\Program Files (x86)\ONI Visual Studio 3.x; пусто — SYSAI_ONI_HOME "
+                                             "или обычные места установки"}
+PLC_IP = {"type": "string", "description": "IP-адрес ПЛК для Modbus TCP, по умолчанию 192.168.0.10"}
 WINDOW = {"type": "string", "description": "GUID окна, имя файла .wcfg или имя окна"}
 INSTRUCTIONS = (
     "Экраны панели оператора ONI (ONI Visual Studio — русская сборка Flexem Studio). Это не программа ПЛК: "
     "здесь окна и то, что на них нарисовано. Читать: oni_windows → oni_objects (что на окне, подпись, "
     "координаты, к чему привязано) → oni_addresses (какие адреса ПЛК читают и пишут экраны); что не так — "
     "oni_check. Разрешение панели — oni_panel: панели разные, экран под 1024×768 на 800×480 не влезает, поэтому "
-    "его берут по модели панели (hw_panel в plc-kit: каталог ONI с разрешениями). Создавать: oni_new_project (пустой проект под выбранное разрешение) или oni_screens — "
+    "его берут по модели панели (hw_panel в plc-kit: каталог ONI с разрешениями). Создавать: oni_new_project (пустой проект из шаблона модели панели установленной ONI, или под разрешение без шаблона) или oni_screens — "
     "экраны из спецификации объекта: мнемосхема с механизмами, экран на каждый механизм и карта Modbus-адресов, "
     "которую надо задать в контроллере. Правки — oni_write_window, он же читает окно обратно и показывает, что "
     "получилось. Чего инструмент не гарантирует: что ONI Visual Studio откроет проект без замечаний — программы "
@@ -71,16 +77,18 @@ TOOLS = [
         "экран под 1024×768 на 800×480 не влезает, поэтому разрешение берут по модели панели (hw_panel), а не константой.",
         {"path": PATH}),
     _rw("oni_new_project", "Новый проект экранов ONI",
-        "Создать проект экранов под выбранное разрешение: папка с <имя>.fsprj, одно окно нужного размера, "
-        "описание ПЛК (Modbus TCP) и стартовое окно. Разрешение — по модели панели (hw_panel), а не константа (список — "
-        "oni_panel). Структура снята с настоящего проекта Достоево. Чего не гарантирует: что ONI Visual Studio "
-        "откроет файл без замечаний — программы здесь нет, проверить нечем.",
+        "Создать проект экранов. Лучше всего — по модели панели: panel (артикул ONI из hw_panel, например "
+        "ETG-CP-070) и установленная ONI Visual Studio (oni_home или SYSAI_ONI_HOME): проект распаковывается из "
+        "шаблона этой модели, как «Новый проект» в самой ONI, — системные окна, клавиатуры, модель панели, "
+        "разрешение по модели. Без panel — по resolution, без шаблона: .fsprj, одно окно, ПЛК (Modbus TCP) и "
+        "стартовое окно; в ответе base.from_template=false и сказано, что ONI может такой проект не открыть.",
         {"path": {"type": "string", "description": r"Папка, где создать проект, например C:\Projects\line\hmi"},
          "name": {"type": "string", "description": "Имя проекта: папка и <имя>.fsprj"},
          "resolution": {"type": "string", "description": "Разрешение панели: 800x480, 1024x768, 1920x1080…"},
          "device": {"type": "string", "description": "Протокол ПЛК, по умолчанию Modbus_TCP"},
-         "title": {"type": "string", "description": "Заголовок на первом экране"}},
-        ("path", "name", "resolution")),
+         "title": {"type": "string", "description": "Заголовок на первом экране"},
+         "panel": PANEL, "oni_home": ONI_HOME, "plc_ip": PLC_IP},
+        ("path", "name")),
     _rw("oni_write_window", "Записать окно ONI обратно",
         "Записать окно проекта ONI и прочитать его снова — в ответе не «задумано», а что получилось: объекты, "
         "размер, совпало ли разобранное окно с исходным. Байт-в-байт не совпадёт (ElementTree поднимает "
@@ -101,7 +109,8 @@ TOOLS = [
          "spec": {"type": "string", "description": r"Файл спецификации project.spec.json (plc_spec)"},
          "resolution": {"type": "string", "description": "Разрешение панели: 800x480, 1024x768, 1920x1080…"},
          "device": {"type": "string", "description": "Протокол ПЛК, по умолчанию Modbus_TCP"},
-         "title": {"type": "string", "description": "Заголовок главного экрана"}},
+         "title": {"type": "string", "description": "Заголовок главного экрана"},
+         "panel": PANEL, "oni_home": ONI_HOME, "plc_ip": PLC_IP},
         ("path", "spec")),
 ]
 
@@ -148,11 +157,16 @@ def _call(name, args):
             return _both(oniscreens.screens(args["spec"], args["path"],
                                             args.get("resolution") or "1024x768",
                                             args.get("device") or "Modbus_TCP",
-                                            args.get("title") or ""))
+                                            args.get("title") or "", args.get("panel") or "",
+                                            args.get("oni_home") or "", args.get("plc_ip") or ""))
         if name == "oni_new_project":
-            return _both(oniproj.new_project(args["path"], args["name"], args["resolution"],
-                                             args.get("device") or "Modbus_TCP",
-                                             args.get("title") or ""))
+            if not args.get("panel") and not args.get("resolution"):
+                return _text("инструменту oni_new_project нужна модель панели (panel) или разрешение (resolution)",
+                             True)
+            return _both(oniproj.new_project(args["path"], args["name"], args.get("resolution") or "",
+                                             args.get("device") or "Modbus_TCP", args.get("title") or "",
+                                             args.get("panel") or "", args.get("oni_home") or "",
+                                             args.get("plc_ip") or "192.168.0.10"))
         if name == "oni_write_window":
             p = oniproj.load(args["path"])
             w = p.window(args["window"])
