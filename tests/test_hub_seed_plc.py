@@ -26,7 +26,7 @@ import plcstage  # noqa: E402
 TOOLS = ["plc_info", "plc_pous", "plc_pou", "plc_variables", "plc_addresses", "plc_hmi_tags", "plc_tag_check", "plc_check", "plc_style",
          "plc_style_save", "plc_style_list", "plc_style_show",
          "plc_link", "plc_package", "plc_stage_update", "plc_spec_new", "plc_spec_check", "plc_generate", "plc_export_st", "plc_build",
-         "plc_formats", "hw_panel", "hw_plc", "plc_units", "hw_modules",
+         "plc_formats", "hw_panel", "hw_plc", "me_devices", "plc_units", "hw_modules",
          "plc_export", "plc_project_build", "plc_project_template", "plc_io", "plc_io_map"]
 
 GVL = """VAR_GLOBAL
@@ -393,7 +393,7 @@ def test_server_reads_checks_and_builds(tmp_path):
         ("plc_build", {"src_dir": str(out / "st"), "out_file": str(out / "plc.xml")}), ("plc_info", {"path": str(out / "st")}),
         ("plc_info", {"path": str(tmp_path / "x.project")}), ("plc_pou", {"path": exp, "name": "Nope"}),
     ])
-    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.4.0"}
+    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.8.0"}
     assert [t["name"] for t in replies[1]["result"]["tools"]] == TOOLS
     r = [x["result"] for x in replies[2:]]
     assert json.loads(r[0]["content"][0]["text"])["pous"] == 3
@@ -768,6 +768,55 @@ def test_first_pass_tells_program_language_and_link_of_each_controller():
     assert "M221" in plcunits.plan([{"controller": "TM221CE40R"}])["units"][0]["ask"][0]
 
 
+def test_first_pass_writes_the_menu_and_the_pipeline_keeps_it(tmp_path):
+    import plcunits
+    p = plcunits.plan([{"controller": "TM241CE40R", "panel": "cMT3072XH"}, {"controller": "AT16S0T", "panel": "cMT3072XH"}])
+    me, at = p["facts"]["units"]
+    assert me["choices"]["languages"] == ["st", "ld"] and me["choices"]["language_recommended"] == "st"
+    assert me["choices"]["links"][0] == "opcua" and me["choices"]["link_recommended"] == "opcua"
+    assert at["choices"]["languages"] == ["ld"] and "language_recommended" not in at["choices"], "Haiwell — только LD"
+    assert "opcua" not in at["choices"]["links"]
+    unknown = plcunits.plan([{"controller": "XYZ-1"}])["facts"]["units"][0]
+    assert "choices" not in unknown, "модели нет в каталоге — меню не выдумываем"
+    d = str(tmp_path)
+    got = plcstage.update(d, facts={"units": p["facts"]["units"] + [{"controller": "X", "choices": {"languages": ["st", "fbd"],
+                                                                                           "links": "opcua"}}]})
+    units = got["facts"]["units"]
+    assert units[0]["choices"] == me["choices"] and units[1]["choices"]["languages"] == ["ld"]
+    assert units[2]["choices"] == {"languages": ["st"]}, "чужое из меню отброшено"
+    assert plcstage.read(d)["facts"]["units"][1]["choices"] == at["choices"]
+
+
+def test_first_pass_text_survives_a_link_outside_the_catalog():
+    """Review #59: a unit with an unknown link (rejected by plan) must not break the text of plc_units."""
+    import plcunits
+    p = plcunits.plan([{"controller": "TM241CE40R", "panel": "cMT3072XH", "link": "ethernet"}])
+    t = plcunits.text(p)
+    assert "выбрана ethernet" in t and "не умеют оба" in t
+
+
+def test_stage_update_waits_for_the_window_lock_and_takes_over_a_stale_one(tmp_path):
+    """Review #59: the window (menu) and the agent both rewrite pipeline.json; one writer at a time."""
+    import threading, time as _t
+    import plcstage
+    lock = tmp_path / "pipeline.json.lock"
+    lock.write_text("1 window")
+    done = {}
+    th = threading.Thread(target=lambda: done.setdefault("r", plcstage.update(str(tmp_path), facts={"scope": "full"})))
+    th.start()
+    _t.sleep(0.3)
+    assert "r" not in done, "агент не пишет, пока окно держит замок"
+    lock.unlink()
+    th.join(5)
+    assert done["r"]["facts"]["scope"] == "full"
+    assert not lock.exists()
+    lock.write_text("1 window")
+    old = _t.time() - plcstage.LOCK_STALE - 5
+    os.utime(lock, (old, old))
+    assert plcstage.update(str(tmp_path), facts={"scope": "plc"})["facts"]["scope"] == "plc"
+    assert not lock.exists()
+
+
 def test_modules_are_picked_economically_and_the_limit_is_kept():
     r = hwcat.pick_modules("TM241CE40R", {"di": 36, "do": 12})
     assert r["config"] == "TM241CE40R + TM3DI16" and r["ok"], "12 входов сверх своих — 16-канальный, не 32"
@@ -783,3 +832,20 @@ def test_modules_are_picked_economically_and_the_limit_is_kept():
     assert cmp["saved_channels"] > 0 and cmp["notes"][0].startswith("экономнее")
     short = hwcat.compare_config("T60S0T + H40DI", {"di": 150})
     assert "не хватает" in short["notes"][0]
+
+
+def test_every_seed_server_reports_the_version_of_its_tool_md():
+    """Review sync: plc-kit TOOL.md said 2.5.0 while its server answered 2.4.0 (haiwell-happy 1.9.0 / 1.8.0)."""
+    import re
+    from pathlib import Path
+    seeds = Path(__file__).resolve().parent.parent / "hub" / "seed"
+    off = []
+    for d in sorted(seeds.iterdir()):
+        tool, server = d / "TOOL.md", d / "server.py"
+        if not tool.exists() or not server.exists():
+            continue
+        t = re.search(r"^version:\s*(\S+)", tool.read_text(encoding="utf-8"), re.M)
+        s = re.search(r'^VERSION\s*=\s*"([^"]+)"', server.read_text(encoding="utf-8"), re.M)
+        if t and s and t.group(1) != s.group(1):
+            off.append(f"{d.name}: TOOL.md {t.group(1)}, server.py {s.group(1)}")
+    assert not off, off

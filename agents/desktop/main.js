@@ -1047,6 +1047,8 @@ function ipc() {
   });
   handle('projects:add', (name, paths) => projects.add(String(name || ''), Array.isArray(paths) ? paths.map(need) : []));
   handle('projects:tidy', (name) => projects.tidy(String(name || '')));
+  // the menu of the window: a language or a link of one controller, only what the menu offers (lib/projects.js choose)
+  handle('projects:choose', (name, unit, key, value) => projects.choose(String(name || ''), String(unit || ''), String(key || ''), String(value || '')));
   handle('projects:dialog', (name, dialog) => projects.noteDialog(String(name || ''), dialog || {}));
   // «Удалить проект»: the folder goes to the trash of the projects folder or is erased. The window asks first (a
   // native dialog, so no page can do it by accident), and the conversations about the project go with it.

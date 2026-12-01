@@ -175,7 +175,25 @@
 | ETG-CP-121 | ETG | 12.1" | 1024x768 | да | ONI «Системное руководство» 20201215.C1, с. 17 |
 | ETG-CP-150 | ETG | 15" | 1024x768 | да | ONI «Системное руководство» 20201215.C1, с. 17 |
 | OEM-A8HS-HSSN-S-043 | OEM | 4.3" | 480x272 | да | ONI «Системное руководство» 20201215.C1, с. 42 |
-| OEM-A8HS-HSSN-S-050 | OEM | 5" | 800x480 |  | ONI «Системное руководство» 20201215.C1, с. 42 |
-| OEM-A8HS-HSSN-S-070 | OEM | 7" | 800x480 |  | ONI «Системное руководство» 20201215.C1, с. 42 |
-| OEM-A8TS-HSSN-S-070 | OEM | 7" | — уточнить | да | oni-system.com, каталог «Панели оператора общепромышленные» |
+| OEM-A8HS-HSSN-S-050 | OEM | 5" | 800x480 |  | ONI «Системное руководство» 20201215.C1, с. 42; в ONI Visual Studio 3.0.15569 (315.xml) эта панель записана как OEM-A8TS-HSSN-S-050 — модель FE4070, ID 1005 |
+| OEM-A8HS-HSSN-S-070 | OEM | 7" | 800x480 |  | ONI «Системное руководство» 20201215.C1, с. 42; в ONI Visual Studio 3.0.15569 (315.xml) эта панель записана как OEM-A8TS-HSSN-S-070 — модель FE4070, ID 1005 |
+| OEM-A8TS-HSSN-S-070 | OEM | 7" | 800x480 | да | oni-system.com, каталог «Панели оператора общепромышленные»; разрешение — ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG |
 | TD-MP-043 | TD |  | — уточнить | да | oni-system.com, каталог «Панели оператора общепромышленные» |
+| ETG-150-EMH-156-0000 | ETG-150 | 15.6" | 1920x1080 |  | ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG |
+| ETG-150-EMS-101-0000 | ETG-150 | 10.1" | 1024x600 |  | ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG |
+| ETG-150-EPS-070-0000 | ETG-150 | 7" | 1024x600 |  | ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG |
+| ETG-150-EPS-070-B000 | ETG-150 | 7" | 1024x600 |  | ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG |
+| ETG-150-EPS-101-0000 | ETG-150 | 10.1" | 1024x600 |  | ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG |
+| ETG-150-EPS-101-B000 | ETG-150 | 10.1" | 1024x600 |  | ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG |
+| ETG-150-NPL-070-0000 | ETG-150 | 7" | 800x480 |  | ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG |
+| ETG-150-NPL-070-B000 | ETG-150 | 7" | 800x480 |  | ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG |
+| ETG-150-NPS-043-0000 | ETG-150 | 4.3" | 800x480 |  | ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG |
+| ETG-150-NPS-070-0000 | ETG-150 | 7" | 1024x600 |  | ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG |
+| ETG-150-NPS-101-0000 | ETG-150 | 10.1" | 1024x600 |  | ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG |
+| ETG-150-NPS-101-B000 | ETG-150 | 10.1" | 1024x600 |  | ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG |
+| ETG-350-EPS-070-0000 | ETG-350 | 7" | 1024x600 |  | ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG |
+| ETG-350-EPS-101-0000 | ETG-350 | 10.1" | 1024x600 |  | ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG |
+| ETG-350-NPL-070-B000 | ETG-350 | 7" | 800x480 |  | ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG |
+| ETG-350-NPS-070-0000 | ETG-350 | 7" | 1024x600 |  | ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG |
+| ETG-350-NPS-101-0000 | ETG-350 | 10.1" | 1024x600 |  | ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG |
+| OEM-A8TS-HSSN-S-050 | OEM | 5" | 800x480 |  | ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG |

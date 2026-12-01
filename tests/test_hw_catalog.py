@@ -94,3 +94,35 @@ def test_the_knowledge_base_articles_are_the_catalog():
     after = {p.name: p.read_text(encoding="utf-8") for p in (ROOT / "hub/seed/asutp-kb/references").glob("*.md")}
     assert before == after
     assert "cMT3072XH" in after["panels.md"] and "TM3XTRA1" in after["controllers.md"]
+
+
+# What ONI Visual Studio 3.0.15569 says of these articles (Device/HMI/Custom/315.xml → HMI_index_new.CFG): the model
+# template a project starts from, its ID in ConnectInfo and the screen size. Copied out by hand so the test does not
+# need the installation; the installation itself stays out of the repository.
+ONI_VS = {
+    "ETG-CP-070": ("FE4070", 1005, "800x480"),
+    "ETG-CP-043": ("FE4043", 1004, "480x272"),
+    "ETG-CP-150": ("FE9150M", 1053, "1024x768"),
+    "ETC-A8TS-HSSE-P-220": ("FE5220", 1250, "1920x1080"),
+    "ETC-250-EMH-101-0000": ("F110", 2300, "800x1280"),
+    "ETG-150-NPL-070-B000": ("FE6070C", 1020, "800x480"),
+    "ETG-150-EMH-156-0000": ("FE6156H", 1040, "1920x1080"),
+    "OEM-A8TS-HSSN-S-070": ("FE4070", 1005, "800x480"),
+    "OEM-A8TS-HSSN-S-050": ("FE4070", 1005, "800x480"),
+}
+
+
+@pytest.mark.parametrize("article", sorted(ONI_VS))
+def test_an_oni_panel_carries_the_template_it_is_made_from(article):
+    """Regression: the catalog knew the ONI article but not the model ONI Visual Studio makes its project from, and
+    OEM-A8TS-HSSN-S-070 had no resolution at all, so a project for it could not start."""
+    row = next(r for r in json.loads((CAT / "panels_oni.json").read_text(encoding="utf-8"))["models"]
+               if r["article"] == article)
+    assert (row["oni_model"], row["oni_id"], row["resolution"]) == ONI_VS[article]
+
+
+def test_every_oni_panel_but_the_text_panel_has_a_template_and_a_resolution():
+    rows = json.loads((CAT / "panels_oni.json").read_text(encoding="utf-8"))["models"]
+    missing = sorted(r["article"] for r in rows if not (r.get("oni_model") and r.get("resolution")))
+    assert missing == ["TD-MP-043"]   # a text panel: ONI Visual Studio does not program it
+    assert len({r["article"] for r in rows}) == len(rows)

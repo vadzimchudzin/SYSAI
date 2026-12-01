@@ -26,7 +26,7 @@ import plcunits  # noqa: E402
 import plcstyle  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.4.0"
+VERSION = "2.8.0"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
@@ -252,6 +252,14 @@ TOOLS = [
         {"config": {"type": "string", "description": "Процессор и модули: «T60S0T + H40DI + 2×H64XDT»"},
          "vendor": {"type": "string", "description": "haiwell или schneider — при выводе списка"}},
         ()),
+    _ro("me_devices", "Дерево устройств Machine Expert 2.2: TM241 и модули TM3",
+        "Идентификаторы устройств Machine Expert 2.2 (type, id, version из репозитория устройств ME 2.2) для "
+        "контроллера TM241 и модулей TM3 на шине, по порядку слотов. Проверяет лимит: 7 модулей, 14 с TM3XTRA1 + "
+        "TM3XREC1. Нужен, чтобы собрать проект без донора: объект устройства берёт эти type/id/version. Ошибка — "
+        "модели нет в каталоге или для неё нет описания в ME 2.2.",
+        {"controller": {"type": "string", "description": "Контроллер: «TM241CE40R»"},
+         "modules": {"type": "array", "items": {"type": "string"}, "description": "Модули TM3 по порядку: [\"TM3DI16\", \"TM3DQ16T\"]"}},
+        ("controller",)),
     _ro("plc_units", "Первый прогон: контроллеры объекта",
         "Быстрый первый прогон по схемам и ТЗ: какие контроллеры на объекте (у каждой линии / шкафа — свой), в какой "
         "среде делается каждый (Schneider M241/M251/M262 — Machine Expert, языки ST и LD; Haiwell — Haiwell Happy, "
@@ -697,6 +705,15 @@ def _call(name, args):
                     for x in rows]
             part, meta = _page(rows, args)
             return _text(_json({"rows": part, **meta}), data={"rows": part, **meta})
+        if name == "me_devices":
+            try:
+                t = hwcat.me_device_tree(args["controller"], args.get("modules") or [])
+            except hwcat.MeDeviceError as e:
+                return _text(str(e), is_error=True)
+            lines = [f"{t['controller']['model']}: type {t['controller']['type']}, id {t['controller']['id']}, "
+                     f"version {t['controller']['version']}"]
+            lines += [f"  {m['slot']}. {m['model']}: type {m['type']}, id {m['id']}, version {m['version']}" for m in t["io_bus"]]
+            return _text("\n".join(lines), data=t)
         if name == "hw_plc":
             if args.get("config"):
                 r = hwcat.find_controller(args["config"])

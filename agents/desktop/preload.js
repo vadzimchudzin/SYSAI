@@ -102,6 +102,7 @@ contextBridge.exposeInMainWorld('sysai', {
     info: (name) => call('projects:info', name),
     add: (name, paths) => call('projects:add', name, paths),
     tidy: (name) => call('projects:tidy', name),
+    choose: (name, unit, key, value) => call('projects:choose', name, unit, key, value),
     dialog: (name, dialog) => call('projects:dialog', name, dialog),
     role: (name, rel, role) => call('projects:role', name, rel, role),
     attach: (name, item, role) => call('projects:attach', name, item, role),

@@ -9,7 +9,9 @@
    "inch": 7.0,
    "resolution": "1024x600",
    "source": "oni-system.com, каталог «Панели оператора общепромышленные»",
-   "on_sale": true
+   "on_sale": true,
+   "oni_model": "F007",
+   "oni_id": 2005
   },
   {
    "article": "ETC-A8TS-HSSE-P-070",
@@ -18,14 +20,18 @@
    "resolution": "1024x600",
    "source": "ONI «Системное руководство» 20201215.C1, с. 32",
    "description": "Панель оператора емкостная ETС 7” металлический корпус ONI",
-   "on_sale": true
+   "on_sale": true,
+   "oni_model": "FE5070",
+   "oni_id": 1105
   },
   {
    "article": "ETC-A8TS-HSSE-S-070",
    "series": "ETC",
    "inch": 7.0,
    "resolution": "1024x600",
-   "source": "ONI «Системное руководство» 20201215.C1, с. 32"
+   "source": "ONI «Системное руководство» 20201215.C1, с. 32",
+   "oni_model": "F007",
+   "oni_id": 2005
   },
   {
    "article": "ETC-A8TS-HSSE-P-097",
@@ -34,7 +40,9 @@
    "resolution": "1024x768",
    "source": "ONI «Системное руководство» 20201215.C1, с. 32",
    "description": "Панель оператора емкостная ETС 9,7” металлический корпус ONI",
-   "on_sale": true
+   "on_sale": true,
+   "oni_model": "FE5097",
+   "oni_id": 1150
   },
   {
    "article": "ETC-A8TS-HSSE-S-097",
@@ -43,7 +51,9 @@
    "resolution": "1024x768",
    "source": "ONI «Системное руководство» 20201215.C1, с. 32",
    "description": "Панель оператора 9,7” с емкостным мультисенсорным дисплеем и пласт. корпусом; ЦПУ Cortex A8 600МГц; экран 4:3 (1024х768); цветопередача 24бит; USB 1xHost 1xSlave; 2хRS485/232 1хEthernet; 24В DC; защита от перенапр. ONI",
-   "on_sale": true
+   "on_sale": true,
+   "oni_model": "F010",
+   "oni_id": 2050
   },
   {
    "article": "ETC-250-EMH-101-0000",
@@ -52,7 +62,9 @@
    "inch": 10.1,
    "resolution": "800x1280",
    "source": "oni-system.com, каталог «Панели оператора общепромышленные»",
-   "on_sale": true
+   "on_sale": true,
+   "oni_model": "F110",
+   "oni_id": 2300
   },
   {
    "article": "ETC-A8TS-HSSE-P-170",
@@ -61,7 +73,9 @@
    "resolution": "1280x1024",
    "source": "ONI «Системное руководство» 20201215.C1, с. 32",
    "description": "Панель оператора емкостная ETС 17” металлический корпус ONI",
-   "on_sale": true
+   "on_sale": true,
+   "oni_model": "FE5170",
+   "oni_id": 1200
   },
   {
    "article": "ETC-A8TS-HSSE-P-220",
@@ -70,7 +84,9 @@
    "resolution": "1920x1080",
    "source": "ONI «Системное руководство» 20201215.C1, с. 34",
    "description": "Панель оператора емкостная ETС 22” металлический корпус ONI",
-   "on_sale": true
+   "on_sale": true,
+   "oni_model": "FE5220",
+   "oni_id": 1250
   },
   {
    "article": "ETG-A8TS-HSSN-S-043",
@@ -79,7 +95,9 @@
    "resolution": "480x272",
    "source": "ONI «Системное руководство» 20201215.C1, с. 13",
    "description": "Панель оператора ETG 4,3” пластиковый корпус ONI",
-   "on_sale": true
+   "on_sale": true,
+   "oni_model": "FE4043",
+   "oni_id": 1004
   },
   {
    "article": "ETG-CP-043",
@@ -88,14 +106,18 @@
    "resolution": "480x272",
    "source": "ONI «Системное руководство» 20201215.C1, с. 13",
    "description": "Панель оператора 4.3” с резистивным сенсорным дисплеем и метал. корпусом; цветопередача 24 бит; экран 480x272; ЦПУ 600MHz ARM Cortex-A8; 1хRS232/RS485/RS422, 1хRS232, 1хUSB Device2.0, 1хUSB Host2.0, 1хEthernet. DC 24В. ONI",
-   "on_sale": true
+   "on_sale": true,
+   "oni_model": "FE4043",
+   "oni_id": 1004
   },
   {
    "article": "ETG-A8TH-HSSE-S-070",
    "series": "ETG",
    "inch": 7.0,
    "resolution": "1024x600",
-   "source": "ONI «Системное руководство» 20201215.C1, с. 13"
+   "source": "ONI «Системное руководство» 20201215.C1, с. 13",
+   "oni_model": "F007",
+   "oni_id": 2005
   },
   {
    "article": "ETG-A8TS-HSSE-P-070",
@@ -104,7 +126,9 @@
    "resolution": "800x480",
    "source": "ONI «Системное руководство» 20201215.C1, с. 15",
    "description": "Панель оператора ETG 7” металлический корпус ONI",
-   "on_sale": true
+   "on_sale": true,
+   "oni_model": "FE4070",
+   "oni_id": 1005
   },
   {
    "article": "ETG-A8TS-HSSN-P-070",
@@ -113,7 +137,9 @@
    "resolution": "800x480",
    "source": "ONI «Системное руководство» 20201215.C1, с. 15",
    "description": "Панель оператора ETG 7” базовая металлический корпус ONI",
-   "on_sale": true
+   "on_sale": true,
+   "oni_model": "FE4070",
+   "oni_id": 1005
   },
   {
    "article": "ETG-A8TS-HSSN-S-070",
@@ -122,7 +148,9 @@
    "resolution": "800x480",
    "source": "ONI «Системное руководство» 20201215.C1, с. 13",
    "description": "Панель оператора ETG 7” базовая пластиковый корпус ONI",
-   "on_sale": true
+   "on_sale": true,
+   "oni_model": "FE4070",
+   "oni_id": 1005
   },
   {
    "article": "ETG-CP-070",
@@ -131,7 +159,9 @@
    "resolution": "800x480",
    "source": "ONI «Системное руководство» 20201215.C1, с. 13",
    "description": "Панель оператора 7” с резистивным сенсорным дисплеем и пласт. корпусом; цветопередача 24 бит; экран 800х480; ЦПУ 600MHz ARM Cortex-A8; 1хEthernet, 1хRS232/RS485/RS422, 1хRS232, 1хUSB Device2.0, 1хUSB Host2.0. DC 24В. ONI",
-   "on_sale": true
+   "on_sale": true,
+   "oni_model": "FE4070",
+   "oni_id": 1005
   },
   {
    "article": "ETG-A8TS-HSSE-P-097",
@@ -140,7 +170,9 @@
    "resolution": "1024x768",
    "source": "ONI «Системное руководство» 20201215.C1, с. 15",
    "description": "Панель оператора ETG 9,7” металлический корпус ONI",
-   "on_sale": true
+   "on_sale": true,
+   "oni_model": "FE4097",
+   "oni_id": 1050
   },
   {
    "article": "ETG-A8TS-HSSN-S-097",
@@ -149,7 +181,9 @@
    "resolution": "1024x768",
    "source": "ONI «Системное руководство» 20201215.C1, с. 15",
    "description": "Панель оператора ETG 9,7” базовая пластиковый корпус ONI",
-   "on_sale": true
+   "on_sale": true,
+   "oni_model": "FE4097",
+   "oni_id": 1050
   },
   {
    "article": "ETG-CP-097",
@@ -158,7 +192,9 @@
    "resolution": "1024x768",
    "source": "ONI «Системное руководство» 20201215.C1, с. 15",
    "description": "Панель оператора 9,7” с резистивным сенсорным дисплеем и пласт. корпусом; цветопередача 24 бит; экран 1024×768; ЦПУ 600MHz ARM Cortex-A8; 1хEthernet, 2хRS232/RS485/RS422, 2хRS232, 1хUSB Device2.0, 1хUSB Host2.0. Поддержка SD карт. DC 24В. ONI",
-   "on_sale": true
+   "on_sale": true,
+   "oni_model": "FE4097",
+   "oni_id": 1050
   },
   {
    "article": "ETG-A8TS-HSSE-P-104",
@@ -167,7 +203,9 @@
    "resolution": "800x600",
    "source": "ONI «Системное руководство» 20201215.C1, с. 17",
    "description": "Панель оператора ETG 10,4” металлический корпус ONI",
-   "on_sale": true
+   "on_sale": true,
+   "oni_model": "FE4104",
+   "oni_id": 1051
   },
   {
    "article": "ETG-CP-121",
@@ -176,7 +214,9 @@
    "resolution": "1024x768",
    "source": "ONI «Системное руководство» 20201215.C1, с. 17",
    "description": "Панель оператора 12,1” с резистивным сенсорным дисплеем и метал. корпусом; цветопередача 24 бит; экран 1024×768; ЦПУ 600MHz ARM Cortex-A8; 1хEthernet, 2хRS232/RS485/RS422, 2хRS232, 1хUSB Device2.0, 1хUSB Host2.0. Поддержка SD карт. DC 24В. ONI",
-   "on_sale": true
+   "on_sale": true,
+   "oni_model": "FE9121M",
+   "oni_id": 1052
   },
   {
    "article": "ETG-CP-150",
@@ -185,7 +225,9 @@
    "resolution": "1024x768",
    "source": "ONI «Системное руководство» 20201215.C1, с. 17",
    "description": "Панель оператора 15” с резистивным сенсорным дисплеем и метал. корпусом; цветопередача 24 бит; экран 1024×768; ЦПУ 600MHz ARM Cortex-A8; 1хEthernet, 2хRS232/RS485/RS422, 2хRS232, 1хUSB Device2.0, 1хUSB Host2.0. Поддержка SD карт. DC 24В. ONI",
-   "on_sale": true
+   "on_sale": true,
+   "oni_model": "FE9150M",
+   "oni_id": 1053
   },
   {
    "article": "OEM-A8HS-HSSN-S-043",
@@ -194,30 +236,38 @@
    "resolution": "480x272",
    "source": "ONI «Системное руководство» 20201215.C1, с. 42",
    "description": "Панель оператора OEM 4,3\" без лицевой рамки ONI",
-   "on_sale": true
+   "on_sale": true,
+   "oni_model": "FE4043",
+   "oni_id": 1004
   },
   {
    "article": "OEM-A8HS-HSSN-S-050",
    "series": "OEM",
    "inch": 5.0,
    "resolution": "800x480",
-   "source": "ONI «Системное руководство» 20201215.C1, с. 42"
+   "source": "ONI «Системное руководство» 20201215.C1, с. 42; в ONI Visual Studio 3.0.15569 (315.xml) эта панель записана как OEM-A8TS-HSSN-S-050 — модель FE4070, ID 1005",
+   "oni_model": "FE4070",
+   "oni_id": 1005
   },
   {
    "article": "OEM-A8HS-HSSN-S-070",
    "series": "OEM",
    "inch": 7.0,
    "resolution": "800x480",
-   "source": "ONI «Системное руководство» 20201215.C1, с. 42"
+   "source": "ONI «Системное руководство» 20201215.C1, с. 42; в ONI Visual Studio 3.0.15569 (315.xml) эта панель записана как OEM-A8TS-HSSN-S-070 — модель FE4070, ID 1005",
+   "oni_model": "FE4070",
+   "oni_id": 1005
   },
   {
    "article": "OEM-A8TS-HSSN-S-070",
    "series": "OEM",
    "description": "Панель оператора OEM 7\" без лицевой рамки ONI",
    "inch": 7.0,
-   "resolution": null,
-   "source": "oni-system.com, каталог «Панели оператора общепромышленные»",
-   "on_sale": true
+   "resolution": "800x480",
+   "source": "oni-system.com, каталог «Панели оператора общепромышленные»; разрешение — ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG",
+   "on_sale": true,
+   "oni_model": "FE4070",
+   "oni_id": 1005
   },
   {
    "article": "TD-MP-043",
@@ -227,6 +277,186 @@
    "resolution": null,
    "source": "oni-system.com, каталог «Панели оператора общепромышленные»",
    "on_sale": true
+  },
+  {
+   "article": "ETG-150-EMH-156-0000",
+   "series": "ETG-150",
+   "inch": 15.6,
+   "resolution": "1920x1080",
+   "description": "Панель оператора ONI 15.6\" (в ONI Visual Studio — «Resistive 150 15.6\"», шаблон FE6156H)",
+   "source": "ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG",
+   "oni_model": "FE6156H",
+   "oni_id": 1040
+  },
+  {
+   "article": "ETG-150-EMS-101-0000",
+   "series": "ETG-150",
+   "inch": 10.1,
+   "resolution": "1024x600",
+   "description": "Панель оператора ONI 10.1\" (в ONI Visual Studio — «Resistive 150 10.1\"», шаблон FE6100)",
+   "source": "ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG",
+   "oni_model": "FE6100",
+   "oni_id": 1030
+  },
+  {
+   "article": "ETG-150-EPS-070-0000",
+   "series": "ETG-150",
+   "inch": 7.0,
+   "resolution": "1024x600",
+   "description": "Панель оператора ONI 7\" (в ONI Visual Studio — «Resistive 150 7\"», шаблон FE9070WE)",
+   "source": "ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG",
+   "oni_model": "FE9070WE",
+   "oni_id": 1021
+  },
+  {
+   "article": "ETG-150-EPS-070-B000",
+   "series": "ETG-150",
+   "inch": 7.0,
+   "resolution": "1024x600",
+   "description": "Панель оператора ONI 7\" (в ONI Visual Studio — «Resistive 150 7\"», шаблон FE9070WE)",
+   "source": "ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG",
+   "oni_model": "FE9070WE",
+   "oni_id": 1021
+  },
+  {
+   "article": "ETG-150-EPS-101-0000",
+   "series": "ETG-150",
+   "inch": 10.1,
+   "resolution": "1024x600",
+   "description": "Панель оператора ONI 10.1\" (в ONI Visual Studio — «Resistive 150 10.1\"», шаблон FE6100)",
+   "source": "ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG",
+   "oni_model": "FE6100",
+   "oni_id": 1030
+  },
+  {
+   "article": "ETG-150-EPS-101-B000",
+   "series": "ETG-150",
+   "inch": 10.1,
+   "resolution": "1024x600",
+   "description": "Панель оператора ONI 10.1\" (в ONI Visual Studio — «Resistive 150 10.1\"», шаблон FE6100)",
+   "source": "ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG",
+   "oni_model": "FE6100",
+   "oni_id": 1030
+  },
+  {
+   "article": "ETG-150-NPL-070-0000",
+   "series": "ETG-150",
+   "inch": 7.0,
+   "resolution": "800x480",
+   "description": "Панель оператора ONI 7\" (в ONI Visual Studio — «Resistive 150 S 7\"», шаблон FE3370C)",
+   "source": "ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG",
+   "oni_model": "FE3370C",
+   "oni_id": 2410
+  },
+  {
+   "article": "ETG-150-NPL-070-B000",
+   "series": "ETG-150",
+   "inch": 7.0,
+   "resolution": "800x480",
+   "description": "Панель оператора ONI 7\" (в ONI Visual Studio — «Resistive 150 L 7\"», шаблон FE6070C)",
+   "source": "ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG",
+   "oni_model": "FE6070C",
+   "oni_id": 1020
+  },
+  {
+   "article": "ETG-150-NPS-043-0000",
+   "series": "ETG-150",
+   "inch": 4.3,
+   "resolution": "800x480",
+   "description": "Панель оператора ONI 4.3\" (в ONI Visual Studio — «Resistive 150 4.3\"», шаблон FE3043H)",
+   "source": "ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG",
+   "oni_model": "FE3043H",
+   "oni_id": 2200
+  },
+  {
+   "article": "ETG-150-NPS-070-0000",
+   "series": "ETG-150",
+   "inch": 7.0,
+   "resolution": "1024x600",
+   "description": "Панель оператора ONI 7\" (в ONI Visual Studio — «Resistive 150 7\"», шаблон FE9070WE)",
+   "source": "ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG",
+   "oni_model": "FE9070WE",
+   "oni_id": 1021
+  },
+  {
+   "article": "ETG-150-NPS-101-0000",
+   "series": "ETG-150",
+   "inch": 10.1,
+   "resolution": "1024x600",
+   "description": "Панель оператора ONI 10.1\" (в ONI Visual Studio — «Resistive 150 10.1\"», шаблон FE6100)",
+   "source": "ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG",
+   "oni_model": "FE6100",
+   "oni_id": 1030
+  },
+  {
+   "article": "ETG-150-NPS-101-B000",
+   "series": "ETG-150",
+   "inch": 10.1,
+   "resolution": "1024x600",
+   "description": "Панель оператора ONI 10.1\" (в ONI Visual Studio — «Resistive 150 10.1\"», шаблон FE6100)",
+   "source": "ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG",
+   "oni_model": "FE6100",
+   "oni_id": 1030
+  },
+  {
+   "article": "ETG-350-EPS-070-0000",
+   "series": "ETG-350",
+   "inch": 7.0,
+   "resolution": "1024x600",
+   "description": "Панель оператора ONI 7\" (в ONI Visual Studio — «Resistive 350 Eth 7'' 10.1''», шаблон FE7070WE)",
+   "source": "ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG",
+   "oni_model": "FE7070WE",
+   "oni_id": 2402
+  },
+  {
+   "article": "ETG-350-EPS-101-0000",
+   "series": "ETG-350",
+   "inch": 10.1,
+   "resolution": "1024x600",
+   "description": "Панель оператора ONI 10.1\" (в ONI Visual Studio — «Resistive 350 Eth 7'' 10.1''», шаблон FE7070WE)",
+   "source": "ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG",
+   "oni_model": "FE7070WE",
+   "oni_id": 2402
+  },
+  {
+   "article": "ETG-350-NPL-070-B000",
+   "series": "ETG-350",
+   "inch": 7.0,
+   "resolution": "800x480",
+   "description": "Панель оператора ONI 7\" (в ONI Visual Studio — «Resistive 350 L 7\"», шаблон FE7070C)",
+   "source": "ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG",
+   "oni_model": "FE7070C",
+   "oni_id": 2400
+  },
+  {
+   "article": "ETG-350-NPS-070-0000",
+   "series": "ETG-350",
+   "inch": 7.0,
+   "resolution": "1024x600",
+   "description": "Панель оператора ONI 7\" (в ONI Visual Studio — «Resistive 350 7'' 10.1''», шаблон FE7070W)",
+   "source": "ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG",
+   "oni_model": "FE7070W",
+   "oni_id": 2401
+  },
+  {
+   "article": "ETG-350-NPS-101-0000",
+   "series": "ETG-350",
+   "inch": 10.1,
+   "resolution": "1024x600",
+   "description": "Панель оператора ONI 10.1\" (в ONI Visual Studio — «Resistive 350 7'' 10.1''», шаблон FE7070W)",
+   "source": "ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG",
+   "oni_model": "FE7070W",
+   "oni_id": 2401
+  },
+  {
+   "article": "OEM-A8TS-HSSN-S-050",
+   "series": "OEM",
+   "inch": 5.0,
+   "resolution": "800x480",
+   "description": "Панель оператора ONI 5\" (в ONI Visual Studio — «Resistive7\"», шаблон FE4070)",
+   "source": "ONI Visual Studio 3.0.15569: Device/HMI/Custom/315.xml и HMI_index_new.CFG",
+   "oni_model": "FE4070",
+   "oni_id": 1005
   }
  ]
 }
