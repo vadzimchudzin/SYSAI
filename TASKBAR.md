@@ -543,7 +543,7 @@ EasyBuilder (её нет в проекте) — они рисуются прос
 
 | Задача | Коммит |
 |---|---|
-| [x] Библиотека шаблонов Machine Expert (juno, 01.12, просьба владельца, PR #66): агент не просит шаблон — `plc_templates` читает контроллер и модули TM3 из каждого .project в папках `SYSAI_ME_TEMPLATES`, `<SYSAI>/templates/me`, `materials`, `_work/templates` и выбирает тот же состав по порядку; `plc_project_build` без `template_file` берёт его сам; `plc_project_template to_library` кладёт готовый проект в библиотеку | COMMIT |
+| [x] Библиотека шаблонов Machine Expert (juno, 01.12, просьба владельца, PR #66): агент не просит шаблон — `plc_templates` читает контроллер и модули TM3 из каждого .project в папках `SYSAI_ME_TEMPLATES`, `<SYSAI>/templates/me`, `materials`, `_work/templates` и выбирает тот же состав по порядку; `plc_project_build` без `template_file` берёт его сам; `plc_project_template to_library` кладёт готовый проект в библиотеку | `a8caa30` |
 | [x] Цепочка ПЛК без шаблона (juno, 01.12, PR #66): имена каналов Machine Expert (DI/DQ/Module_N) и адреса Haiwell по каталогу — `plc_channels`; спецификация на каждый контроллер (`unit`); проверка каналов без шаблона; `me_create` ставит модули TM3; подсказки «что дальше» вместо «нужен шаблон» | `6316e4e` |
 | [x] Окно агента: тонкая строка «что делает сейчас» над полем ввода, пока он работает; план (таскбар) из списка дел Hermes `todo` | `fix/agent-live-strip` |
 | [x] Агент окна: «Работаю» без действия — окно толкает дальше (до 3 раз); рой выбирает сам агент, формы задания рою нет; планировщик и арбитр — координатор, а не пчёлы (4 соты = 4 пчелы) | `fix/agent-keepgoing-swarm` |
