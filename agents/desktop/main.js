@@ -865,11 +865,16 @@ function netJson(url, headers = {}, timeout = 15000) {
 
 // Первая строка задания соты называет её: шлюз SYSAI считает такие запросы пчёлами роя (role=swarm), и на вкладке
 // A2A они летают вокруг агента — у сессии Hermes нет своих заголовков.
-function beePrompt(prompt) { return `${swarmTool.BEE_MARK}\n${prompt}`; }
+// Планировщик и арбитр — не соты: они помечены координатором роя (role=lead), чтобы на A2A пчёл было ровно столько,
+// сколько сот (иначе 4 соты + планировщик + арбитр выглядели как 6–8 пчёл).
+function beePrompt(prompt, cell) {
+  const lead = cell && Number.isInteger(cell.i) && cell.i < 0;
+  return `${lead ? swarmTool.LEAD_MARK : swarmTool.BEE_MARK}\n${prompt}`;
+}
 
 // Одна сота — одна сессия Hermes: ответы не смешиваются с открытым разговором, а состояние каждой соты считается
 // отдельно. Рой не правит проекты: задание прямо запрещает запись.
-async function askSwarm({ prompt }) {
+async function askSwarm({ prompt, cell }) {
   const client = acp;
   if (!client || acpInfo.state !== 'ready') throw new Error('агент ещё не запущен: дождитесь Hermes');
   const base = { cwd: swarmCwd || os.homedir(), mcpServers: windowServer() ? [windowServer()] : [] };
@@ -884,7 +889,7 @@ async function askSwarm({ prompt }) {
   if (!sid) throw new Error('Hermes не дал сессию для соты');
   swarmText.set(sid, '');
   try {
-    await client.request('session/prompt', { sessionId: sid, prompt: [{ type: 'text', text: beePrompt(prompt) }] }, { timeout: 0 });
+    await client.request('session/prompt', { sessionId: sid, prompt: [{ type: 'text', text: beePrompt(prompt, cell) }] }, { timeout: 0 });
   } finally {
     setTimeout(() => swarmText.delete(sid), 5000);
   }

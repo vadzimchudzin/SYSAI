@@ -16,6 +16,7 @@ import { reserveSend, releaseSend } from './send-lock.mjs';
 import { split as splitChips, wrap } from './chips.mjs';
 import { enqueue, dequeue, next as nextQueued, release as releaseQueue, hold, restore, heldReport, forget, messagesWaiting } from './queue.mjs';
 import { applyAllowed, liveLine } from './combs.mjs';
+import { shouldNudge, NUDGE_TEXT } from './keepgoing.mjs';
 
 const api = window.sysai;
 const $ = (id) => document.getElementById(id);
@@ -434,8 +435,9 @@ function withSwarm(text) {
     + 'сверяют; пишешь и правишь файлы ты сам по их отчёту. Мелкую задачу делай без роя.' }], text);
 }
 
-async function send({ text, files }, target = null) {
+async function send({ text, files }, target = null, { auto = false } = {}) {
   let conv = target || current();
+  if (conv && !auto) conv.nudges = 0; // человек написал сам: счёт толчков «продолжай» заново
   // Хозяин пишет своему агенту: если агент сейчас помогает команде — сразу назад к хозяину. Сессия помощника
   // останавливается, сервер передаёт его часть другим агентам отдела; затем сообщение уходит как обычно.
   if (team && api.a2a) {
@@ -523,6 +525,7 @@ async function sendOwned({ text, files }, conv) {
     touch(conv.id);
     saveConv(conv, true);
     drainQueue(conv, stopReason);
+    keepGoing(conv, stopReason);
     return true;
   } catch (err) {
     toast(err.message, 'err');
@@ -531,6 +534,19 @@ async function sendOwned({ text, files }, conv) {
     if (!started) releaseSend(conv);
   }
 }
+// Агент написал «работаю» и встал (keepgoing.mjs): окно само говорит ему продолжать, не больше трёх раз подряд.
+function keepGoing(conv, stopReason) {
+  const last = conv.last && conv.last();
+  const lastText = last && last.type === 'agent' ? last.text : '';
+  if (!shouldNudge({ stopReason, lastText, nudges: conv.nudges || 0, queued: (conv.queue || []).length })) return;
+  conv.nudges = (conv.nudges || 0) + 1;
+  // разговор удалили за эти 600 мс — не толкаем: удалённый разговор не должен снова запускать инструменты
+  setTimeout(() => {
+    if (conv.running || S.convs.get(conv.id) !== conv) return;
+    send({ text: NUDGE_TEXT, files: [] }, conv, { auto: true });
+  }, 600);
+}
+
 // Ход кончился: первое из очереди этого разговора уходит само (после «Остановить» и ошибки — нет, ждёт человека).
 function drainQueue(conv, stopReason) {
   const item = nextQueued(conv, stopReason === 'error' ? 'cancelled' : stopReason);

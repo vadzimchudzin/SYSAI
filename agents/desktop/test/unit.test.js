@@ -190,7 +190,7 @@ test('очередь: после «Остановить» она не уходи
 
 test('очередь: сообщение уходит в свой разговор, а не в открытый сейчас', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'app.js'), 'utf8');
-  assert.match(src, /async function send\(\{ text, files \}, target = null\) \{\n  let conv = target \|\| current\(\);/,
+  assert.match(src, /async function send\(\{ text, files \}, target = null, \{ auto = false \} = \{\}\) \{\n  let conv = target \|\| current\(\);/,
     'send берёт разговор явно');
   const drain = src.slice(src.indexOf('function drainQueue('), src.indexOf('function queueHooks('));
   assert.match(drain, /send\(\{ text: item\.text\.trim\(\), files: item\.files \}, conv\)/, 'из очереди — в тот же conv');
@@ -3048,5 +3048,33 @@ test('пчела роя называет себя первой строкой: �
   const swarmTool = require('../lib/swarm-tool');
   assert.match(swarmTool.BEE_MARK, /^Сота роя SYSAI\b/);
   const main = require('fs').readFileSync(require('path').join(__dirname, '..', 'main.js'), 'utf8');
-  assert.match(main, /text: beePrompt\(prompt\)/);
+  assert.match(main, /text: beePrompt\(prompt, cell\)/);
+});
+
+// Агент написал «Работаю» и встал: окно само толкает его дальше, не больше трёх раз подряд (keepgoing.mjs)
+test('keepgoing: обещание продолжить без действия толкает агента, вопрос и итог — нет', async () => {
+  const { shouldNudge, promisedToGoOn, MAX_NUDGES } = await import('../renderer/js/keepgoing.mjs');
+  assert.ok(promisedToGoOn('Это займет еще некоторое время. Работаю.'));
+  assert.ok(promisedToGoOn('Это финальный шаг. Продолжаю работать.'));
+  assert.ok(promisedToGoOn('Работа не останавливается. Запускаю исправленный скрипт.'));
+  assert.ok(!promisedToGoOn('В каком формате рисовать экраны?'));
+  assert.ok(!promisedToGoOn('Готово.'));
+  const said = 'Это займет еще некоторое время. Работаю.';
+  assert.ok(shouldNudge({ stopReason: 'end_turn', lastText: said, nudges: 0 }));
+  assert.ok(!shouldNudge({ stopReason: 'cancelled', lastText: said }), 'человек остановил — не толкаем');
+  assert.ok(!shouldNudge({ stopReason: 'end_turn', lastText: said, queued: 1 }), 'в очереди сообщение человека');
+  assert.ok(!shouldNudge({ stopReason: 'end_turn', lastText: said, nudges: MAX_NUDGES }), 'пустой круг не крутим');
+});
+
+test('рой: человек не даёт рою задание в окне, планировщик и арбитр — не пчёлы', () => {
+  const swarmJs = fs.readFileSync(path.join(__dirname, '../renderer/js/swarm.js'), 'utf8');
+  assert.ok(!/Запустить рой/.test(swarmJs) && !/class: 'swarm-q'/.test(swarmJs), 'формы задания рою нет');
+  const main = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
+  assert.match(main, /LEAD_MARK/);
+  const tool = require('../lib/swarm-tool');
+  assert.ok(tool.LEAD_MARK.startsWith('Координатор роя SYSAI'));
+  assert.ok(!tool.LEAD_MARK.startsWith('Сота роя'));
+  const app = fs.readFileSync(path.join(__dirname, '../renderer/js/app.js'), 'utf8');
+  assert.match(app, /keepGoing\(conv, stopReason\)/);
+  assert.match(app, /S\.convs\.get\(conv\.id\) !== conv\) return;/, 'удалённый разговор не толкаем');
 });

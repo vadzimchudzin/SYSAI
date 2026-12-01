@@ -66,4 +66,7 @@ function projectRefusal({ rules, got, p, home, profileDir, stat }) {
 // Первая строка задания каждой соты: по ней шлюз SYSAI узнаёт пчелу роя (app/net/trace.py SWARM_LINE)
 const BEE_MARK = 'Сота роя SYSAI — отвечай только по своей части.';
 
-module.exports = { DEFAULT_PREFS, prefsOf, decide, brief, projectRefusal, BEE_MARK };
+// Планировщик и арбитр роя: шлюз считает их координатором (role=lead), а не пчелой (app/net/trace.py LEAD_LINE)
+const LEAD_MARK = 'Координатор роя SYSAI — делит работу и сводит ответы сот.';
+
+module.exports = { DEFAULT_PREFS, prefsOf, decide, brief, projectRefusal, BEE_MARK, LEAD_MARK };
