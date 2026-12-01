@@ -88,9 +88,9 @@ def test_the_director_asks_for_the_team_report(tgacc, model):
     set_director(tgacc)
     model.decisions.append({"reply": "Вот отчёт", "actions": [{"type": "team_report", "scope": "all"}]})
     ask("пришли отчёт кто что делает")
-    assert not tgacc.files and tgacc.sent[-1][1].startswith("Проверю перед тем, как сделать: прислать PDF-отчёт")
-    ask("да", message_id=2)
+    # the director gets any data at once, without «скажите да» (the AI employee v2)
     assert len(tgacc.files) == 1 and tgacc.files[0][0] == "9"
+    assert not any(text.startswith("Проверю перед") for _, text in tgacc.sent)
 
 
 # ----------------------------------------------------------------------------- the gentle no

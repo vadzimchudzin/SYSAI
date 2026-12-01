@@ -488,6 +488,14 @@ class TelethonBackend:
             return {"message_id": message.id, "user_id": self._user_id(entity)}
         return self._call(go)
 
+    def own_photo(self):
+        """The account's own profile picture (JPEG bytes), or b"" when there is none."""
+        async def go():
+            client = self._online()
+            data = await client.download_profile_photo("me", file=bytes)
+            return data or b""
+        return self._call(go)
+
     def _call(self, go):
         try:
             return self._run(go(), timeout=180)
@@ -649,6 +657,17 @@ def ready() -> bool:
 
 def me() -> dict:
     return dict(_state["me"] or {})
+
+
+def own_photo() -> bytes:
+    """The AI employee's Telegram picture (b"" when the account is not connected or has none)."""
+    if not ready():
+        return b""
+    try:
+        return _backend().own_photo() or b""
+    except Exception as exc:  # noqa: BLE001  the picture is a nicety; the panel shows initials instead
+        log.info("profile photo not read: %s", exc)
+        return b""
 
 
 def status() -> dict:

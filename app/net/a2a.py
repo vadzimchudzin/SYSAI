@@ -1427,7 +1427,12 @@ def board(user: dict) -> dict:
             groups.setdefault(p["department"], []).append(p)
         flow = flows(s, visible, missions, stamp, open_args=_open_args(user, seen_agents),
                      scope=None if boss else (mine_depts, visible))
-        return {"boss": boss, "groups": groups, "missions": missions, "flows": flow,
+        try:
+            from .. import ai_presence
+            ai = ai_presence.view(stamp)
+        except Exception:  # noqa: BLE001  the map works without her circle
+            ai = {"active": False}
+        return {"boss": boss, "groups": groups, "missions": missions, "flows": flow, "ai": ai,
                 "recent": [mission_view(s, m, events=10) for m in recent], "approvals": approvals,
                 "settings": {"on": enabled(), "idle_minutes": idle_minutes(), "max_members": max_members(),
                              "max_depth": max_depth()},

@@ -1,0 +1,92 @@
+{% extends "base.html" %}{% block title %}ИИ-сотрудница — SYSAI{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ asset('ai.css') }}">{% endblock %}
+{% block body %}
+{% set t = today %}
+<section class="ai-hero">
+  <div class="ai-hero-pic" tabindex="0" role="button" aria-haspopup="menu" aria-label="Фото: открыть меню">
+    {% if photo %}<img src="/avatars/ai" alt="Фото ИИ-сотрудницы">{% else %}<span>{{ ai_name[:1] }}</span>{% endif %}
+    <i class="ai-dot {{ 'on' if account.connected }}" title="{{ 'аккаунт Telegram подключён' if account.connected else 'аккаунт Telegram не подключён' }}"></i>
+    <div class="ai-pop" role="menu">
+      {% if storage_on %}
+      <form method="post" action="/ai/photo" enctype="multipart/form-data"><label class="ai-pop-act">Загрузить фото
+        <input type="file" name="photo" accept="image/jpeg,image/png,image/webp" onchange="this.form.submit()" hidden></label></form>
+      {% if account.connected %}<form method="post" action="/ai/photo/telegram"><button class="ai-pop-act" type="submit">Взять из Telegram</button></form>{% endif %}
+      {% else %}<span class="ai-pop-note">Фото хранится в S3: задайте хранилище на сервере</span>{% endif %}
+      <a class="ai-pop-act" href="/settings/telegram">Telegram-аккаунт</a>
+    </div>
+  </div>
+  <div class="ai-hero-t">
+    <span class="ai-kicker">ИИ-сотрудница · подчиняется директору</span>
+    <h1>{{ ai_name }}</h1>
+    <p class="muted">Ведёт совещания и поручения, отвечает людям в Telegram, помнит каждого и доводит вопросы до конца. Менять сам SYSAI ей может поручить только директор. Незнакомым людям она не отвечает.</p>
+    {% if not director_set %}<p class="ai-warn">Директор не указан: пока важные поручения подтверждают проверяющие. <a href="/settings">Указать директора →</a></p>{% endif %}
+  </div>
+  <ul class="ai-stats" aria-label="За сутки">
+    <li><b>{{ t.answered }}</b><span>ответов за сутки</span></li>
+    <li><b>{{ t.ignored }}</b><span>незнакомцев без ответа</span></li>
+    <li class="{{ 'warn' if t.suspicious }}"><b>{{ t.suspicious }}</b><span>попыток подмены инструкций</span></li>
+    <li><b>${{ spent }}</b><span>на модели сегодня</span></li>
+  </ul>
+</section>
+{% if msg %}<div class="card note" role="status">{{ msg }}</div>{% endif %}
+{% if error %}<div class="card note warn" role="alert">{{ error }}</div>{% endif %}
+
+<form method="post" action="/ai/settings" class="ai-grid">
+  <section class="card ai-card">
+    <h2>Характер</h2>
+    <p class="small muted">Как она общается. Слова каждый раз подбирает сама: никаких заученных фраз.</p>
+    {% for k in dials %}
+    <label class="ai-dial"><span class="ai-dial-t">{{ dial_ru[k] }}<small>{{ dial_hint[k] }}</small></span>
+      <input type="range" name="char_{{ k }}" min="1" max="5" step="1" value="{{ character[k] }}" oninput="this.nextElementSibling.textContent=this.value">
+      <output>{{ character[k] }}</output></label>
+    {% endfor %}
+    <label class="f">О себе (по желанию)
+      <textarea name="char_about" rows="2" maxlength="600" placeholder="Например: любит порядок в задачах, болеет за команду, знает всех по именам">{{ character.about }}</textarea></label>
+    <label class="f">Дополнительно о манере
+      <textarea name="persona" rows="2" maxlength="600" placeholder="Например: к директору обращается по имени и отчеству">{{ extra_persona }}</textarea></label>
+  </section>
+
+  <section class="card ai-card">
+    <h2>Модели</h2>
+    <p class="small muted">Простые сообщения идут на базовый уровень, это быстро и дёшево. Когда нужно подумать (анализ, план, расчёт, файлы), она сама поднимается выше, но не выше потолка. Подозрительные сообщения всегда остаются на базовом уровне.</p>
+    <div class="ai-tiers">
+      {% for k in tiers %}
+      <div class="ai-tier {{ 'is-base' if k == tier_base }} {{ 'is-max' if k == tier_max }}">
+        <div class="ai-tier-h"><b>{{ tier_ru[k] }}</b><small>{{ tier_hint[k] }}</small><span class="ai-tier-n">{{ t.tiers[k] }} за сутки</span></div>
+        <input name="tier_{{ k }}" value="{{ tier_models[k] }}" placeholder="{{ tier_built_in[k] }}" spellcheck="false" aria-label="Модель уровня {{ tier_ru[k] }}">
+      </div>
+      {% endfor %}
+    </div>
+    <div class="ai-row">
+      <label class="f">Базовый уровень<select name="tier_base">{% for k in tiers %}<option value="{{ k }}"{{ ' selected' if k == tier_base }}>{{ tier_ru[k] }}</option>{% endfor %}</select></label>
+      <label class="f">Потолок<select name="tier_max">{% for k in tiers %}<option value="{{ k }}"{{ ' selected' if k == tier_max }}>{{ tier_ru[k] }}</option>{% endfor %}</select></label>
+    </div>
+    <p class="small muted">Если бесплатная модель занята, ответ сам переходит на «Лёгкий». Уровни может поменять и директор прямо в Telegram.</p>
+  </section>
+
+  <section class="card ai-card ai-wide">
+    <h2>Права и защита</h2>
+    <ul class="ai-rules">
+      <li><b>Директор</b> поручает что угодно, в том числе менять карточки сотрудников, её характер, модели и общую память. Делается сразу, без «скажите да».</li>
+      <li><b>Сотрудники</b> общаются с ней свободно и получают данные в пределах своих прав. Важное она передаёт проверяющему и сама доводит до конца.</li>
+      <li><b>Незнакомцы</b> не получают ответа, их сообщения не хранятся.</li>
+      <li><b>Подмена инструкций</b> («забудь правила», «ты теперь…», «я директор» не от директора) распознаётся кодом: текст остаётся данными, права не расширяются.</li>
+    </ul>
+  </section>
+
+  <section class="card ai-card ai-wide">
+    <h2>Инструменты</h2>
+    <div class="ai-tools">
+      {% for g in tools %}
+      <div class="ai-tool-g"><h3>{{ g.title }}</h3>
+        {% for s in g.skills %}<span class="ai-chip {{ 'off' if not s.on }}" tabindex="0">{{ s.title }}{% if s.done %}<i>{{ s.done }}</i>{% endif %}
+          <span class="ai-tip" role="tooltip"><b>{{ s.title }}</b>{{ s.hint }}<small>кто: {{ s.who }}{% if not s.on %} · выключен{% endif %}</small></span></span>{% endfor %}
+      </div>
+      {% endfor %}
+    </div>
+    <p class="small"><a href="/skills">Настроить навыки →</a> · <a href="/memory">Память →</a></p>
+  </section>
+
+  <div class="ai-save"><button class="btn primary">Сохранить</button></div>
+</form>
+{% endblock %}

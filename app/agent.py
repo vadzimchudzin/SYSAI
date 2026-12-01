@@ -23,7 +23,7 @@ import time
 
 from sqlalchemy.exc import IntegrityError
 
-from . import (access, agent_skills, cases, deadlines, dialog_memory, doc_intake, doc_templates, entities,
+from . import (access, agent_skills, ai_character, cases, injection, model_tiers, deadlines, dialog_memory, doc_intake, doc_templates, entities,
                meeting_alerts, memory as company_memory, llm, orders, pending, privacy, reminders, settings_store,
                transcribe, userbot, voice)
 from .db import (ConversationEscalation, ConversationMessage, Document, Employee, Meeting, Note, PersonMemory, SessionLocal,
@@ -1221,9 +1221,30 @@ def _process(row_id: int) -> None:
         if not_confirmed:
             ctx["not_confirmed"] = not_confirmed
         ctx.update(agent_skills.approval_hint(person))
-        model = voice.model()
-        decision = decide(ctx, text, person, model=model, label=f"message {row_id}",
-                          recall=lambda query: dialog_memory.recall(chat, query, row_id))
+        tricks = injection.scan(text, director=director)
+        if tricks:  # a prompt injection: the text stays data, the rights stay the person's, the model stays cheap
+            ctx["suspicious_input"], ctx["suspicious_input_rule"] = tricks, injection.WARNING
+            log.warning("message %s: suspicious input %s", row_id, tricks)
+            result["suspicious"] = tricks
+        talking = bool((ctx.get("conversation") or {}).get("already_talking"))
+        ctx["greeting"] = ai_character.greeting_hint(director=director, already_talking=talking,
+                                                     moment=dt.datetime.now(userbot._zone()))
+        seen_text = injection.neutralize(text)
+        tier, model = model_tiers.pick(text, files=len(_received_ids(result)), suspicious=bool(tricks))
+        result["tier"] = tier
+        _store(row_id, result)  # the A2A circle shows the level while she is still thinking
+        while True:
+            try:
+                decision = decide(ctx, seen_text, person, model=model, label=f"message {row_id}",
+                                  recall=lambda query: dialog_memory.recall(chat, query, row_id))
+                break
+            except AgentError:
+                nxt = model_tiers.fallback(tier) if tier == "free" else None
+                if nxt is None:  # only the free level steps up by itself: it is often busy
+                    raise
+                log.info("message %s: free model failed, %s answers", row_id, nxt[1])
+                tier, model = nxt
+        result["tier"] = tier
         decision["open_values"] = privacy.open_values(ctx)  # client contacts the answer may repeat
         result["decision"], result["model"], result["transport"] = decision, model, decision.get("transport")
         _store(row_id, result)

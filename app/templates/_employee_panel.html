@@ -5,13 +5,31 @@
 <div class="emp-card" id="{{ 'employee-card' if e else 'employee-create' }}" data-employee-id="{{ e.id if e else 0 }}" data-active-tab="{{ panel_tab }}">
   <header class="emp-panel-head">
     {% if e %}
-    <span class="emp-ava lg" style="--ava-h: {{ (e.id * 47) % 360 }}" aria-hidden="true">{{ initials[e.id] }}</span>
+    <div class="emp-photo" data-emp-photo tabindex="0" role="button" aria-haspopup="menu" aria-label="Фото и анкета: открыть меню">
+      {% if e.photo_key %}<img class="emp-ava lg emp-ava-img" src="/avatars/employee/{{ e.id }}" alt="Фото: {{ e.name }}" loading="lazy">
+      {% else %}<span class="emp-ava lg" style="--ava-h: {{ (e.id * 47) % 360 }}" aria-hidden="true">{{ initials[e.id] }}</span>{% endif %}
+      <div class="emp-photo-menu" role="menu">
+        {% if storage_on %}
+        <form method="post" action="/employees/{{ e.id }}/photo" enctype="multipart/form-data" class="emp-photo-up">
+          <label class="emp-photo-act">{{ icon('upload') }}Загрузить фото
+            <input type="file" name="photo" accept="image/jpeg,image/png,image/webp" onchange="this.form.submit()" hidden></label>
+        </form>
+        {% endif %}
+        <form method="post" action="/employees/{{ e.id }}/questionnaire" enctype="multipart/form-data">
+          <label class="emp-photo-act" title="Анкета, которую заполнил сотрудник: ИИ-сотрудница запомнит, как с ним общаться">Загрузить анкету
+            <input type="file" name="file" accept=".docx,.xlsx,.pdf,.txt,.md,.csv" onchange="this.form.submit()" hidden></label>
+        </form>
+        {% if e.photo_key and storage_on %}<form method="post" action="/employees/{{ e.id }}/photo/delete"><button class="emp-photo-act danger" type="submit">Убрать фото</button></form>{% endif %}
+      </div>
+    </div>
     <div class="emp-panel-title"><h2>{{ e.name }}</h2><p class="small muted">{{ e.position or 'Должность не указана' }}{% if not e.active %} · неактивен{% endif %}</p></div>
     {% else %}
     <div class="emp-panel-title"><h2>Новый сотрудник</h2><p class="small muted">Заполните, что известно сейчас. Остальное можно дополнить позже.</p></div>
     {% endif %}
     <a class="emp-panel-close" href="/employees" data-emp-open title="Закрыть" aria-label="Закрыть карточку">×</a>
   </header>
+  {% if photo_msg and e %}<div class="emp-saved-note" role="status">{{ photo_msg }}</div>{% endif %}
+  {% if e and not storage_on %}<p class="small muted emp-photo-off">Фото сотрудников хранятся в S3: задайте хранилище в настройках сервера, и здесь появится загрузка.</p>{% endif %}
   {% if saved_name and not e %}<div class="emp-saved-note" role="status">✓ Сохранено: {{ saved_name }}. Заполните следующую карточку.</div>{% endif %}
   <div class="emp-tabs" role="tablist" aria-label="Разделы карточки">
     <button type="button" role="tab" class="emp-tab" data-tab="profile" id="tab-profile" aria-controls="pane-profile">Профиль</button>

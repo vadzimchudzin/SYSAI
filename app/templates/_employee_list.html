@@ -10,7 +10,7 @@
     {% for e in g['items'] %}{% set v = voice_info[e.id] %}{% set level = rights.get(e.id) %}
     <article class="employee-card emp-row{{ ' off' if not e.active }}{{ ' full-rights' if level in strong_rights }}{{ ' selected' if edit == e.id }}" id="employee-{{ e.id }}" data-id="{{ e.id }}" data-active="{{ 1 if e.active else 0 }}" data-telegram="{{ 1 if e.telegram_chat_id else 0 }}" data-voice="{{ v.state }}" data-departments="{{ e.department_memberships|map(attribute='department_id')|join(',') }}" data-search="{{ search_text[e.id] }}">
       <a class="emp-row-link" href="/employees?edit={{ e.id }}#employee-card" data-emp-open{% if edit == e.id %} aria-current="true"{% endif %}>
-        <span class="emp-ava" style="--ava-h: {{ (e.id * 47) % 360 }}" aria-hidden="true">{{ initials[e.id] }}</span>
+        {% if e.photo_key %}<img class="emp-ava emp-ava-img" src="/avatars/employee/{{ e.id }}" alt="" loading="lazy">{% else %}<span class="emp-ava" style="--ava-h: {{ (e.id * 47) % 360 }}" aria-hidden="true">{{ initials[e.id] }}</span>{% endif %}
         <span class="emp-row-main">
           <span class="employee-name-line"><b>{{ e.name }}</b>{% if level in strong_rights %}<span class="pill red" title="Решения этого человека ИИ-сотрудник выполняет без согласований">{{ rights_ru[level] }}</span>{% elif level %}<span class="pill blue" title="Видит всё, ассистент его не тревожит">{{ rights_ru[level] }}</span>{% endif %}{% if not e.active %}<span class="pill gray">Неактивен</span>{% endif %}</span>
           {% set sub = (e.position or 'Должность не указана') ~ ((' · ' ~ e.aliases) if e.aliases else '') %}<span class="emp-row-sub" title="{{ sub }}">{{ sub }}</span>
