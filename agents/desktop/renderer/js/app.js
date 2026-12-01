@@ -127,10 +127,12 @@ function onConvChange(conv, what) {
   } else if (what === 'usage') {
     if (here) drawStatus();
   } else if (what === 'plan') {
-    if (here) composer.drawPlan();
+    if (here) { composer.drawPlan(); composer.drawLive(); }
+  } else if (what === 'live') {
+    if (here) composer.drawLive();
   } else if (what === 'running' || what === 'ask') {
     drawSessions();
-    if (here) { composer.update(); composer.drawPlan(); }
+    if (here) { composer.update(); composer.drawPlan(); composer.drawLive(); }
     drawStatus();
     const busy = [...S.convs.values()].some((c) => c.running);
     $('brand-tile').classList.toggle('live', busy);

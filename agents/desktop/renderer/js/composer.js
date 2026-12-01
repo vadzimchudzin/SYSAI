@@ -7,6 +7,7 @@ import { h, icon, clear, basename } from './dom.js';
 import { openMenu, menuOpenFor, closeMenu, toast } from './ui.js';
 import { agentSwarmCap } from './combs.mjs';
 import { add as addChip, wrap } from './chips.mjs';
+import { liveLine } from './livebar.mjs';
 
 const api = window.sysai;
 const PLAN_HIDDEN = 'sysai.planHidden';
@@ -48,6 +49,11 @@ export class Composer {
     }
     this.slashHot = 0;
     this.plan = h('div', { class: 'plan', hidden: true });
+    // тонкая строка «агент работает» прямо над полем: видно, что он реально что-то делает (livebar.mjs)
+    this.liveText = h('span', { class: 't' });
+    this.liveStep = h('span', { class: 'n' });
+    this.live = h('div', { class: 'live-strip', hidden: true, role: 'status', 'aria-live': 'polite' },
+      h('span', { class: 'eq' }, h('i'), h('i'), h('i')), this.liveText, this.liveStep);
     this.planFolded = false;
     // «Скрыть» убирает панель плана совсем (выбор помнится); прогресс остаётся пилюлей «План N/M» в подсказке
     this.planHidden = localStorage.getItem(PLAN_HIDDEN) === '1';
@@ -90,7 +96,7 @@ export class Composer {
     this.hint = h('div', { class: 'hint' }, h('span', { text: 'Enter — отправить · Shift+Enter — новая строка' }),
       h('span', { class: 'more', text: ' · агент работает в пределах доступов SYSAI' }), this.planPill);
     this.hintText = this.hint.firstChild;
-    this.el = h('div', { class: 'composer-inner' }, this.queueEl, this.plan, this.box, this.hint);
+    this.el = h('div', { class: 'composer-inner' }, this.queueEl, this.plan, this.live, this.box, this.hint);
     this._wire();
   }
 
@@ -207,7 +213,7 @@ export class Composer {
   }
 
   setConversation(conv) {
-    if (this.conv === conv) { this.update(); this.drawPlan(); return; }
+    if (this.conv === conv) { this.update(); this.drawPlan(); this.drawLive(); return; }
     if (this.conv) this.drafts.set(this.conv.id, { text: this.input.value, files: this.files, chips: this.chips });
     this.conv = conv;
     const d = (conv && this.drafts.get(conv.id)) || { text: (conv && this.kept[this._key(conv)]) || '', files: [], chips: [] };
@@ -218,6 +224,7 @@ export class Composer {
     this._drawFiles();
     this.update();
     this.drawPlan();
+    this.drawLive();
   }
 
   attach(path) {
@@ -486,6 +493,15 @@ export class Composer {
         toast(`Вставка не удалась: ${err.message}`, 'err');
       }
     }
+  }
+
+  drawLive() {
+    const conv = this.conv;
+    const l = liveLine(conv && conv.liveState ? conv.liveState() : { running: false });
+    this.live.hidden = !l.on;
+    if (!l.on) return;
+    this.liveText.textContent = l.text;
+    this.liveStep.textContent = l.step ? `шаг ${l.step}` : '';
   }
 
   // ---------- the plan of the agent (ACP «plan»): above the box while there is something to do
