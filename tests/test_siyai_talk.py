@@ -135,3 +135,13 @@ def test_her_star_joins_the_field():
     model_node = next(n for n in flow["map"]["nodes"] if n["id"] == "model:openai/gpt-x")
     assert model_node["w"] == 4 and model_node["live"]
     assert flow["links"][0]["b"] == "agent:7" and flow["map"]["logs"]["-1"] and "-1" in flow["map"]["agents"]
+
+
+def test_the_director_can_give_her_a_sample_and_initiative():
+    from app import agent_skills
+    for field, value in (("sample", "— привет)) как сам?"), ("initiative", "5")):
+        action = {"type": "sysai_change", "area": "character", "field": field, "value": value}
+        assert agent_skills.sysai_change_error(action, agent_skills.Person(director=True)) == ""
+        agent_skills.apply_sysai_change(action, "директор")
+    c = ai_character.current()
+    assert c["sample"] == "— привет)) как сам?" and c["initiative"] == 5
