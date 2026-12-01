@@ -14,6 +14,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hwcat  # noqa: E402
 import plcbuild  # noqa: E402
+import plcchan  # noqa: E402
 import plclink  # noqa: E402
 import plcme  # noqa: E402
 import plcformats  # noqa: E402
@@ -24,9 +25,11 @@ import plcspec  # noqa: E402
 import plcstage  # noqa: E402
 import plcunits  # noqa: E402
 import plcstyle  # noqa: E402
+import plctpl  # noqa: E402
+import mekit  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.8.1"
+VERSION = "2.11.0"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
@@ -45,6 +48,8 @@ INSTRUCTIONS = (
 )
 
 
+UNIT = {"type": "string", "description": "Контроллер объекта (id из facts.units: PLC1, PLC2…), когда их несколько: у каждого "
+                                         "своя спецификация _work/spec/<id>.spec.json и своя папка _work/st/<id>"}
 PAGE = 200       # rows of a table in one answer: the whole answer stays in the conversation and is paid for again
 PAGE_MAX = 1000  # with every next request — so a table comes in pages, the whole of it goes to a file (out_file)
 PAGING = {"limit": {"type": "integer", "minimum": 1, "maximum": PAGE_MAX,
@@ -179,8 +184,11 @@ TOOLS = [
         "types (виды механизмов: какие сигналы in/out у вида обязаны быть, какие optional), mechanisms ({id, type, title, "
         "in: {сигнал: \"Устройство.Канал\"}, out, params, interlocks: {requires_running, stops}, src}), signals (сигналы "
         "вне механизмов: {id, title, dir, channel, src}). В файле два вида механизмов как образец записи. Заполняйте его "
-        "по материалам вместо длинных выписок в разговоре: программа, каналы и экраны делаются по нему.",
+        "по материалам вместо длинных выписок в разговоре: программа, каналы и экраны делаются по нему. Решённое (контроллер, "
+        "панель, связь из facts, у нескольких контроллеров — из facts.units по unit) записывается в project сразу. Каналы "
+        "пишутся по plc_channels — шаблон для этого не нужен.",
         {"project_dir": {"type": "string", "description": "Папка проекта: файл ляжет в _work/spec/project.spec.json"},
+         "unit": UNIT,
          "out_file": {"type": "string", "description": "Или свой путь к файлу .json"},
          "overwrite": {"type": "boolean"}}, ()),
     _ro("plc_spec_check", "Проверка спецификации",
@@ -188,10 +196,12 @@ TOOLS = [
         "столько же в спецификации; у каждого механизма есть все сигналы его вида), каналы («Устройство.Канал», один "
         "канал — один сигнал, вход не на выходе), блокировки называют существующие механизмы. template_file — шаблон "
         "или собранный .project: тогда каждый канал ищется в контроллере (есть ли, вход или выход) и считается, сколько "
-        f"каналов свободно. В ответе summary и замечания, сначала ошибки, по {PAGE} на страницу. io_map: true — "
+        "каналов свободно; без шаблона — в контроллере и модулях project.controller по каталогу (plc_channels). "
+        f"Шаблон для этого не нужен. В ответе summary и замечания, сначала ошибки, по {PAGE} на страницу. io_map: true — "
         "добавить готовые changes для plc_io_map (переменная «<id>_<сигнал>»). Этап materials закрывают при "
         "summary.complete.",
         {"project_dir": {"type": "string", "description": "Папка проекта (спецификация — _work/spec/project.spec.json)"},
+         "unit": UNIT,
          "file": {"type": "string", "description": "Или путь к файлу спецификации"},
          "template_file": {"type": "string", "description": "Шаблон или проект .project — сверить каналы с контроллером"},
          "io_map": {"type": "boolean", "description": "Вернуть changes для plc_io_map"}, **PAGING}, ()),
@@ -203,8 +213,10 @@ TOOLS = [
         "от конца потока, останов от начала), задача и project.json. Одна спецификация — всегда один и тот же текст. "
         "Файлы генератора перезаписываются, ваши файлы в той же папке не трогаются (свои программы — в "
         "project.programs). После записи папка проверяется (plc_check). В ответе: что записано, выходы, которыми ничто "
-        "не управляет, замечания и io_map — changes для plc_io_map после plc_project_build.",
+        "не управляет, замечания и io_map — changes для plc_io_map после plc_project_build. Шаблон .project не нужен: "
+        "каналы берутся из спецификации (plc_channels). Только Machine Expert; программу Haiwell пишет hawell_export.",
         {"project_dir": {"type": "string", "description": "Папка проекта: спецификация _work/spec/project.spec.json → _work/st"},
+         "unit": UNIT,
          "spec_file": {"type": "string", "description": "Или путь к файлу спецификации"},
          "out_dir": {"type": "string", "description": r"Или своя папка для файлов .st"},
          "style": {"type": "string", "description": "Имя сохранённого стиля (plc_style_list): писать в той же манере — "
@@ -251,6 +263,28 @@ TOOLS = [
         "Без config — список процессоров и модулей (vendor — одной марки).",
         {"config": {"type": "string", "description": "Процессор и модули: «T60S0T + H40DI + 2×H64XDT»"},
          "vendor": {"type": "string", "description": "haiwell или schneider — при выводе списка"}},
+        ()),
+    _ro("plc_channels", "Имена каналов контроллера по каталогу — без шаблона",
+        "Как называются входы и выходы контроллера и его модулей — для каналов спецификации, когда шаблона .project "
+        "ещё нет (он и не нужен, чтобы писать спецификацию и программу). Machine Expert (M241 + TM3): входы процессора "
+        "DI.I0…, выходы DQ.Q0…, модули на шине — Module_1, Module_2… по порядку (так их называет сама программа; "
+        "сверено с проектами Достоево, Родина, Terra). Haiwell: адреса X0…, Y0…, каждый модуль с ближайшего кратного 8 "
+        "(T60S0T — X0…X35, H40DI — с X40). controller — модель с модулями по порядку на шине («TM241CE40T + 2×TM3DI32K + "
+        "TM3DQ16T», «T60S0T + H40DI») или project_dir (+ unit) — тогда берётся project.controller спецификации, а нет её — "
+        "controller из facts. Модуль, переименованный инженером в Machine Expert (IN1, OUT2), — только в шаблоне: plc_io.",
+        {"controller": {"type": "string", "description": "«TM241CE40T + 2×TM3DI32K + TM3DQ16T» или «T60S0T + H40DI»"},
+         "project_dir": {"type": "string", "description": "Или папка проекта"}, "unit": UNIT,
+         "all": {"type": "boolean", "description": "Вернуть все каналы списком (rows), а не только первый и последний"}},
+        ()),
+    _ro("plc_templates", "Библиотека шаблонов Machine Expert",
+        "Шаблоны .project (контроллер с модулями, без программы), которые агент берёт сам, а не спрашивает у инженера. "
+        "Ищет в папках SYSAI_ME_TEMPLATES, <SYSAI>/templates/me, <проект>/materials и <проект>/_work/templates. "
+        "С controller (или project_dir + unit — тогда project.controller спецификации) — какой шаблон подходит: "
+        "тот же контроллер и те же модули на шине по порядку; иначе — ближайшие и чем они отличаются. "
+        "plc_project_build без template_file берёт подходящий шаблон отсюда сам.",
+        {"controller": {"type": "string", "description": "«TM241CE40T + 3×TM3DI32K + TM3DQ32TK»"},
+         "project_dir": {"type": "string"}, "unit": UNIT,
+         "folder": {"type": "string", "description": "Ещё папка с шаблонами (например, папка с диска)"}},
         ()),
     _ro("me_devices", "Дерево устройств Machine Expert 2.2: TM241 и модули TM3",
         "Идентификаторы устройств Machine Expert 2.2 (type, id, version из репозитория устройств ME 2.2) для "
@@ -328,7 +362,9 @@ TOOLS = [
         "переназначьте plc_io_map; clear_io — снять переменные со всех каналов (чистый шаблон).",
         {"path": PROJECT, "out_file": {"type": "string", "description": r"Куда записать шаблон .project"},
          "overwrite": {"type": "boolean"},
-         "clear_io": {"type": "boolean", "description": "Снять переменные со всех каналов ввода-вывода"}}, ("path", "out_file")),
+         "clear_io": {"type": "boolean", "description": "Снять переменные со всех каналов ввода-вывода"},
+         "to_library": {"type": "boolean", "description": "Положить в библиотеку шаблонов (plc_templates): каналы "
+                        "очищаются, имя — по контроллеру и модулям; out_file не нужен"}}, ("path",)),
     _ro("plc_io", "Каналы ввода-вывода",
         "Каналы контроллера и модулей из файла .project с переменными на них: устройство, канал (I0, Q3, IW0…), "
         "направление, тип, описание, переменная. «Application.Имя» — переменная программы; new_variable — переменную "
@@ -402,6 +438,104 @@ def _public(v):
     return {k: v[k] for k in ("scope", "name", "type", "address", "init", "comment", "group", "section", "modbus") if k in v}
 
 
+def _decided(project_dir: str, unit: str = "") -> dict:
+    """What pipeline.json already says for the project section of a new specification: of the unit (facts.units) when
+    there are several controllers, else of the project (facts.controller, panel, link)."""
+    if not project_dir:
+        return {}
+    facts = plcstage.read(project_dir)["facts"]
+    if unit:
+        row = next((u for u in facts.get("units") or [] if u["id"].lower() == unit.lower()), None)
+        if row is None:
+            ids = ", ".join(u["id"] for u in facts.get("units") or []) or "их нет — сначала plc_units и plc_stage_update facts"
+            raise plcspec.SpecError(f"контроллера {unit} в facts.units нет (есть: {ids})")
+        src = row
+    else:
+        src = facts
+    return {k: str(src.get(k) or "") for k in ("title", "controller", "panel", "link") if src.get(k)}
+
+
+def _controller_of(args) -> tuple:
+    """The controller of plc_channels: named, or from the specification of the project (unit), or from the facts."""
+    if str(args.get("controller") or "").strip():
+        return str(args["controller"]).strip(), "controller"
+    base, unit = args.get("project_dir") or "", str(args.get("unit") or "").strip()
+    if not base:
+        return "", ""
+    spec_file = plcspec.path_of(base, unit)
+    if os.path.isfile(spec_file):
+        try:
+            said = str((plcspec.load(spec_file).get("project") or {}).get("controller") or "").strip()
+        except plcspec.SpecError:
+            said = ""
+        if said:
+            return said, os.path.relpath(spec_file, base).replace(os.sep, "/")
+    said = _decided(base, unit).get("controller", "")
+    return (said, "pipeline.json facts") if said else ("", "")
+
+
+def _project_of(path: str) -> str:
+    """The project folder of a path inside it (the folder that holds _work), or ''."""
+    d = os.path.abspath(path or "")
+    while d and os.path.dirname(d) != d:
+        if os.path.isdir(os.path.join(d, "_work")):
+            return d
+        d = os.path.dirname(d)
+    return ""
+
+
+def _tpl_diff(t: dict) -> str:
+    d = t.get("diff") or {}
+    parts = []
+    if d.get("missing"):
+        parts.append("нет " + ", ".join(d["missing"]))
+    if d.get("extra"):
+        parts.append("лишние " + ", ".join(d["extra"]))
+    if d.get("order"):
+        parts.append(d["order"])
+    return "; ".join(parts) or "тот же состав"
+
+
+def _auto_template(src_dir: str):
+    """The library template for the controller of project.json in the ST folder, or None when it names none."""
+    try:
+        with open(os.path.join(src_dir, "project.json"), encoding="utf-8") as f:
+            ctl = str((json.load(f) or {}).get("controller") or "")
+    except (OSError, ValueError):
+        return None
+    if not ctl.strip():
+        return None
+    try:
+        got = plcchan.channels(ctl)
+    except plcchan.ChannelError:
+        return None
+    if got["program"] != "machine_expert":
+        return None
+    r = plctpl.pick(got["controller"], got["modules"], _project_of(src_dir))
+    if not r["match"]:      # no project with this cabinet: put the device tree together from the kit
+        stem = "_".join([plctpl.model(got["controller"])] + [plctpl.model(m) for m in got["modules"]])[:150]
+        base = _project_of(src_dir) or os.path.dirname(os.path.abspath(src_dir))
+        out = os.path.join(base, "_work", "templates", "kit_" + stem + ".project")
+        try:
+            built = mekit.compose(got["controller"], got["modules"], out, overwrite=True)
+            r["match"] = {**plctpl.describe(out), "kit": True, "partial": built["partial"]}
+        except mekit.KitError as exc:
+            r["kit_error"] = str(exc)
+    return r
+
+
+def _no_spec(base: str, unit: str, file: str) -> str:
+    """The specification is not there: what to call, with this very unit — not «give me a template»."""
+    units = plcstage.read(base)["facts"].get("units") or []
+    if not unit and len(units) > 1:
+        ids = ", ".join(u["id"] for u in units)
+        return (f"Контроллеров на объекте {len(units)} ({ids}): у каждого своя спецификация. Назовите unit — "
+                f"plc_spec_new {{project_dir, unit: {units[0]['id']}}}, потом plc_spec_check и plc_generate с тем же unit.")
+    rel = os.path.relpath(file, base).replace(os.sep, "/")
+    return (f"Спецификации {rel} нет: создайте её — plc_spec_new {{project_dir" + (f", unit: {unit}" if unit else "")
+            + "}, заполните по схемам (каналы — plc_channels) и проверьте plc_spec_check. Шаблон .project для этого не нужен.")
+
+
 def _missing(name, args):
     """Что не передали. Агент должен получить «нужны параметры: path — Полный путь…», а не «не хватает поля»:
     схема инструмента уже говорит, что это за поле, — скажем это агенту, чтобы он исправился с первого раза."""
@@ -471,10 +605,29 @@ def _call(name, args):
             head = (f"Связь: {d['link_ru']}" + ("" if d["sure"] else " (уточнить)") if d["link"] else "Связь решить нельзя")
             lines = [head] + [f"— {w}" for w in d["why"]] + [f"Спросить: {a}" for a in d["ask"]] + d["next"]
             return _text("\n".join(lines), data=d)
+        if name == "plc_channels":
+            config, where = _controller_of(args)
+            if not config:
+                return _text("Назовите контроллер: controller «TM241CE40T + 2×TM3DI32K + TM3DQ16T» или «T60S0T + H40DI» — "
+                             "или project_dir, где он уже записан (project.controller спецификации или facts.controller; "
+                             "у нескольких контроллеров — unit).", True)
+            try:
+                got = plcchan.channels(config)
+            except plcchan.ChannelError as exc:
+                return _text(f"{exc}. Модели и модули каталога — hw_plc без config.", True)
+            got["from"] = where
+            if not args.get("all"):
+                got["rows_count"] = len(got.pop("rows"))
+            text = plcchan.text(got) + ("\nШаблон для этого не нужен: пишите каналы в спецификацию (plc_spec_check сверит "
+                                        "их с этим списком), затем plc_generate.")
+            return _text(text, data=got)
         if name == "plc_generate":
             base = args.get("project_dir") or ""
-            spec_file = args.get("spec_file") or (plcspec.path_of(base) if base else "")
-            out_dir = args.get("out_dir") or (os.path.join(base, "_work", "st") if base else "")
+            unit = str(args.get("unit") or "").strip()
+            spec_file = args.get("spec_file") or (plcspec.path_of(base, unit) if base else "")
+            out_dir = args.get("out_dir") or (os.path.join(base, "_work", "st", *([unit] if unit else [])) if base else "")
+            if base and not args.get("spec_file") and not os.path.isfile(spec_file):
+                return _text(_no_spec(base, unit, spec_file), True)
             if not spec_file or not out_dir:
                 return _text("Назовите папку проекта (project_dir) или файл спецификации и папку (spec_file, out_dir).", True)
             style_name = str(args.get("style") or "").strip()
@@ -514,26 +667,57 @@ def _call(name, args):
             if rep["signals_without_channel"]:
                 lines.append("Сигналы без канала: " + ", ".join(rep["signals_without_channel"][:30]))
             lines += [f"Замечание: {n}" for n in rep["notes"][:20]]
-            lines.append("Дальше: plc_project_build {src_dir, template_file, out_file, io: clear}, затем plc_io_map с changes из "
-                         "io_map этого ответа; логику защит и маршрутов проверяет инженер.")
+            lines.append("Дальше — файл .project (этап build), одно из: (0) шаблон из библиотеки — plc_templates "
+                         f"{{controller}} или сразу plc_project_build {{src_dir: {out_dir}, out_file: plc/<имя>.project}} "
+                         "без template_file: подходящий шаблон (тот же контроллер и модули) он возьмёт сам; (1) Machine Expert на этом ПК (me_find) — me_create "
+                         f"{{src_dir: {out_dir}, out_file: plc/<имя>.project}}: проект по модели контроллера с модулями, "
+                         "шаблон не нужен; (2) есть готовый проект с тем же контроллером — plc_project_template, затем "
+                         "plc_project_build {src_dir, template_file, out_file, io: clear} и plc_io_map с changes из io_map; "
+                         "(3) ни того ни другого — программа готова: этап plc — done, build — problem с note «нужен ПК с "
+                         "Machine Expert или проект-образец с этим контроллером», переходите к экранам. Логику защит и "
+                         "маршрутов проверяет инженер.")
             _CACHE.clear()
             rep["ok"] = not errors  # written either way: errors of the check are work for the agent, not a failed call
             return _text("\n".join(lines), data=rep)
         if name in ("plc_spec_new", "plc_spec_check"):
+            unit = str(args.get("unit") or "").strip()
             file = args.get("out_file" if name == "plc_spec_new" else "file") or (
-                plcspec.path_of(args["project_dir"]) if args.get("project_dir") else "")
+                plcspec.path_of(args["project_dir"], unit) if args.get("project_dir") else "")
             if not file:
                 return _text("Назовите папку проекта (project_dir) или файл спецификации.", True)
             if name == "plc_spec_new":
                 name_of = os.path.basename(os.path.normpath(args["project_dir"])) if args.get("project_dir") else ""
-                plcspec.new(file, name_of, bool(args.get("overwrite")))
-                return _text(f"Спецификация → {file}. Заполните project, expected (счёт по схеме), types, mechanisms, "
-                             "signals и проверьте plc_spec_check.", data={"file": file})
+                decided = _decided(args.get("project_dir") or "", unit)
+                if unit:
+                    name_of = f"{name_of} · {decided.pop('title', '') or unit}".strip(" ·")
+                decided.pop("title", None)
+                plcspec.new(file, name_of, bool(args.get("overwrite")), decided)
+                head = [f"Спецификация → {file}" + (f" (контроллер {decided['controller']})" if decided.get("controller") else "")
+                        + ". Заполните project, expected (счёт по схеме), types, mechanisms, signals и проверьте plc_spec_check."]
+                if decided.get("controller"):
+                    try:
+                        got = plcchan.channels(decided["controller"])
+                        head.append(f"Каналы — как называет их программа: {got['format']} (все — plc_channels"
+                                    + (f" {{project_dir, unit: {unit}}}" if unit else "") + "). Шаблон .project не нужен.")
+                    except plcchan.ChannelError as exc:
+                        head.append(f"Каналы не подсказать: {exc}")
+                else:
+                    head.append("Запишите project.controller — модель с модулями по порядку на шине («TM241CE40T + "
+                                "2×TM3DI32K + TM3DQ16T»): plc_channels по нему скажет имена каналов.")
+                return _text("\n".join(head), data={"file": file, "project": decided})
+            if args.get("project_dir") and not args.get("file") and not os.path.isfile(file):
+                return _text(_no_spec(args["project_dir"], unit, file), True)
             data = plcspec.load(file)
             channels = plcproj.io(args["template_file"]) if args.get("template_file") else None
             got = plcspec.check(data, channels)
             part, meta = _page(got["issues"], args)
             out = {"file": file, "summary": got["summary"], **meta, "issues": part}
+            if got["summary"].get("errors"):
+                out["next"] = ("исправьте ошибки в спецификации и проверьте снова; имена каналов — plc_channels "
+                               "(шаблон для этого не нужен)")
+            elif got["summary"].get("complete"):
+                out["next"] = ("спецификация полная: этап materials — done, дальше plc_generate"
+                               + (f" {{project_dir, unit: {unit}}}" if unit else " {project_dir}"))
             if args.get("io_map"):
                 changes = plcspec.io_changes(data)
                 out["io_map"] = {"count": len(changes), "changes": changes[:PAGE_MAX]}
@@ -544,18 +728,28 @@ def _call(name, args):
         if name == "plc_stage_update":
             got = plcstage.update(args["project_dir"], args.get("stage") or "", args.get("state") or "",
                                   args.get("note"), args.get("facts"), args.get("unit") or "")
-            spec_file = plcspec.path_of(args["project_dir"])
-            if os.path.isfile(spec_file):  # the specification is what the stages after «materials» are made from
+            unit_ids = [u["id"] for u in (got.get("facts") or {}).get("units") or []]
+            specs = plcspec.files(args["project_dir"], unit_ids)
+            for unit, spec_file in specs:  # the specification is what the stages after «materials» are made from
+                key = "spec" if not unit else f"spec_{unit}"
                 try:
                     summary = plcspec.check(plcspec.load(spec_file))["summary"]
-                    got["spec"] = {k: summary[k] for k in ("mechanisms", "signals", "errors", "warnings", "complete")}
+                    got[key] = {k: summary[k] for k in ("mechanisms", "signals", "errors", "warnings", "complete")}
                     if not summary["complete"]:
-                        got["spec_note"] = "Спецификация неполная: plc_spec_check покажет, чего не хватает."
+                        got.setdefault("spec_note", "")
+                        got["spec_note"] += (f"Спецификация {unit or 'проекта'} неполная: plc_spec_check"
+                                             + (f" {{unit: {unit}}}" if unit else "") + " покажет, чего не хватает. ")
                 except plcspec.SpecError as exc:
-                    got["spec_note"] = f"Спецификация не читается: {exc}"
-            elif args.get("stage") == "materials" and args.get("state") == "done":
+                    got["spec_note"] = f"Спецификация {unit or 'проекта'} не читается: {exc}"
+            missing = [u for u in unit_ids if len(unit_ids) > 1 and not any(x == u for x, _ in specs)]
+            if specs and missing and not any(not x for x, _ in specs):
+                got["spec_note"] = (got.get("spec_note") or "") + (
+                    f"Нет спецификации у {', '.join(missing)}: plc_spec_new {{project_dir, unit}}.")
+            elif args.get("stage") == "materials" and args.get("state") == "done" and not specs:
                 got["spec_note"] = ("Спецификации проекта нет (_work/spec/project.spec.json): создайте plc_spec_new и "
-                                    "выпишите в неё механизмы и сигналы — по ней делаются программа, каналы и экраны.")
+                                    "выпишите в неё механизмы и сигналы — по ней делаются программа, каналы и экраны"
+                                    + (f"; контроллеров несколько — по одной на каждый: plc_spec_new {{project_dir, unit: "
+                                       f"{unit_ids[0]}}}" if len(unit_ids) > 1 else "") + ".")
             stray = plcstage.extra(args["project_dir"])
             if stray:  # the folders of results hold only results: the engineer opens plc/ and sees the file to take
                 got["extra"] = stray[:30]
@@ -591,11 +785,33 @@ def _call(name, args):
                                      str(args.get("io") or "keep"))
                 head = f"Новый проект → {out} (шаблон {os.path.basename(args['template_file'])}, контроллер {rep['controller'] or '—'})"
             else:
-                if not os.path.isfile(out):
-                    return _text(f"Файла {out} нет: для нового проекта назовите template_file — шаблон .project с "
-                                 "контроллером (готовый проект или plc_project_template).", True)
-                rep = plcproj.update(out, p)
-                head = f"Проект обновлён → {out}"
+                auto = None if os.path.isfile(out) else _auto_template(args["src_dir"])
+                if auto and auto["match"]:
+                    tf = auto["match"]["file"]
+                    rep = plcproj.create(p, tf, out, bool(args.get("overwrite")), bool(args.get("keep_program")),
+                                         str(args.get("io") or "clear"))
+                    head = (f"Новый проект → {out} (" + ("контроллер и модули собраны с нуля по набору устройств "
+                            "plc-kit — Machine Expert откроет и скомпилирует, это проверка" + ("; в наборе не все каналы модулей: "
+                            + "; ".join(auto["match"]["partial"]) + " — остальные каналы назначьте в Machine Expert"
+                            if auto["match"].get("partial") else "") if auto["match"].get("kit") else
+                            f"шаблон из библиотеки {os.path.basename(tf)}") + f", контроллер {rep['controller'] or '—'})")
+                elif not os.path.isfile(out):
+                    near = (auto or {}).get("closest") or []
+                    near_txt = ("; ближайшие шаблоны в библиотеке: " + "; ".join(
+                        f"{t['name']} ({_tpl_diff(t)})" for t in near[:3])) if near else ""
+                    kit_err = (auto or {}).get("kit_error")
+                    return _text(f"Файла {out} нет, а шаблона с тем же контроллером и модулями в библиотеке нет"
+                                 f"{near_txt} (plc_templates)" + (f"; собрать с нуля нельзя: {kit_err}" if kit_err else "") + ". Без шаблона plc_project_build только обновляет готовый файл. "
+                                 "Новый проект без шаблона: me_create {src_dir, out_file} на ПК с Machine Expert (me_find) — "
+                                 "контроллер и модули он возьмёт из project.json папки. Есть готовый проект с тем же "
+                                 "контроллером — plc_project_template, потом сюда с template_file. Нет ни того ни другого — "
+                                 "программа в папке готова: этап build — problem («нужен ПК с Machine Expert или "
+                                 "проект-образец»), работа идёт дальше, к экранам.", True,
+                                 {"written": False, "closest": near[:3],
+                                  "next": ["me_create", "plc_project_template", "plc_stage_update"]})
+                else:
+                    rep = plcproj.update(out, p)
+                    head = f"Проект обновлён → {out}"
             _CACHE.clear()
             lines = [head, f"создано {len(rep['created'])}, обновлено {len(rep['updated'])}, без изменений {len(rep['kept'])}"
                      + (f", вынуто из шаблона {len(rep['removed'])} ({', '.join(rep['removed'][:30])}"
@@ -637,8 +853,58 @@ def _call(name, args):
                 io_rep[key] = io_rep[key][:50]
             rep["ok"] = not bad
             return _text("\n".join(lines), data=rep)
+        if name == "plc_templates":
+            ctl, src = ("", "")
+            if args.get("controller") or args.get("project_dir"):
+                try:
+                    ctl, src = _controller_of(args)
+                except Exception:
+                    ctl, src = "", ""
+            pd = str(args.get("project_dir") or "")
+            if not ctl:
+                rows = plctpl.scan(pd, str(args.get("folder") or ""))
+                ok = [r for r in rows if not r.get("error")]
+                lines = [f"Шаблонов в библиотеке: {len(ok)}" + (f" (не прочитано {len(rows) - len(ok)})" if len(rows) > len(ok) else "")]
+                lines += [f"- {r['name']}: {r['controller']} + {', '.join(r['modules']) or 'без модулей'}"
+                          + ("" if r["order_known"] else " (модули переименованы)") for r in ok[:40]]
+                if not ok:
+                    lines.append("Папки: " + "; ".join(plctpl.folders(pd, str(args.get("folder") or ""))) +
+                                 ". Положите туда шаблоны (plc_project_template с to_library) — тогда сборка берёт их сама.")
+                return _text("\n".join(lines), data={"templates": rows, "folders": plctpl.folders(pd, str(args.get("folder") or ""))})
+            got = plcchan.channels(ctl)
+            if got["program"] != "machine_expert":
+                return _text(f"{got['controller']} — Haiwell: шаблон Machine Expert не нужен, программу пишет hawell_export.",
+                             data={"match": None})
+            r = plctpl.pick(got["controller"], got["modules"], pd, str(args.get("folder") or ""))
+            kit = mekit.kits()
+            can_kit = plctpl.model(got["controller"]) in kit and not [m for m in got["modules"] if plctpl.model(m) not in
+                                                                       mekit.BUS_ONLY and plctpl.model(m) not in mekit.models()["modules"]]
+            r["kit"] = can_kit
+            want = got["controller"] + (" + " + ", ".join(got["modules"]) if got["modules"] else "")
+            if r["match"]:
+                txt = (f"Подходит {r['match']['name']} ({r['match']['file']}): {want}. plc_project_build без template_file "
+                       "возьмёт его сам.")
+            else:
+                txt = (f"Шаблона для {want} в библиотеке нет (шаблонов {r['count']})."
+                       + ("" if not r["closest"] else " Ближайшие: " + "; ".join(f"{t['name']} — {_tpl_diff(t)}" for t in r["closest"][:3]) + ".")
+                       + (" Не страшно: plc_project_build соберёт контроллер и модули с нуля по набору устройств plc-kit."
+                          if can_kit else " Набор устройств plc-kit (" + ", ".join(mekit.models()["controllers"] +
+                          mekit.models()["modules"]) + ") этого состава не покрывает: me_create на ПК с Machine Expert, "
+                          "иначе этап build — problem, дальше экраны."))
+            return _text(txt, data={**r, "want": want})
         if name == "plc_project_template":
-            rep = plcproj.template(args["path"], args["out_file"], bool(args.get("overwrite")), bool(args.get("clear_io")))
+            out_t, clear = str(args.get("out_file") or ""), bool(args.get("clear_io"))
+            if args.get("to_library") and not out_t:
+                d = plctpl.describe(args["path"])
+                lib = plctpl.library_dir(_project_of(args["path"]))
+                if not lib:
+                    return _text("Папки библиотеки нет: задайте SYSAI_ME_TEMPLATES или out_file.", True)
+                os.makedirs(lib, exist_ok=True)
+                stem = "_".join([plctpl.model(d["controller"]) or "ME"] + [plctpl.model(m) for m in d["modules"]])
+                out_t, clear = os.path.join(lib, stem[:150] + ".project"), True
+            if not out_t:
+                return _text("Нужен out_file или to_library: true.", True)
+            rep = plcproj.template(args["path"], out_t, bool(args.get("overwrite")), clear)
             left = rep["channels_with_variables"]
             return _text(f"Шаблон → {rep['out_file']}: контроллер {rep['controller'] or '—'}, устройств {len(rep['devices'])}, "
                          f"задачи {', '.join(rep['tasks']) or '—'}, каналов ввода-вывода {rep['channels']}; вынуто объектов "

@@ -176,6 +176,34 @@ def add_controller(proj, model, device_name):
     return d
 
 
+def add_modules(proj, modules):
+    """TM3 modules on the IO_Bus of the controller, in the order of the bus, named Module_1, Module_2 … — the names
+    Machine Expert gives them itself and plc_channels writes in the specification. A module that does not go in is a
+    warning: the engineer adds it in Machine Expert."""
+    if not modules:
+        return []
+    ctrl = find_device(proj)
+    bus = None
+    for obj in children(ctrl, True) if ctrl is not None else []:
+        if name_of(obj) == 'IO_Bus':
+            bus = obj
+            break
+    if bus is None:
+        warn(u'у контроллера нет шины IO_Bus: модули TM3 (%s) добавьте в Machine Expert' %
+             u', '.join(m['model'] for m in modules))
+        return []
+    added = []
+    for n, m in enumerate(modules, 1):
+        name = u'Module_%d' % n
+        try:
+            bus.add(name, int(m['type']), m['id'], m['version'])
+            added.append(u'%s (%s)' % (name, m['model']))
+        except Exception as exc:        # noqa: BLE001
+            warn(u'модуль %s (%s) не добавился на шину: %s — добавьте его в Machine Expert под этим именем' %
+                 (name, m['model'], text_of(exc)))
+    return added
+
+
 # ------------------------------------------------------------------------------------------------ objects and text
 def set_text(doc, text):
     for call in (lambda: doc.replace(new_text=text), lambda: doc.replace(text)):
@@ -428,6 +456,9 @@ def job_apply(job):
             proj = g('projects').create(out_file, True)
             d = add_controller(proj, job.get('controller') or '', job.get('device_name') or 'MyController')
             created_from = u'контроллер %s, версия %s' % (d['name'], d['version'])
+            added = add_modules(proj, job.get('modules') or [])
+            if added:
+                created_from += u'; модули: ' + u', '.join(added)
     else:
         proj = open_project(out_file)
     app = find_application(proj)

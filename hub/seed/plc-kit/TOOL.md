@@ -2,10 +2,10 @@
 name: plc-kit
 kind: mcp
 description: Читает, проверяет и собирает программу ПЛК Schneider Machine Expert / CODESYS на языках ST и LD без Machine Expert — в том числе сам файл .project (читает любой и пишет настоящий из папки ST и шаблона), программы, блоки, переменные, адреса Modbus, каналы ввода-вывода, теги для панели (Modbus и OPC UA), стиль проекта, PLCopen XML; спецификация объекта и программа по ней; решает связь панели и контроллера по моделям из ТЗ и ведёт этапы проекта «под ключ». Экраны панели — не здесь: ONI это oni-project, EasyBuilder это ebpro-cmtp, Haiwell Happy это haiwell-happy.
-version: 2.8.1
+version: 2.11.0
 run: python server.py
 platform: any
-tools: plc_info, plc_pous, plc_pou, plc_variables, plc_addresses, plc_hmi_tags, plc_tag_check, plc_check, plc_style, plc_style_save, plc_style_list, plc_style_show, plc_link, plc_package, plc_stage_update, plc_spec_new, plc_spec_check, plc_generate, plc_export_st, plc_build, plc_formats, hw_panel, hw_plc, me_devices, plc_units, hw_modules, plc_export, plc_project_build, plc_project_template, plc_io, plc_io_map
+tools: plc_info, plc_pous, plc_pou, plc_variables, plc_addresses, plc_hmi_tags, plc_tag_check, plc_check, plc_style, plc_style_save, plc_style_list, plc_style_show, plc_link, plc_package, plc_stage_update, plc_spec_new, plc_spec_check, plc_generate, plc_export_st, plc_build, plc_formats, hw_panel, hw_plc, plc_channels, plc_templates, me_devices, plc_units, hw_modules, plc_export, plc_project_build, plc_project_template, plc_io, plc_io_map
 requires: python>=3.11
 ---
 # ПЛК: Machine Expert / CODESYS, языки ST и LD
@@ -163,10 +163,21 @@ XML в Machine Expert тоже не проверен.
 - `types` — у каждого вида механизма список сигналов, которые обязаны быть (`in`, `out`), и необязательных
   (`optional`); виды берут из стиля проекта (`plc_style`: входы и выходы блоков).
 - канал — «Устройство.Канал», как называет `plc_io`: `DI.I0`, `Module_5.I12`, `DQ.Q3`; пусто — сигнал без канала.
+  **Шаблон для этого не нужен:** `plc_channels` `{controller: "TM241CE40T + 2×TM3DI32K + TM3DQ16T"}` (или
+  `{project_dir, unit}`) называет каналы так, как их называет сам Machine Expert: входы процессора `DI.I0…`, выходы
+  `DQ.Q0…`, модули TM3 — `Module_1`, `Module_2`… по порядку на шине (сверено с проектами Достоево, Родина, Terra).
+  У Haiwell канал — адрес: `X0`, `Y3` (`PLC.X0` — то же), `!X5` — нормально замкнутый; модуль начинается с ближайшего
+  кратного 8 (`T60S0T + H16DI` — `X0…X35`, модуль с `X40`). Модули, переименованные инженером (`IN1`, `OUT2`), — только
+  в готовом проекте: `plc_io`. Адрес `%IX0.3` — не канал: проверка так и скажет.
+- контроллеров на объекте несколько (`facts.units`: PLC1, PLC2) — у каждого своя спецификация
+  `_work/spec/<id>.spec.json`: `plc_spec_new`, `plc_spec_check`, `plc_generate` с `unit`. `plc_spec_new` сразу пишет в
+  `project` контроллер, панель и связь из `facts.units` (или из `facts`).
 - `src` — откуда взято (файл, лист, пункт ТЗ): инженер проверяет по нему.
 
 `plc_spec_check` `{project_dir}` — поля, повторы, полнота, один канал — один сигнал, вход не на выходе, блокировки
-называют существующие механизмы; с `template_file` — каждый канал ищется в контроллере шаблона. `summary.complete` —
+называют существующие механизмы; каждый канал ищется в контроллере: с `template_file` — в шаблоне, без него — в
+контроллере и модулях `project.controller` по каталогу (`summary.channels_checked_by`: `template` / `catalog`).
+Модули, которых `project.controller` не называет, — замечание, а не ошибка: допишите их. `summary.complete` —
 ошибок нет. `io_map: true` — готовые `changes` для `plc_io_map` (переменная `<id>_<сигнал>`). Чего проверка не
 знает: верно ли прочитана сама схема — счёт `expected` и `src` для этого и нужны.
 
@@ -292,6 +303,23 @@ POU на лестнице пишется в том же `.st`: объявлен�
 
 ## Файл `.project`: новый проект без Machine Expert
 
+**Библиотека шаблонов.** `plc_templates` ищет готовые `.project` без программы в папках `SYSAI_ME_TEMPLATES`,
+`<SYSAI>/templates/me`, `<проект>/materials`, `<проект>/_work/templates` и по `controller` (или `project_dir` + `unit`)
+называет подходящий: тот же контроллер (TM241CE40T/U = TM241CE40T) и те же модули TM3 на шине по порядку.
+Модель берётся из самого файла (`DefaultDeviceInfo.OrderNumber`), имя файла не важно. `plc_project_build` без
+`template_file` и без готового `out_file` берёт подходящий шаблон сам (`io: clear` по умолчанию). Нет подходящего —
+ответ называет ближайшие и чем они отличаются. Готовый проект → в библиотеку: `plc_project_template {path,
+to_library: true}` (программа вынута, каналы очищены). Шаблоны — проекты компании: они лежат на ПК и на диске, не в
+этом репозитории.
+
+**С нуля, без шаблона.** Нет подходящего шаблона — `plc_project_build` собирает контроллер и модули сам из набора
+устройств `catalog/me_kit/<контроллер>.project` (`mekit`): объекты устройств Machine Expert одной модели совпадают
+байт в байт, кроме своих GUID, имени и переменных на каналах, поэтому набор хранит по одному чистому объекту на
+модель, а сборка даёт каждому модулю новые GUID и имя `Module_N` по порядку на шине. Сейчас в наборе TM241CE40T и
+TM3DI16K, TM3DI32K, TM3DQ32TK, TM3DQ16TK (у TM3DQ16TK в наборе 5 каналов из 16 — остальные назначаются в Machine
+Expert). Набор без программы и без данных заказчиков; пополняется `tools/re/me_kit.py` из любого проекта с нужными
+моделями. Machine Expert на стенде — проверка: открыть и скомпилировать.
+
 Объект устройства (контроллер TM241 и модули TM3 на шине) берёт идентификаторы из репозитория устройств
 Machine Expert 2.2: `me_devices` с `controller` и `modules` по порядку даёт `type`, `id`, `version` каждого
 устройства и проверяет лимит модулей (7, с TM3XTRA1 + TM3XREC1 — 14). Каталог: `catalog/plc_schneider.json`,
@@ -304,6 +332,11 @@ materials/Старый.project  готовый проект с тем же ко�
 _work/templates/        шаблон без программы                  (plc_project_template)
 plc/Line.project        новый проект — единственный файл в plc/ (plc_project_build)
 ```
+
+Новый файл без шаблона: на ПК с Machine Expert — `me_create` `{src_dir: _work/st, out_file}` (контроллер и модули
+TM3 из `project.json`, которые `plc_generate` берёт из спецификации; модули встают `Module_1`, `Module_2`…). Нет ни
+Machine Expert, ни проекта-образца — программа в `_work/st` всё равно готова: этап `build` — `problem` с тем, что
+нужно, и работа идёт к экранам. Шаблон не нужен ни для спецификации, ни для программы.
 
 1. **Шаблон.** Устройства (контроллер, модули TM3, сеть, библиотеки) в файле описаны данными репозитория устройств
    Machine Expert — на компьютере без программы их взять неоткуда. Поэтому новый проект делается из шаблона: любого
@@ -352,8 +385,11 @@ plc/Line.project        новый проект — единственный ф�
 
 - «не файл проекта Machine Expert / CODESYS» / «файл проекта не разобран» — это не `.project`, он повреждён или защищён
   паролем; такой файл открывает Machine Expert (machine-expert: `me_export`).
-- «Файла … нет: для нового проекта назовите template_file» — `plc_project_build` без шаблона обновляет существующий
-  проект; для нового нужен шаблон.
+- «Файла … нет, а без template_file plc_project_build только обновляет готовый файл» — новый проект без шаблона:
+  `me_create` на ПК с Machine Expert; есть проект-образец — `plc_project_template`; нет ни того ни другого — этап
+  `build` — `problem`, работа идёт дальше.
+- «канала Module_4.I0 у TM241CE40T + … нет (по каталогу)» — модуля с таким номером в `project.controller` нет или у
+  него нет такого канала: `plc_channels` покажет, какие есть. «адрес, а не имя канала» — `%IX0.3` вместо `DI.I3`.
 - «в проекте нет «Конфигурации задач»» / «нет объекта OPC UA Symbol Configuration» — в шаблоне нет контроллера или
   его сервер OPC UA не настроен: возьмите другой шаблон или добавьте в Machine Expert.
 - «объект … в проекте написан не на ST» — в проекте есть объект с тем же именем на LD / FBD / CFC.
