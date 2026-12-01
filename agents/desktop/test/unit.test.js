@@ -3078,3 +3078,29 @@ test('рой: человек не даёт рою задание в окне, п
   assert.match(app, /keepGoing\(conv, stopReason\)/);
   assert.match(app, /S\.convs\.get\(conv\.id\) !== conv\) return;/, 'удалённый разговор не толкаем');
 });
+
+// Тонкая строка «агент работает» над полем и план из инструмента todo Hermes (livebar.mjs)
+test('livebar: строка видна только пока агент работает и говорит, что он делает', async () => {
+  const { liveLine } = await import('../renderer/js/livebar.mjs');
+  assert.equal(liveLine({ running: false }).on, false);
+  assert.equal(liveLine({ running: true }).text, 'Думает…');
+  assert.equal(liveLine({ running: true, busyTool: 'ПЛК · проверяет спецификацию' }).text, 'ПЛК · проверяет спецификацию');
+  assert.equal(liveLine({ running: true, waiting: true, busyTool: 'x' }).text, 'Ждёт вашего ответа');
+  const plan = [{ content: 'Выгрузить каналы', status: 'completed' }, { content: 'Заполнить механизмы', status: 'in_progress' },
+    { content: 'Проверка', status: 'pending' }];
+  const l = liveLine({ running: true, plan });
+  assert.equal(l.text, 'Заполнить механизмы');
+  assert.equal(l.step, '2/3');
+});
+
+test('livebar: список дел Hermes (todo) становится планом над полем', async () => {
+  const { planFromTool } = await import('../renderer/js/livebar.mjs');
+  const plan = planFromTool({ title: 'todo', rawInput: { todos: [{ id: '1', content: 'Каналы', status: 'completed' },
+    { id: '2', content: 'Механизмы', status: 'in_progress' }, { id: '3', content: 'Лишнее', status: 'cancelled' }] } });
+  assert.deepEqual(plan.map((e) => e.status), ['completed', 'in_progress', 'completed']);
+  assert.equal(plan[1].content, 'Механизмы');
+  assert.ok(planFromTool({ title: 'todo', rawOutput: JSON.stringify({ todos: [{ content: 'A', status: 'pending' }] }) }));
+  assert.equal(planFromTool({ title: 'terminal', rawInput: { command: 'ls' } }), null, 'чужой инструмент — не план');
+  const composer = fs.readFileSync(path.join(__dirname, '../renderer/js/composer.js'), 'utf8');
+  assert.match(composer, /this\.plan, this\.live, this\.box/, 'строка — между планом и полем ввода');
+});

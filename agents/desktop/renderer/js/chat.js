@@ -6,6 +6,7 @@ import { render as renderMd } from './md.js';
 
 import { describeTool, answeredError, builtProject, logoFor } from './toolname.mjs';
 import { split } from './chips.mjs';
+import { planFromTool } from './livebar.mjs';
 
 export { describeTool, answeredError };
 
@@ -164,8 +165,8 @@ export class Conversation {
       case 'user_message_chunk': this.userChunk(u.content, u.messageId); break;
       case 'agent_message_chunk': this.agentChunk(u.content, u.messageId); break;
       case 'agent_thought_chunk': this.thoughtChunk(u.content); break;
-      case 'tool_call': this.toolCall(u); break;
-      case 'tool_call_update': this.toolUpdate(u); break;
+      case 'tool_call': this.toolCall(u); this._todoPlan(u); break;
+      case 'tool_call_update': this.toolUpdate(u); this._todoPlan(u); break;
       case 'plan': this.plan = Array.isArray(u.entries) ? u.entries : []; this._changed('plan'); break;
       case 'available_commands_update': this.commands = u.availableCommands || []; this._changed('commands'); break;
       case 'config_option_update': this.config = u.configOptions || []; this._changed('config'); break;
@@ -545,7 +546,27 @@ export class Conversation {
     this._grow();
   }
 
+  // Hermes ведёт список дел инструментом todo: он и есть план над полем ввода (если ACP «plan» не пришёл)
+  _todoPlan(u) {
+    const t = this.tools.get(u.toolCallId);
+    const entries = planFromTool(t ? t.data : u);
+    if (!entries) return;
+    this.plan = entries;
+    this._changed('plan');
+  }
+
+  // Что агент делает сейчас — для тонкой строки над полем ввода (livebar.mjs)
+  liveState() {
+    const busy = [...this.tools.values()].reverse().find((t) => t.data.status === 'in_progress');
+    const last = this.last();
+    let busyTool = '';
+    if (busy) { const d = describeTool(busy.data); busyTool = `${d.label}${d.detail ? ` · ${d.detail}` : ''}`; }
+    return { running: this.running, waiting: Boolean(this.waiting), busyTool, writing: Boolean(last && last.type === 'agent'),
+      plan: this.plan };
+  }
+
   _status() {
+    if (this.hooks.onChange) this.hooks.onChange(this, 'live');
     if (!this.running || !this.working) return;
     const busy = [...this.tools.values()].reverse().find((t) => t.data.status === 'in_progress');
     const last = this.last();
