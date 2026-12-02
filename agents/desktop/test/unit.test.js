@@ -3254,7 +3254,7 @@ test('livebar: окно само продолжит разговор — стр�
   const both = liveLine({ swarm: { text: 'Рой: соты работают', step: '1/4' }, wait: { text: 'x', at } });
   assert.equal(both.kind, 'swarm', 'рой важнее');
   const composerJs = fs.readFileSync(path.join(__dirname, '../renderer/js/composer.js'), 'utf8');
-  assert.match(composerJs, /conv && !conv\.running && conv\.waiting/);
+  assert.match(composerJs, /conv && !conv\.running && conv\.autoWait/);
 });
 
 test('окно: повтор, новая сессия и подъём после перезапуска подключены к концу хода', () => {
@@ -3496,4 +3496,13 @@ test('«Далее» в «Выборе» шлёт выбор в чат прое�
   const pj = fs.readFileSync(path.join(__dirname, '../renderer/js/projects.js'), 'utf8');
   assert.match(pj, /this\.hooks\.tell\(choiceText\(info\.name, menus\)/);
   assert.match(fs.readFileSync(path.join(__dirname, '../renderer/style.css'), 'utf8'), /width: 92px; padding: 5px/, 'плитки меньше (было 118px)');
+});
+
+// Регрессия 02.12: «пишу привет — не отвечает». send() писал conv.waiting = null, а у Conversation waiting — только
+// геттер (вопрос агента): присваивание бросало, и ни одно сообщение, ни «Создать проект» не уходили.
+test('ожидание автопродолжения не пишет в геттер Conversation.waiting', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../renderer/js/app.js'), 'utf8');
+  const comp = fs.readFileSync(path.join(__dirname, '../renderer/js/composer.js'), 'utf8');
+  assert.ok(!/\.waiting\s*=[^=]/.test(app + comp), 'никаких присваиваний conv.waiting');
+  assert.match(app, /conv\.autoWait = \{ text: why/);
 });

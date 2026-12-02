@@ -573,7 +573,7 @@ export class Conversation {
   // Hermes ведёт список дел инструментом todo: он и есть план над полем ввода (если ACP «plan» не пришёл)
   _todoPlan(u) {
     const t = this.tools.get(u.toolCallId);
-    const data = t ? t.data : u;
+    const data = (t && t.data) || u || {};
     // этап проекта сдвинулся — окно перечитает ход проекта для плана над полем
     if (/plc_stage_update/.test(String(data.title || '')) && data.status === 'completed') this._changed('stages');
     const entries = planFromTool(data);

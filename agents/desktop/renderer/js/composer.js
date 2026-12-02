@@ -500,7 +500,7 @@ export class Composer {
     // рой, который запустил агент этого разговора, держит строку и после конца хода (swarmwatch.mjs)
     const swarm = this.swarmLive && conv && this.swarmLive.convId === conv.id ? this.swarmLive.line : null;
     // окно само вот-вот продолжит этот разговор (повтор после ошибки, подъём после перезапуска агента)
-    const wait = conv && !conv.running && conv.waiting ? conv.waiting : null;
+    const wait = conv && !conv.running && conv.autoWait ? conv.autoWait : null;
     const l = liveLine({ ...(conv && conv.liveState ? conv.liveState() : { running: false }), swarm, wait });
     this.live.hidden = !l.on;
     if (!l.on) return;
