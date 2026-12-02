@@ -80,7 +80,7 @@ def view(stamp=None, *, boss: bool = False, visible=None) -> dict:
     out = {"active": True, "id": AI_ID, "name": name, "initials": avatars.initials(name),
            "photo": "/avatars/ai" if avatars.ai_key() else "",
            "doing": (f"отвечает · в очереди {waiting}" if waiting > 1 else "отвечает") if waiting else "только что ответила",
-           "tier": tier, "tier_ru": model_tiers.TIER_RU.get(tier, "")}
+           "tier": tier, "tier_ru": model_tiers.TIER_RU.get(tier, "OpenClaw" if tier == "openclaw" else "")}
     out.update(chain(rows, replies, stamp, boss=boss, visible=visible))
     return out
 

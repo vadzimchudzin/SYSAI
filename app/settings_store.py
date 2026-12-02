@@ -33,6 +33,8 @@ DEFAULTS = {
     "ai_tiers": {},                  # tier -> model id (model_tiers.py); empty = the built-in choice
     "ai_tier_base": "light",         # the tier ordinary messages go to
     "ai_tier_max": "medium",         # the highest tier a message that needs thinking may go to
+    "siyai_brain": {},               # her brain on an OpenClaw server: on, url, agent, mcp_agent_id (siyai_openclaw.py)
+    "siyai_brain_token": "",         # the OpenClaw gateway token, sealed; never sent to the browser
     "ai_photo_key": "",              # the AI employee's picture in the storage (A2A, her tab)
     "agent_transport": "json",       # how the AI employee asks for actions: json (an answer with "actions") | tools
     "agent_skill_modes": {},         # skill -> auto | approve | suggest (Skills page); nothing set = everything runs at once
@@ -248,7 +250,8 @@ def adopt_sound_engine() -> bool:
 SECRET_KEYS = ("openrouter_api_key", "telegram_bot_token", "bitrix_webhook_url", "ticnote_appkey")
 # Never sent to the browser (sealed Telegram account data).
 HIDDEN_KEYS = ("userbot_api_id", "userbot_api_hash", "userbot_session", "userbot_phone", "userbot_pending", "userbot_me",
-               "mail_password", "calendar_ics_url", "calendar_salt", "gdrive_key")
+               "mail_password", "calendar_ics_url", "calendar_salt", "gdrive_key",
+               "siyai_brain_token")
 
 
 def mask(v: str) -> str:

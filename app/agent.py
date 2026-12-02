@@ -23,7 +23,7 @@ import time
 
 from sqlalchemy.exc import IntegrityError
 
-from . import (access, agent_skills, siyai_brain, ai_agents, ai_character, ai_talk, cases, injection, model_tiers, deadlines, dialog_memory, doc_intake, doc_templates, entities,
+from . import (access, agent_skills, siyai_brain, siyai_openclaw, ai_agents, ai_character, ai_talk, cases, injection, model_tiers, deadlines, dialog_memory, doc_intake, doc_templates, entities,
                meeting_alerts, memory as company_memory, llm, orders, pending, privacy, reminders, settings_store,
                transcribe, userbot, voice)
 from .db import (ConversationEscalation, ConversationMessage, Document, Employee, Meeting, Note, PersonMemory, SessionLocal,
@@ -1251,7 +1251,14 @@ def _process(row_id: int) -> None:
         result["tier"] = tier
         result["unfinished_shown"] = [u["id"] for u in ctx.get("unfinished") or []]
         _store(row_id, result)  # the A2A circle shows the level while she is still thinking
-        while True:
+        if siyai_openclaw.on():  # her brain on the OpenClaw server; if it does not answer, the built-in one does
+            try:
+                decision = siyai_openclaw.ask(ctx, seen_text, person, chat=chat, row_id=row_id, author=author)
+                tier, model = "openclaw", "openclaw/" + siyai_openclaw.current()["agent"]
+            except siyai_openclaw.BrainError as exc:
+                log.warning("message %s: %s; the built-in brain answers", row_id, exc)
+                result["brain_error"] = str(exc)[:300]
+        while decision is None:
             try:
                 decision = decide(ctx, seen_text, person, model=model, label=f"message {row_id}",
                                   recall=lambda query: dialog_memory.recall(chat, query, row_id))

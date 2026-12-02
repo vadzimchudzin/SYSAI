@@ -453,13 +453,39 @@ TOOLS = {
 }
 
 
+def _siyai(name: str):
+    """A tool of Сияй's brain (siyai_openclaw.py): only the SYSAI agent OpenClaw signs in as sees it."""
+    def run(ctx, rules, args):
+        from .. import siyai_openclaw
+        if not siyai_openclaw.is_brain(ctx.agent_id):
+            raise ToolError("Инструменты Сияй доступны только агенту, выбранному её мозгом (вкладка Сияй)")
+        try:
+            return siyai_openclaw.TOOLS[name][3](args)
+        except siyai_openclaw.BrainError as exc:
+            raise ToolError(str(exc))
+    return run
+
+
+def _siyai_tools() -> dict:
+    from .. import siyai_openclaw
+    return {name: (desc, _schema(props, required), _siyai(name), read_only)
+            for name, (desc, props, required, _fn, read_only) in siyai_openclaw.TOOLS.items()}
+
+
+def _all_tools(ctx: AgentCtx | None) -> dict:
+    from .. import siyai_openclaw
+    if ctx is not None and siyai_openclaw.is_brain(ctx.agent_id):
+        return {**TOOLS, **_siyai_tools()}
+    return TOOLS
+
+
 def tools_list(rules: dict, ctx: AgentCtx | None = None) -> list:
     """The tools the access allows and that can work for this agent: no «people» without the directory in the rules,
     no files_* without an open section of the storage — a tool that would only answer «нельзя» is not shown."""
     storage = ctx is None or not files.for_agent(ctx, rules).nothing
     out = []
-    for name, (description, schema, _fn, read_only) in TOOLS.items():
-        if not access.tool_allowed(rules, "sysai", name):
+    for name, (description, schema, _fn, read_only) in _all_tools(ctx).items():
+        if not name.startswith("siyai_") and not access.tool_allowed(rules, "sysai", name):
             continue
         if (name == "people" and not rules["data"]["people"]) or (name.startswith("files_") and not storage):
             continue
@@ -472,16 +498,17 @@ def tools_list(rules: dict, ctx: AgentCtx | None = None) -> list:
 
 def call_tool(ctx: AgentCtx, name: str, args: dict) -> dict:
     rules = access.rules_for(ctx.agent_id)
-    if name not in TOOLS:
+    tools = _all_tools(ctx)
+    if name not in tools:
         return {"content": [{"type": "text", "text": f"Нет инструмента {name}"}], "isError": True}
-    if not access.tool_allowed(rules, "sysai", name):
+    if not name.startswith("siyai_") and not access.tool_allowed(rules, "sysai", name):
         journal.log("mcp.denied", name, {"task": ctx.extra["task"]} if ctx.extra.get("task") else None, actor=ctx.name,
                     actor_kind="agent", agent_id=ctx.agent_id)
         return {"content": [{"type": "text", "text": f"Доступы агента не разрешают инструмент {name}"}], "isError": True}
     started = time.time()
     args = args if isinstance(args, dict) else {}
     try:
-        result = TOOLS[name][2](ctx, rules, args)
+        result = tools[name][2](ctx, rules, args)
         error = None
     except ToolError as exc:
         result, error = None, str(exc)
