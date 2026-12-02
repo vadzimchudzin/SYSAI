@@ -29,6 +29,24 @@ def _ask(client, agent, model="sysai/mid", **extra):
                        json={"model": model, "messages": [{"role": "user", "content": "привет"}], **extra})
 
 
+def test_settings_show_pc_agent_budget_next_to_company_spend(client, net_agent):
+    import datetime as dt
+    from app.db import LlmSpend, SessionLocal
+    from app.net import access
+    from app.net.models import NetSpend
+    day = dt.datetime.now(dt.timezone.utc).date().isoformat()
+    with SessionLocal() as session:
+        session.add_all([LlmSpend(day=day, model="company", cost=5.50),
+                         NetSpend(day=day, agent_id=net_agent["id"], cost=3.15, ok=True)])
+        session.commit()
+    page = client.get("/settings").text
+    limit = access.rules_for(net_agent["id"])["models"]["budget_day_usd"]
+    assert "Агенты на компьютерах" in page and "opo-sysai" in page
+    assert "$5.50" in page and "$2.35" in page and "$3.15" in page
+    assert f"${limit:.2f}" in page and f"/agents/{net_agent['id']}#access" in page
+    assert "общий потолок для ПК-агентов" in page
+
+
 def test_models_are_the_allowed_tiers(client, net_agent):
     data = client.get("/v1/models", headers=net_agent["headers"]).json()
     assert [m["id"] for m in data["data"]] == ["sysai/cheap", "sysai/mid", "sysai/strong", "sysai/vision", "sysai/auto"]

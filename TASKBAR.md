@@ -4,7 +4,9 @@
 и отмечает её здесь.** Правила — в [AGENTS.md](AGENTS.md). Подробный план ОПО — `docs/opo/TASKS.md`, журнал готового
 с доказательствами — `docs/opo/plan-2026-11/STATUS.md`.
 
-Обновлено: 2026-11-29 · ведёт: Shogo · сводка по всему проекту — [docs/ROADMAP.md](docs/ROADMAP.md)
+Обновлено: 2026-12-02 · ведёт: Shogo · сводка по всему проекту — [docs/ROADMAP.md](docs/ROADMAP.md)
+
+- [x] 02.12 · juno (`2a417c7`, PR #72): **Настройки расходов** — понятные общие и личные лимиты, расход по Сияй/встречам и агентам, личные лимиты активных агентов и ссылки на редактирование; тесты: 49 passed; снимок интерфейса
 
 - [x] 02.12 · juno (PR feat/siyai-brain): **Сияй знает день и помнит недоделанное** — в каждом сообщении agenda (встречи календаря и горящие задачи сегодня/завтра: директору всех, остальным свои), unfinished (просьбы, что упали после трёх сбоев, поднимаются один раз), память о человеке стала портретом до 1500 символов (`app/siyai_brain.py`, `agent.py`, `tests/test_siyai_brain.py`)
 - [x] 02.12 · juno (PR feat/siyai-brain, 7ccd342): **Мозг Сияй на OpenClaw** — OpenClaw отвечает за неё через свой /v1/chat/completions, действует через MCP sysai по билету сообщения (siyai_context, siyai_skills, siyai_act, siyai_recall, siyai_remember, siyai_say); действия проверяются и выполняются как свои, OpenClaw молчит — отвечает встроенный мозг (`app/siyai_openclaw.py`, `net/mcp.py`, `agent.py`, вкладка Сияй, `docs/opo/siyai-openclaw.md`, `tests/test_siyai_openclaw.py`)

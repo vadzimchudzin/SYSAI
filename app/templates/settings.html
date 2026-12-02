@@ -1,5 +1,6 @@
 {% extends "base.html" %}{% from "_ui.html" import toggle, chat_picker %}
 {% block title %}Настройки — SYSAI{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ asset('spend.css') }}">{% endblock %}
 {% macro switch(name, title, hint='') %}
 <input type="hidden" name="present_{{ name }}" value="1">
 {{ toggle(name, s[name], title, hint) }}
@@ -170,9 +171,38 @@
     <script src="{{ asset('model-settings.js') }}" defer></script>
   </section>
   <section class="card setup-step">
-    <h2>Расходы и тихие часы</h2>
-    <label class="f">Дневной лимит расходов на ИИ, $ <input type="number" min="0" step="0.5" name="daily_budget_usd" value="{{ s.daily_budget_usd }}"></label>
-    <p class="small muted">Сегодня потрачено ${{ spent }} (по UTC){% if spent_agents %}, из них агенты на ПК — ${{ spent_agents }}{% endif %}. 0 — без лимита. Когда свои расходы (без агентов на ПК) дойдут до лимита, ИИ не пишет и не расшифровывает до завтра; не отвеченные сообщения ждут и получают ответ, когда лимит снова есть. Агенты на ПК останавливаются, когда до лимита доходит весь расход дня.</p>
+    <div class="spend-head">
+      <div><p class="spend-eyebrow">СЕГОДНЯ · UTC</p><h2>Расходы на ИИ</h2></div>
+      <a class="btn ghost sm" href="/agents/spend?days=1">Подробный отчёт ↗</a>
+    </div>
+    <div class="spend-grid">
+      <article class="spend-card">
+        <div class="spend-card-top"><span>Весь SYSAI</span><span class="spend-pill">общий потолок для ПК-агентов</span></div>
+        <div class="spend-value">${{ '%.2f'|format(spent) }}<span>{% if daily_limit > 0 %} / ${{ '%.2f'|format(daily_limit) }}{% else %} · без лимита{% endif %}</span></div>
+        {% if daily_limit > 0 %}<div class="spend-track" role="progressbar" aria-label="Общий лимит расходов" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ [100, (spent / daily_limit * 100)|round|int]|min }}"><i style="width:{{ [100, (spent / daily_limit * 100)|round|int]|min }}%"></i></div>{% endif %}
+        <div class="spend-breakdown"><span>Сияй и встречи <b>${{ '%.2f'|format(spent_own) }}</b></span><span>Агенты на ПК <b>${{ '%.2f'|format(spent_agents) }}</b></span></div>
+      </article>
+      <article class="spend-card spend-company">
+        <div class="spend-card-top"><span>Лимит Сияй и встреч</span><span class="spend-pill">отдельный</span></div>
+        <label class="spend-limit-label" for="daily-budget">Долларов в день</label>
+        <input id="daily-budget" class="spend-limit-input" type="number" min="0" step="0.01" inputmode="decimal" name="daily_budget_usd" value="{{ s.daily_budget_usd }}" aria-describedby="daily-budget-help">
+        <p id="daily-budget-help" class="spend-help">Тратят Сияй, расшифровка встреч и проверки. 0 — без лимита.</p>
+      </article>
+    </div>
+    <p class="spend-note">Лимит Сияй считает только его расходы. Агентам на ПК доступны общий лимит SYSAI и личный лимит каждого агента ниже. Когда общий лимит исчерпан, новые запросы на ПК тоже остановятся.</p>
+    <div class="spend-agents-head"><h3>Агенты на компьютерах</h3><a href="/agents">Настроить доступы ↗</a></div>
+    {% if spend_agents %}
+      <div class="spend-agents">
+      {% for agent in spend_agents %}
+        <div class="spend-agent">
+          <div class="spend-agent-main"><span class="spend-agent-name">{{ agent.name }}</span><span class="spend-agent-host">{{ agent.host or agent.harness or 'агент' }}</span></div>
+          <div class="spend-agent-budget">${{ '%.2f'|format(agent.spent) }} <span>/ {% if agent.limit > 0 %}${{ '%.2f'|format(agent.limit) }}{% else %}без личного лимита{% endif %}</span></div>
+          {% if agent.limit > 0 %}<div class="spend-track spend-agent-track"><i style="width:{{ [100, (agent.spent / agent.limit * 100)|round|int]|min }}%"></i></div>{% endif %}
+          <a class="spend-agent-link" href="/agents/{{ agent.id }}#access">Изменить лимит ↗</a>
+        </div>
+      {% endfor %}
+      </div>
+    {% else %}<p class="spend-empty">Пока нет подключённых агентов.</p>{% endif %}
     {% if ai %}
     <label class="f">Тихие часы: не писать с <input type="number" min="0" max="23" name="quiet_from_hour" value="{{ s.quiet_from_hour }}"> до <input type="number" min="0" max="23" name="quiet_to_hour" value="{{ s.quiet_to_hour }}"> часов</label>
     <p class="small muted">По времени сервиса (TIMEZONE). В это время сообщения людям и ответы ждут утра. Одинаковые часы означают, что тихих часов нет.</p>
