@@ -3106,3 +3106,38 @@ test('livebar: список дел Hermes (todo) становится плано
   const composer = fs.readFileSync(path.join(__dirname, '../renderer/js/composer.js'), 'utf8');
   assert.match(composer, /this\.plan, this\.live, this\.box/, 'строка — между планом и полем ввода');
 });
+
+// Рой идёт в фоне, ход агента кончился: строка статуса не гаснет, итог роя будит агента (swarmwatch.mjs)
+test('swarmwatch: строка роя после конца хода и итог, который будит агента', async () => {
+  const w = await import('../renderer/js/swarmwatch.mjs');
+  const { liveLine } = await import('../renderer/js/livebar.mjs');
+  const work = { id: 'swarm-3', stage: 'work', counters: { cells: 4, done: 1, error: 0, timeout: 0, found: 2 } };
+  const line = w.swarmLine(work);
+  assert.equal(line.step, '1/4');
+  assert.match(line.text, /Рой: соты работают · 4 сот · находок 2/);
+  // регрессия: ход кончился (running false), а рой идёт — строка видна
+  const off = liveLine({ running: false, swarm: line });
+  assert.deepEqual([off.on, off.step], [true, '1/4']);
+  assert.equal(liveLine({ running: false }).on, false, 'нет ни хода, ни роя — строки нет');
+  assert.equal(w.swarmLine({ stage: 'done' }), null);
+  // конец роя замечается один раз
+  const done = { id: 'swarm-3', stage: 'done', counters: { cells: 4, done: 4, found: 5 }, result: { conflicts: [{}], path: '/p/r.md' } };
+  assert.equal(w.swarmEnded(work, done), true);
+  assert.equal(w.swarmEnded(done, done), false, 'повтор итога не будит второй раз');
+  assert.equal(w.swarmEnded(null, { id: 'x', stage: 'idle' }), false);
+  const say = w.swarmWakeText(done);
+  assert.match(say, /Ответили 4 из 4/);
+  assert.match(say, /Спорных мест: 1/);
+  assert.match(say, /\/p\/r\.md/);
+  assert.match(say, /Не жди человека/);
+});
+
+test('swarmwatch: окно слышит рой — init() не стирает onState, итог уходит агенту, толчок не мешает', () => {
+  const panel = fs.readFileSync(path.join(__dirname, '../renderer/js/swarm.js'), 'utf8');
+  const init = panel.slice(panel.indexOf('async init()'), panel.indexOf('get busy()'));
+  assert.ok(!/this\.onState\s*=\s*null/.test(init), 'регрессия: init() обнулял onState, и строка/значок роя не появлялись');
+  const app = fs.readFileSync(path.join(__dirname, '../renderer/js/app.js'), 'utf8');
+  assert.match(app, /if \(!wakeAfterSwarm\(conv, stopReason\)\) keepGoing\(conv, stopReason\)/);
+  assert.match(app, /swarmBusy\(swarmPrev\) && swarmOwner === conv\.id\) return;/);
+  assert.match(app, /onSwarmState\(state\)/);
+});

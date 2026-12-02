@@ -31,8 +31,12 @@ export function planFromTool(data) {
 }
 
 // Что показать в строке: { on, text, step } — step «2/5» по плану, когда он есть.
-export function liveLine({ running, waiting, busyTool, writing, plan }) {
-  if (!running) return { on: false, text: '', step: '' };
+// swarm — строка роя (swarmwatch.mjs): рой идёт в фоне и после конца хода, тогда строка не гаснет.
+export function liveLine({ running, waiting, busyTool, writing, plan, swarm }) {
+  if (!running) {
+    if (swarm && swarm.text) return { on: true, text: String(swarm.text).slice(0, 160), step: swarm.step || '' };
+    return { on: false, text: '', step: '' };
+  }
   const entries = Array.isArray(plan) ? plan : [];
   const now = entries.find((e) => e.status === 'in_progress');
   const done = entries.filter((e) => e.status === 'completed').length;
@@ -41,6 +45,7 @@ export function liveLine({ running, waiting, busyTool, writing, plan }) {
   if (waiting) text = 'Ждёт вашего ответа';
   else if (busyTool) text = busyTool;
   else if (writing) text = 'Пишет ответ…';
+  else if (swarm && swarm.text) text = swarm.text;
   else if (now) text = now.content;
-  return { on: true, text: String(text).slice(0, 160), step };
+  return { on: true, text: String(text).slice(0, 160), step: step || (swarm && swarm.step) || '' };
 }
