@@ -26,7 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import (accounts, agent, agent_checks, agent_skills, ai_character, ai_talk, avatars, model_tiers, assistant, audio_archive, bitrix, bitrix_sync, calendars, cases, dialog_memory, diarization_eval, diarization_runs, diarize, doc_intake, doc_templates, doctext, entities, mail, mail_folders, mail_reply, mail_route, memory, org_tree, transcribe, config, llm, deadlines, meeting_alerts, participants, pipeline, progress,
+from . import (accounts, siyai_openclaw, agent, agent_checks, agent_skills, ai_character, ai_talk, avatars, model_tiers, assistant, audio_archive, bitrix, bitrix_sync, calendars, cases, dialog_memory, diarization_eval, diarization_runs, diarize, doc_intake, doc_templates, doctext, entities, mail, mail_folders, mail_reply, mail_route, memory, org_tree, transcribe, config, llm, deadlines, meeting_alerts, participants, pipeline, progress,
                progress_board, render, report_archive, settings_store, speaker_hints, speaker_id, tables, voice_memory, voice_relabel, gdrive,
                server_watch, storage, stt_compare, telegram, transcript_edit, userbot, notion, voice, voice_diagram)
 from .analyze import mmss
@@ -1353,7 +1353,16 @@ def _ai_context(request: Request) -> dict:
             "photo": bool(avatars.ai_key()), "storage_on": storage.configured(), "tools": groups,
             "today": _ai_today(), "spent": round(llm.spent_today(), 2),
             "director_set": bool(settings_store.get("director_chat_ids") or settings_store.get("admin_chat_ids")),
-            "extra_persona": settings_store.get("persona") or ""}
+            "extra_persona": settings_store.get("persona") or "", "brain": siyai_openclaw.current(),
+            "brain_agents": _brain_agents()}
+
+
+def _brain_agents() -> list:
+    """The SYSAI agents OpenClaw may sign in to the MCP server as (the network page gives them tokens)."""
+    from .net.models import NetAgent
+    with SessionLocal() as s:
+        return [{"id": a.id, "name": a.name, "harness": a.harness or ""}
+                for a in s.query(NetAgent).filter(NetAgent.status != "disabled").order_by(NetAgent.name).all()]
 
 
 @app.get("/ai", response_class=HTMLResponse)
@@ -1373,6 +1382,10 @@ async def ai_settings_save(request: Request):
     values["ai_character"] = ai_character.clean(form)
     values["ai_talk"] = ai_talk.clean(form)
     values["persona"] = str(form.get("persona") or "").strip()[:600]
+    try:
+        values.update(siyai_openclaw.clean(form))
+    except ValueError as exc:
+        return RedirectResponse("/ai?error=" + quote(str(exc)), 303)
     settings_store.set_many(values)
     return RedirectResponse("/ai?msg=" + quote("Сохранено: характер и модели применятся со следующего сообщения"), 303)
 

@@ -23,7 +23,7 @@ import time
 
 from sqlalchemy.exc import IntegrityError
 
-from . import (access, agent_skills, ai_agents, ai_character, ai_talk, cases, injection, model_tiers, deadlines, dialog_memory, doc_intake, doc_templates, entities,
+from . import (access, agent_skills, siyai_brain, siyai_openclaw, ai_agents, ai_character, ai_talk, cases, injection, model_tiers, deadlines, dialog_memory, doc_intake, doc_templates, entities,
                meeting_alerts, memory as company_memory, llm, orders, pending, privacy, reminders, settings_store,
                transcribe, userbot, voice)
 from .db import (ConversationEscalation, ConversationMessage, Document, Employee, Meeting, Note, PersonMemory, SessionLocal,
@@ -526,6 +526,11 @@ def _context(s, row, result: dict, employee, reviewer: bool, full: bool, directo
         ctx["notes"] = _notes_view(s, employee.id)
         ctx["assistant_waiting_for_you"] = cases.waiting_view(employee.id)
     ctx["my_cases"] = cases.person_view(employee.id if employee is not None else None, chat)
+    # The day and what she did not finish (siyai_brain.py): she answers «что сегодня?» and comes back to a lost request.
+    ctx["agenda"] = siyai_brain.agenda(s, employee, everyone=bool(full or director))
+    left = siyai_brain.unfinished(s, chat, row.id)
+    if left:
+        ctx["unfinished"] = left
     # What the company memory knows about this message: an employee sees only their own card and notes.
     query = " ".join(h.text for h in history[-2:] if h.role == "user")[-600:] + " " + (getattr(row, "text", "") or "")
     ctx["known_facts"] = company_memory.for_prompt(query, viewer=None if full else (employee.id if employee else -1))
@@ -712,6 +717,7 @@ GENERAL_RULES = ORDER_RULES + DOC_RULES + MAIL_RULES + (
     "20 ноября [m2].» Код заменит метки строкой «Источник: …» с точным названием и датой, поэтому сам источник "
     "словами не пересказывай. При низкой уверенности так и скажи. Если ответа в данных нет — честно скажи, что не "
     "знаешь, и предложи уточнить у руководителя; не выдумывай и не додумывай. "
+    + siyai_brain.AGENDA_RULE + siyai_brain.UNFINISHED_RULE + siyai_brain.PORTRAIT_RULE +
     "skills — навыки компании для таких ситуаций: следуй им. "
     "Новое устойчивое знание о человеке или работе сохраняй действием note (только факты, без оценок людей). "
     "skills_with_approval — действия, которые для этого человека выполняются только после одобрения руководителя "
@@ -729,8 +735,8 @@ GENERAL_RULES = ORDER_RULES + DOC_RULES + MAIL_RULES + (
     "директору и админу; в данных для остальных они скрыты как «[личные данные скрыты]». Если такой человек просит "
     "чужие личные данные, не выдумывай их и не ищи обходных путей: скажи, что их даёт директор, и предложи передать "
     "вопрос проверяющему (ask_reviewer). ")
-MEMORY_JSON = ("Поле memory: если узнал что-то важное о человеке или его работе, верни обновлённую краткую память (до 1200 "
-               "символов, сохрани важное из прошлой памяти), иначе не добавляй поле.")
+MEMORY_JSON = ("Поле memory: если узнал что-то новое о человеке, его манере или работе, верни обновлённый портрет (до 1500 "
+               "символов, сохрани важное из прошлого), иначе не добавляй поле.")
 RECALL_JSON = ('{"type":"recall","query":"что искать"}: вспомнить — найти в полной истории этого чата старые сообщения, '
                "когда нужного нет в history, dialog_memory и from_earlier; reply тогда оставь пустым: найденное придёт "
                "в recalled, и тебя попросят ответить ещё раз; ")
@@ -815,7 +821,7 @@ def _decision(data) -> dict:
         raise AgentError("модель вернула ответ в неверной форме")
     return {"reply": (reply or "").strip()[:MAX_REPLY],
             "actions": [agent_skills.normalize(a) for a in actions if isinstance(a, dict)],
-            "memory": (memory or "").strip()[:1200]}
+            "memory": (memory or "").strip()[:siyai_brain.PORTRAIT_MAX]}
 
 
 TOOL_ACCEPTED = json.dumps({"ok": True, "note": "принято: код проверит права и выполнит после ответа"}, ensure_ascii=False)
@@ -901,7 +907,7 @@ def _decide_tools(system: str, ctx: dict, text: str, feedback: str, model: str, 
             decision = _decision(llm.parse_json(out))
             _take_recall(decision)
             decision["actions"] = _unique(actions + decision["actions"])
-            decision["memory"] = decision["memory"] or memory[:1200]
+            decision["memory"] = decision["memory"] or memory[:siyai_brain.PORTRAIT_MAX]
             if recalled is not None:
                 decision["recalled"] = recalled
             return decision
@@ -935,7 +941,7 @@ def _decide_tools(system: str, ctx: dict, text: str, feedback: str, model: str, 
             reply = str(again or "").strip()
         else:
             reply = str(again.get("content") or "").strip()
-    decision = {"reply": reply[:MAX_REPLY], "actions": _unique(actions), "memory": memory[:1200]}
+    decision = {"reply": reply[:MAX_REPLY], "actions": _unique(actions), "memory": memory[:siyai_brain.PORTRAIT_MAX]}
     if recalled is not None:
         decision["recalled"] = recalled
     return decision
@@ -1243,8 +1249,16 @@ def _process(row_id: int) -> None:
         seen_text = injection.neutralize(text)
         tier, model = model_tiers.pick(text, files=len(_received_ids(result)), suspicious=bool(tricks))
         result["tier"] = tier
+        result["unfinished_shown"] = [u["id"] for u in ctx.get("unfinished") or []]
         _store(row_id, result)  # the A2A circle shows the level while she is still thinking
-        while True:
+        if siyai_openclaw.on():  # her brain on the OpenClaw server; if it does not answer, the built-in one does
+            try:
+                decision = siyai_openclaw.ask(ctx, seen_text, person, chat=chat, row_id=row_id, author=author)
+                tier, model = "openclaw", "openclaw/" + siyai_openclaw.current()["agent"]
+            except siyai_openclaw.BrainError as exc:
+                log.warning("message %s: %s; the built-in brain answers", row_id, exc)
+                result["brain_error"] = str(exc)[:300]
+        while decision is None:
             try:
                 decision = decide(ctx, seen_text, person, model=model, label=f"message {row_id}",
                                   recall=lambda query: dialog_memory.recall(chat, query, row_id))
@@ -1297,6 +1311,12 @@ def _process(row_id: int) -> None:
             result["reply_parts"] = int(result.get("reply_parts") or 0) + 1
             _store(row_id, result)
         result["reply_sent"] = True
+        _store(row_id, result)
+    if result.get("unfinished_shown") and not result.get("unfinished_closed_now"):  # raised once, not with every message
+        with SessionLocal() as s:
+            siyai_brain.close(s, result["unfinished_shown"])
+            s.commit()
+        result["unfinished_closed_now"] = True
         _store(row_id, result)
     outcomes = result.get("outcomes") or []
     for index, action in enumerate(decision["actions"]):  # 5. things that follow the reply

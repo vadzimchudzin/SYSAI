@@ -86,6 +86,20 @@
   </section>
 
   <section class="card ai-card ai-wide">
+    <h2>Мозг: OpenClaw</h2>
+    <p class="small">Думает агент OpenClaw на своём сервере. Права, Telegram и проверки действий остаются здесь. Если OpenClaw не ответил, отвечает встроенный мозг.</p>
+    <label><input type="checkbox" name="brain_on" {{ 'checked' if brain.on }}> Включён</label>
+    <label>Адрес шлюза <input name="brain_url" value="{{ brain.url }}" placeholder="https://claw.example.com"></label>
+    <label>Агент OpenClaw <input name="brain_agent" value="{{ brain.agent }}" placeholder="main"></label>
+    <label>Токен шлюза <input type="password" name="brain_token" autocomplete="off" placeholder="{{ 'задан, оставьте пустым' if brain.token_set else 'не задан' }}"></label>
+    <label>Агент SYSAI для MCP
+      <select name="brain_mcp_agent"><option value="">— не выбран —</option>
+        {% for a in brain_agents %}<option value="{{ a.id }}" {{ 'selected' if brain.mcp_agent_id == a.id }}>{{ a.name }}{% if a.harness %} · {{ a.harness }}{% endif %}</option>{% endfor %}
+      </select></label>
+    <p class="small">OpenClaw подключается к MCP-серверу SYSAI (/mcp, транспорт streamable-http) с токеном этого агента. Только он видит инструменты Сияй.</p>
+  </section>
+
+  <section class="card ai-card ai-wide">
     <h2>Права и защита</h2>
     <ul class="ai-rules">
       <li><b>Директор</b> поручает что угодно, в том числе менять карточки сотрудников, её характер, модели и общую память. Делается сразу, без «скажите да».</li>
