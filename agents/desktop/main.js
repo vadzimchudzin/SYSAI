@@ -893,6 +893,9 @@ async function askSwarm({ prompt, cell }) {
   }
   const sid = (res && res.sessionId) || '';
   if (!sid) throw new Error('Hermes не дал сессию для соты');
+  // сота — не разговор человека: в списке слева её нет (раньше каждая сота роя ложилась туда отдельным разговором)
+  chats.remove(HOME, sid).catch(() => {});
+  sendOrQueue('chats:hidden', sid);
   swarmText.set(sid, '');
   try {
     await client.request('session/prompt', { sessionId: sid, prompt: [{ type: 'text', text: beePrompt(prompt, cell) }] }, { timeout: 0 });
@@ -1166,6 +1169,10 @@ function ipc() {
   // the menu of the window: a language or a link of one controller, only what the menu offers (lib/projects.js choose)
   handle('projects:choose', (name, unit, key, value) => projects.choose(String(name || ''), String(unit || ''), String(key || ''), String(value || '')));
   handle('projects:dialog', (name, dialog) => projects.noteDialog(String(name || ''), dialog || {}));
+  // чат проекта: куда «Продолжить», этапы и «Документация» пишут поручение (один разговор на проект)
+  handle('projects:chat', (name) => projects.chat(String(name || '')));
+  handle('projects:set-chat', (name, id) => projects.setChat(String(name || ''), String(id || '')));
+  handle('projects:forget-dialog', (name, id) => projects.forgetDialog(String(name || ''), String(id || '')));
   // «Удалить проект»: the folder goes to the trash of the projects folder or is erased. The window asks first (a
   // native dialog, so no page can do it by accident), and the conversations about the project go with it.
   handle('projects:delete', async (name, mode) => {

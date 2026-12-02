@@ -3311,3 +3311,66 @@ test('awake: пока идёт ход или рой, ПК не засыпает;
   assert.match(app, /api\.onWake\(onWake\)/);
   assert.match(app, /api\.busy\(busy\)/);
 });
+
+// Регрессия 02.12: каждая кнопка проекта («Продолжить», этап, «Документация») открывала новый разговор, и список
+// зарастал разговорами одного проекта, а соты роя ложились туда отдельными разговорами.
+test('чат проекта: первый разговор становится чатом, «Продолжить» пишет в него, удалённый чат передаёт отметку', async () => {
+  const root = tmp();
+  try {
+    const pj = new Projects(path.join(root, 'Проекты'));
+    const made = await pj.create('Линия 5');
+    assert.equal(await pj.chat(made.name), '', 'разговоров нет — чата нет');
+    const first = await pj.noteDialog(made.name, { id: 's-1', title: 'Создать проект' });
+    assert.equal(first.main, true, 'первый разговор — чат проекта');
+    const second = await pj.noteDialog(made.name, { id: 's-2', title: 'Другое' });
+    assert.equal(second.main, false);
+    assert.equal(await pj.chat(made.name), 's-1', 'новый разговор не отбирает чат');
+    await pj.noteDialog(made.name, { id: 's-1' });
+    assert.deepEqual((await pj.info(made.name)).dialogs.filter((d) => d.main).map((d) => d.id), ['s-1']);
+    assert.equal((await pj.info(made.name)).chat, 's-1');
+    const listed = (await pj.list()).projects.find((p) => p.name === made.name);
+    assert.equal(listed.chat, 's-1');
+    assert.deepEqual(listed.dialogs.sort(), ['s-1', 's-2']);
+    // чат проекта остался на другом ПК — окно отдаёт отметку новому разговору
+    assert.equal(await pj.setChat(made.name, 's-3'), 's-3');
+    await pj.noteDialog(made.name, { id: 's-3' });
+    assert.equal(await pj.chat(made.name), 's-3');
+    // чат удалён — отметка снимается, следующий разговор проекта становится чатом
+    assert.equal(await pj.forgetDialog(made.name, 's-3'), true);
+    assert.equal(await pj.chat(made.name), 's-1', 'без отметки — самый свежий разговор');
+    const raw = JSON.parse(fs.readFileSync(path.join(made.path, '.sysai', 'dialogs.json'), 'utf8'));
+    assert.equal(raw.main, '');
+    assert.equal((await pj.noteDialog(made.name, { id: 's-2' })).main, true);
+    // старый dialogs.json без main — чат самый свежий
+    fs.writeFileSync(path.join(made.path, '.sysai', 'dialogs.json'), JSON.stringify({ schema: 1, dialogs: [
+      { id: 'a', updated: '2026-12-01T10:00:00Z' }, { id: 'b', updated: '2026-12-02T10:00:00Z' }] }));
+    assert.equal(await pj.chat(made.name), 'b');
+    assert.equal(await pj.chat('Нет такого'), '');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('окно: кнопки проекта идут в чат проекта, чат выделен цветом, соты роя не попадают в список', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../renderer/js/app.js'), 'utf8');
+  const ask = app.slice(app.indexOf('async function askInProject'), app.indexOf('composer.chip(project'));
+  assert.match(ask, /api\.projects\.chat\(project\.name\)/);
+  assert.match(ask, /selectConv\(chat\)/);
+  assert.ok(!/Новый разговор в проекте/.test(ask), 'регрессия: каждая кнопка открывала новый разговор');
+  assert.match(app, /pj-chat/);
+  assert.match(app, /api\.projects\.setChat\(inProject\.name, conv\.id\)/);
+  assert.match(app, /api\.projects\.forgetDialog\(inProject\.name, id\)/);
+  assert.match(app, /S\.sessions\.filter\(\(s\) => !swarmCell\(s\)\)/);
+  const css = fs.readFileSync(path.join(__dirname, '../renderer/style.css'), 'utf8');
+  assert.match(css, /\.s-item\.pj-chat \{[^}]*var\(--green\)/);
+  const main = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
+  const cell = main.slice(main.indexOf('async function askSwarm'), main.indexOf('function swarmAllowed'));
+  assert.match(cell, /chats\.remove\(HOME, sid\)/, 'сессия соты прячется из списка сразу');
+  assert.match(cell, /sendOrQueue\('chats:hidden', sid\)/);
+});
+
+test('плашка «Продолжить» в начатом проекте не говорит «создать с нуля»', () => {
+  const view = fs.readFileSync(path.join(__dirname, '../renderer/js/projects.js'), 'utf8');
+  const ask = view.slice(view.indexOf('  ask(what) {'), view.indexOf('this.hooks.ask(this.info.prompts[what]'));
+  assert.match(ask, /what === 'create' && pl\.started \? `продолжить/);
+});

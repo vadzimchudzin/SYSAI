@@ -226,10 +226,13 @@ export class ProjectsView {
     // the conversations about this project, kept with it (.sysai/dialogs.json)
     if ((info.dialogs || []).length) {
       list.append(h('div', { class: 'pj-group', text: `Разговоры · ${info.dialogs.length}` }));
-      for (const d of info.dialogs.slice(0, 8)) {
-        list.append(h('button', { class: 'ex-row', title: `${d.title || 'Без названия'}\nНачат ${String(d.started || '').slice(0, 16).replace('T', ' ')} UTC · сообщений: ${d.messages || 0}`,
+      // чат проекта — первым и зелёным: в нём идёт вся работа, туда пишут «Продолжить» и этапы
+      const rows = [...info.dialogs.filter((d) => d.main), ...info.dialogs.filter((d) => !d.main)];
+      for (const d of rows.slice(0, 8)) {
+        list.append(h('button', { class: `ex-row${d.main ? ' pj-chat' : ''}`, title: `${d.main ? 'Чат проекта — сюда идут «Продолжить», этапы и документация\n' : ''}${d.title || 'Без названия'}\nНачат ${String(d.started || '').slice(0, 16).replace('T', ' ')} UTC · сообщений: ${d.messages || 0}`,
           onclick: () => this.hooks.dialog && this.hooks.dialog(d.id) }, icon('chat', 'kind'),
-        h('span', { class: 'nm', text: d.title || 'Без названия' }), h('span', { class: 'meta', text: when(Date.parse(d.updated), { short: true }) })));
+        h('span', { class: 'nm', text: d.main ? `Чат проекта · ${d.title || 'Без названия'}` : d.title || 'Без названия' }),
+        h('span', { class: 'meta', text: when(Date.parse(d.updated), { short: true }) })));
       }
     }
     for (const [key, label] of GROUPS) {
@@ -630,7 +633,11 @@ export class ProjectsView {
 
   ask(what) {
     if (!this.info || !this.hooks.ask) return;
-    this.hooks.ask(this.info.prompts[what], { name: this.info.name, path: this.info.path, label: ASK_LABEL[what] || what });
+    // начатый проект кнопка продолжает: плашка говорит «продолжить», а не «создать с нуля» (регрессия 02.12)
+    const pl = this.info.pipeline || {};
+    const label = what === 'create' && pl.started ? `продолжить${pl.next ? `: ${String((pl.stages || []).find((s) => s.stage === pl.next)?.title || pl.next).toLowerCase()}` : ''}`
+      : ASK_LABEL[what] || what;
+    this.hooks.ask(this.info.prompts[what], { name: this.info.name, path: this.info.path, label });
   }
 
   async pick() {

@@ -25,6 +25,8 @@
   const SESSIONS = [
     { sessionId: 's-work', title: 'Собрать проект элеватора по ТЗ и Э3', updatedAt: ago(2), cwd: PROJECT },
     { sessionId: 's-2', title: 'Разобрать пример проекта 2024 года', updatedAt: ago(90), cwd: PROJECT },
+    // сота роя в папке проекта: окно её не вело — в списке её быть не должно
+    { sessionId: 's-cell', title: 'Анализ PDF ТЗ для соты', updatedAt: ago(30), cwd: PROJECT },
     { sessionId: 's-3', title: 'Почему не открывается окно 12 на панели', updatedAt: ago(60 * 26) },
     { sessionId: 's-4', title: 'Сверить перечень сигналов с Э3 лист 7', updatedAt: ago(60 * 24 * 3) },
     { sessionId: 's-5', title: 'Экспорт тегов OPC UA для панели', updatedAt: ago(60 * 24 * 9) },
@@ -210,6 +212,7 @@
     projects: {
       list: () => rpc('projects:list'), create: (n, s) => rpc('projects:create', n, s), info: (n) => rpc('projects:info', n),
       add: async () => ({}), tidy: async () => [], dialog: (n, d) => rpc('projects:dialog', n, d), role: async () => ({}), attach: async () => ({}),
+      chat: (n) => rpc('projects:chat', n), setChat: (n, id) => rpc('projects:set-chat', n, id), forgetDialog: (n, id) => rpc('projects:forget-dialog', n, id),
       delete: async (n, mode) => ({ name: n, mode, dialogs: 0, path: `/проекты/.trash/${n}` }),
     },
     // разговоры: на стенде живут в памяти страницы — как будто окно их уже записало

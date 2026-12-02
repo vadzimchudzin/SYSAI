@@ -359,8 +359,8 @@ html[data-theme="light"] .upd-text span { color: var(--muted); }
 .live-strip .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .live-strip .n { color: var(--faint); flex: none; }
 .live-strip[hidden] { display: none; }
-.live-strip[data-kind="wait"] { color: var(--warn, #d9a54a); }
-.live-strip[data-kind="wait"] .eq i { background: var(--warn, #d9a54a); }
+.live-strip[data-kind="wait"] { color: var(--amber); }
+.live-strip[data-kind="wait"] .eq i { background: var(--amber); }
 @media (prefers-reduced-motion: reduce) { .live-strip::after { animation: none; } }
 
 /* ---------- composer ---------- */
@@ -697,6 +697,12 @@ html[data-theme="light"] .upd-text span { color: var(--muted); }
 .pj-hint { padding: 4px 8px 8px; font-size: 12px; color: var(--faint); line-height: 1.45; }
 .pj-extra { display: flex; align-items: center; gap: 8px; margin: 6px 8px 4px; padding: 7px 10px; border-radius: var(--r-sm); background: var(--amber-bg); color: var(--amber); font-size: 12px; line-height: 1.4; }
 .pj-extra span { flex: 1; min-width: 0; } .pj-extra .btn { flex: none; }
+.ex-row.pj-chat { box-shadow: inset 3px 0 0 var(--green); background: var(--green-bg); }
+.ex-row.pj-chat .nm { color: var(--green); }
+/* чат проекта: вся работа над проектом идёт в нём — выделен зелёным, его пометка проекта тоже зелёная */
+.s-item.pj-chat { box-shadow: inset 3px 0 0 var(--green); background: var(--green-bg); color: var(--text); }
+.s-item.pj-chat:hover, .s-item.pj-chat.on { background: color-mix(in srgb, var(--green) 22%, transparent); }
+.s-item.pj-chat .s-project { color: var(--green); background: var(--green-bg); }
 .s-item .s-project { font-style: normal; font-size: 10.5px; font-weight: 600; letter-spacing: .02em; color: var(--clay); background: var(--clay-bg); border-radius: 4px; padding: 1px 5px; margin-right: 6px; vertical-align: 1px; }
 
 /* ---------- depth: light behind the conversation, a glass top bar, a composer that answers ---------- */

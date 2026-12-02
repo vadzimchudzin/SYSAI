@@ -59,6 +59,8 @@ const S = {
   // Разговоры, которые окно держит само (<SYSAI>\chats): переживают перезапуск, обновление и новый профиль агента
   stored: new Map(), // id → {id, title, project, cwd, updated, messages}
   deleted: new Set(), // что человек удалил: Hermes может всё ещё перечислять эту сессию
+  projectChat: new Map(), // имя проекта → id его чата (один разговор на проект, .sysai/dialogs.json)
+  projectDialogs: new Map(), // имя проекта → Set id разговоров, которые окно вело в нём
   alias: new Map(), // id сессии Hermes → id разговора окна (когда Hermes завёл новую для восстановленной истории)
   job: null, // {stage, at, offered, note, base, status} — «Установить»: что делает синхронизатор прямо сейчас
   busy: false, // идёт ли хоть один ход: главный процесс держит ПК без сна (lib/awake.js)
@@ -216,6 +218,11 @@ async function deleteConv(id) {
     toast(`Разговор не удалился: ${err.message}`, 'err', 8000);
     return;
   }
+  const inProject = projectOfSession(id);
+  if (inProject) {
+    api.projects.forgetDialog(inProject.name, id).catch(() => {});
+    if (S.projectChat.get(inProject.name) === id) S.projectChat.delete(inProject.name);
+  }
   S.deleted.add(id);
   S.stored.delete(id);
   forget(id); // удержанная очередь удалённого разговора не вернётся и не посчитается в плашке
@@ -247,18 +254,30 @@ function projectOfSession(id) {
   return projectOf((conv && conv.cwd) || (s && s.cwd) || '');
 }
 
-// A request from «Проекты» (a stage, «Создать проект», «Документация»): a new conversation opened in the folder of
-// the project — one stage, one conversation. The state of the work is in project.md and pipeline.json, not in what
-// was said before, and a conversation that starts anew costs a fraction of one that carries every earlier stage.
+// A request from «Проекты» («Продолжить», a stage, «Создать проект», «Документация») goes into the project's chat:
+// one conversation per project, where all the work on it is (просьба владельца 02.12: раньше каждая кнопка
+// открывала новый разговор, и список зарастал разговорами одного проекта). Чата у проекта ещё нет, или он остался
+// на другом компьютере — новый разговор в папке проекта становится его чатом с первого сообщения.
+function chatHere(id) {
+  return Boolean(id) && !S.deleted.has(id) && (S.convs.has(id) || S.stored.has(id) || S.sessions.some((s) => s.sessionId === id));
+}
+
 async function askInProject(text, project) {
-  const conv = current();
-  const here = conv && project && conv.empty && !conv.running && conv.cwd === project.path;
-  if (project && !here) {
-    try {
-      await newDraft({ cwd: project.path });
-      if (conv && !conv.empty) toast(`Новый разговор в проекте «${project.name}». Прежний остался в списке слева.`, 'info', 6000);
-    } catch (err) {
-      toast(`Разговор в проекте не начался: ${err.message}`, 'err');
+  if (project) {
+    const conv = current();
+    const chat = await api.projects.chat(project.name).catch(() => '');
+    if (chat) S.projectChat.set(project.name, chat);
+    if (chatHere(chat)) {
+      if (!conv || conv.id !== chat) selectConv(chat);
+    } else if (!(conv && conv.empty && !conv.running && conv.cwd === project.path)) {
+      try {
+        const d = await newDraft({ cwd: project.path });
+        d.claimChat = project.name;
+      } catch (err) {
+        toast(`Разговор в проекте не начался: ${err.message}`, 'err');
+      }
+    } else {
+      conv.claimChat = project.name;
     }
   }
   // кнопка — плашка над полем, а не простыня текста: поручение уходит агенту при отправке (chips.mjs)
@@ -532,7 +551,16 @@ async function sendOwned({ text, files }, conv) {
     }
     touch(conv.id);
     const inProject = projectOf(conv.cwd);
-    if (inProject) api.projects.dialog(inProject.name, { id: conv.id, title: titleOf || basename(files[0] || '') }).catch(() => {});
+    if (inProject) {
+      api.projects.dialog(inProject.name, { id: conv.id, title: titleOf || basename(files[0] || '') }).then((row) => {
+        if (row && row.main) { S.projectChat.set(inProject.name, conv.id); drawSessions(); }
+      }).catch(() => {});
+      // разговор открыт кнопкой проекта, а прежний чат проекта на этом ПК не найден — этот становится чатом проекта
+      if (conv.claimChat === inProject.name) {
+        conv.claimChat = '';
+        api.projects.setChat(inProject.name, conv.id).then(() => { S.projectChat.set(inProject.name, conv.id); drawSessions(); }).catch(() => {});
+      }
+    }
     S.stuck = true;
     drawThread();
     drawTop();
@@ -867,12 +895,27 @@ async function loadSessions(more = false) {
     S.sessions.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
     S.cursor = (res && res.nextCursor) || null;
     S.listError = '';
+    loadProjectChats();
   } catch (err) {
     S.listError = err.message || String(err);
   } finally {
     S.listing = false;
   }
   drawSessions();
+}
+
+// Какой разговор — чат какого проекта: список выделяет их цветом. Один запрос на список проектов, не на каждый.
+let chatsAsked = 0;
+function loadProjectChats() {
+  if (!api.projects || Date.now() - chatsAsked < 5000) return;
+  chatsAsked = Date.now();
+  api.projects.list().then((got) => {
+    for (const p of (got && got.projects) || []) {
+      if (p.chat) S.projectChat.set(p.name, p.chat);
+      S.projectDialogs.set(p.name, new Set(p.dialogs || []));
+    }
+    drawSessions();
+  }).catch(() => {});
 }
 
 function onNotification({ method, params }) {
@@ -1288,10 +1331,19 @@ function drawSidebar() {
   drawUpdate();
 }
 
+// Сессия соты роя (старые, до того как окно стало прятать их сразу): в папке проекта, но окно её не вело — ни в
+// разговорах проекта, ни в своей копии. Или Hermes назвал её по первой строке задания соты.
+function swarmCell(s) {
+  if (/^(Сота роя|Координатор роя)/.test(String(s.title || ''))) return true;
+  const project = projectOfSession(s.sessionId);
+  const known = project && S.projectDialogs.get(project.name);
+  return Boolean(known) && !known.has(s.sessionId) && !S.stored.has(s.sessionId) && !S.convs.has(s.sessionId);
+}
+
 function drawSessions() {
   const el = $('sessions');
   const q = $('search').value.trim().toLowerCase();
-  const items = S.sessions.filter((s) => !q || String(s.title || '').toLowerCase().includes(q)
+  const items = S.sessions.filter((s) => !swarmCell(s)).filter((s) => !q || String(s.title || '').toLowerCase().includes(q)
     || ((projectOfSession(s.sessionId) || {}).name || '').toLowerCase().includes(q));
   clear(el);
   if (!items.length) {
@@ -1323,9 +1375,10 @@ function drawSessions() {
     const title = (conv && conv.title) || s.title || 'Без названия';
     const project = projectOfSession(s.sessionId);
     const kept = S.stored.has(s.sessionId);
+    const isChat = Boolean(project) && S.projectChat.get(project.name) === s.sessionId;
     const del = h('span', { class: 's-del', role: 'button', tabindex: '0', title: 'Удалить разговор', onclick: (e) => { e.stopPropagation(); deleteConv(s.sessionId); } }, icon('trash', 'sm'));
-    el.append(h('button', { class: `s-item${s.sessionId === S.current ? ' on' : ''}${conv && conv.waiting ? ' waits' : ''}${kept ? ' kept' : ''}`,
-      title: `${project ? `${title}\nПроект: ${project.name}` : title}${kept ? '\nИстория хранится на этом компьютере' : ''}`,
+    el.append(h('button', { class: `s-item${s.sessionId === S.current ? ' on' : ''}${conv && conv.waiting ? ' waits' : ''}${kept ? ' kept' : ''}${isChat ? ' pj-chat' : ''}`,
+      title: `${project ? `${title}\n${isChat ? 'Чат проекта' : 'Проект'}: ${project.name}` : title}${kept ? '\nИстория хранится на этом компьютере' : ''}`,
       onclick: () => selectConv(s.sessionId) },
     h('span', { class: 't' }, project ? h('i', { class: 's-project', text: project.name }) : null, title), busy ? h('span', { class: 'busy', title: conv.waiting ? 'Ждёт вашего ответа' : 'Работает' })
       : h('span', { class: 'when', text: when(s.updatedAt, { short: true }) }), del));
@@ -1621,6 +1674,8 @@ async function main() {
   wire();
   team = initTeam(api);
   api.acp.onState(onAcpState);
+  // сота роя — не разговор: её сессия не попадает в список слева
+  if (api.chats.onHidden) api.chats.onHidden((id) => { S.deleted.add(id); S.sessions = S.sessions.filter((s) => s.sessionId !== id); drawSessions(); });
   if (api.onWake) api.onWake(onWake);
   api.acp.onNotification(onNotification);
   api.acp.onRequest(onRequest);

@@ -27,6 +27,11 @@ function demo() {
   put('plc/Elevator.project', 'x'.repeat(5100000));
   put('_work/spec/project.spec.json', '{}');
   put('project.md', '# Элеватор Благовещенск\n');
+  // чат проекта — «Собрать проект элеватора»; второй разговор — просто разговор проекта
+  fs.mkdirSync(path.join(dir, '.sysai'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.sysai', 'dialogs.json'), JSON.stringify({ schema: 1, main: 's-work', dialogs: [
+    { id: 's-work', title: 'Собрать проект элеватора', updated: new Date().toISOString(), messages: 12 },
+    { id: 's-2', title: 'Разобрать пример', updated: new Date().toISOString(), messages: 3 }] }));
   fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({ stages: {
     materials: { state: 'done', note: '12 механизмов, 96 сигналов по Э3 и перечню' },
     decisions: { state: 'done', note: 'TM241CE40R + cMT3072X, OPC UA, стиль ОПО' },
@@ -68,6 +73,9 @@ const RPC = {
   },
   'projects:create': (name, scope) => projects.create(String(name || ''), String(scope || 'full')),
   'projects:dialog': () => ({}),
+  'projects:chat': (name) => projects.chat(String(name || '')),
+  'projects:set-chat': (name, id) => projects.setChat(String(name || ''), String(id || '')),
+  'projects:forget-dialog': (name, id) => projects.forgetDialog(String(name || ''), String(id || '')),
 };
 
 http.createServer(async (req, res) => {

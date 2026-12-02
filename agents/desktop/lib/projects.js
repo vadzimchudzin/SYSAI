@@ -330,7 +330,10 @@ class Projects {
         plc: files.some((f) => f.rel.startsWith('plc/')), hmi: files.some((f) => f.rel.startsWith('hmi/')),
         docs: files.some((f) => f.rel.startsWith('docs/')),
         // a stage the scope leaves out is not a dot in the list: it is not work to do
-        stages: pipeline(dir).stages.map((s) => (s.skipped ? 'skip' : s.state)) });
+        stages: pipeline(dir).stages.map((s) => (s.skipped ? 'skip' : s.state)),
+        chat: await this.chat(e.name),
+        // разговоры проекта, которые завело окно: сессия в папке проекта, которой тут нет, — сота роя, не разговор
+        dialogs: (await this._dialogsFile(e.name)).dialogs.map((d) => d.id) });
     }
     out.sort((a, b) => b.updated - a.updated);
     return { root: this.root, projects: out };
@@ -385,7 +388,7 @@ class Projects {
     const work = part(WORK);
     const sources = await this.sources(name);
     return { name: path.basename(dir), path: dir, materials: part('materials'), plc: part('plc'), hmi: part('hmi'),
-      docs: part('docs'), pipeline: pipeline(dir), sources, roles: ROLES, dialogs: await this.dialogs(name),
+      docs: part('docs'), pipeline: pipeline(dir), sources, roles: ROLES, dialogs: await this.dialogs(name), chat: await this.chat(name),
       // the results (what the engineer takes to the site), what lies among them but is not one, and the drafts
       results: made.filter((f) => isResult(f.rel)), extra: made.filter((f) => !isResult(f.rel) && !isService(f.rel)),
       work: { path: path.join(dir, WORK), files: work.length, size: work.reduce((n, f) => n + f.size, 0) },
@@ -543,14 +546,60 @@ class Projects {
   }
 
   // ---- the conversations of a project: <project>/.sysai/dialogs.json
-  async dialogs(name) {
+  async _dialogsFile(name) {
     try {
       const data = JSON.parse(await fsp.readFile(path.join(this.dir(name), DIALOGS), 'utf8'));
-      return (Array.isArray(data.dialogs) ? data.dialogs : []).filter((d) => d && typeof d.id === 'string')
-        .sort((a, b) => String(b.updated || '').localeCompare(String(a.updated || '')));
+      return { main: typeof data.main === 'string' ? data.main : '',
+        dialogs: (Array.isArray(data.dialogs) ? data.dialogs : []).filter((d) => d && typeof d.id === 'string') };
     } catch {
-      return [];
+      return { main: '', dialogs: [] };
     }
+  }
+
+  async dialogs(name) {
+    const { main, dialogs } = await this._dialogsFile(name);
+    return dialogs.map((d) => (d.id === main ? { ...d, main: true } : d))
+      .sort((a, b) => String(b.updated || '').localeCompare(String(a.updated || '')));
+  }
+
+  // Чат проекта — один разговор, в котором идёт вся работа над проектом: «Продолжить», этапы и «Документация»
+  // пишут в него, а не открывают новый разговор на каждую просьбу (просьба владельца 02.12). Первый разговор
+  // проекта становится его чатом сам; у старых проектов без отметки — самый свежий разговор.
+  async chat(name) {
+    const { main, dialogs } = await this._dialogsFile(name);
+    if (main && dialogs.some((d) => d.id === main)) return main;
+    const last = dialogs.slice().sort((a, b) => String(b.updated || '').localeCompare(String(a.updated || '')))[0];
+    return last ? last.id : '';
+  }
+
+  // Человек удалил чат проекта или выбрал другой: отметка переходит (id пустой — следующий разговор станет чатом)
+  async setChat(name, id = '') {
+    const st = await fsp.stat(this.dir(name)).catch(() => null);
+    if (!st || !st.isDirectory()) return null;
+    const data = await this._dialogsFile(name);
+    await this._writeDialogs(name, { main: String(id || ''), dialogs: data.dialogs });
+    return String(id || '');
+  }
+
+  // Разговор удалён — он уходит и из проекта; если это был чат проекта, отметка снимается
+  async forgetDialog(name, id) {
+    const st = await fsp.stat(this.dir(name)).catch(() => null);
+    if (!st || !st.isDirectory() || !id) return false;
+    const data = await this._dialogsFile(name);
+    const was = data.dialogs.length + (data.main ? 1 : 0);
+    data.dialogs = data.dialogs.filter((d) => d.id !== String(id));
+    if (data.main === String(id)) data.main = '';
+    if (data.dialogs.length + (data.main ? 1 : 0) === was) return false;
+    await this._writeDialogs(name, data);
+    return true;
+  }
+
+  async _writeDialogs(name, { main, dialogs }) {
+    const file = path.join(this.dir(name), DIALOGS);
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    await fsp.writeFile(tmp, `${JSON.stringify({ schema: 1, main: main || '', dialogs: dialogs.slice(-200) }, null, 1)}\n`, 'utf8');
+    await fsp.rename(tmp, file);
   }
 
   // A conversation said something in the project: it is added, or its title and time are brought up to date.
@@ -558,7 +607,8 @@ class Projects {
     if (!id) return null;
     const st = await fsp.stat(this.dir(name)).catch(() => null);
     if (!st || !st.isDirectory()) return null;
-    const all = await this.dialogs(name);
+    const data = await this._dialogsFile(name);
+    const all = data.dialogs;
     const at = new Date().toISOString();
     let row = all.find((d) => d.id === String(id));
     if (!row) {
@@ -569,12 +619,10 @@ class Projects {
     if (stage) row.stage = String(stage).slice(0, 40);
     row.updated = at;
     row.messages = (row.messages || 0) + 1;
-    const file = path.join(this.dir(name), DIALOGS);
-    await fsp.mkdir(path.dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    await fsp.writeFile(tmp, `${JSON.stringify({ schema: 1, dialogs: all.slice(-200) }, null, 1)}\n`, 'utf8');
-    await fsp.rename(tmp, file);
-    return row;
+    // первый разговор проекта — его чат; у старого проекта без отметки чатом становится тот, где сейчас пишут
+    if (!data.main || !all.some((d) => d.id === data.main)) data.main = row.id;
+    await this._writeDialogs(name, data);
+    return { ...row, main: data.main === row.id };
   }
 
   // ---- what each material is for: <project>/.sysai/sources.json
