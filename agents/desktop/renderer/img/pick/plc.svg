@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80" width="120" height="80"><title>ПЛК</title>
+<rect x="2" y="36" width="116" height="8" rx="1" fill="#9aa19d"/>
+<rect x="16" y="8" width="88" height="64" rx="4" fill="#e6e8e7" stroke="#8c938f"/>
+<g fill="#4a504c"><rect x="21" y="13" width="78" height="6" rx="1"/><rect x="21" y="61" width="78" height="6" rx="1"/></g>
+<rect x="22" y="25" width="40" height="30" rx="2" fill="#2b2f2d"/>
+<g fill="#3dcd58"><circle cx="27" cy="30" r="1.4"/><circle cx="32" cy="30" r="1.4"/><circle cx="37" cy="30" r="1.4"/></g>
+<text x="27" y="46" font-family="Arial,Helvetica,sans-serif" font-size="9" font-weight="700" fill="#e6e8e7">PLC</text>
+<rect x="70" y="27" width="16" height="12" rx="1" fill="#59605c"/><rect x="73" y="30" width="10" height="7" fill="#1f2321"/>
+</svg>

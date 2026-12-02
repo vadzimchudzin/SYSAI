@@ -5,6 +5,7 @@
 // the project shows where the work is. When the screens are done the window offers the documentation. A finished
 // project of the past is turned into a style with «Разобрать пример». The agent works by the skills plc-project and
 // project-docs.
+import { choiceText } from './autotext.mjs';
 import { h, icon, clear, size, when, basename, kindIcon } from './dom.js';
 import { openMenu, toast } from './ui.js';
 import { decisions, compileCard, workBeforeDocs, uploadCard, finishCard } from './decisions.mjs';
@@ -28,6 +29,17 @@ function message(title, text) {
 const ASK_LABEL = { create: 'создать с нуля', analyze: 'разобрать готовый проект', build: 'собрать проект', docs: 'документация',
   compiled: 'скомпилировано без ошибок', compileErrors: 'ошибки компиляции', upload: 'загрузить в контроллер',
   finish: 'завершить: составить документацию', archive: 'архивировать проект' };
+
+// картинки «Выбора»: контроллер по его модели, среда — по её логотипу, под вариантом — что он значит
+const PROGRAM_IMG = { machine_expert: 'me', haiwell_happy: 'hawell' };
+const PICK_NOTE = { st: 'структурный текст', ld: 'релейные схемы', opcua: 'теги по именам',
+  modbus_tcp: 'Ethernet, регистры', modbus_rtu: 'RS-485, регистры' };
+export function plcPicture(m) {
+  const c = String((m && m.controller) || '');
+  if (/^TM2[45]\d|^M2[45]\d/i.test(c)) return 'plc-m241';
+  if ((m && m.program) === 'haiwell_happy' || /^(T|C|H)\d{2}S/i.test(c) || /haiwell/i.test(c)) return 'plc-haiwell';
+  return 'plc';
+}
 
 export class ProjectsView {
   constructor(hooks = {}) {
@@ -226,10 +238,13 @@ export class ProjectsView {
     // the conversations about this project, kept with it (.sysai/dialogs.json)
     if ((info.dialogs || []).length) {
       list.append(h('div', { class: 'pj-group', text: `Разговоры · ${info.dialogs.length}` }));
-      for (const d of info.dialogs.slice(0, 8)) {
-        list.append(h('button', { class: 'ex-row', title: `${d.title || 'Без названия'}\nНачат ${String(d.started || '').slice(0, 16).replace('T', ' ')} UTC · сообщений: ${d.messages || 0}`,
+      // чат проекта — первым и зелёным: в нём идёт вся работа, туда пишут «Продолжить» и этапы
+      const rows = [...info.dialogs.filter((d) => d.main), ...info.dialogs.filter((d) => !d.main)];
+      for (const d of rows.slice(0, 8)) {
+        list.append(h('button', { class: `ex-row${d.main ? ' pj-chat' : ''}`, title: `${d.main ? 'Чат проекта — сюда идут «Продолжить», этапы и документация\n' : ''}${d.title || 'Без названия'}\nНачат ${String(d.started || '').slice(0, 16).replace('T', ' ')} UTC · сообщений: ${d.messages || 0}`,
           onclick: () => this.hooks.dialog && this.hooks.dialog(d.id) }, icon('chat', 'kind'),
-        h('span', { class: 'nm', text: d.title || 'Без названия' }), h('span', { class: 'meta', text: when(Date.parse(d.updated), { short: true }) })));
+        h('span', { class: 'nm', text: d.main ? `Чат проекта · ${d.title || 'Без названия'}` : d.title || 'Без названия' }),
+        h('span', { class: 'meta', text: when(Date.parse(d.updated), { short: true }) })));
       }
     }
     for (const [key, label] of GROUPS) {
@@ -459,17 +474,32 @@ export class ProjectsView {
         toast(err.message, 'err', 6000);
       }
     };
+    // вариант — плитка с картинкой (что это и как выглядит), а не голая текстовая кнопка (просьба владельца 02.12)
     const line = (m, key, label) => (m[key].length ? h('div', { class: 'pj-menu-row' }, h('span', { class: 'k', text: label }),
-      ...m[key].map((o) => h('button', {
-        class: `pj-chip${o.chosen ? ' on' : ''}${o.available ? '' : ' off'}`, type: 'button', disabled: !o.available,
+      h('div', { class: 'pj-tiles' }, ...m[key].map((o) => h('button', {
+        class: `pj-tile${o.chosen ? ' on' : ''}${o.available ? '' : ' off'}${o.recommended ? ' rec' : ''}`, type: 'button', disabled: !o.available,
         title: o.available ? (o.chosen ? 'Выбрано' : 'Нажмите — выбрать') : `Нельзя: ${o.why}`,
         onclick: () => pick(m, key, o),
-      }, h('span', { text: o.title }), o.recommended ? h('i', { class: 'pj-rec', text: 'рекомендую' }) : null))) : null);
+      }, h('img', { src: `img/pick/${key === 'language' ? 'lang' : 'link'}-${o.value}.svg`, alt: '' }),
+      h('span', { class: 'nm', text: o.title }), h('span', { class: 'sub', text: o.available ? PICK_NOTE[o.value] || '' : o.why }),
+      o.chosen ? h('i', { class: 'pj-rec ok', text: 'выбрано' }) : o.recommended ? h('i', { class: 'pj-rec', text: 'рекомендую' }) : null)))) : null);
     return h('div', { class: 'pj-menu' }, h('div', { class: 'pj-tree-hd' }, h('span', { text: 'Выбор' }),
       h('span', { text: 'по первому прогону: что умеют контроллер и панель' })),
     ...menus.map((m) => h('div', { class: 'pj-menu-unit' },
-      h('b', { text: `${m.title}${m.name ? ` · ${m.name}` : ''}${m.program_title ? ` → ${m.program_title}` : ''}` }),
-      line(m, 'language', 'Язык'), line(m, 'link', 'Связь'))));
+      h('div', { class: 'pj-unit-hd' }, h('img', { class: 'pj-plc', src: `img/pick/${plcPicture(m)}.svg`, alt: m.controller || 'ПЛК' }),
+        h('div', { class: 'pj-unit-tx' }, h('span', { class: 'k', text: m.title }),
+          h('b', { text: m.controller || 'Контроллер' }), m.place ? h('span', { class: 'sub', text: m.place }) : null,
+          m.program_title ? h('span', { class: 'pj-prog' }, PROGRAM_IMG[m.program] ? h('img', { src: `img/format-${PROGRAM_IMG[m.program]}.svg`, alt: '' }) : null,
+            h('span', { text: m.program_title })) : null)),
+      line(m, 'language', 'Язык'), line(m, 'link', 'Связь'))),
+    // «Далее»: выбор уходит агенту в чат проекта фоном, окно остаётся здесь (tellProject, app.js)
+    h('div', { class: 'pj-menu-next' }, h('span', { class: 'sub', text: 'Выбрали — передайте агенту: он запишет и продолжит в чате проекта' }),
+      h('button', { class: 'btn primary', type: 'button', disabled: !this.hooks.tell,
+        onclick: async (e) => {
+          const b = e.currentTarget;
+          b.disabled = true;
+          try { await this.hooks.tell(choiceText(info.name, menus), { name: info.name, path: info.path }); } finally { b.disabled = false; }
+        } }, h('span', { text: 'Далее' }), icon('chevR', 'sm'))));
   }
 
   // «Загрузить в контроллер»: after the compilation. The window asks the engineer first (a native question: the
@@ -630,7 +660,11 @@ export class ProjectsView {
 
   ask(what) {
     if (!this.info || !this.hooks.ask) return;
-    this.hooks.ask(this.info.prompts[what], { name: this.info.name, path: this.info.path, label: ASK_LABEL[what] || what });
+    // начатый проект кнопка продолжает: плашка говорит «продолжить», а не «создать с нуля» (регрессия 02.12)
+    const pl = this.info.pipeline || {};
+    const label = what === 'create' && pl.started ? `продолжить${pl.next ? `: ${String((pl.stages || []).find((s) => s.stage === pl.next)?.title || pl.next).toLowerCase()}` : ''}`
+      : ASK_LABEL[what] || what;
+    this.hooks.ask(this.info.prompts[what], { name: this.info.name, path: this.info.path, label });
   }
 
   async pick() {

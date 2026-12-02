@@ -269,7 +269,8 @@ function pipeline(dir) {
   // the menu of every controller (one controller too: facts.units of one); the documents done — the project can go
   // to the archive (finish)
   const menus = units.map((u) => ({ id: u.id, title: units.length > 1 ? u.title_short : 'Контроллер',
-    name: [u.title, u.controller].filter(Boolean).join(' · '), program_title: u.program_title, ...u.menu }))
+    name: [u.title, u.controller].filter(Boolean).join(' · '), program_title: u.program_title,
+    controller: String(u.controller || ''), program: String(u.program || ''), place: String(u.title || ''), ...u.menu }))
     .filter((m) => m.language.length || m.link.length);
   return { stages, steps, facts, scope, order, units: multi, menus, next, next_unit: nextUnit,
     done: stages.filter((s) => s.state === 'done').length,
@@ -330,7 +331,10 @@ class Projects {
         plc: files.some((f) => f.rel.startsWith('plc/')), hmi: files.some((f) => f.rel.startsWith('hmi/')),
         docs: files.some((f) => f.rel.startsWith('docs/')),
         // a stage the scope leaves out is not a dot in the list: it is not work to do
-        stages: pipeline(dir).stages.map((s) => (s.skipped ? 'skip' : s.state)) });
+        stages: pipeline(dir).stages.map((s) => (s.skipped ? 'skip' : s.state)),
+        chat: await this.chat(e.name),
+        // разговоры проекта, которые завело окно: сессия в папке проекта, которой тут нет, — сота роя, не разговор
+        dialogs: (await this._dialogsFile(e.name)).dialogs.map((d) => d.id) });
     }
     out.sort((a, b) => b.updated - a.updated);
     return { root: this.root, projects: out };
@@ -385,7 +389,7 @@ class Projects {
     const work = part(WORK);
     const sources = await this.sources(name);
     return { name: path.basename(dir), path: dir, materials: part('materials'), plc: part('plc'), hmi: part('hmi'),
-      docs: part('docs'), pipeline: pipeline(dir), sources, roles: ROLES, dialogs: await this.dialogs(name),
+      docs: part('docs'), pipeline: pipeline(dir), sources, roles: ROLES, dialogs: await this.dialogs(name), chat: await this.chat(name),
       // the results (what the engineer takes to the site), what lies among them but is not one, and the drafts
       results: made.filter((f) => isResult(f.rel)), extra: made.filter((f) => !isResult(f.rel) && !isService(f.rel)),
       work: { path: path.join(dir, WORK), files: work.length, size: work.reduce((n, f) => n + f.size, 0) },
@@ -543,14 +547,60 @@ class Projects {
   }
 
   // ---- the conversations of a project: <project>/.sysai/dialogs.json
-  async dialogs(name) {
+  async _dialogsFile(name) {
     try {
       const data = JSON.parse(await fsp.readFile(path.join(this.dir(name), DIALOGS), 'utf8'));
-      return (Array.isArray(data.dialogs) ? data.dialogs : []).filter((d) => d && typeof d.id === 'string')
-        .sort((a, b) => String(b.updated || '').localeCompare(String(a.updated || '')));
+      return { main: typeof data.main === 'string' ? data.main : '',
+        dialogs: (Array.isArray(data.dialogs) ? data.dialogs : []).filter((d) => d && typeof d.id === 'string') };
     } catch {
-      return [];
+      return { main: '', dialogs: [] };
     }
+  }
+
+  async dialogs(name) {
+    const { main, dialogs } = await this._dialogsFile(name);
+    return dialogs.map((d) => (d.id === main ? { ...d, main: true } : d))
+      .sort((a, b) => String(b.updated || '').localeCompare(String(a.updated || '')));
+  }
+
+  // Чат проекта — один разговор, в котором идёт вся работа над проектом: «Продолжить», этапы и «Документация»
+  // пишут в него, а не открывают новый разговор на каждую просьбу (просьба владельца 02.12). Первый разговор
+  // проекта становится его чатом сам; у старых проектов без отметки — самый свежий разговор.
+  async chat(name) {
+    const { main, dialogs } = await this._dialogsFile(name);
+    if (main && dialogs.some((d) => d.id === main)) return main;
+    const last = dialogs.slice().sort((a, b) => String(b.updated || '').localeCompare(String(a.updated || '')))[0];
+    return last ? last.id : '';
+  }
+
+  // Человек удалил чат проекта или выбрал другой: отметка переходит (id пустой — следующий разговор станет чатом)
+  async setChat(name, id = '') {
+    const st = await fsp.stat(this.dir(name)).catch(() => null);
+    if (!st || !st.isDirectory()) return null;
+    const data = await this._dialogsFile(name);
+    await this._writeDialogs(name, { main: String(id || ''), dialogs: data.dialogs });
+    return String(id || '');
+  }
+
+  // Разговор удалён — он уходит и из проекта; если это был чат проекта, отметка снимается
+  async forgetDialog(name, id) {
+    const st = await fsp.stat(this.dir(name)).catch(() => null);
+    if (!st || !st.isDirectory() || !id) return false;
+    const data = await this._dialogsFile(name);
+    const was = data.dialogs.length + (data.main ? 1 : 0);
+    data.dialogs = data.dialogs.filter((d) => d.id !== String(id));
+    if (data.main === String(id)) data.main = '';
+    if (data.dialogs.length + (data.main ? 1 : 0) === was) return false;
+    await this._writeDialogs(name, data);
+    return true;
+  }
+
+  async _writeDialogs(name, { main, dialogs }) {
+    const file = path.join(this.dir(name), DIALOGS);
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    await fsp.writeFile(tmp, `${JSON.stringify({ schema: 1, main: main || '', dialogs: dialogs.slice(-200) }, null, 1)}\n`, 'utf8');
+    await fsp.rename(tmp, file);
   }
 
   // A conversation said something in the project: it is added, or its title and time are brought up to date.
@@ -558,7 +608,8 @@ class Projects {
     if (!id) return null;
     const st = await fsp.stat(this.dir(name)).catch(() => null);
     if (!st || !st.isDirectory()) return null;
-    const all = await this.dialogs(name);
+    const data = await this._dialogsFile(name);
+    const all = data.dialogs;
     const at = new Date().toISOString();
     let row = all.find((d) => d.id === String(id));
     if (!row) {
@@ -569,12 +620,10 @@ class Projects {
     if (stage) row.stage = String(stage).slice(0, 40);
     row.updated = at;
     row.messages = (row.messages || 0) + 1;
-    const file = path.join(this.dir(name), DIALOGS);
-    await fsp.mkdir(path.dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    await fsp.writeFile(tmp, `${JSON.stringify({ schema: 1, dialogs: all.slice(-200) }, null, 1)}\n`, 'utf8');
-    await fsp.rename(tmp, file);
-    return row;
+    // первый разговор проекта — его чат; у старого проекта без отметки чатом становится тот, где сейчас пишут
+    if (!data.main || !all.some((d) => d.id === data.main)) data.main = row.id;
+    await this._writeDialogs(name, data);
+    return { ...row, main: data.main === row.id };
   }
 
   // ---- what each material is for: <project>/.sysai/sources.json
@@ -770,11 +819,24 @@ function prompts(info) {
   const ask = (what, how) => `Проект «${info.name}», навык plc-project. ${where}
 В решениях проекта не записано: ${what}. `
     + `Спроси меня карточкой (${how}), запиши ответ в факты pipeline (plc_stage_update) и в project.md, ничего не додумывай.`;
+  const doneList = pl.stages.filter((s) => s.state === 'done' && !s.skipped).map((s) => `«${s.title}»`).join(', ');
+  const continueText = pl.started && next
+    ? `Продолжи проект «${info.name}» по навыку plc-project — это продолжение, не новый проект. ${where}\n${route}`
+      + `${resume} Сначала plc_stage_update с одной project_dir (где ты, этап next) и project.md. `
+      + `${doneList ? `Готово и не переделывается: ${doneList}. ` : ''}`
+      + 'Готовые файлы в _work, plc, hmi не создавай заново — дополняй и исправляй. '
+      + `Иди по этапам и отмечай каждый (plc_stage_update): ${steps} → в конце предложи мне документацию. `
+      + 'Среда — уже в решениях (project.md, факты pipeline): не выбирай её заново. '
+      + 'Работай до конца этапа сам, не останавливайся на «сообщу результат». Чего нет в материалах и в решениях — '
+      + 'спроси карточкой, не додумывай.'
+    : '';
   return {
     analyze: `Проанализируй проект «${info.name}» по навыку plc-project. ${where}\n`
       + 'В materials лежит готовый проект: программа ПЛК и экраны панели. Разбери, как он устроен (plc_style, plc_check, '
       + 'экраны — ebpro-cmtp), запиши стиль в style.md, что сделано неудачно — отдельным разделом, и предложи стиль в Хаб.',
-    create: `${head} ${where}\n${route}`
+    // «Продолжить: …»: проект начат — только продолжение. Прежде здесь тоже стояло «с нуля» и «сначала быстрый
+    // первый прогон по схемам», и агент на каждом «Продолжить» начинал проект заново, переделывая готовые этапы.
+    create: pl.started && next ? continueText : `${head} ${where}\n${route}`
       + 'В materials — всё, что есть: ТЗ, схемы, чертежи. Сначала быстрый первый прогон по схемам: сколько на объекте '
       + 'контроллеров (линии, шкафы), какие у каждого контроллер и панель — plc_units скажет среду, языки и связь с '
       + '«рекомендую»; его facts (units с choices) сразу запиши в pipeline — окно само покажет мне меню «Выбор» языка и '

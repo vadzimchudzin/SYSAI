@@ -851,3 +851,12 @@ def test_every_seed_server_reports_the_version_of_its_tool_md():
         if t and s and t.group(1) != s.group(1):
             off.append(f"{d.name}: TOOL.md {t.group(1)}, server.py {s.group(1)}")
     assert not off, off
+
+
+def test_the_project_skill_says_continue_not_redo_and_work_to_the_end_of_a_stage():
+    """Регрессия 02.12: агент начинал начатый проект заново и кончал ход словами «сообщу результат».
+    Навык прямо говорит: этапы done и готовые файлы не переделывать, работать до конца этапа в этом же ходе."""
+    body = (SEED.parent / "plc-project" / "SKILL.md").read_text(encoding="utf-8")
+    assert "Продолжай, не начинай заново" in body and "не генерируй их снова" in body
+    assert "Работай до конца этапа сам" in body and "сообщу результат" in body
+    assert "swarm_status" in body

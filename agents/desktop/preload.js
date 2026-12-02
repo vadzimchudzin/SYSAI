@@ -20,6 +20,9 @@ function on(channel) {
 contextBridge.exposeInMainWorld('sysai', {
   info: () => call('app:info'),
   ready: () => ipcRenderer.send('ui:ready'),
+  // пока агент работает, ПК не засыпает; проснулся — окно продолжает оборванный сном разговор
+  busy: (on) => call('app:busy', Boolean(on)),
+  onWake: on('app:wake'),
   acp: {
     state: () => call('acp:state'),
     restart: () => call('acp:restart'),
@@ -116,6 +119,9 @@ contextBridge.exposeInMainWorld('sysai', {
     tidy: (name) => call('projects:tidy', name),
     choose: (name, unit, key, value) => call('projects:choose', name, unit, key, value),
     dialog: (name, dialog) => call('projects:dialog', name, dialog),
+    chat: (name) => call('projects:chat', name),
+    setChat: (name, id) => call('projects:set-chat', name, id),
+    forgetDialog: (name, id) => call('projects:forget-dialog', name, id),
     role: (name, rel, role) => call('projects:role', name, rel, role),
     attach: (name, item, role) => call('projects:attach', name, item, role),
     // «Удалить проект»: 'trash' — в папку .trash проектов, 'erase' — стереть вместе с материалами и результатами
@@ -127,6 +133,7 @@ contextBridge.exposeInMainWorld('sysai', {
     read: (id) => call('chats:read', id),
     write: (doc) => call('chats:write', doc),
     delete: (id) => call('chats:delete', id),
+    onHidden: on('chats:hidden'),
   },
   // Вопрос системным окном (кнопки называет страница): ответ — номер нажатой кнопки
   ui: { confirm: (opts) => call('ui:confirm', opts) },

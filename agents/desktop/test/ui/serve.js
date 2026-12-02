@@ -27,6 +27,11 @@ function demo() {
   put('plc/Elevator.project', 'x'.repeat(5100000));
   put('_work/spec/project.spec.json', '{}');
   put('project.md', '# Элеватор Благовещенск\n');
+  // чат проекта — «Собрать проект элеватора»; второй разговор — просто разговор проекта
+  fs.mkdirSync(path.join(dir, '.sysai'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.sysai', 'dialogs.json'), JSON.stringify({ schema: 1, main: 's-work', dialogs: [
+    { id: 's-work', title: 'Собрать проект элеватора', updated: new Date().toISOString(), messages: 12 },
+    { id: 's-2', title: 'Разобрать пример', updated: new Date().toISOString(), messages: 3 }] }));
   fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({ stages: {
     materials: { state: 'done', note: '12 механизмов, 96 сигналов по Э3 и перечню' },
     decisions: { state: 'done', note: 'TM241CE40R + cMT3072X, OPC UA, стиль ОПО' },
@@ -49,8 +54,10 @@ function demo() {
   fs.writeFileSync(path.join(two, 'pipeline.json'), JSON.stringify({ stages: {
     materials: { state: 'done', note: 'Две линии: приёмка и сушка, у каждой свой шкаф' }, decisions: { state: 'done' },
   }, facts: { scope: 'full', order: 'sequential', units: [
-    { id: 'PLC1', title: 'ШУ-1 приёмка', controller: 'TM241CE40R', program: 'machine_expert', language: 'st', link: 'opcua', panel: 'cMT3072XH' },
-    { id: 'PLC2', title: 'ШУ-2 сушка', controller: 'T60S0T', program: 'haiwell_happy', language: 'ld', link: 'modbus_rtu', panel: 'MT8071iE' }] },
+    { id: 'PLC1', title: 'ШУ-1 приёмка', controller: 'TM241CE40R', program: 'machine_expert', language: 'st', link: 'opcua', panel: 'cMT3072XH',
+      choices: { languages: ['st', 'ld'], language_recommended: 'st', links: ['opcua', 'modbus_tcp'], link_recommended: 'opcua' } },
+    { id: 'PLC2', title: 'ШУ-2 сушка', controller: 'T60S0T', program: 'haiwell_happy', link: 'modbus_rtu', panel: 'MT8071iE',
+      choices: { links: ['modbus_rtu', 'modbus_tcp'], link_recommended: 'modbus_rtu' } }] },
   units: { PLC1: { plc: { state: 'done' }, build: { state: 'problem', note: 'Компиляция ждёт Machine Expert на ПК инженера' }, hmi: { state: 'done' } },
     PLC2: { plc: { state: 'work', note: 'LD: 14 механизмов, маршруты в блоке «Маршруты»' } } } }, null, 2));
   return new Projects(DEMO);
@@ -68,6 +75,9 @@ const RPC = {
   },
   'projects:create': (name, scope) => projects.create(String(name || ''), String(scope || 'full')),
   'projects:dialog': () => ({}),
+  'projects:chat': (name) => projects.chat(String(name || '')),
+  'projects:set-chat': (name, id) => projects.setChat(String(name || ''), String(id || '')),
+  'projects:forget-dialog': (name, id) => projects.forgetDialog(String(name || ''), String(id || '')),
 };
 
 http.createServer(async (req, res) => {

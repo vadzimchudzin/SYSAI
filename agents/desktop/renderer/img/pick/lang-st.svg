@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 56" width="96" height="56"><title>ST — структурный текст</title>
+<rect x="1" y="1" width="94" height="54" rx="5" fill="#1e2228" stroke="#3a414b"/>
+<g font-family="Consolas,Menlo,monospace" font-size="7.4">
+<text x="7" y="14"><tspan fill="#c678dd">IF</tspan><tspan fill="#e5c07b"> Start</tspan><tspan fill="#c678dd"> THEN</tspan></text>
+<text x="13" y="25"><tspan fill="#61afef">Motor</tspan><tspan fill="#abb2bf"> := </tspan><tspan fill="#d19a66">TRUE</tspan><tspan fill="#abb2bf">;</tspan></text>
+<text x="13" y="36"><tspan fill="#61afef">T1</tspan><tspan fill="#abb2bf">(IN:=</tspan><tspan fill="#e5c07b">Run</tspan><tspan fill="#abb2bf">);</tspan></text>
+<text x="7" y="47" fill="#c678dd">END_IF;</text></g>
+</svg>

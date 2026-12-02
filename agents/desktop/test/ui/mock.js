@@ -25,6 +25,8 @@
   const SESSIONS = [
     { sessionId: 's-work', title: 'Собрать проект элеватора по ТЗ и Э3', updatedAt: ago(2), cwd: PROJECT },
     { sessionId: 's-2', title: 'Разобрать пример проекта 2024 года', updatedAt: ago(90), cwd: PROJECT },
+    // сота роя в папке проекта: окно её не вело — в списке её быть не должно
+    { sessionId: 's-cell', title: 'Анализ PDF ТЗ для соты', updatedAt: ago(30), cwd: PROJECT },
     { sessionId: 's-3', title: 'Почему не открывается окно 12 на панели', updatedAt: ago(60 * 26) },
     { sessionId: 's-4', title: 'Сверить перечень сигналов с Э3 лист 7', updatedAt: ago(60 * 24 * 3) },
     { sessionId: 's-5', title: 'Экспорт тегов OPC UA для панели', updatedAt: ago(60 * 24 * 9) },
@@ -65,6 +67,9 @@
     }
     if (scene !== 'work') {
       u({ sessionUpdate: 'agent_message_chunk', content: text('Компиляция прошла: **0 ошибок**, 2 предупреждения (неиспользуемые переменные `GVL.tmp1`, `GVL.tmp2`).\n\n| Этап | Состояние |\n|---|---|\n| Программа ПЛК | готово |\n| Компиляция | готово |\n| Экраны | следующий |\n\nДальше — проверка в симуляции и экраны.') });
+      // окно само будит агента итогом роя — в чате это служебная карточка, а не пузырь человека
+      u({ sessionUpdate: 'user_message_chunk', content: text('Рой swarm-1796196137181 закончил. Ответили 0 из 4, с ошибкой 4, находок 0.\nПричина: Hermes не ответил за 120 с (session/new)\nОтчёт роя: C:\\Users\\user\\Documents\\SYSAI Проекты\\Elevator\\.sysai\\swarm\\swarm-1796196137181\\result.md\nНи одна сота не ответила: сделай эту часть сам, по механизмам по очереди. Не запускай рой снова, пока причина та же.') });
+      u({ sessionUpdate: 'agent_message_chunk', content: text('Рой не ответил — свожу механизмы сам, по очереди.') });
     }
     u({ sessionUpdate: 'usage_update', used: 48200, size: 200000 });
   }
@@ -210,6 +215,7 @@
     projects: {
       list: () => rpc('projects:list'), create: (n, s) => rpc('projects:create', n, s), info: (n) => rpc('projects:info', n),
       add: async () => ({}), tidy: async () => [], dialog: (n, d) => rpc('projects:dialog', n, d), role: async () => ({}), attach: async () => ({}),
+      chat: (n) => rpc('projects:chat', n), setChat: (n, id) => rpc('projects:set-chat', n, id), forgetDialog: (n, id) => rpc('projects:forget-dialog', n, id),
       delete: async (n, mode) => ({ name: n, mode, dialogs: 0, path: `/проекты/.trash/${n}` }),
     },
     // разговоры: на стенде живут в памяти страницы — как будто окно их уже записало

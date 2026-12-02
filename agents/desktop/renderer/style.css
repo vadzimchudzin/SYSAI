@@ -359,6 +359,8 @@ html[data-theme="light"] .upd-text span { color: var(--muted); }
 .live-strip .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .live-strip .n { color: var(--faint); flex: none; }
 .live-strip[hidden] { display: none; }
+.live-strip[data-kind="wait"] { color: var(--amber); }
+.live-strip[data-kind="wait"] .eq i { background: var(--amber); }
 @media (prefers-reduced-motion: reduce) { .live-strip::after { animation: none; } }
 
 /* ---------- composer ---------- */
@@ -521,6 +523,26 @@ html[data-theme="light"] .upd-text span { color: var(--muted); }
 .pj-chip:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--clay); }
 .pj-chip.on { background: var(--green-bg); box-shadow: inset 0 0 0 1px var(--green); font-weight: 600; cursor: default; }
 .pj-chip.off, .pj-chip:disabled { color: var(--faint); text-decoration: line-through; cursor: not-allowed; opacity: .7; }
+.pj-unit-hd { display: flex; align-items: center; gap: 12px; }
+.pj-plc { width: 72px; height: 48px; flex: none; border-radius: 6px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); padding: 4px; }
+.pj-unit-tx { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pj-unit-tx .k { color: var(--faint); font-size: 11px; } .pj-unit-tx b { color: var(--text); font-size: 13.5px; }
+.pj-unit-tx .sub { color: var(--muted); }
+.pj-prog { display: inline-flex; align-items: center; gap: 5px; color: var(--soft); } .pj-prog img { width: 16px; height: 16px; border-radius: 3px; }
+.pj-menu-row { align-items: flex-start; } .pj-menu-row .k { padding-top: 6px; }
+.pj-tiles { display: flex; flex-wrap: wrap; gap: 6px; }
+.pj-tile { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 92px; padding: 5px 5px 6px; border-radius: 7px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line2); color: var(--text); cursor: pointer; text-align: left; transition: box-shadow .1s, transform .1s; }
+.pj-tile img { width: 82px; height: 48px; border-radius: 4px; margin-bottom: 2px; }
+.pj-tile .nm { font-weight: 600; font-size: 11.5px; } .pj-tile .sub { font-size: 9.5px; color: var(--muted); line-height: 1.25; }
+.pj-tile:hover:not(:disabled) { box-shadow: inset 0 0 0 1.5px var(--clay); transform: translateY(-1px); }
+.pj-tile.rec { box-shadow: inset 0 0 0 1px var(--clay-line); }
+.pj-tile.on { background: var(--green-bg); box-shadow: inset 0 0 0 2px var(--green); cursor: default; }
+.pj-tile.off, .pj-tile:disabled { cursor: not-allowed; opacity: .45; filter: grayscale(1); }
+.pj-tile .pj-rec { position: absolute; top: -7px; right: 4px; font-size: 9px; box-shadow: 0 0 0 2px var(--card); }
+.pj-tiles { padding-top: 6px; }
+.pj-menu-next { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.pj-menu-next .sub { color: var(--muted); font-size: 11.5px; }
+.pj-rec.ok { background: var(--green); }
 .pj-rec { font-style: normal; font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--clay); color: #fff; text-transform: uppercase; letter-spacing: .03em; }
 /* «Что выбрано» — the decisions of the project as a tree */
 .pj-tree { flex: none; margin: 10px 12px 0; padding: 9px 11px 10px; border-radius: var(--r); background: var(--card); box-shadow: inset 0 0 0 1px var(--line); font-size: 12px; }
@@ -695,6 +717,12 @@ html[data-theme="light"] .upd-text span { color: var(--muted); }
 .pj-hint { padding: 4px 8px 8px; font-size: 12px; color: var(--faint); line-height: 1.45; }
 .pj-extra { display: flex; align-items: center; gap: 8px; margin: 6px 8px 4px; padding: 7px 10px; border-radius: var(--r-sm); background: var(--amber-bg); color: var(--amber); font-size: 12px; line-height: 1.4; }
 .pj-extra span { flex: 1; min-width: 0; } .pj-extra .btn { flex: none; }
+.ex-row.pj-chat { box-shadow: inset 3px 0 0 var(--green); background: var(--green-bg); }
+.ex-row.pj-chat .nm { color: var(--green); }
+/* чат проекта: вся работа над проектом идёт в нём — выделен зелёным, его пометка проекта тоже зелёная */
+.s-item.pj-chat { box-shadow: inset 3px 0 0 var(--green); background: var(--green-bg); color: var(--text); }
+.s-item.pj-chat:hover, .s-item.pj-chat.on { background: color-mix(in srgb, var(--green) 22%, transparent); }
+.s-item.pj-chat .s-project { color: var(--green); background: var(--green-bg); }
 .s-item .s-project { font-style: normal; font-size: 10.5px; font-weight: 600; letter-spacing: .02em; color: var(--clay); background: var(--clay-bg); border-radius: 4px; padding: 1px 5px; margin-right: 6px; vertical-align: 1px; }
 
 /* ---------- depth: light behind the conversation, a glass top bar, a composer that answers ---------- */
@@ -883,3 +911,13 @@ html[data-theme="light"] .stage-pill, html[data-theme="light"] .chip { backgroun
 .a2a-a-doing { margin-top: 6px; padding: 4px 7px; border-radius: 7px; background: var(--code-bg); font: 10.5px/1.45 var(--mono); color: var(--code-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .a2a-a-asked { margin-top: 5px; color: var(--amber); font-size: 11px; animation: a2a-blink 1.2s infinite; }
 @media (max-width: 980px) { .a2a-aside { display: none; } }
+
+/* служебное сообщение окна агенту (итог роя, «продолжай», повтор): не пузырь человека, а тихая карточка по центру */
+.msg.user.auto { align-self: stretch; max-width: none; align-items: center; }
+.msg.user.auto .bubble, html[data-theme="light"] .msg.user.auto .bubble { width: min(560px, 100%); padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--muted); font-size: 12px; white-space: normal; }
+.auto-card { border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); background: var(--card); font-size: 12px; }
+.auto-card > summary { display: flex; align-items: center; gap: 7px; padding: 6px 10px; cursor: pointer; list-style: none; }
+.auto-card > summary::-webkit-details-marker { display: none; }
+.auto-card > summary b { color: var(--soft); font-weight: 600; white-space: nowrap; }
+.auto-card > summary span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.auto-card .auto-full { padding: 0 10px 8px 30px; white-space: pre-wrap; color: var(--muted); font-size: 11.5px; line-height: 1.45; }

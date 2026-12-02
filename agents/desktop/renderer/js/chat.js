@@ -6,7 +6,8 @@ import { render as renderMd } from './md.js';
 
 import { describeTool, answeredError, builtProject, logoFor } from './toolname.mjs';
 import { split } from './chips.mjs';
-import { planFromTool } from './livebar.mjs';
+import { autoKind } from './autotext.mjs';
+import { planFromTool, mergePlan } from './livebar.mjs';
 
 export { describeTool, answeredError };
 
@@ -132,6 +133,16 @@ export class Conversation {
     return this.blocks[this.blocks.length - 1] || null;
   }
 
+  // последнее сказанное в разговоре: строки окна (notice) и размышления (thought) не в счёт — ход, закрытый
+  // ошибкой, оставляет после ответа красную строку, а решать «встал ли агент» надо по самому ответу
+  lastSaid() {
+    for (let i = this.blocks.length - 1; i >= 0; i -= 1) {
+      const b = this.blocks[i];
+      if (b && b.type !== 'notice' && b.type !== 'thought') return b;
+    }
+    return null;
+  }
+
   _push(block) {
     this.blocks.push(block);
     if (this.working && this.working.isConnected) this.root.insertBefore(block.el, this.working);
@@ -213,8 +224,18 @@ export class Conversation {
     // what the window adds to the prompt for the agent (paths of attachments) is not shown twice
     if (b.rec) { b.rec.text = b.text; b.rec.files = b.files.map((f) => ({ name: f.name, path: f.path || '' })); }
     const shown = split(b.text); // плашки задач (chips.mjs): поручение агенту в чате не разворачивается
-    b.bubble.textContent = shown.text.replace(/\n*(\[Вложения: [^\]]*\]\s*)?(\[Большие файлы[^\]]*\]\s*)?$/, '').trim();
-    b.bubble.hidden = !b.bubble.textContent;
+    const said = shown.text.replace(/\n*(\[Вложения: [^\]]*\]\s*)?(\[Большие файлы[^\]]*\]\s*)?$/, '').trim();
+    // окно написало агенту само (итог роя, «продолжай», повтор): это не пузырь человека, а служебная карточка
+    const auto = !b.files.length && !shown.labels.length ? autoKind(said) : null;
+    b.auto = auto ? auto.kind : '';
+    b.el.classList.toggle('auto', Boolean(auto));
+    if (auto) {
+      clear(b.bubble);
+      b.bubble.append(h('details', { class: 'auto-card' },
+        h('summary', {}, icon(auto.icon, 'sm'), h('b', { text: auto.title }), auto.line ? h('span', { text: auto.line }) : null),
+        h('div', { class: 'auto-full', text: said })));
+    } else b.bubble.textContent = said;
+    b.bubble.hidden = !said;
     clear(b.filesEl);
     for (const label of shown.labels) b.filesEl.append(h('span', { class: 'file-chip task-chip', title: 'Поручение агенту' }, icon('spark', 'sm'), h('span', { text: label })));
     for (const f of b.files) {
@@ -539,7 +560,10 @@ export class Conversation {
     else if (stopReason === 'cancelled') this.notice('Остановлено.');
     else if (stopReason === 'max_tokens') this.notice('Ответ оборвался: модель упёрлась в предел длины ответа. Попросите продолжить.', 'warn');
     else if (stopReason === 'max_turn_requests') this.notice('Агент сделал слишком много шагов подряд и остановился. Попросите продолжить.', 'warn');
-    else if (stopReason === 'refusal') this.notice('Модель отказалась отвечать на это.', 'warn');
+    else if (stopReason === 'refusal' && this.lastSaid() && this.lastSaid().type === 'user') {
+      // Hermes не нашёл сессию и не сказал ни слова — это не отказ модели (app.js продолжит в новой сессии)
+      this.notice('Агент не нашёл сессию разговора — продолжаю в новой, с историей разговора.', 'warn');
+    } else if (stopReason === 'refusal') this.notice('Модель отказалась отвечать на это.', 'warn');
     // прошлые красные строки уходят, когда ход кончился без ошибки: починили — и ошибка больше не висит
     if (!error) this.clearErrors();
     this._changed('running');
@@ -549,9 +573,14 @@ export class Conversation {
   // Hermes ведёт список дел инструментом todo: он и есть план над полем ввода (если ACP «plan» не пришёл)
   _todoPlan(u) {
     const t = this.tools.get(u.toolCallId);
-    const entries = planFromTool(t ? t.data : u);
+    const data = t ? t.data : u;
+    // этап проекта сдвинулся — окно перечитает ход проекта для плана над полем
+    if (/plc_stage_update/.test(String(data.title || '')) && data.status === 'completed') this._changed('stages');
+    const entries = planFromTool(data);
     if (!entries) return;
-    this.plan = entries;
+    let input = data.rawInput;
+    if (typeof input === 'string') { try { input = JSON.parse(input); } catch { input = null; } }
+    this.plan = mergePlan(this.plan, entries, Boolean(input && input.merge));
     this._changed('plan');
   }
 

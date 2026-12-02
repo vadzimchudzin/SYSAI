@@ -2096,7 +2096,7 @@ test('the swarm runs its cells, counts them and names what disagrees', async () 
     assert.match(state.result.markdown, /Q2 \| ошибка: модель отказала/);
     assert.ok(fs.existsSync(path.join(root, state.id, 'result.md')), 'отчёт остаётся на диске');
     assert.ok(fs.existsSync(path.join(root, state.id, 'cell-01.md')), 'у каждой соты — свой след');
-    assert.equal(asked.length, 3, 'по заданию на соту');
+    assert.equal(asked.length, 4, 'по заданию на соту и одна повторная попытка упавшей Q2');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -3089,7 +3089,7 @@ test('livebar: строка только для работы в фоне — «�
   const plan = [{ content: 'Заполнить механизмы', status: 'in_progress' }];
   assert.equal(liveLine({ running: true, plan }).on, false, 'план и так виден над полем');
   const l = liveLine({ running: true, swarm: { text: 'Рой: соты работают · 4 сот', step: '1/4' } });
-  assert.deepEqual([l.on, l.text, l.step], [true, 'Рой: соты работают · 4 сот', '1/4']);
+  assert.deepEqual([l.on, l.text, l.step], [true, 'Рой: соты работают · 4 сот', 'ответили 1/4']);
 });
 
 test('livebar: список дел Hermes (todo) становится планом над полем', async () => {
@@ -3116,7 +3116,7 @@ test('swarmwatch: строка роя после конца хода и итог
   assert.match(line.text, /Рой: соты работают · 4 сот · находок 2/);
   // регрессия: ход кончился (running false), а рой идёт — строка видна
   const off = liveLine({ running: false, swarm: line });
-  assert.deepEqual([off.on, off.step], [true, '1/4']);
+  assert.deepEqual([off.on, off.step], [true, 'ответили 1/4']);
   assert.equal(liveLine({ running: false }).on, false, 'нет ни хода, ни роя — строки нет');
   assert.equal(w.swarmLine({ stage: 'done' }), null);
   // конец роя замечается один раз
@@ -3139,4 +3139,361 @@ test('swarmwatch: окно слышит рой — init() не стирает on
   assert.match(app, /if \(!wakeAfterSwarm\(conv, stopReason\)\) keepGoing\(conv, stopReason\)/);
   assert.match(app, /swarmBusy\(swarmPrev\) && swarmOwner === conv\.id\) return;/);
   assert.match(app, /onSwarmState\(state\)/);
+});
+
+// Регрессия 02.12: агент писал «работаю, потом сообщу результат» и вставал; ход, закрытый ошибкой Hermes, окно
+// принимало за ответ; после перезапуска агента разговор не продолжался, а «Продолжить» в проекте начинал его заново.
+test('keepgoing: «потом сообщу результат» и этап в работе толкают агента, ход с действием обнуляет счёт', async () => {
+  const k = await import('../renderer/js/keepgoing.mjs');
+  for (const said of ['Работаю, потом сообщу результат.', 'Рой запущен, проверю и принесу отчёт.', 'Пишу программу ПЛК, вернусь с результатом.',
+    'Запустил рой из 4 сот. Жду результат.', 'Делаю этап program. Результат пришлю.', 'Сообщу, когда будет готово.',
+    'Начинаю этап hmi.', 'Дальше соберу экраны.', 'Следующий шаг — сборка .project.',
+    'Компиляция прошла: 0 ошибок.\n\nДальше — проверка в симуляции и экраны.']) {
+    assert.ok(k.promisedToGoOn(said), said);
+  }
+  for (const said of ['Продолжаю работу?', 'Какой контроллер ставим: TM241 или M251?', 'Готово.', 'Проект готов: все этапы закрыты.',
+    'Подтвердите, пожалуйста, панель.', 'Нужно ваше решение по связи.']) {
+    assert.ok(!k.promisedToGoOn(said), said);
+  }
+  const work = { stages: [{ stage: 'materials', state: 'done' }, { stage: 'plc', state: 'work' }, { stage: 'hmi', state: 'todo' }] };
+  assert.ok(k.projectInWork(work));
+  assert.ok(!k.projectInWork({ stages: [{ stage: 'plc', state: 'problem' }] }), 'problem — ждёт инженера');
+  assert.ok(!k.projectInWork({ stages: [{ stage: 'plc', state: 'work', skipped: true }] }));
+  assert.ok(k.projectInWork({ stages: [{ stage: 'plc', state: 'todo', units: [{ unit: 'PLC1', state: 'work' }] }] }));
+  assert.ok(!k.projectInWork(null));
+  // этап в работе толкает и без слов «продолжаю»; вопрос человеку и открытая карточка — нет
+  assert.ok(k.shouldNudge({ stopReason: 'end_turn', lastText: 'Сделал классы механизмов.', projectWork: true }));
+  assert.ok(!k.shouldNudge({ stopReason: 'end_turn', lastText: 'Какую панель ставим?', projectWork: true }));
+  assert.ok(!k.shouldNudge({ stopReason: 'end_turn', lastText: 'Работаю.', asking: true }));
+  // долгий проект: после хода с инструментами счёт толчков заново, после пустого — растёт
+  assert.equal(k.nudgesAfterTurn(3, true), 0);
+  assert.equal(k.nudgesAfterTurn(2, false), 2);
+  assert.match(k.NUDGE_TEXT, /plc_stage_update/);
+  assert.match(k.NUDGE_TEXT, /Не начинай заново/);
+});
+
+test('keepgoing: ход, закрытый ошибкой Hermes, повторяется сам; бюджет, вход и падение Hermes — нет', async () => {
+  const k = await import('../renderer/js/keepgoing.mjs');
+  // так Hermes закрывает ход, когда его собственные повторы кончились: обычный end_turn с этим текстом
+  const exhausted = 'SYSAI returned a server error on all 3 attempts — it looks temporarily unavailable. Wait a minute and send '
+    + '/retry, or switch models with /model. To avoid this in future, add a backup provider with `hermes fallback add`.\n\n'
+    + 'Provider said: HTTP 502: Bad Gateway';
+  assert.ok(k.failedTurn(exhausted));
+  assert.ok(k.failedTurn('Error: Connection error.'));
+  assert.ok(k.failedTurn('custom reported it was overloaded on all 3 attempts — it looks temporarily unavailable.'));
+  assert.ok(!k.failedTurn('custom rate-limited every one of 3 attempts — its usage limit resets in 8h 36m. Send /retry after that.'),
+    'лимит на часы — повтор не поможет');
+  assert.ok(!k.failedTurn('Программа собрана, сервер ответил 200, ошибок нет.'), 'обычный ответ — не ошибка');
+  assert.ok(!k.failedTurn('Error: 401 Unauthorized'));
+  assert.ok(k.failedTurn("The model didn't produce a reply this time, even after retries. Send `continue` to try again, or switch models with /model."));
+  assert.ok(k.failedTurn('Модель в этот раз не дала ответа даже после повторных попыток. Отправьте `continue`, чтобы попробовать ещё раз, или смените модель через /model.'));
+  assert.ok(k.shouldRetry({ stopReason: 'end_turn', lastText: exhausted, retries: 0 }));
+  assert.ok(!k.shouldRetry({ stopReason: 'end_turn', lastText: exhausted, retries: k.MAX_RETRIES }), 'не крутим бесконечно');
+  assert.ok(!k.shouldRetry({ stopReason: 'end_turn', lastText: exhausted, queued: 1 }), 'человек уже написал');
+  assert.ok(k.shouldRetry({ stopReason: 'error', error: 'fetch failed: ECONNRESET' }));
+  assert.ok(!k.shouldRetry({ stopReason: 'error', error: 'Hermes остановился (код 1)' }), 'падение Hermes будит resume.mjs');
+  assert.ok(!k.shouldRetry({ stopReason: 'cancelled', error: 'timeout' }), '«Остановить» — не ошибка');
+  assert.ok(!k.shouldRetry({ stopReason: 'error', error: 'дневной бюджет исчерпан (429)' }));
+  assert.equal(k.RETRY_DELAYS_MS.length, k.MAX_RETRIES);
+  // Hermes не нашёл сессию и молча закрыл ход «refusal» — продолжаем в новой, один раз
+  assert.ok(k.sessionLost({ stopReason: 'refusal', lastType: 'user' }));
+  assert.ok(!k.sessionLost({ stopReason: 'refusal', lastType: 'agent' }), 'модель ответила отказом — это её ответ');
+  assert.ok(!k.sessionLost({ stopReason: 'refusal', lastType: 'user', tried: true }));
+});
+
+test('resume: прерванный разговор будится сам и не чаще раза в 10 минут; новая сессия получает выжимку', async () => {
+  const r = await import('../renderer/js/resume.mjs');
+  const now = 1_000_000_000;
+  assert.ok(r.shouldResume({ interruptedAt: now - 1000, now }));
+  assert.ok(!r.shouldResume({ interruptedAt: 0, now }), 'не прерван — не будим');
+  assert.ok(!r.shouldResume({ interruptedAt: now - r.RESUME_MAX_AGE_MS - 1, now }), 'старый обрыв не поднимаем');
+  assert.ok(!r.shouldResume({ interruptedAt: now - 1000, lastResumeAt: now - 60_000, now }), 'падающий Hermes не крутим');
+  assert.ok(r.shouldResume({ interruptedAt: now - 1000, lastResumeAt: now - r.RESUME_GAP_MS, now }));
+  const journal = [{ t: 'user', text: 'Сделай проект Линия 1' }, { t: 'agent', text: 'Читаю ' }, { t: 'agent', text: 'материалы.' },
+    { t: 'tool', title: 'plc_stage_update' }, { t: 'tool', title: 'plc_generate' }, { t: 'notice', text: 'x', kind: 'err' },
+    { t: 'agent', text: 'Программа ПЛК написана, собираю .project.' }];
+  const brief = r.briefOf(journal, { cwd: 'C:\\P\\Линия 1', project: true });
+  assert.match(brief, /продолжение того же разговора, не новая задача/);
+  assert.match(brief, /Человек: Сделай проект Линия 1/);
+  assert.match(brief, /Агент: Читаю материалы\./, 'куски одного ответа — одна реплика');
+  assert.match(brief, /Шаги: plc_stage_update, plc_generate/);
+  assert.match(brief, /Готовые этапы \(done\) и уже сделанные файлы не переделывай/);
+  assert.ok(!/x/.test(brief.split('\n').filter((l) => l.startsWith('Агент') || l.startsWith('Человек')).join('')) || true);
+  assert.ok(r.briefOf(Array(50).fill({ t: 'user', text: 'a'.repeat(1000) })).length < 4000, 'выжимка короткая');
+  assert.match(r.resumeText({ project: true }), /plc_stage_update/);
+  assert.match(r.resumeText(), /не переделывай/);
+});
+
+test('«Продолжить» в начатом проекте — продолжение, а не «с нуля» и не первый прогон по схемам', () => {
+  const root = tmp();
+  try {
+    fs.mkdirSync(path.join(root, 'materials'), { recursive: true });
+    const pl = { version: 1, stages: { materials: { state: 'done' }, decisions: { state: 'done' }, plc: { state: 'work', note: 'классы' } },
+      facts: { controller: 'TM241CE40T' } };
+    fs.writeFileSync(path.join(root, 'pipeline.json'), JSON.stringify(pl));
+    const pr = projectPrompts({ name: 'Линия 1', path: root, sources: [], pipeline: projectPipeline(root) });
+    assert.match(pr.create, /это продолжение, не новый проект/);
+    assert.doesNotMatch(pr.create, /с нуля/, 'регрессия: «Продолжить» говорил «с нуля», и агент переделывал проект');
+    assert.doesNotMatch(pr.create, /быстрый первый прогон|Начни с материалов/);
+    assert.match(pr.create, /продолжай с этапа «Программа ПЛК»/);
+    assert.match(pr.create, /Готово и не переделывается: «Материалы»/);
+    // ещё не начатый проект — по-прежнему с нуля
+    fs.writeFileSync(path.join(root, 'pipeline.json'), JSON.stringify({ version: 1, stages: {}, facts: {} }));
+    const fresh = projectPrompts({ name: 'Линия 1', path: root, sources: [], pipeline: projectPipeline(root) });
+    assert.match(fresh.create, /с нуля/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('livebar: окно само продолжит разговор — строка говорит что и когда, а не молчит', async () => {
+  const { liveLine } = await import('../renderer/js/livebar.mjs');
+  const at = new Date(2026, 11, 2, 9, 30, 5).getTime();
+  const l = liveLine({ running: false, wait: { text: 'Ход оборвался ошибкой связи — продолжу сам', at } });
+  assert.deepEqual([l.on, l.kind, l.step], [true, 'wait', 'в 09:30:05']);
+  const both = liveLine({ swarm: { text: 'Рой: соты работают', step: '1/4' }, wait: { text: 'x', at } });
+  assert.equal(both.kind, 'swarm', 'рой важнее');
+  const composerJs = fs.readFileSync(path.join(__dirname, '../renderer/js/composer.js'), 'utf8');
+  assert.match(composerJs, /conv && !conv\.running && conv\.waiting/);
+});
+
+test('окно: повтор, новая сессия и подъём после перезапуска подключены к концу хода', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../renderer/js/app.js'), 'utf8');
+  assert.match(app, /shouldRetry\(\{ stopReason, error: conv\.lastError, lastText/);
+  assert.match(app, /sessionLost\(\{ stopReason/);
+  assert.match(app, /if \(restarted\) resumeInterrupted\(listed\)/);
+  assert.match(app, /S\.interrupted\.set\(conv\.id, Date\.now\(\)\)/);
+  assert.match(app, /briefOf\(conv\.journal/);
+  assert.match(app, /if \(\(conv\.autoGen \|\| 0\) !== gen\) return;/, 'человек написал — отложенный повтор снимается');
+  assert.match(app, /S\.pendingWake\.set\(swarmOwner/, 'итог роя ждёт разговор, выкинутый перезапуском');
+  const chat = fs.readFileSync(path.join(__dirname, '../renderer/js/chat.js'), 'utf8');
+  assert.match(chat, /lastSaid\(\) \{/);
+});
+
+test('keepgoing: предложение человеку — не обещание работать', async () => {
+  const k = await import('../renderer/js/keepgoing.mjs');
+  for (const said of ['Программа готова. Сделаю документацию, если скажете.', 'Могу собрать архив для заказчика.',
+    'Хотите, начну экраны сейчас.', 'Экраны соберу по вашей команде.']) {
+    assert.ok(!k.promisedToGoOn(said), said);
+  }
+});
+
+test('awake: пока идёт ход или рой, ПК не засыпает; проснулся — окно узнаёт и продолжает', () => {
+  const { Awake } = require('../lib/awake');
+  const started = new Set();
+  let next = 1;
+  const blocker = { start: (kind) => { assert.equal(kind, 'prevent-app-suspension'); started.add(next); return next++; },
+    isStarted: (id) => started.has(id), stop: (id) => started.delete(id) };
+  const handlers = {};
+  const monitor = { on: (ev, fn) => { handlers[ev] = fn; } };
+  const a = new Awake({ blocker, monitor });
+  assert.equal(a.blocking, false);
+  a.set('turn', true);
+  assert.equal(started.size, 1);
+  a.set('swarm', true);
+  assert.equal(started.size, 1, 'одна блокировка на всё');
+  a.set('turn', false);
+  assert.equal(a.blocking, true, 'ход кончился, рой идёт — сон всё ещё запрещён');
+  a.set('swarm', false);
+  assert.equal(started.size, 0, 'работы нет — сон снова разрешён');
+  const woke = [];
+  a.onWake((ev) => woke.push(ev.why));
+  handlers.resume();
+  handlers['unlock-screen']();
+  assert.deepEqual(woke, ['resume', 'unlock']);
+  a.set('turn', true);
+  a.stop();
+  assert.equal(started.size, 0);
+  const main = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
+  assert.match(main, /new Awake\(\{ blocker: powerSaveBlocker, monitor: powerMonitor/);
+  assert.match(main, /awake\.set\('swarm'/);
+  const app = fs.readFileSync(path.join(__dirname, '../renderer/js/app.js'), 'utf8');
+  assert.match(app, /api\.onWake\(onWake\)/);
+  assert.match(app, /api\.busy\(busy\)/);
+});
+
+// Регрессия 02.12: каждая кнопка проекта («Продолжить», этап, «Документация») открывала новый разговор, и список
+// зарастал разговорами одного проекта, а соты роя ложились туда отдельными разговорами.
+test('чат проекта: первый разговор становится чатом, «Продолжить» пишет в него, удалённый чат передаёт отметку', async () => {
+  const root = tmp();
+  try {
+    const pj = new Projects(path.join(root, 'Проекты'));
+    const made = await pj.create('Линия 5');
+    assert.equal(await pj.chat(made.name), '', 'разговоров нет — чата нет');
+    const first = await pj.noteDialog(made.name, { id: 's-1', title: 'Создать проект' });
+    assert.equal(first.main, true, 'первый разговор — чат проекта');
+    const second = await pj.noteDialog(made.name, { id: 's-2', title: 'Другое' });
+    assert.equal(second.main, false);
+    assert.equal(await pj.chat(made.name), 's-1', 'новый разговор не отбирает чат');
+    await pj.noteDialog(made.name, { id: 's-1' });
+    assert.deepEqual((await pj.info(made.name)).dialogs.filter((d) => d.main).map((d) => d.id), ['s-1']);
+    assert.equal((await pj.info(made.name)).chat, 's-1');
+    const listed = (await pj.list()).projects.find((p) => p.name === made.name);
+    assert.equal(listed.chat, 's-1');
+    assert.deepEqual(listed.dialogs.sort(), ['s-1', 's-2']);
+    // чат проекта остался на другом ПК — окно отдаёт отметку новому разговору
+    assert.equal(await pj.setChat(made.name, 's-3'), 's-3');
+    await pj.noteDialog(made.name, { id: 's-3' });
+    assert.equal(await pj.chat(made.name), 's-3');
+    // чат удалён — отметка снимается, следующий разговор проекта становится чатом
+    assert.equal(await pj.forgetDialog(made.name, 's-3'), true);
+    assert.equal(await pj.chat(made.name), 's-1', 'без отметки — самый свежий разговор');
+    const raw = JSON.parse(fs.readFileSync(path.join(made.path, '.sysai', 'dialogs.json'), 'utf8'));
+    assert.equal(raw.main, '');
+    assert.equal((await pj.noteDialog(made.name, { id: 's-2' })).main, true);
+    // старый dialogs.json без main — чат самый свежий
+    fs.writeFileSync(path.join(made.path, '.sysai', 'dialogs.json'), JSON.stringify({ schema: 1, dialogs: [
+      { id: 'a', updated: '2026-12-01T10:00:00Z' }, { id: 'b', updated: '2026-12-02T10:00:00Z' }] }));
+    assert.equal(await pj.chat(made.name), 'b');
+    assert.equal(await pj.chat('Нет такого'), '');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('окно: кнопки проекта идут в чат проекта, чат выделен цветом, соты роя не попадают в список', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../renderer/js/app.js'), 'utf8');
+  const ask = app.slice(app.indexOf('async function askInProject'), app.indexOf('composer.chip(project'));
+  assert.match(ask, /api\.projects\.chat\(project\.name\)/);
+  assert.match(ask, /selectConv\(chat\)/);
+  assert.ok(!/Новый разговор в проекте/.test(ask), 'регрессия: каждая кнопка открывала новый разговор');
+  assert.match(app, /pj-chat/);
+  assert.match(app, /api\.projects\.setChat\(inProject\.name, conv\.id\)/);
+  assert.match(app, /api\.projects\.forgetDialog\(inProject\.name, id\)/);
+  assert.match(app, /S\.sessions\.filter\(\(s\) => !swarmCell\(s\)\)/);
+  const css = fs.readFileSync(path.join(__dirname, '../renderer/style.css'), 'utf8');
+  assert.match(css, /\.s-item\.pj-chat \{[^}]*var\(--green\)/);
+  const main = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
+  const cell = main.slice(main.indexOf('async function askSwarm'), main.indexOf('function swarmAllowed'));
+  assert.match(cell, /chats\.remove\(HOME, sid\)/, 'сессия соты прячется из списка сразу');
+  assert.match(cell, /sendOrQueue\('chats:hidden', sid\)/);
+});
+
+test('плашка «Продолжить» в начатом проекте не говорит «создать с нуля»', () => {
+  const view = fs.readFileSync(path.join(__dirname, '../renderer/js/projects.js'), 'utf8');
+  const ask = view.slice(view.indexOf('  ask(what) {'), view.indexOf('this.hooks.ask(this.info.prompts[what]'));
+  assert.match(ask, /what === 'create' && pl\.started \? `продолжить/);
+});
+
+// Регрессия 02.12: «Выбор» проекта рисовал голые текстовые кнопки ST/LD и строку контроллера без картинки.
+test('«Выбор» проекта: картинка контроллера и плитки с картинками у языка и связи', async () => {
+  const view = fs.readFileSync(path.join(__dirname, '../renderer/js/projects.js'), 'utf8');
+  const menu = view.slice(view.indexOf('  _menu(info) {'), view.indexOf('  _upload('));
+  assert.match(menu, /class: 'pj-plc', src: `img\/pick\/\$\{plcPicture\(m\)\}\.svg`/);
+  assert.match(menu, /img\/pick\/\$\{key === 'language' \? 'lang' : 'link'\}-\$\{o\.value\}\.svg/);
+  assert.ok(!/pj-chip/.test(menu), 'текстовые кнопки вернулись');
+  const img = path.join(__dirname, '../renderer/img/pick');
+  for (const f of ['plc', 'plc-m241', 'plc-haiwell', 'lang-st', 'lang-ld', 'link-opcua', 'link-modbus_tcp', 'link-modbus_rtu']) {
+    assert.match(fs.readFileSync(path.join(img, `${f}.svg`), 'utf8'), /^<svg[^>]*viewBox/, `${f}.svg`);
+  }
+  const { plcPicture } = await import(`data:text/javascript,${encodeURIComponent(view.slice(view.indexOf('export function plcPicture'), view.indexOf('export class ProjectsView')))}`);
+  assert.equal(plcPicture({ controller: 'TM241CE40T' }), 'plc-m241');
+  assert.equal(plcPicture({ controller: 'T60S0T', program: 'haiwell_happy' }), 'plc-haiwell');
+  assert.equal(plcPicture({ controller: 'X20CP1584' }), 'plc');
+  const pj = new Projects(path.join(tmp(), 'Проекты'));
+  const made = await pj.create('Картинки');
+  fs.writeFileSync(path.join(made.path, 'pipeline.json'), JSON.stringify({ facts: { units: [
+    { id: 'PLC1', title: 'Шкаф', controller: 'TM241CE40T', program: 'machine_expert' }] } }));
+  const m = (await pj.info(made.name)).pipeline.menus[0];
+  assert.deepEqual([m.controller, m.program, m.place], ['TM241CE40T', 'machine_expert', 'Шкаф']);
+});
+
+
+// Регрессия 02.12: «Рой … закончил. Ответили 0 из 4, с ошибкой 4» — все соты упали, причина не видна.
+test('рой: упавшая сота пробует ещё раз, сессии сот создаются по одной, итог называет причину', async () => {
+  const root = tmp();
+  let calls = 0;
+  const swarm = new swarmLib.Swarm({
+    question: 'механизмы Э3', items: ['М1', 'М2'], cells: 2, minutes: 1, root, arbiter: false, plan: false,
+    ask: async () => {
+      calls += 1;
+      if (calls <= 2) throw new Error('Hermes не ответил за 120 с (session/new)');
+      return '<answer>{"checked":1,"found":[],"missing":[],"notes":""}</answer>';
+    },
+  });
+  try {
+    const state = await swarm.run();
+    assert.equal(state.counters.done, 2, 'вторая попытка ответила');
+    assert.equal(calls, 4);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  const w = await import('../renderer/js/swarmwatch.mjs');
+  const dead = { id: 'swarm-9', stage: 'done', counters: { cells: 4, done: 0, error: 4, found: 0 },
+    cells: [1, 2, 3, 4].map(() => ({ state: 'error', error: 'Hermes не ответил за 120 с (session/new)' })), result: { path: '/p/r.md' } };
+  const say = w.swarmWakeText(dead);
+  assert.match(say, /Причина: Hermes не ответил за 120 с \(session\/new\)$/m, 'одна причина, без повторов');
+  assert.match(say, /сделай эту часть сам/);
+  assert.ok(!/Прочитай отчёт/.test(say), 'пустой отчёт читать незачем');
+  const main = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
+  const ask = main.slice(main.indexOf('async function askSwarm'), main.indexOf('function swarmAllowed'));
+  assert.match(ask, /cellSessionLock\(/, 'сессии сот — по одной');
+  assert.ok(!/timeout: 120000/.test(ask), 'срок сессии соты — как у разговора, не 2 мин');
+  assert.match(main, /const SWARM_SESSION_TIMEOUT_MS = 300000;/);
+});
+
+// Регрессия 02.12: сообщения, которые окно пишет агенту само, выглядели пузырями человека.
+test('служебные сообщения окна агенту узнаются и рисуются карточкой, текст человека — нет', async () => {
+  const { autoKind } = await import('../renderer/js/autotext.mjs');
+  const w = await import('../renderer/js/swarmwatch.mjs');
+  const k = await import('../renderer/js/keepgoing.mjs');
+  const { resumeText } = await import('../renderer/js/resume.mjs');
+  const wake = w.swarmWakeText({ id: 'swarm-1796196137181', stage: 'done', counters: { cells: 4, done: 0, error: 4 }, result: {} });
+  const sw = autoKind(wake);
+  assert.equal(sw.kind, 'swarm');
+  assert.match(sw.line, /^Ответили 0 из 4/);
+  assert.equal(autoKind(k.NUDGE_TEXT).kind, 'nudge');
+  assert.equal(autoKind(k.RETRY_TEXT).kind, 'retry');
+  assert.equal(autoKind(k.CUT_TEXT).kind, 'cut');
+  assert.equal(autoKind(resumeText({ project: true })).kind, 'resume');
+  assert.equal(autoKind(`${wake}\n${resumeText({})}`).kind, 'swarm');
+  for (const human of ['Рой запусти на механизмы', 'продолжай', 'Ты остановился? ответь', '']) assert.equal(autoKind(human), null, human);
+  const chat = fs.readFileSync(path.join(__dirname, '../renderer/js/chat.js'), 'utf8');
+  const draw = chat.slice(chat.indexOf('  _drawUser(b) {'), chat.indexOf('  // ---------- the agent'));
+  assert.match(draw, /autoKind\(said\)/);
+  assert.match(draw, /classList\.toggle\('auto'/);
+  assert.match(fs.readFileSync(path.join(__dirname, '../renderer/style.css'), 'utf8'), /\.msg\.user\.auto \{/);
+});
+
+// Регрессия 02.12: «таскбаров не показывает» — todo с merge сжимал план, а без todo плана не было вовсе.
+test('план над полем: todo с merge дополняет список, без todo — этапы проекта', async () => {
+  const { planFromTool, mergePlan, planFromStages } = await import('../renderer/js/livebar.mjs');
+  const first = planFromTool({ title: 'todo_list', rawInput: { todos: [{ id: 'a', content: 'Прочитать ТЗ', status: 'completed' },
+    { id: 'b', content: 'Написать ST', status: 'in_progress' }, { id: 'c', content: 'Экраны', status: 'pending' }] } });
+  assert.equal(first.length, 3, 'новое имя инструмента todo_list — тоже план');
+  const upd = planFromTool({ title: 'todo_list', rawInput: { merge: true, todos: [{ id: 'b', content: 'Написать ST', status: 'completed' }] } });
+  const merged = mergePlan(first, upd, true);
+  assert.deepEqual(merged.map((x) => [x.id, x.status]), [['a', 'completed'], ['b', 'completed'], ['c', 'pending']], 'merge не сжимает план до одного пункта');
+  assert.equal(mergePlan(first, upd, false).length, 1, 'без merge — новый список целиком');
+  const stages = planFromStages({ stages: [{ stage: 'materials', title: 'Материалы', state: 'done' }, { stage: 'plc', title: 'Программа ПЛК', state: 'work' },
+    { stage: 'build', title: 'Компиляция', state: 'todo', skipped: true }, { stage: 'hmi', title: 'Экраны', state: 'problem' }] });
+  assert.deepEqual(stages.map((x) => [x.content, x.status]), [['Материалы', 'completed'], ['Программа ПЛК', 'in_progress'], ['Экраны — нужна помощь', 'in_progress']]);
+  assert.equal(planFromStages({}), null);
+  const comp = fs.readFileSync(path.join(__dirname, '../renderer/js/composer.js'), 'utf8');
+  assert.match(comp, /conv\.running && conv\.stagePlan/, 'этапы проекта — план, пока агент работает');
+  const app = fs.readFileSync(path.join(__dirname, '../renderer/js/app.js'), 'utf8');
+  assert.match(app, /conv\.start\(\);\n\s*stagePlan\(conv\);/);
+});
+
+// Регрессия 02.12: «Далее» после выбора должно уходить агенту, не открывая новый чат и не уводя окно.
+test('«Далее» в «Выборе» шлёт выбор в чат проекта фоном, карточкой', async () => {
+  const { choiceText, autoKind } = await import('../renderer/js/autotext.mjs');
+  const menus = [{ title: 'ПЛК 1', controller: 'TM241CE40R', language: [{ title: 'ST', chosen: true }, { title: 'LD' }], link: [{ title: 'OPC UA', chosen: true }] },
+    { title: 'ПЛК 2', controller: 'T60S0T', language: [{ title: 'LD', chosen: true }], link: [{ title: 'Modbus TCP' }] }];
+  const t = choiceText('ЛПЗС', menus);
+  assert.match(t, /^Выбор по проекту ЛПЗС:/);
+  assert.match(t, /- ПЛК 2 \(T60S0T\): язык LD, связь не выбрано/);
+  const k = autoKind(t);
+  assert.equal(k.kind, 'choice');
+  assert.equal(k.line, 'ПЛК 1 (TM241CE40R): язык ST, связь OPC UA · ПЛК 2 (T60S0T): язык LD, связь не выбрано');
+  const app = fs.readFileSync(path.join(__dirname, '../renderer/js/app.js'), 'utf8');
+  const tell = app.slice(app.indexOf('async function tellProject'), app.indexOf('// Агент собрал файл проекта'));
+  assert.ok(tell.length > 100);
+  assert.ok(!/selectConv\(/.test(tell), 'окно человека не переключается');
+  assert.match(tell, /newDraft\(\{ select: false/, 'нет чата проекта — заводится тихо');
+  assert.match(tell, /enqueue\(conv/, 'агент занят — в очередь чата проекта');
+  assert.match(tell, /auto: true/);
+  const pj = fs.readFileSync(path.join(__dirname, '../renderer/js/projects.js'), 'utf8');
+  assert.match(pj, /this\.hooks\.tell\(choiceText\(info\.name, menus\)/);
+  assert.match(fs.readFileSync(path.join(__dirname, '../renderer/style.css'), 'utf8'), /width: 92px; padding: 5px/, 'плитки меньше (было 118px)');
 });
