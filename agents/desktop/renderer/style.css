@@ -909,3 +909,13 @@ html[data-theme="light"] .stage-pill, html[data-theme="light"] .chip { backgroun
 .a2a-a-doing { margin-top: 6px; padding: 4px 7px; border-radius: 7px; background: var(--code-bg); font: 10.5px/1.45 var(--mono); color: var(--code-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .a2a-a-asked { margin-top: 5px; color: var(--amber); font-size: 11px; animation: a2a-blink 1.2s infinite; }
 @media (max-width: 980px) { .a2a-aside { display: none; } }
+
+/* служебное сообщение окна агенту (итог роя, «продолжай», повтор): не пузырь человека, а тихая карточка по центру */
+.msg.user.auto { align-self: stretch; max-width: none; align-items: center; }
+.msg.user.auto .bubble, html[data-theme="light"] .msg.user.auto .bubble { width: min(560px, 100%); padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--muted); font-size: 12px; white-space: normal; }
+.auto-card { border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); background: var(--card); font-size: 12px; }
+.auto-card > summary { display: flex; align-items: center; gap: 7px; padding: 6px 10px; cursor: pointer; list-style: none; }
+.auto-card > summary::-webkit-details-marker { display: none; }
+.auto-card > summary b { color: var(--soft); font-weight: 600; white-space: nowrap; }
+.auto-card > summary span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.auto-card .auto-full { padding: 0 10px 8px 30px; white-space: pre-wrap; color: var(--muted); font-size: 11.5px; line-height: 1.45; }

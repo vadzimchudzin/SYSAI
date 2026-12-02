@@ -2096,7 +2096,7 @@ test('the swarm runs its cells, counts them and names what disagrees', async () 
     assert.match(state.result.markdown, /Q2 \| ошибка: модель отказала/);
     assert.ok(fs.existsSync(path.join(root, state.id, 'result.md')), 'отчёт остаётся на диске');
     assert.ok(fs.existsSync(path.join(root, state.id, 'cell-01.md')), 'у каждой соты — свой след');
-    assert.equal(asked.length, 3, 'по заданию на соту');
+    assert.equal(asked.length, 4, 'по заданию на соту и одна повторная попытка упавшей Q2');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -3396,4 +3396,61 @@ test('«Выбор» проекта: картинка контроллера и 
     { id: 'PLC1', title: 'Шкаф', controller: 'TM241CE40T', program: 'machine_expert' }] } }));
   const m = (await pj.info(made.name)).pipeline.menus[0];
   assert.deepEqual([m.controller, m.program, m.place], ['TM241CE40T', 'machine_expert', 'Шкаф']);
+});
+
+
+// Регрессия 02.12: «Рой … закончил. Ответили 0 из 4, с ошибкой 4» — все соты упали, причина не видна.
+test('рой: упавшая сота пробует ещё раз, сессии сот создаются по одной, итог называет причину', async () => {
+  const root = tmp();
+  let calls = 0;
+  const swarm = new swarmLib.Swarm({
+    question: 'механизмы Э3', items: ['М1', 'М2'], cells: 2, minutes: 1, root, arbiter: false, plan: false,
+    ask: async () => {
+      calls += 1;
+      if (calls <= 2) throw new Error('Hermes не ответил за 120 с (session/new)');
+      return '<answer>{"checked":1,"found":[],"missing":[],"notes":""}</answer>';
+    },
+  });
+  try {
+    const state = await swarm.run();
+    assert.equal(state.counters.done, 2, 'вторая попытка ответила');
+    assert.equal(calls, 4);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  const w = await import('../renderer/js/swarmwatch.mjs');
+  const dead = { id: 'swarm-9', stage: 'done', counters: { cells: 4, done: 0, error: 4, found: 0 },
+    cells: [1, 2, 3, 4].map(() => ({ state: 'error', error: 'Hermes не ответил за 120 с (session/new)' })), result: { path: '/p/r.md' } };
+  const say = w.swarmWakeText(dead);
+  assert.match(say, /Причина: Hermes не ответил за 120 с \(session\/new\)$/m, 'одна причина, без повторов');
+  assert.match(say, /сделай эту часть сам/);
+  assert.ok(!/Прочитай отчёт/.test(say), 'пустой отчёт читать незачем');
+  const main = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
+  const ask = main.slice(main.indexOf('async function askSwarm'), main.indexOf('function swarmAllowed'));
+  assert.match(ask, /cellSessionLock\(/, 'сессии сот — по одной');
+  assert.ok(!/timeout: 120000/.test(ask), 'срок сессии соты — как у разговора, не 2 мин');
+  assert.match(main, /const SWARM_SESSION_TIMEOUT_MS = 300000;/);
+});
+
+// Регрессия 02.12: сообщения, которые окно пишет агенту само, выглядели пузырями человека.
+test('служебные сообщения окна агенту узнаются и рисуются карточкой, текст человека — нет', async () => {
+  const { autoKind } = await import('../renderer/js/autotext.mjs');
+  const w = await import('../renderer/js/swarmwatch.mjs');
+  const k = await import('../renderer/js/keepgoing.mjs');
+  const { resumeText } = await import('../renderer/js/resume.mjs');
+  const wake = w.swarmWakeText({ id: 'swarm-1796196137181', stage: 'done', counters: { cells: 4, done: 0, error: 4 }, result: {} });
+  const sw = autoKind(wake);
+  assert.equal(sw.kind, 'swarm');
+  assert.match(sw.line, /^Ответили 0 из 4/);
+  assert.equal(autoKind(k.NUDGE_TEXT).kind, 'nudge');
+  assert.equal(autoKind(k.RETRY_TEXT).kind, 'retry');
+  assert.equal(autoKind(k.CUT_TEXT).kind, 'cut');
+  assert.equal(autoKind(resumeText({ project: true })).kind, 'resume');
+  assert.equal(autoKind(`${wake}\n${resumeText({})}`).kind, 'swarm');
+  for (const human of ['Рой запусти на механизмы', 'продолжай', 'Ты остановился? ответь', '']) assert.equal(autoKind(human), null, human);
+  const chat = fs.readFileSync(path.join(__dirname, '../renderer/js/chat.js'), 'utf8');
+  const draw = chat.slice(chat.indexOf('  _drawUser(b) {'), chat.indexOf('  // ---------- the agent'));
+  assert.match(draw, /autoKind\(said\)/);
+  assert.match(draw, /classList\.toggle\('auto'/);
+  assert.match(fs.readFileSync(path.join(__dirname, '../renderer/style.css'), 'utf8'), /\.msg\.user\.auto \{/);
 });

@@ -330,23 +330,33 @@ class Swarm extends EventEmitter {
         this.emitState();
         const part = parts[cell.i];
         const prompt = cellPrompt({ question: this.question, part, index: cell.i, total: parts.length });
-        let timer = null;
-        try {
-          const said = await Promise.race([
-            this.ask({ prompt, cell }),
-            new Promise((_, rej) => { timer = setTimeout(() => rej(Object.assign(new Error('не успел: время вышло'), { timeout: true })), left); }),
-          ]);
-          cell.raw = String(said || '');
-          cell.answer = parseAnswer(said);
-          cell.state = 'done';
-        } catch (err) {
-          cell.state = err && err.timeout ? 'timeout' : 'error';
-          cell.error = String((err && err.message) || err);
-        } finally {
-          if (timer) clearTimeout(timer);
-          cell.endedAt = this.now();
-          this.emitState();
+        // сота упала ошибкой (Hermes не дал сессию, оборвалась связь) — ещё одна попытка, пока есть время роя:
+        // раньше одна такая ошибка на всех сотах давала «ответили 0 из 4» (регрессия 02.12)
+        for (let attempt = 1; attempt <= CELL_ATTEMPTS; attempt += 1) {
+          let timer = null;
+          const left2 = deadline - this.now();
+          try {
+            if (left2 <= 1000) throw Object.assign(new Error('не успел: время вышло'), { timeout: true });
+            const said = await Promise.race([
+              this.ask({ prompt, cell }),
+              new Promise((_, rej) => { timer = setTimeout(() => rej(Object.assign(new Error('не успел: время вышло'), { timeout: true })), left2); }),
+            ]);
+            cell.raw = String(said || '');
+            cell.answer = parseAnswer(said);
+            cell.state = 'done';
+            cell.error = '';
+            break;
+          } catch (err) {
+            cell.state = err && err.timeout ? 'timeout' : 'error';
+            cell.error = String((err && err.message) || err);
+            cell.attempts = attempt;
+            if (cell.state === 'timeout' || this.aborted) break;
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
         }
+        cell.endedAt = this.now();
+        this.emitState();
       }
     };
     await Promise.all(Array.from({ length: Math.min(this.concurrency, this.state.cells.length) }, worker));
@@ -394,7 +404,10 @@ class Swarm extends EventEmitter {
   }
 }
 
+// попыток у одной соты: первая и одна повторная после ошибки
+const CELL_ATTEMPTS = 2;
+
 module.exports = {
-  Swarm, MIN_CELLS, MAX_CELLS, DEFAULT_CELLS, DEFAULT_MINUTES, CONCURRENCY, ANSWER_RULE,
+  Swarm, CELL_ATTEMPTS, MIN_CELLS, MAX_CELLS, DEFAULT_CELLS, DEFAULT_MINUTES, CONCURRENCY, ANSWER_RULE,
   clampCells, allowedOf, offText, chunk, cellPrompt, planPrompt, parseAnswer, jsonOf, conflicts, report, writeOut,
 };

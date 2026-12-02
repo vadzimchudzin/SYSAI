@@ -6,6 +6,7 @@ import { render as renderMd } from './md.js';
 
 import { describeTool, answeredError, builtProject, logoFor } from './toolname.mjs';
 import { split } from './chips.mjs';
+import { autoKind } from './autotext.mjs';
 import { planFromTool } from './livebar.mjs';
 
 export { describeTool, answeredError };
@@ -223,8 +224,18 @@ export class Conversation {
     // what the window adds to the prompt for the agent (paths of attachments) is not shown twice
     if (b.rec) { b.rec.text = b.text; b.rec.files = b.files.map((f) => ({ name: f.name, path: f.path || '' })); }
     const shown = split(b.text); // плашки задач (chips.mjs): поручение агенту в чате не разворачивается
-    b.bubble.textContent = shown.text.replace(/\n*(\[Вложения: [^\]]*\]\s*)?(\[Большие файлы[^\]]*\]\s*)?$/, '').trim();
-    b.bubble.hidden = !b.bubble.textContent;
+    const said = shown.text.replace(/\n*(\[Вложения: [^\]]*\]\s*)?(\[Большие файлы[^\]]*\]\s*)?$/, '').trim();
+    // окно написало агенту само (итог роя, «продолжай», повтор): это не пузырь человека, а служебная карточка
+    const auto = !b.files.length && !shown.labels.length ? autoKind(said) : null;
+    b.auto = auto ? auto.kind : '';
+    b.el.classList.toggle('auto', Boolean(auto));
+    if (auto) {
+      clear(b.bubble);
+      b.bubble.append(h('details', { class: 'auto-card' },
+        h('summary', {}, icon(auto.icon, 'sm'), h('b', { text: auto.title }), auto.line ? h('span', { text: auto.line }) : null),
+        h('div', { class: 'auto-full', text: said })));
+    } else b.bubble.textContent = said;
+    b.bubble.hidden = !said;
     clear(b.filesEl);
     for (const label of shown.labels) b.filesEl.append(h('span', { class: 'file-chip task-chip', title: 'Поручение агенту' }, icon('spark', 'sm'), h('span', { text: label })));
     for (const f of b.files) {

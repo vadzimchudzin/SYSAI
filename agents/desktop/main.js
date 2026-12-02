@@ -880,17 +880,31 @@ function beePrompt(prompt, cell) {
 
 // Одна сота — одна сессия Hermes: ответы не смешиваются с открытым разговором, а состояние каждой соты считается
 // отдельно. Рой не правит проекты: задание прямо запрещает запись.
+const SWARM_SESSION_TIMEOUT_MS = 300000;
+let cellSessionChain = Promise.resolve();
+function cellSessionLock(fn) {
+  const run = cellSessionChain.then(fn, fn);
+  cellSessionChain = run.catch(() => {});
+  return run;
+}
+
 async function askSwarm({ prompt, cell }) {
   const client = acp;
   if (!client || acpInfo.state !== 'ready') throw new Error('агент ещё не запущен: дождитесь Hermes');
   const base = { cwd: swarmCwd || os.homedir(), mcpServers: windowServer() ? [windowServer()] : [] };
-  let res;
-  try {
-    res = await client.request('session/new', base, { timeout: 120000 });
-  } catch (err) {
-    if (!base.mcpServers.length || !/mcp/i.test(`${err.message} ${JSON.stringify(err.data || '')}`)) throw err;
-    res = await client.request('session/new', { ...base, mcpServers: [] }, { timeout: 120000 });
-  }
+  // Сессии сот создаются по одной и с тем же сроком, что у разговора (5 мин). Раньше 4 соты просили Hermes сразу,
+  // пока шёл ход самого агента, со сроком 2 мин: Hermes собирает агента каждой сессии долго, и все 4 падали
+  // «Hermes не ответил за 120 с (session/new)» — «ответили 0 из 4» (регрессия 02.12)
+  const res = await cellSessionLock(async () => {
+    const t0 = Date.now();
+    try {
+      return await client.request('session/new', base, { timeout: SWARM_SESSION_TIMEOUT_MS });
+    } catch (err) {
+      log(`рой: сота ${cell && cell.title}: сессия не создалась за ${Math.round((Date.now() - t0) / 1000)} с: ${err.message}`);
+      if (!base.mcpServers.length || !/mcp/i.test(`${err.message} ${JSON.stringify(err.data || '')}`)) throw err;
+      return client.request('session/new', { ...base, mcpServers: [] }, { timeout: SWARM_SESSION_TIMEOUT_MS });
+    }
+  });
   const sid = (res && res.sessionId) || '';
   if (!sid) throw new Error('Hermes не дал сессию для соты');
   // сота — не разговор человека: в списке слева её нет (раньше каждая сота роя ложилась туда отдельным разговором)
@@ -902,7 +916,11 @@ async function askSwarm({ prompt, cell }) {
   } finally {
     setTimeout(() => swarmText.delete(sid), 5000);
   }
-  return swarmText.get(sid) || '';
+  const said = swarmText.get(sid) || '';
+  // пустой ход или текст об упавшем запросе к модели — не ответ соты: пусть рой попробует ещё раз и назовёт причину
+  if (!said.trim()) throw new Error('сота закончила ход без ответа');
+  if (/^\s*(?:⚠️|❌)?\s*(?:error:|api call failed)/i.test(said) && !/<answer>/i.test(said)) throw new Error(said.split('\n')[0].slice(0, 200));
+  return said;
 }
 
 // Соты — это настройка профиля из подписанного документа доступов: окно не решает само, сколько их.
