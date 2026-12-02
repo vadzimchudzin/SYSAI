@@ -497,11 +497,13 @@ export class Composer {
 
   drawLive() {
     const conv = this.conv;
-    const l = liveLine(conv && conv.liveState ? conv.liveState() : { running: false });
+    // рой, который запустил агент этого разговора, держит строку и после конца хода (swarmwatch.mjs)
+    const swarm = this.swarmLive && conv && this.swarmLive.convId === conv.id ? this.swarmLive.line : null;
+    const l = liveLine({ ...(conv && conv.liveState ? conv.liveState() : { running: false }), swarm });
     this.live.hidden = !l.on;
     if (!l.on) return;
     this.liveText.textContent = l.text;
-    this.liveStep.textContent = l.step ? `шаг ${l.step}` : '';
+    this.liveStep.textContent = l.step ? `ответили ${l.step}` : '';
   }
 
   // ---------- the plan of the agent (ACP «plan»): above the box while there is something to do
