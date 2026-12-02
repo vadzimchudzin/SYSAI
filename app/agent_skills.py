@@ -428,9 +428,9 @@ SKILLS = {s.name: s for s in (
 
 MEMORY_TOOL = {"type": "function", "function": {
     "name": "update_memory",
-    "description": "Ты узнал что-то важное о человеке или его работе: сохрани обновлённую краткую память о нём "
-                   "(до 1200 символов, сохрани важное из прошлой памяти). Не вызывай, если нового нет.",
-    "parameters": {"type": "object", "properties": {"summary": _str("обновлённая краткая память о человеке")},
+    "description": "Ты узнал что-то новое о человеке, его манере или работе: сохрани обновлённый портрет "
+                   "(до 1500 символов, сохрани важное из прошлого). Не вызывай, если нового нет.",
+    "parameters": {"type": "object", "properties": {"summary": _str("обновлённый портрет человека")},
                    "required": ["summary"]}}}
 # Not a skill: the model looks through the whole history of the chat and answers with what was found (agent._decide).
 RECALL_TOOL = {"type": "function", "function": {
