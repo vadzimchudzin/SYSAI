@@ -520,7 +520,7 @@ async function send({ text, files }, target = null, { auto = false } = {}) {
     conv.nudges = 0;
     conv.retries = 0;
     conv.autoGen = (conv.autoGen || 0) + 1;
-    conv.waiting = null;
+    conv.autoWait = null;
   }
   // Хозяин пишет своему агенту: если агент сейчас помогает команде — сразу назад к хозяину. Сессия помощника
   // останавливается, сервер передаёт его часть другим агентам отдела; затем сообщение уходит как обычно.
@@ -652,13 +652,13 @@ function lastAgentText(conv) {
 function autoSend(conv, text, delay = 600, why = '') {
   const gen = conv.autoGen || 0;
   if (why) {
-    conv.waiting = { text: why, at: Date.now() + delay };
+    conv.autoWait = { text: why, at: Date.now() + delay };
     if (conv.id === S.current && composer) composer.drawLive();
   }
   // разговор удалили или перезапуск агента выкинул его за это время — не толкаем: он не должен снова запускать инструменты
   setTimeout(() => {
     if ((conv.autoGen || 0) !== gen) return; // человек написал за это время — его сообщение важнее
-    conv.waiting = null;
+    conv.autoWait = null;
     if (conv.id === S.current && composer) composer.drawLive();
     if (conv.running || S.convs.get(conv.id) !== conv || (conv.queue || []).length) return;
     send({ text, files: [] }, conv, { auto: true });
