@@ -188,3 +188,38 @@ def test_an_action_not_run_yet_draws_no_thread():
                                              "outcomes": []})]
     got = ai_presence.chain(rows, {}, at)
     assert not any(n["id"] == "ai:skill:remind" for n in got["nodes"])
+
+
+# ----------------------------------------------------------------------------- regressions of 2026-12-02
+def test_the_director_writes_at_night_and_she_answers_at_once(tgacc, model, monkeypatch):  # noqa: F811
+    """The whole way at night: accepted, not queued for the morning, every part past the quiet hours."""
+    morning = NIGHT + dt.timedelta(hours=7)
+    monkeypatch.setattr(userbot, "quiet_until", lambda *a, **kw: morning)
+    settings_store.set_many({"director_chat_ids": ["@boss"],
+                             "ai_talk": {"anytime": ["director", "admin"], "others": "work"}})
+    model.decisions.append({"reply": "Да, тут)\n\nЧто нужно?", "actions": []})
+    agent.handle_incoming(incoming(user_id=77, username="boss", text="ты тут?", message_id=31))
+    assert [m[1] for m in tgacc.sent][-2:] == ["Да, тут)", "Что нужно?"]
+    before = len(tgacc.sent)
+    model.decisions.append({"reply": "утром", "actions": []})
+    agent.handle_incoming(incoming(user_id=42, username="ivan", text="привет", message_id=32))
+    assert len(tgacc.sent) == before  # an ordinary employee waits for the morning
+
+
+def test_an_observer_can_be_answered_at_any_hour():
+    settings_store.set_many({"ai_talk": {"anytime": ["observer"], "others": "work"}})
+    observer = {"observer": True, "full_access": True}
+    assert ai_talk.roles_of(observer) == {"observer"}
+    assert ai_talk.wait_until(observer, NIGHT) is None
+    assert "observer" in ai_talk.clean({"talk_anytime_observer": "1"})["anytime"]
+
+
+def test_one_model_for_ordinary_messages_on_both_pages():
+    """The «ИИ-сотрудник» field of the settings and the «Лёгкий» level of her tab are one value."""
+    from app import model_tiers
+    model_tiers.set_light("openai/gpt-5-mini")
+    assert model_tiers.models()["light"] == "openai/gpt-5-mini" == settings_store.get("agent_model")
+    got = model_tiers.clean({"tier_light": "google/gemini-3-flash", "tier_base": "light", "tier_max": "medium"})
+    assert got["agent_model"] == "google/gemini-3-flash"
+    settings_store.set_many(got)
+    assert model_tiers.models()["light"] == settings_store.get("agent_model") == "google/gemini-3-flash"

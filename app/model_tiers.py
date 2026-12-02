@@ -45,6 +45,16 @@ def models() -> dict:
     return out
 
 
+def set_light(model: str) -> None:
+    """One model of ordinary messages: the «ИИ-сотрудник» field of the settings, the pick of the skill checks and the
+    «Лёгкий» level of her tab are the same value, so whichever page sets it, the others show it."""
+    model = str(model or "").strip()
+    saved = settings_store.get("ai_tiers") or {}
+    saved = dict(saved) if isinstance(saved, dict) else {}
+    saved["light"] = model
+    settings_store.set_many({"agent_model": model, "ai_tiers": saved})
+
+
 def _tier(key: str, default: str) -> str:
     value = str(settings_store.get(key) or "").strip()
     return value if value in TIERS else default
@@ -109,4 +119,7 @@ def clean(form) -> dict:
         raise ValueError("Выберите уровень из списка")
     if TIERS.index(m) < TIERS.index(b):
         m = b
-    return {"ai_tiers": tiers, "ai_tier_base": b, "ai_tier_max": m}
+    out = {"ai_tiers": tiers, "ai_tier_base": b, "ai_tier_max": m}
+    if tiers.get("light"):  # the same model as the «ИИ-сотрудник» field of the settings
+        out["agent_model"] = tiers["light"]
+    return out

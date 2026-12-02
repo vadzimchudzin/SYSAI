@@ -1,7 +1,7 @@
 """How Сияй talks in Telegram: whom she answers at any hour, and how a reply is cut into messages like a person's.
 
 Settings `ai_talk` (the «Когда отвечает» and «Как пишет» blocks of her tab):
-  anytime  — roles answered at once at any hour, night and days off included: director, reviewer, admin, full;
+  anytime  — roles answered at once at any hour, night and days off included: director, reviewer, admin, full, observer;
   others   — everybody else: "work" — only in working hours (not in the quiet hours, not on the days off),
              "night" — held only at night, as before;
   split    — a reply goes as a few short messages (by its paragraphs), a smile «)))» at the end as its own message.
@@ -12,8 +12,8 @@ import threading
 
 from . import settings_store
 
-ROLES = ("director", "reviewer", "admin", "full")
-ROLE_RU = {"director": "Директор", "reviewer": "Проверяющие", "admin": "Админы", "full": "С полным доступом"}
+ROLES = ("director", "reviewer", "admin", "full", "observer")
+ROLE_RU = {"director": "Директор", "reviewer": "Проверяющие", "admin": "Админы", "full": "С полным доступом", "observer": "Наблюдатели"}
 DEFAULTS = {"anytime": ["director", "reviewer", "admin"], "others": "work", "split": True}
 MAX_PARTS = 4
 SMILE = re.compile(r"\s*((?:\){2,}|\)|[😊🙂😉😄😁🤗❤️👍🙌😅🤝✨]+))\s*$")
@@ -45,7 +45,9 @@ def roles_of(result: dict) -> set:
     for flag, role in (("admin", "admin"), ("director", "director"), ("reviewer", "reviewer")):
         if r.get(flag):
             return {role}
-    if r.get("full_access") and not r.get("observer"):
+    if r.get("observer"):  # sees everything but is not disturbed: answered at any hour only when ticked
+        return {"observer"}
+    if r.get("full_access"):
         return {"full"}
     return set()
 
