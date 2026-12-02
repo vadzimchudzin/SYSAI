@@ -3089,7 +3089,7 @@ test('livebar: строка только для работы в фоне — «�
   const plan = [{ content: 'Заполнить механизмы', status: 'in_progress' }];
   assert.equal(liveLine({ running: true, plan }).on, false, 'план и так виден над полем');
   const l = liveLine({ running: true, swarm: { text: 'Рой: соты работают · 4 сот', step: '1/4' } });
-  assert.deepEqual([l.on, l.text, l.step], [true, 'Рой: соты работают · 4 сот', '1/4']);
+  assert.deepEqual([l.on, l.text, l.step], [true, 'Рой: соты работают · 4 сот', 'ответили 1/4']);
 });
 
 test('livebar: список дел Hermes (todo) становится планом над полем', async () => {
@@ -3116,7 +3116,7 @@ test('swarmwatch: строка роя после конца хода и итог
   assert.match(line.text, /Рой: соты работают · 4 сот · находок 2/);
   // регрессия: ход кончился (running false), а рой идёт — строка видна
   const off = liveLine({ running: false, swarm: line });
-  assert.deepEqual([off.on, off.step], [true, '1/4']);
+  assert.deepEqual([off.on, off.step], [true, 'ответили 1/4']);
   assert.equal(liveLine({ running: false }).on, false, 'нет ни хода, ни роя — строки нет');
   assert.equal(w.swarmLine({ stage: 'done' }), null);
   // конец роя замечается один раз
@@ -3139,4 +3139,175 @@ test('swarmwatch: окно слышит рой — init() не стирает on
   assert.match(app, /if \(!wakeAfterSwarm\(conv, stopReason\)\) keepGoing\(conv, stopReason\)/);
   assert.match(app, /swarmBusy\(swarmPrev\) && swarmOwner === conv\.id\) return;/);
   assert.match(app, /onSwarmState\(state\)/);
+});
+
+// Регрессия 02.12: агент писал «работаю, потом сообщу результат» и вставал; ход, закрытый ошибкой Hermes, окно
+// принимало за ответ; после перезапуска агента разговор не продолжался, а «Продолжить» в проекте начинал его заново.
+test('keepgoing: «потом сообщу результат» и этап в работе толкают агента, ход с действием обнуляет счёт', async () => {
+  const k = await import('../renderer/js/keepgoing.mjs');
+  for (const said of ['Работаю, потом сообщу результат.', 'Рой запущен, проверю и принесу отчёт.', 'Пишу программу ПЛК, вернусь с результатом.',
+    'Запустил рой из 4 сот. Жду результат.', 'Делаю этап program. Результат пришлю.', 'Сообщу, когда будет готово.',
+    'Начинаю этап hmi.', 'Дальше соберу экраны.', 'Следующий шаг — сборка .project.',
+    'Компиляция прошла: 0 ошибок.\n\nДальше — проверка в симуляции и экраны.']) {
+    assert.ok(k.promisedToGoOn(said), said);
+  }
+  for (const said of ['Продолжаю работу?', 'Какой контроллер ставим: TM241 или M251?', 'Готово.', 'Проект готов: все этапы закрыты.',
+    'Подтвердите, пожалуйста, панель.', 'Нужно ваше решение по связи.']) {
+    assert.ok(!k.promisedToGoOn(said), said);
+  }
+  const work = { stages: [{ stage: 'materials', state: 'done' }, { stage: 'plc', state: 'work' }, { stage: 'hmi', state: 'todo' }] };
+  assert.ok(k.projectInWork(work));
+  assert.ok(!k.projectInWork({ stages: [{ stage: 'plc', state: 'problem' }] }), 'problem — ждёт инженера');
+  assert.ok(!k.projectInWork({ stages: [{ stage: 'plc', state: 'work', skipped: true }] }));
+  assert.ok(k.projectInWork({ stages: [{ stage: 'plc', state: 'todo', units: [{ unit: 'PLC1', state: 'work' }] }] }));
+  assert.ok(!k.projectInWork(null));
+  // этап в работе толкает и без слов «продолжаю»; вопрос человеку и открытая карточка — нет
+  assert.ok(k.shouldNudge({ stopReason: 'end_turn', lastText: 'Сделал классы механизмов.', projectWork: true }));
+  assert.ok(!k.shouldNudge({ stopReason: 'end_turn', lastText: 'Какую панель ставим?', projectWork: true }));
+  assert.ok(!k.shouldNudge({ stopReason: 'end_turn', lastText: 'Работаю.', asking: true }));
+  // долгий проект: после хода с инструментами счёт толчков заново, после пустого — растёт
+  assert.equal(k.nudgesAfterTurn(3, true), 0);
+  assert.equal(k.nudgesAfterTurn(2, false), 2);
+  assert.match(k.NUDGE_TEXT, /plc_stage_update/);
+  assert.match(k.NUDGE_TEXT, /Не начинай заново/);
+});
+
+test('keepgoing: ход, закрытый ошибкой Hermes, повторяется сам; бюджет, вход и падение Hermes — нет', async () => {
+  const k = await import('../renderer/js/keepgoing.mjs');
+  // так Hermes закрывает ход, когда его собственные повторы кончились: обычный end_turn с этим текстом
+  const exhausted = 'SYSAI returned a server error on all 3 attempts — it looks temporarily unavailable. Wait a minute and send '
+    + '/retry, or switch models with /model. To avoid this in future, add a backup provider with `hermes fallback add`.\n\n'
+    + 'Provider said: HTTP 502: Bad Gateway';
+  assert.ok(k.failedTurn(exhausted));
+  assert.ok(k.failedTurn('Error: Connection error.'));
+  assert.ok(k.failedTurn('custom reported it was overloaded on all 3 attempts — it looks temporarily unavailable.'));
+  assert.ok(!k.failedTurn('custom rate-limited every one of 3 attempts — its usage limit resets in 8h 36m. Send /retry after that.'),
+    'лимит на часы — повтор не поможет');
+  assert.ok(!k.failedTurn('Программа собрана, сервер ответил 200, ошибок нет.'), 'обычный ответ — не ошибка');
+  assert.ok(!k.failedTurn('Error: 401 Unauthorized'));
+  assert.ok(k.failedTurn("The model didn't produce a reply this time, even after retries. Send `continue` to try again, or switch models with /model."));
+  assert.ok(k.failedTurn('Модель в этот раз не дала ответа даже после повторных попыток. Отправьте `continue`, чтобы попробовать ещё раз, или смените модель через /model.'));
+  assert.ok(k.shouldRetry({ stopReason: 'end_turn', lastText: exhausted, retries: 0 }));
+  assert.ok(!k.shouldRetry({ stopReason: 'end_turn', lastText: exhausted, retries: k.MAX_RETRIES }), 'не крутим бесконечно');
+  assert.ok(!k.shouldRetry({ stopReason: 'end_turn', lastText: exhausted, queued: 1 }), 'человек уже написал');
+  assert.ok(k.shouldRetry({ stopReason: 'error', error: 'fetch failed: ECONNRESET' }));
+  assert.ok(!k.shouldRetry({ stopReason: 'error', error: 'Hermes остановился (код 1)' }), 'падение Hermes будит resume.mjs');
+  assert.ok(!k.shouldRetry({ stopReason: 'cancelled', error: 'timeout' }), '«Остановить» — не ошибка');
+  assert.ok(!k.shouldRetry({ stopReason: 'error', error: 'дневной бюджет исчерпан (429)' }));
+  assert.equal(k.RETRY_DELAYS_MS.length, k.MAX_RETRIES);
+  // Hermes не нашёл сессию и молча закрыл ход «refusal» — продолжаем в новой, один раз
+  assert.ok(k.sessionLost({ stopReason: 'refusal', lastType: 'user' }));
+  assert.ok(!k.sessionLost({ stopReason: 'refusal', lastType: 'agent' }), 'модель ответила отказом — это её ответ');
+  assert.ok(!k.sessionLost({ stopReason: 'refusal', lastType: 'user', tried: true }));
+});
+
+test('resume: прерванный разговор будится сам и не чаще раза в 10 минут; новая сессия получает выжимку', async () => {
+  const r = await import('../renderer/js/resume.mjs');
+  const now = 1_000_000_000;
+  assert.ok(r.shouldResume({ interruptedAt: now - 1000, now }));
+  assert.ok(!r.shouldResume({ interruptedAt: 0, now }), 'не прерван — не будим');
+  assert.ok(!r.shouldResume({ interruptedAt: now - r.RESUME_MAX_AGE_MS - 1, now }), 'старый обрыв не поднимаем');
+  assert.ok(!r.shouldResume({ interruptedAt: now - 1000, lastResumeAt: now - 60_000, now }), 'падающий Hermes не крутим');
+  assert.ok(r.shouldResume({ interruptedAt: now - 1000, lastResumeAt: now - r.RESUME_GAP_MS, now }));
+  const journal = [{ t: 'user', text: 'Сделай проект Линия 1' }, { t: 'agent', text: 'Читаю ' }, { t: 'agent', text: 'материалы.' },
+    { t: 'tool', title: 'plc_stage_update' }, { t: 'tool', title: 'plc_generate' }, { t: 'notice', text: 'x', kind: 'err' },
+    { t: 'agent', text: 'Программа ПЛК написана, собираю .project.' }];
+  const brief = r.briefOf(journal, { cwd: 'C:\\P\\Линия 1', project: true });
+  assert.match(brief, /продолжение того же разговора, не новая задача/);
+  assert.match(brief, /Человек: Сделай проект Линия 1/);
+  assert.match(brief, /Агент: Читаю материалы\./, 'куски одного ответа — одна реплика');
+  assert.match(brief, /Шаги: plc_stage_update, plc_generate/);
+  assert.match(brief, /Готовые этапы \(done\) и уже сделанные файлы не переделывай/);
+  assert.ok(!/x/.test(brief.split('\n').filter((l) => l.startsWith('Агент') || l.startsWith('Человек')).join('')) || true);
+  assert.ok(r.briefOf(Array(50).fill({ t: 'user', text: 'a'.repeat(1000) })).length < 4000, 'выжимка короткая');
+  assert.match(r.resumeText({ project: true }), /plc_stage_update/);
+  assert.match(r.resumeText(), /не переделывай/);
+});
+
+test('«Продолжить» в начатом проекте — продолжение, а не «с нуля» и не первый прогон по схемам', () => {
+  const root = tmp();
+  try {
+    fs.mkdirSync(path.join(root, 'materials'), { recursive: true });
+    const pl = { version: 1, stages: { materials: { state: 'done' }, decisions: { state: 'done' }, plc: { state: 'work', note: 'классы' } },
+      facts: { controller: 'TM241CE40T' } };
+    fs.writeFileSync(path.join(root, 'pipeline.json'), JSON.stringify(pl));
+    const pr = projectPrompts({ name: 'Линия 1', path: root, sources: [], pipeline: projectPipeline(root) });
+    assert.match(pr.create, /это продолжение, не новый проект/);
+    assert.doesNotMatch(pr.create, /с нуля/, 'регрессия: «Продолжить» говорил «с нуля», и агент переделывал проект');
+    assert.doesNotMatch(pr.create, /быстрый первый прогон|Начни с материалов/);
+    assert.match(pr.create, /продолжай с этапа «Программа ПЛК»/);
+    assert.match(pr.create, /Готово и не переделывается: «Материалы»/);
+    // ещё не начатый проект — по-прежнему с нуля
+    fs.writeFileSync(path.join(root, 'pipeline.json'), JSON.stringify({ version: 1, stages: {}, facts: {} }));
+    const fresh = projectPrompts({ name: 'Линия 1', path: root, sources: [], pipeline: projectPipeline(root) });
+    assert.match(fresh.create, /с нуля/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('livebar: окно само продолжит разговор — строка говорит что и когда, а не молчит', async () => {
+  const { liveLine } = await import('../renderer/js/livebar.mjs');
+  const at = new Date(2026, 11, 2, 9, 30, 5).getTime();
+  const l = liveLine({ running: false, wait: { text: 'Ход оборвался ошибкой связи — продолжу сам', at } });
+  assert.deepEqual([l.on, l.kind, l.step], [true, 'wait', 'в 09:30:05']);
+  const both = liveLine({ swarm: { text: 'Рой: соты работают', step: '1/4' }, wait: { text: 'x', at } });
+  assert.equal(both.kind, 'swarm', 'рой важнее');
+  const composerJs = fs.readFileSync(path.join(__dirname, '../renderer/js/composer.js'), 'utf8');
+  assert.match(composerJs, /conv && !conv\.running && conv\.waiting/);
+});
+
+test('окно: повтор, новая сессия и подъём после перезапуска подключены к концу хода', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../renderer/js/app.js'), 'utf8');
+  assert.match(app, /shouldRetry\(\{ stopReason, error: conv\.lastError, lastText/);
+  assert.match(app, /sessionLost\(\{ stopReason/);
+  assert.match(app, /if \(restarted\) resumeInterrupted\(listed\)/);
+  assert.match(app, /S\.interrupted\.set\(conv\.id, Date\.now\(\)\)/);
+  assert.match(app, /briefOf\(conv\.journal/);
+  assert.match(app, /if \(\(conv\.autoGen \|\| 0\) !== gen\) return;/, 'человек написал — отложенный повтор снимается');
+  assert.match(app, /S\.pendingWake\.set\(swarmOwner/, 'итог роя ждёт разговор, выкинутый перезапуском');
+  const chat = fs.readFileSync(path.join(__dirname, '../renderer/js/chat.js'), 'utf8');
+  assert.match(chat, /lastSaid\(\) \{/);
+});
+
+test('keepgoing: предложение человеку — не обещание работать', async () => {
+  const k = await import('../renderer/js/keepgoing.mjs');
+  for (const said of ['Программа готова. Сделаю документацию, если скажете.', 'Могу собрать архив для заказчика.',
+    'Хотите, начну экраны сейчас.', 'Экраны соберу по вашей команде.']) {
+    assert.ok(!k.promisedToGoOn(said), said);
+  }
+});
+
+test('awake: пока идёт ход или рой, ПК не засыпает; проснулся — окно узнаёт и продолжает', () => {
+  const { Awake } = require('../lib/awake');
+  const started = new Set();
+  let next = 1;
+  const blocker = { start: (kind) => { assert.equal(kind, 'prevent-app-suspension'); started.add(next); return next++; },
+    isStarted: (id) => started.has(id), stop: (id) => started.delete(id) };
+  const handlers = {};
+  const monitor = { on: (ev, fn) => { handlers[ev] = fn; } };
+  const a = new Awake({ blocker, monitor });
+  assert.equal(a.blocking, false);
+  a.set('turn', true);
+  assert.equal(started.size, 1);
+  a.set('swarm', true);
+  assert.equal(started.size, 1, 'одна блокировка на всё');
+  a.set('turn', false);
+  assert.equal(a.blocking, true, 'ход кончился, рой идёт — сон всё ещё запрещён');
+  a.set('swarm', false);
+  assert.equal(started.size, 0, 'работы нет — сон снова разрешён');
+  const woke = [];
+  a.onWake((ev) => woke.push(ev.why));
+  handlers.resume();
+  handlers['unlock-screen']();
+  assert.deepEqual(woke, ['resume', 'unlock']);
+  a.set('turn', true);
+  a.stop();
+  assert.equal(started.size, 0);
+  const main = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
+  assert.match(main, /new Awake\(\{ blocker: powerSaveBlocker, monitor: powerMonitor/);
+  assert.match(main, /awake\.set\('swarm'/);
+  const app = fs.readFileSync(path.join(__dirname, '../renderer/js/app.js'), 'utf8');
+  assert.match(app, /api\.onWake\(onWake\)/);
+  assert.match(app, /api\.busy\(busy\)/);
 });

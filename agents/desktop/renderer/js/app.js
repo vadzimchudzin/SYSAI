@@ -16,7 +16,8 @@ import { reserveSend, releaseSend } from './send-lock.mjs';
 import { split as splitChips, wrap } from './chips.mjs';
 import { enqueue, dequeue, next as nextQueued, release as releaseQueue, hold, restore, heldReport, forget, messagesWaiting } from './queue.mjs';
 import { applyAllowed, liveLine } from './combs.mjs';
-import { shouldNudge, NUDGE_TEXT } from './keepgoing.mjs';
+import { failedTurn, shouldNudge, nudgesAfterTurn, projectInWork, shouldRetry, sessionLost, MAX_NUDGES, MAX_RETRIES, RETRY_DELAYS_MS, NUDGE_TEXT, RETRY_TEXT, CUT_TEXT } from './keepgoing.mjs';
+import { shouldResume, briefOf, resumeText } from './resume.mjs';
 import { swarmBusy, swarmEnded, swarmLine, swarmWakeText } from './swarmwatch.mjs';
 
 const api = window.sysai;
@@ -60,6 +61,11 @@ const S = {
   deleted: new Set(), // что человек удалил: Hermes может всё ещё перечислять эту сессию
   alias: new Map(), // id сессии Hermes → id разговора окна (когда Hermes завёл новую для восстановленной истории)
   job: null, // {stage, at, offered, note, base, status} — «Установить»: что делает синхронизатор прямо сейчас
+  busy: false, // идёт ли хоть один ход: главный процесс держит ПК без сна (lib/awake.js)
+  // агент упал посреди хода: какие разговоры прервались и когда, итоги роя, ждущие выкинутый разговор, когда будили
+  interrupted: new Map(), // id → когда прервался
+  pendingWake: new Map(), // id → текст итога роя
+  resumedAt: new Map(), // id → когда окно последний раз будило его само
 };
 
 const SAVE_MS = 500;
@@ -140,6 +146,8 @@ function onConvChange(conv, what) {
     drawStatus();
     const busy = [...S.convs.values()].some((c) => c.running);
     $('brand-tile').classList.toggle('live', busy);
+    // пока идёт ход, ПК не засыпает (lib/awake.js); говорим главному процессу только о перемене
+    if (busy !== S.busy) { S.busy = busy; if (api.busy) api.busy(busy).catch(() => {}); }
   }
 }
 
@@ -443,7 +451,13 @@ function withSwarm(text) {
 
 async function send({ text, files }, target = null, { auto = false } = {}) {
   let conv = target || current();
-  if (conv && !auto) conv.nudges = 0; // человек написал сам: счёт толчков «продолжай» заново
+  if (conv && !auto) {
+    // человек написал сам: счёт толчков и повторов заново, а отложенное «продолжу сам» снимается — он уже здесь
+    conv.nudges = 0;
+    conv.retries = 0;
+    conv.autoGen = (conv.autoGen || 0) + 1;
+    conv.waiting = null;
+  }
   // Хозяин пишет своему агенту: если агент сейчас помогает команде — сразу назад к хозяину. Сессия помощника
   // останавливается, сервер передаёт его часть другим агентам отдела; затем сообщение уходит как обычно.
   if (team && api.a2a) {
@@ -480,7 +494,11 @@ async function sendOwned({ text, files }, conv) {
       }
     }
 
+    // Hermes потерял сессию: новая сессия не знает, что было, — первое сообщение несёт выжимку разговора, иначе
+    // агент начинает работу с нуля (resume.mjs)
+    let lost = '';
     if (conv.archived) {
+      lost = briefOf(conv.journal, { cwd: conv.cwd || '', project: Boolean(projectOf(conv.cwd)) });
       // the conversation was restored from our copy: Hermes has no such session, so one is made for the new message
       const res = await api.acp.request('session/new', conv.cwd ? { cwd: conv.cwd } : {});
       conv.hermes = String(res.sessionId || '');
@@ -495,7 +513,7 @@ async function sendOwned({ text, files }, conv) {
     const linked = attached.items.filter((x) => x.link).map((x) => x.path);
     const urls = await Promise.all(linked.map((p) => api.fs.url(p)));
     const said0 = attached.text ? `${text}${text ? '\\n\\n' : ''}${attached.text}` : text;
-    const said = withSwarm(said0);
+    const said = withSwarm(lost ? wrap([{ label: 'Контекст разговора', text: lost }], said0) : said0);
     const shown = splitChips(text); // для названия разговора — плашка, а не начало поручения
     const titleOf = (shown.text || shown.labels.join(' · ')).slice(0, 80);
     const prompt = [{ type: 'text', text: said }, ...linked.map((p, i) => ({ type: 'resource_link', uri: urls[i], name: basename(p) }))];
@@ -520,16 +538,26 @@ async function sendOwned({ text, files }, conv) {
     drawTop();
     saveConv(conv, true);
     let stopReason = null;
+    const toolsBefore = conv.tools.size;
     try {
       const res = await api.acp.request('session/prompt', { sessionId: conv.key, prompt });
       stopReason = res && res.stopReason;
       conv.finish(stopReason);
     } catch (err) {
       stopReason = 'error';
-      conv.finish(null, err.message || String(err));
+      conv.lastError = err.message || String(err);
+      conv.finish(null, conv.lastError);
     }
     touch(conv.id);
     saveConv(conv, true);
+    // ход с действием (инструменты работали) — не пустой круг: счёт толчков «продолжай» заново
+    const acted = conv.tools.size > toolsBefore;
+    // ход кончился ошибкой (или текстом Hermes об ошибке) — помним когда: ПК проснулся — продолжаем его (onWake)
+    conv.lastErrorAt = stopReason === 'error' || (stopReason === 'end_turn' && failedTurn(lastAgentText(conv))) ? Date.now() : 0;
+    conv.nudges = nudgesAfterTurn(conv.nudges, acted);
+    // ход прошёл (или успел поработать) — счёт повторов после ошибок заново
+    if (acted || (stopReason !== 'error' && !failedTurn(lastAgentText(conv)))) conv.retries = 0;
+    if (stopReason === 'end_turn' || acted) conv.sessionRetried = false;
     drainQueue(conv, stopReason);
     if (!wakeAfterSwarm(conv, stopReason)) keepGoing(conv, stopReason);
     return true;
@@ -541,18 +569,75 @@ async function sendOwned({ text, files }, conv) {
   }
 }
 // Агент написал «работаю» и встал (keepgoing.mjs): окно само говорит ему продолжать, не больше трёх раз подряд.
-function keepGoing(conv, stopReason) {
+function lastAgentText(conv) {
+  const last = conv.lastSaid && conv.lastSaid();
+  return last && last.type === 'agent' ? last.text : '';
+}
+
+// Окно само продолжает разговор. Пока ждёт, строка над полем говорит, что и когда (livebar.mjs: wait) — не тишина.
+function autoSend(conv, text, delay = 600, why = '') {
+  const gen = conv.autoGen || 0;
+  if (why) {
+    conv.waiting = { text: why, at: Date.now() + delay };
+    if (conv.id === S.current && composer) composer.drawLive();
+  }
+  // разговор удалили или перезапуск агента выкинул его за это время — не толкаем: он не должен снова запускать инструменты
+  setTimeout(() => {
+    if ((conv.autoGen || 0) !== gen) return; // человек написал за это время — его сообщение важнее
+    conv.waiting = null;
+    if (conv.id === S.current && composer) composer.drawLive();
+    if (conv.running || S.convs.get(conv.id) !== conv || (conv.queue || []).length) return;
+    send({ text, files: [] }, conv, { auto: true });
+  }, delay);
+}
+
+async function keepGoing(conv, stopReason) {
   // агент ждёт свой рой — это не «встал»: окно само разбудит его итогом роя (wakeAfterSwarm)
   if (swarmBusy(swarmPrev) && swarmOwner === conv.id) return;
-  const last = conv.last && conv.last();
+  const queued = (conv.queue || []).length;
+  // ошибка связи или модели, которая проходит сама: ход повторяется (не больше MAX_RETRIES подряд)
+  const last = conv.lastSaid && conv.lastSaid();
   const lastText = last && last.type === 'agent' ? last.text : '';
-  if (!shouldNudge({ stopReason, lastText, nudges: conv.nudges || 0, queued: (conv.queue || []).length })) return;
+  // Hermes не знает сессию (перезапуск, новый профиль) — продолжаем в новой, с выжимкой разговора
+  if (sessionLost({ stopReason, lastType: last && last.type, tried: conv.sessionRetried }) && !queued) {
+    conv.sessionRetried = true;
+    conv.archived = true;
+    conv.hermes = '';
+    autoSend(conv, RETRY_TEXT);
+    return;
+  }
+  if (shouldRetry({ stopReason, error: conv.lastError, lastText, retries: conv.retries || 0, queued })) {
+    const delay = RETRY_DELAYS_MS[conv.retries || 0] || 20000;
+    conv.retries = (conv.retries || 0) + 1;
+    const why = `Ход оборвался ошибкой связи или модели — продолжу сам (попытка ${conv.retries} из ${MAX_RETRIES})`;
+    conv.notice(`${why}, через ${Math.round(delay / 1000)} с.`, 'warn');
+    autoSend(conv, RETRY_TEXT, delay, why);
+    return;
+  }
+  // ответ упёрся в предел длины: продолжить с места обрыва (в счёт тех же толчков)
+  if (stopReason === 'max_tokens' && !queued && (conv.nudges || 0) < MAX_NUDGES) {
+    conv.nudges = (conv.nudges || 0) + 1;
+    autoSend(conv, CUT_TEXT);
+    return;
+  }
+  if (stopReason !== 'end_turn') return;
+  // этап проекта остался «в работе», а агент не спросил и не поставил problem — работа не кончена
+  let projectWork = false;
+  const project = projectOf(conv.cwd);
+  if (project) {
+    const info = await api.projects.info(project.name).catch(() => null);
+    projectWork = projectInWork(info && info.pipeline);
+  }
+  const asking = Boolean(conv.asks && conv.asks.size);
+  if (!shouldNudge({ stopReason, lastText, nudges: conv.nudges || 0, queued, asking, projectWork })) {
+    // толчки кончились, а этап так и стоит «в работе» — человек видит это прямо, а не догадывается по тишине
+    if (projectWork && !asking && !queued && (conv.nudges || 0) >= MAX_NUDGES) {
+      conv.notice('Агент остановился, хотя этап проекта в работе: три толчка подряд без действия. Напишите ему или нажмите «Продолжить» в проекте.', 'warn');
+    }
+    return;
+  }
   conv.nudges = (conv.nudges || 0) + 1;
-  // разговор удалили за эти 600 мс — не толкаем: удалённый разговор не должен снова запускать инструменты
-  setTimeout(() => {
-    if (conv.running || S.convs.get(conv.id) !== conv) return;
-    send({ text: NUDGE_TEXT, files: [] }, conv, { auto: true });
-  }, 600);
+  autoSend(conv, NUDGE_TEXT);
 }
 
 // Рой идёт в фоне, ход агента кончился: строка над полем говорит, что делают соты, а итог роя окно само отдаёт
@@ -576,7 +661,11 @@ function onSwarmState(state) {
   }
   if (!ended) return;
   const conv = S.convs.get(swarmOwner);
-  if (!conv) return;
+  if (!conv) {
+    // разговор выкинут перезапуском агента: итог роя ждёт его и уходит, когда окно поднимет разговор (afterReady)
+    if (swarmOwner) S.pendingWake.set(swarmOwner, swarmWakeText(state));
+    return;
+  }
   conv.swarmWake = swarmWakeText(state);
   wakeAfterSwarm(conv, 'end_turn');
 }
@@ -661,7 +750,11 @@ function onAcpState(st) {
   } else if (S.acp.state !== 'ready') {
     for (const conv of S.convs.values()) {
       for (const reqId of [...conv.asks.keys()]) conv.dropAsk(reqId, 'Агент перезапускается — вопрос снят');
-      if (conv.running) conv.finish(null, 'Агент остановился посреди работы. Если задача шла в шлюзе SYSAI, она могла завершиться — откройте разговор снова.');
+      if (conv.running) {
+        conv.finish(null, 'Агент остановился посреди работы — окно продолжит разговор само, когда агент поднимется.');
+        S.interrupted.set(conv.id, Date.now());
+      }
+      if (conv.swarmWake) S.pendingWake.set(conv.id, conv.swarmWake);
       // очередь этого разговора переживает выкидывание разговоров при перезапуске — иначе она пропадает молча
       hold(conv);
     }
@@ -688,6 +781,7 @@ async function afterReady(restarted) {
     // очередь не уходит сама: агент упал — человек решает, отправлять ли её; в каком разговоре она ждала — видно тут же
     toast(`Агент перезапустился — ${messagesWaiting(waiting.count)} в ${waiting.names.join(', ')}: отправьте или уберите`, 'warn', 9000);
   }
+  if (restarted) resumeInterrupted(listed);
   if (keep && restarted) selectConv(keep);
   else if (!current()) {
     // the window opens where the person left: the last conversation, when Hermes still has it; otherwise a new one
@@ -704,6 +798,49 @@ async function afterReady(restarted) {
     } catch (err) {
       drawThread(`Разговор не начался: ${err.message}`);
     }
+  }
+}
+
+// ПК проснулся. Сон рвёт связь с моделью: ход, который шёл, кончился ошибкой, а повторы окна могли сгореть, пока
+// сети ещё не было. Разговоры, оборванные ошибкой за последние два часа, продолжаются сами, когда связь вернулась.
+const WAKE_WINDOW_MS = 2 * 60 * 60 * 1000;
+function onWake() {
+  const now = Date.now();
+  for (const conv of S.convs.values()) {
+    if (conv.running || conv.waiting || !conv.lastErrorAt || now - conv.lastErrorAt > WAKE_WINDOW_MS) continue;
+    if ((conv.queue || []).length) continue;
+    conv.retries = 0;
+    conv.lastErrorAt = 0;
+    autoSend(conv, RETRY_TEXT, 20000, 'Компьютер проснулся — продолжу оборванный разговор, когда вернётся связь');
+  }
+}
+
+// Агент поднялся после падения: прерванные разговоры и итоги роя, которые их ждали, уходят сами (resume.mjs).
+async function resumeInterrupted(listed) {
+  await Promise.race([listed, new Promise((done) => setTimeout(done, LAST_WAIT_MS))]);
+  const now = Date.now();
+  const ids = new Set([...S.interrupted.keys(), ...S.pendingWake.keys()]);
+  for (const id of ids) {
+    const interruptedAt = S.interrupted.get(id) || 0;
+    const wake = S.pendingWake.get(id) || '';
+    S.interrupted.delete(id);
+    S.pendingWake.delete(id);
+    if (!wake && !shouldResume({ interruptedAt, lastResumeAt: S.resumedAt.get(id) || 0, now })) continue;
+    if (S.deleted && S.deleted.has(id)) continue;
+    S.resumedAt.set(id, now);
+    let conv = S.convs.get(id);
+    if (!conv) {
+      conv = makeConv(id);
+      conv.draft = false; // сказанное есть у Hermes или в копии окна: sendOwned поднимет его (loadConv), а не начнёт пустым
+    }
+    const s = S.sessions.find((x) => x.sessionId === id);
+    if (s && s.cwd && !conv.cwd) conv.cwd = s.cwd;
+    if (s && s.title && !conv.title) conv.title = s.title;
+    const project = Boolean(projectOf(conv.cwd));
+    const text = wake ? `${wake}\n${resumeText({ project })}` : resumeText({ project });
+    send({ text, files: [] }, conv, { auto: true }).then((ok) => {
+      if (ok !== false && S.current === id) { drawThread(); composer.setConversation(conv); }
+    });
   }
 }
 
@@ -1484,6 +1621,7 @@ async function main() {
   wire();
   team = initTeam(api);
   api.acp.onState(onAcpState);
+  if (api.onWake) api.onWake(onWake);
   api.acp.onNotification(onNotification);
   api.acp.onRequest(onRequest);
   api.acp.onRequestGone(onRequestGone);

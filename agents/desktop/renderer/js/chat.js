@@ -132,6 +132,16 @@ export class Conversation {
     return this.blocks[this.blocks.length - 1] || null;
   }
 
+  // последнее сказанное в разговоре: строки окна (notice) и размышления (thought) не в счёт — ход, закрытый
+  // ошибкой, оставляет после ответа красную строку, а решать «встал ли агент» надо по самому ответу
+  lastSaid() {
+    for (let i = this.blocks.length - 1; i >= 0; i -= 1) {
+      const b = this.blocks[i];
+      if (b && b.type !== 'notice' && b.type !== 'thought') return b;
+    }
+    return null;
+  }
+
   _push(block) {
     this.blocks.push(block);
     if (this.working && this.working.isConnected) this.root.insertBefore(block.el, this.working);
@@ -539,7 +549,10 @@ export class Conversation {
     else if (stopReason === 'cancelled') this.notice('Остановлено.');
     else if (stopReason === 'max_tokens') this.notice('Ответ оборвался: модель упёрлась в предел длины ответа. Попросите продолжить.', 'warn');
     else if (stopReason === 'max_turn_requests') this.notice('Агент сделал слишком много шагов подряд и остановился. Попросите продолжить.', 'warn');
-    else if (stopReason === 'refusal') this.notice('Модель отказалась отвечать на это.', 'warn');
+    else if (stopReason === 'refusal' && this.lastSaid() && this.lastSaid().type === 'user') {
+      // Hermes не нашёл сессию и не сказал ни слова — это не отказ модели (app.js продолжит в новой сессии)
+      this.notice('Агент не нашёл сессию разговора — продолжаю в новой, с историей разговора.', 'warn');
+    } else if (stopReason === 'refusal') this.notice('Модель отказалась отвечать на это.', 'warn');
     // прошлые красные строки уходят, когда ход кончился без ошибки: починили — и ошибка больше не висит
     if (!error) this.clearErrors();
     this._changed('running');

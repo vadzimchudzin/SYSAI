@@ -30,10 +30,19 @@ export function planFromTool(data) {
   return null;
 }
 
-// Что показать в строке: { on, text, step }. Строка — только для работы в фоне (рой, swarmwatch.mjs): что агент
-// думает или какой инструмент вызывает, уже видно в самом разговоре, и строка с «Думает…» лишь дублировала его.
-// running и прочее оставлены в подписи, чтобы вызывающие не менялись.
-export function liveLine({ swarm } = {}) {
-  if (!swarm || !swarm.text) return { on: false, text: '', step: '' };
-  return { on: true, text: String(swarm.text).slice(0, 160), step: swarm.step || '' };
+// Что показать в строке: { on, text, step, kind }. Строка — только для работы в фоне, когда хода агента нет, а работа
+// идёт: рой (swarmwatch.mjs) или окно само вот-вот продолжит разговор (повтор после ошибки связи, толчок «продолжай»,
+// подъём после перезапуска агента — conv.waiting). Что агент думает или какой инструмент вызывает, уже видно в самом
+// разговоре, и строка с «Думает…» лишь дублировала его. running и прочее оставлены в подписи, чтобы вызывающие не
+// менялись. step — уже готовая подпись справа.
+export function liveLine({ swarm, wait } = {}) {
+  if (swarm && swarm.text) {
+    return { on: true, kind: 'swarm', text: String(swarm.text).slice(0, 160), step: swarm.step ? `ответили ${swarm.step}` : '' };
+  }
+  if (wait && wait.text) {
+    const at = Number(wait.at) || 0;
+    const step = at ? `в ${new Date(at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : '';
+    return { on: true, kind: 'wait', text: String(wait.text).slice(0, 160), step };
+  }
+  return { on: false, kind: '', text: '', step: '' };
 }

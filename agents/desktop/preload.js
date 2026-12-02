@@ -20,6 +20,9 @@ function on(channel) {
 contextBridge.exposeInMainWorld('sysai', {
   info: () => call('app:info'),
   ready: () => ipcRenderer.send('ui:ready'),
+  // пока агент работает, ПК не засыпает; проснулся — окно продолжает оборванный сном разговор
+  busy: (on) => call('app:busy', Boolean(on)),
+  onWake: on('app:wake'),
   acp: {
     state: () => call('acp:state'),
     restart: () => call('acp:restart'),

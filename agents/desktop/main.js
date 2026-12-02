@@ -5,7 +5,7 @@
 // ELECTRON_RUN_AS_NODE=1); on «Холст» (lib/canvas.js) the person and the agent edit a window of an EasyBuilder Pro
 // project together. Started by the synchronizer's launcher
 // (`sysai-agentw desktop` → `electron.exe <this folder>`); `--sysai-shortcuts` only writes the shortcuts and leaves.
-const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, screen, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, powerMonitor, powerSaveBlocker, screen, session, shell } = require('electron');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const os = require('node:os');
@@ -32,6 +32,7 @@ const { Swarm, allowedOf: swarmAllowedOf, offText: swarmOffText } = require('./l
 const swarmTool = require('./lib/swarm-tool');
 const relaunch = require('./lib/relaunch');
 const { A2A } = require('./lib/a2a');
+const { Awake } = require('./lib/awake');
 const pkg = require('./package.json');
 
 const VERSION = pkg.version;
@@ -65,6 +66,7 @@ const pending = new Map(); // questions of the agent waiting for the person: id 
 const queue = []; // what waits for the page: [channel, payload]
 const swarmText = new Map(); // sessionId → the text this swarm cell has produced
 let a2a = null;              // the team of the department (lib/a2a.js): the helper's session lives here, not in the page
+let awake = null; // ПК не засыпает, пока агент работает (lib/awake.js)
 let swarm = null; // the swarm running now (lib/swarm.js), one at a time: it eats the whole machine
 let relaunchLast = null; // чем кончился последний перезапуск — для «Ещё» и app:info
 let swarmBeat = 0;
@@ -141,6 +143,7 @@ if (INSTALL) {
     if (bridge) bridge.stop();
     if (canvas) canvas.stop();
     if (acp) acp.stop();
+    if (awake) awake.stop();
   });
   app.whenReady().then(start).catch((err) => {
     log('окно не запустилось:', err);
@@ -166,6 +169,9 @@ async function start() {
   guard(session.defaultSession);
   startCanvas();
   startAuto();
+  awake = new Awake({ blocker: powerSaveBlocker, monitor: powerMonitor, log });
+  // ПК проснулся: окно само продолжает разговор, который сон оборвал (app.js: onWake)
+  awake.onWake((ev) => sendOrQueue('app:wake', ev));
   ipc();
   createWindow();
   cleanPaste();
@@ -935,6 +941,7 @@ function startSwarm({ question, items = [], cells, minutes, project = '', allow 
 }
 
 function swarmSend(state) {
+  if (awake) awake.set('swarm', Boolean(state && ['plan', 'work', 'merge'].includes(state.stage)));
   const now = Date.now();
   if (state && state.stage === 'work' && now - swarmBeat < 150) return; // 40 сот не должны слать 40 событий в секунду
   swarmBeat = now;
@@ -1041,6 +1048,8 @@ function handle(channel, fn) {
 }
 
 function ipc() {
+  // окно говорит, идёт ли ход агента: пока идёт — ПК не засыпает
+  handle('app:busy', (on) => (awake ? awake.set('turn', Boolean(on)) : false));
   handle('a2a:state', () => (a2a ? a2a.snapshot() : null));
   // хозяин написал своему агенту: если агент помогает команде — сразу назад (сессия помощника стоп, дела — другим)
   handle('a2a:recall', (why) => (a2a ? a2a.recall(String(why || 'хозяин написал агенту')) : false));

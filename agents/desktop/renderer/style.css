@@ -359,6 +359,8 @@ html[data-theme="light"] .upd-text span { color: var(--muted); }
 .live-strip .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .live-strip .n { color: var(--faint); flex: none; }
 .live-strip[hidden] { display: none; }
+.live-strip[data-kind="wait"] { color: var(--warn, #d9a54a); }
+.live-strip[data-kind="wait"] .eq i { background: var(--warn, #d9a54a); }
 @media (prefers-reduced-motion: reduce) { .live-strip::after { animation: none; } }
 
 /* ---------- composer ---------- */
