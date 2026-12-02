@@ -164,7 +164,7 @@
     {{ model_field('diarization_model', 'diarization-model', 'Разделение говорящих и временная привязка', 'Поиск модели со звуком…') }}
     <p class="small muted">Используется, если выбранная STT-модель не вернула метки говорящих. Текст остаётся за STT-моделью; эта модель только распределяет реплики по голосам. Насколько точно размечены голоса, видно по эталонам: <a href="/diarization">Точность разметки голосов →</a></p>
     {{ model_field('report_model', 'report-model', 'Анализ расшифровки и отчёт', 'Поиск: gemini, claude, gpt…') }}
-    {{ model_field('agent_model', 'agent-model', 'ИИ-сотрудник', 'Поиск: gemini, claude, gpt…') }}
+    {{ model_field('agent_model', 'agent-model', 'ИИ-сотрудник (уровень «Лёгкий» на вкладке Сияй — это та же модель)', 'Поиск: gemini, claude, gpt…') }}
     {{ model_field('conversation_model', 'conversation-model', 'Модель переписки (бесплатная)', '') }}
     <p class="small muted">После сохранения новые запросы используют выбранные модели. Уже запущенная обработка совещания сохраняет прежние параметры.</p>
     <script src="{{ asset('model-settings.js') }}" defer></script>

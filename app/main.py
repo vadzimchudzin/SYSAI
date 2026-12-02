@@ -1821,7 +1821,8 @@ async def skill_checks_action(request: Request):
             model, way = str(f.get("model") or "").strip(), str(f.get("transport") or "")
             if not re.fullmatch(r"[\w.\-]+/[\w.:\-]+", model) or way not in agent_skills.TRANSPORTS:
                 raise agent_checks.CheckError("Неизвестная модель или способ")
-            settings_store.set_many({"agent_model": model, "agent_transport": way})
+            model_tiers.set_light(model)
+            settings_store.set_many({"agent_transport": way})
             return RedirectResponse(f"/skills/checks?msg=picked&run={int(f.get('run') or 0)}", 303)
         if do == "budget":
             raw = str(f.get("budget") or "0").strip().replace(",", ".") or "0"
@@ -3432,6 +3433,11 @@ async def settings_save(request: Request):
     if updates.get("ticnote_enabled") and not settings_store.get("ticnote_enabled"):
         # Mode switched on: take only what reaches TicNote from now on, not the whole history.
         updates["ticnote_enabled_at"] = int(time.time() * 1000)
+    if "agent_model" in updates and updates["agent_model"] != model_tiers.models()["light"]:  # the «Лёгкий» level of her tab is the same model: no two values for one thing
+        tiers = settings_store.get("ai_tiers") or {}
+        tiers = dict(tiers) if isinstance(tiers, dict) else {}
+        tiers["light"] = updates["agent_model"]
+        updates["ai_tiers"] = tiers
     if updates:
         settings_store.set_many(updates)
     msg = "Сохранено"
