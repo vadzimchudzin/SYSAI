@@ -207,7 +207,10 @@ def test_the_card_is_not_shown_in_bot_mode(client):
 # ----------------------------------------------------------------------------- settings
 def test_the_budget_and_quiet_hours_are_saved_and_checked(client, tgacc):
     page = client.get("/settings").text
-    assert "Расходы и тихие часы" in page and "Тихие часы: не писать с" in page
+    assert "Расходы на ИИ" in page and "Тихие часы: не писать с" in page
+    assert "Весь SYSAI" in page and "Лимит Сияй и встреч" in page
+    assert "Агенты на компьютерах" in page and "Подробный отчёт" in page
+    assert 'name="daily_budget_usd"' in page and 'step="0.01"' in page
     ok = client.post("/settings", data={"daily_budget_usd": "2,5", "quiet_from_hour": "22", "quiet_to_hour": "8"},
                      follow_redirects=False)
     assert ok.status_code == 303

@@ -3158,10 +3158,25 @@ def settings_view(request: Request, msg: str = ""):
         st.pop(k, None)  # secrets never go back to the browser, only a mask
     ai = bool(st.get("ai_employee"))
     from . import digest
+    from .net.access import rules_for
+    from .net.models import NetAgent, NetSpend
+    utc_day = dt.datetime.now(dt.timezone.utc).date().isoformat()
+    with SessionLocal() as session:
+        pc_spend = {agent_id: float(cost or 0) for agent_id, cost in session.query(
+            NetSpend.agent_id, func.coalesce(func.sum(NetSpend.cost), 0.0)
+        ).filter(NetSpend.day == utc_day, NetSpend.agent_id.isnot(None)).group_by(NetSpend.agent_id).all()}
+        active_agents = session.query(NetAgent).filter(NetAgent.status == "active").order_by(NetAgent.name).all()
+        spend_agents = [{"id": a.id, "name": a.name, "host": a.host or "", "harness": a.harness or "",
+                         "spent": round(pc_spend.get(a.id, 0.0), 2),
+                         "limit": rules_for(a.id)["models"]["budget_day_usd"]} for a in active_agents]
+    own_spend = round(llm.spent_today(own=True), 2)
+    agent_spend = round(llm.spent_by_agents_today(), 2)
+    total_spend = round(llm.spent_today(), 2)
+    daily_limit = max(0.0, float(st.get("daily_budget_usd") or 0))
     return page(request, "settings.html", s=st, chats=[] if ai else known_chats(), msg=msg, masked=masked, env=env,
                 digest_frequencies=digest.FREQUENCY_RU, weekdays=digest.WEEKDAYS_RU, digest_people=_telegram_people(),
-                account=userbot.status(), persona_default=voice_default_persona(), spent=round(llm.spent_today(), 2),
-                spent_agents=round(llm.spent_by_agents_today(), 2),
+                account=userbot.status(), persona_default=voice_default_persona(), spent=total_spend,
+                spent_own=own_spend, spent_agents=agent_spend, daily_limit=daily_limit, spend_agents=spend_agents,
                 notion=notion.connection_status(), storage=storage.describe(), storage_usage=audio_archive.usage(),
                 retention_days=config.RECORDING_RETENTION_DAYS, diarization_methods=diarize.METHODS,
                 diarization_hints=diarize.HINTS, voice_service=config.voice_service_enabled(),
