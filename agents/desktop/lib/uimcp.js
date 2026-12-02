@@ -168,7 +168,8 @@ const INSTRUCTIONS = 'Человек говорит с вами в окне «А
   + '(show_file), а не пересказывайте; открыть в программе — open_file. Проект EasyBuilder Pro (.cmtp/.emtp) '
   + 'открывайте на холсте (canvas_open): человек видит окно панели и ваш курсор и правит вместе с вами; перед правкой '
   + 'смотрите canvas_look (что он выделил, куда показывает), правьте canvas_edit — у каждого помощника свой who. '
-  + 'Большую проверку по многим частям можно отдать рою (swarm_start, затем swarm_status), если человек включил «Рой». '
+  + 'Большую проверку по многим частям можно отдать рою (swarm_start), если человек включил «Рой»; итог роя окно '
+  + 'пришлёт вам само, когда соты закончат. '
   + 'Доступы — те же, что дал SYSAI.';
 
 function out(msg) {
@@ -253,7 +254,8 @@ async function swarmCall(name, a) {
   delete got.ok;
   if (name === 'swarm_stop') return text(got.stopped ? 'Рой останавливается: ответы, что успели, останутся в отчёте.' : 'Роя сейчас нет.');
   const say = name === 'swarm_start'
-    ? `Рой запущен: до ${got.cells} сот (сколько планировщик разобьёт — увидите в swarm_status), id ${got.id}.`
+    ? `Рой запущен: до ${got.cells} сот (сколько планировщик разобьёт — увидите в swarm_status), id ${got.id}. `
+      + 'Окно само пришлёт вам итог роя, когда он закончит: опрашивать swarm_status не нужно, можно закончить ход.'
     : got.stage === 'none' ? got.text : `Рой ${got.id}: ${got.stage}, ответили ${got.done} из ${got.cells}${got.report ? `, отчёт: ${got.report}` : ''}.`;
   return { ...text(say), structuredContent: got };
 }

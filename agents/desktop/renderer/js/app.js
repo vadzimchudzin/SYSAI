@@ -17,6 +17,7 @@ import { split as splitChips, wrap } from './chips.mjs';
 import { enqueue, dequeue, next as nextQueued, release as releaseQueue, hold, restore, heldReport, forget, messagesWaiting } from './queue.mjs';
 import { applyAllowed, liveLine } from './combs.mjs';
 import { shouldNudge, NUDGE_TEXT } from './keepgoing.mjs';
+import { swarmBusy, swarmEnded, swarmLine, swarmWakeText } from './swarmwatch.mjs';
 
 const api = window.sysai;
 const $ = (id) => document.getElementById(id);
@@ -70,6 +71,9 @@ const saveTimers = new Map();
 
 let composer;
 let swarmPanel = null;
+// Рой, который агент запустил сам: прошлое состояние и разговор, чей агент его запустил (ему строка статуса и итог)
+let swarmPrev = null;
+let swarmOwner = '';
 let team = null; // команда отдела (A2A): плашка «Агент занят задачей» и помощники сбоку
 // Сколько отправок хозяина сейчас в работе (во всех разговорах). Агент «занят хозяином», пока это число > 0:
 // флаг снимается на любом выходе из send — и при ошибке загрузки разговора или вложений тоже.
@@ -527,7 +531,7 @@ async function sendOwned({ text, files }, conv) {
     touch(conv.id);
     saveConv(conv, true);
     drainQueue(conv, stopReason);
-    keepGoing(conv, stopReason);
+    if (!wakeAfterSwarm(conv, stopReason)) keepGoing(conv, stopReason);
     return true;
   } catch (err) {
     toast(err.message, 'err');
@@ -538,6 +542,8 @@ async function sendOwned({ text, files }, conv) {
 }
 // Агент написал «работаю» и встал (keepgoing.mjs): окно само говорит ему продолжать, не больше трёх раз подряд.
 function keepGoing(conv, stopReason) {
+  // агент ждёт свой рой — это не «встал»: окно само разбудит его итогом роя (wakeAfterSwarm)
+  if (swarmBusy(swarmPrev) && swarmOwner === conv.id) return;
   const last = conv.last && conv.last();
   const lastText = last && last.type === 'agent' ? last.text : '';
   if (!shouldNudge({ stopReason, lastText, nudges: conv.nudges || 0, queued: (conv.queue || []).length })) return;
@@ -547,6 +553,45 @@ function keepGoing(conv, stopReason) {
     if (conv.running || S.convs.get(conv.id) !== conv) return;
     send({ text: NUDGE_TEXT, files: [] }, conv, { auto: true });
   }, 600);
+}
+
+// Рой идёт в фоне, ход агента кончился: строка над полем говорит, что делают соты, а итог роя окно само отдаёт
+// агенту разговора, который рой запустил (swarmwatch.mjs). Раньше агент писал «проверю и принесу отчёт» и молчал,
+// пока человек его не разбудит.
+function swarmOwnerNow() {
+  const cur = current();
+  if (cur && cur.running) return cur.id;
+  const running = [...S.convs.values()].find((c) => c.running);
+  return running ? running.id : (cur ? cur.id : '');
+}
+
+function onSwarmState(state) {
+  const busy = swarmBusy(state);
+  if (busy && (!swarmBusy(swarmPrev) || (swarmPrev && swarmPrev.id !== state.id))) swarmOwner = swarmOwnerNow();
+  const ended = swarmEnded(swarmPrev, state);
+  swarmPrev = state;
+  if (composer) {
+    composer.swarmLive = busy ? { convId: swarmOwner, line: swarmLine(state) } : null;
+    composer.drawLive();
+  }
+  if (!ended) return;
+  const conv = S.convs.get(swarmOwner);
+  if (!conv) return;
+  conv.swarmWake = swarmWakeText(state);
+  wakeAfterSwarm(conv, 'end_turn');
+}
+
+// Отдать агенту итог роя: сразу, если его ход кончился; иначе — после хода. Человек нажал «Остановить» — ждём его.
+function wakeAfterSwarm(conv, stopReason) {
+  if (!conv || !conv.swarmWake || stopReason === 'cancelled' || stopReason === 'error') return false;
+  setTimeout(() => {
+    if (!conv.swarmWake || conv.running || S.convs.get(conv.id) !== conv) return;
+    const text = conv.swarmWake;
+    conv.swarmWake = '';
+    conv.nudges = 0; // новое знание от роя: счёт толчков «продолжай» заново
+    send({ text, files: [] }, conv, { auto: true });
+  }, 600);
+  return true;
 }
 
 // Ход кончился: первое из очереди этого разговора уходит само (после «Остановить» и ошибки — нет, ждёт человека).
@@ -1423,7 +1468,10 @@ async function main() {
     // рой проверяет то, что человек как раз пишет; проект — папка текущего разговора
     question: () => (composer && composer.input ? composer.input.value : ''),
     project: () => { const c = current(); return c && c.cwd ? c.cwd : ''; } });
-  swarmPanel.onState = (state) => composer && composer.updateSwarm({ on: swarmPanel.allowed.on, busy: Boolean(state && ['plan', 'work', 'merge'].includes(state.stage)) });
+  swarmPanel.onState = (state) => {
+    if (composer) composer.updateSwarm({ on: swarmPanel.allowed.on, busy: swarmBusy(state) });
+    onSwarmState(state);
+  };
   composer = new Composer({ send, stop, setConfig, auto: () => S.auto, setAuto, undoEdit, recentEdits: () => api.auto.recent(),
     swarm: () => swarmPanel.open(), ...queueHooks(),
     project: () => { const c = current(); const p = c && projectOf(c.cwd); return p ? p.name : ''; }, ready: () => S.acp.state === 'ready' && Boolean(current()),

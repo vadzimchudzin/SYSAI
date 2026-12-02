@@ -24,6 +24,7 @@ export class SwarmPanel {
     document.body.append(this.el);
 
     this.off = null;
+    if (!this.onState) this.onState = null;
   }
 
   async init() {
@@ -33,8 +34,8 @@ export class SwarmPanel {
       const now = await this.api.swarm.state();
       if (now) this.apply(now);
     } catch { /* стенд */ }
+    // onState ставит окно до init(): здесь его не трогаем — раньше init() обнулял его, и окно не слышало роя
     this.off = this.api.swarm.onState((state) => this.apply(state));
-    this.onState = null;
     return this.allowed;
   }
 
