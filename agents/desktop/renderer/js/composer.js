@@ -503,7 +503,7 @@ export class Composer {
     this.live.hidden = !l.on;
     if (!l.on) return;
     this.liveText.textContent = l.text;
-    this.liveStep.textContent = l.step ? `шаг ${l.step}` : '';
+    this.liveStep.textContent = l.step ? `ответили ${l.step}` : '';
   }
 
   // ---------- the plan of the agent (ACP «plan»): above the box while there is something to do

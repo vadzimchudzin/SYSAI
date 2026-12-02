@@ -30,22 +30,10 @@ export function planFromTool(data) {
   return null;
 }
 
-// Что показать в строке: { on, text, step } — step «2/5» по плану, когда он есть.
-// swarm — строка роя (swarmwatch.mjs): рой идёт в фоне и после конца хода, тогда строка не гаснет.
-export function liveLine({ running, waiting, busyTool, writing, plan, swarm }) {
-  if (!running) {
-    if (swarm && swarm.text) return { on: true, text: String(swarm.text).slice(0, 160), step: swarm.step || '' };
-    return { on: false, text: '', step: '' };
-  }
-  const entries = Array.isArray(plan) ? plan : [];
-  const now = entries.find((e) => e.status === 'in_progress');
-  const done = entries.filter((e) => e.status === 'completed').length;
-  const step = entries.length ? `${Math.min(done + (now ? 1 : 0), entries.length)}/${entries.length}` : '';
-  let text = 'Думает…';
-  if (waiting) text = 'Ждёт вашего ответа';
-  else if (busyTool) text = busyTool;
-  else if (writing) text = 'Пишет ответ…';
-  else if (swarm && swarm.text) text = swarm.text;
-  else if (now) text = now.content;
-  return { on: true, text: String(text).slice(0, 160), step: step || (swarm && swarm.step) || '' };
+// Что показать в строке: { on, text, step }. Строка — только для работы в фоне (рой, swarmwatch.mjs): что агент
+// думает или какой инструмент вызывает, уже видно в самом разговоре, и строка с «Думает…» лишь дублировала его.
+// running и прочее оставлены в подписи, чтобы вызывающие не менялись.
+export function liveLine({ swarm } = {}) {
+  if (!swarm || !swarm.text) return { on: false, text: '', step: '' };
+  return { on: true, text: String(swarm.text).slice(0, 160), step: swarm.step || '' };
 }

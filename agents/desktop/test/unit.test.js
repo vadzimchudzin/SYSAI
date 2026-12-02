@@ -3080,17 +3080,16 @@ test('рой: человек не даёт рою задание в окне, п
 });
 
 // Тонкая строка «агент работает» над полем и план из инструмента todo Hermes (livebar.mjs)
-test('livebar: строка видна только пока агент работает и говорит, что он делает', async () => {
+test('livebar: строка только для работы в фоне — «Думает…» в разговоре она не дублирует', async () => {
   const { liveLine } = await import('../renderer/js/livebar.mjs');
   assert.equal(liveLine({ running: false }).on, false);
-  assert.equal(liveLine({ running: true }).text, 'Думает…');
-  assert.equal(liveLine({ running: true, busyTool: 'ПЛК · проверяет спецификацию' }).text, 'ПЛК · проверяет спецификацию');
-  assert.equal(liveLine({ running: true, waiting: true, busyTool: 'x' }).text, 'Ждёт вашего ответа');
-  const plan = [{ content: 'Выгрузить каналы', status: 'completed' }, { content: 'Заполнить механизмы', status: 'in_progress' },
-    { content: 'Проверка', status: 'pending' }];
-  const l = liveLine({ running: true, plan });
-  assert.equal(l.text, 'Заполнить механизмы');
-  assert.equal(l.step, '2/3');
+  // регрессия: при обычном ходе строка повторяла «Думает…» из разговора
+  assert.equal(liveLine({ running: true }).on, false);
+  assert.equal(liveLine({ running: true, busyTool: 'ПЛК · проверяет спецификацию' }).on, false);
+  const plan = [{ content: 'Заполнить механизмы', status: 'in_progress' }];
+  assert.equal(liveLine({ running: true, plan }).on, false, 'план и так виден над полем');
+  const l = liveLine({ running: true, swarm: { text: 'Рой: соты работают · 4 сот', step: '1/4' } });
+  assert.deepEqual([l.on, l.text, l.step], [true, 'Рой: соты работают · 4 сот', '1/4']);
 });
 
 test('livebar: список дел Hermes (todo) становится планом над полем', async () => {
