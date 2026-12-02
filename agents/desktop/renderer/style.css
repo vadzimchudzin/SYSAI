@@ -523,6 +523,24 @@ html[data-theme="light"] .upd-text span { color: var(--muted); }
 .pj-chip:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--clay); }
 .pj-chip.on { background: var(--green-bg); box-shadow: inset 0 0 0 1px var(--green); font-weight: 600; cursor: default; }
 .pj-chip.off, .pj-chip:disabled { color: var(--faint); text-decoration: line-through; cursor: not-allowed; opacity: .7; }
+.pj-unit-hd { display: flex; align-items: center; gap: 12px; }
+.pj-plc { width: 96px; height: 64px; flex: none; border-radius: 6px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); padding: 4px; }
+.pj-unit-tx { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pj-unit-tx .k { color: var(--faint); font-size: 11px; } .pj-unit-tx b { color: var(--text); font-size: 13.5px; }
+.pj-unit-tx .sub { color: var(--muted); }
+.pj-prog { display: inline-flex; align-items: center; gap: 5px; color: var(--soft); } .pj-prog img { width: 16px; height: 16px; border-radius: 3px; }
+.pj-menu-row { align-items: flex-start; } .pj-menu-row .k { padding-top: 6px; }
+.pj-tiles { display: flex; flex-wrap: wrap; gap: 8px; }
+.pj-tile { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 118px; padding: 6px 6px 7px; border-radius: 8px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line2); color: var(--text); cursor: pointer; text-align: left; transition: box-shadow .1s, transform .1s; }
+.pj-tile img { width: 106px; height: 62px; border-radius: 5px; margin-bottom: 3px; }
+.pj-tile .nm { font-weight: 600; font-size: 12.5px; } .pj-tile .sub { font-size: 10.5px; color: var(--muted); line-height: 1.25; }
+.pj-tile:hover:not(:disabled) { box-shadow: inset 0 0 0 1.5px var(--clay); transform: translateY(-1px); }
+.pj-tile.rec { box-shadow: inset 0 0 0 1px var(--clay-line); }
+.pj-tile.on { background: var(--green-bg); box-shadow: inset 0 0 0 2px var(--green); cursor: default; }
+.pj-tile.off, .pj-tile:disabled { cursor: not-allowed; opacity: .45; filter: grayscale(1); }
+.pj-tile .pj-rec { position: absolute; top: -7px; right: 6px; box-shadow: 0 0 0 2px var(--card); }
+.pj-tiles { padding-top: 6px; }
+.pj-rec.ok { background: var(--green); }
 .pj-rec { font-style: normal; font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--clay); color: #fff; text-transform: uppercase; letter-spacing: .03em; }
 /* «Что выбрано» — the decisions of the project as a tree */
 .pj-tree { flex: none; margin: 10px 12px 0; padding: 9px 11px 10px; border-radius: var(--r); background: var(--card); box-shadow: inset 0 0 0 1px var(--line); font-size: 12px; }

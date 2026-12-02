@@ -3374,3 +3374,26 @@ test('плашка «Продолжить» в начатом проекте н�
   const ask = view.slice(view.indexOf('  ask(what) {'), view.indexOf('this.hooks.ask(this.info.prompts[what]'));
   assert.match(ask, /what === 'create' && pl\.started \? `продолжить/);
 });
+
+// Регрессия 02.12: «Выбор» проекта рисовал голые текстовые кнопки ST/LD и строку контроллера без картинки.
+test('«Выбор» проекта: картинка контроллера и плитки с картинками у языка и связи', async () => {
+  const view = fs.readFileSync(path.join(__dirname, '../renderer/js/projects.js'), 'utf8');
+  const menu = view.slice(view.indexOf('  _menu(info) {'), view.indexOf('  _upload('));
+  assert.match(menu, /class: 'pj-plc', src: `img\/pick\/\$\{plcPicture\(m\)\}\.svg`/);
+  assert.match(menu, /img\/pick\/\$\{key === 'language' \? 'lang' : 'link'\}-\$\{o\.value\}\.svg/);
+  assert.ok(!/pj-chip/.test(menu), 'текстовые кнопки вернулись');
+  const img = path.join(__dirname, '../renderer/img/pick');
+  for (const f of ['plc', 'plc-m241', 'plc-haiwell', 'lang-st', 'lang-ld', 'link-opcua', 'link-modbus_tcp', 'link-modbus_rtu']) {
+    assert.match(fs.readFileSync(path.join(img, `${f}.svg`), 'utf8'), /^<svg[^>]*viewBox/, `${f}.svg`);
+  }
+  const { plcPicture } = await import(`data:text/javascript,${encodeURIComponent(view.slice(view.indexOf('export function plcPicture'), view.indexOf('export class ProjectsView')))}`);
+  assert.equal(plcPicture({ controller: 'TM241CE40T' }), 'plc-m241');
+  assert.equal(plcPicture({ controller: 'T60S0T', program: 'haiwell_happy' }), 'plc-haiwell');
+  assert.equal(plcPicture({ controller: 'X20CP1584' }), 'plc');
+  const pj = new Projects(path.join(tmp(), 'Проекты'));
+  const made = await pj.create('Картинки');
+  fs.writeFileSync(path.join(made.path, 'pipeline.json'), JSON.stringify({ facts: { units: [
+    { id: 'PLC1', title: 'Шкаф', controller: 'TM241CE40T', program: 'machine_expert' }] } }));
+  const m = (await pj.info(made.name)).pipeline.menus[0];
+  assert.deepEqual([m.controller, m.program, m.place], ['TM241CE40T', 'machine_expert', 'Шкаф']);
+});

@@ -29,6 +29,17 @@ const ASK_LABEL = { create: 'создать с нуля', analyze: 'разобр
   compiled: 'скомпилировано без ошибок', compileErrors: 'ошибки компиляции', upload: 'загрузить в контроллер',
   finish: 'завершить: составить документацию', archive: 'архивировать проект' };
 
+// картинки «Выбора»: контроллер по его модели, среда — по её логотипу, под вариантом — что он значит
+const PROGRAM_IMG = { machine_expert: 'me', haiwell_happy: 'hawell' };
+const PICK_NOTE = { st: 'структурный текст', ld: 'релейные схемы', opcua: 'теги по именам',
+  modbus_tcp: 'Ethernet, регистры', modbus_rtu: 'RS-485, регистры' };
+export function plcPicture(m) {
+  const c = String((m && m.controller) || '');
+  if (/^TM2[45]\d|^M2[45]\d/i.test(c)) return 'plc-m241';
+  if ((m && m.program) === 'haiwell_happy' || /^(T|C|H)\d{2}S/i.test(c) || /haiwell/i.test(c)) return 'plc-haiwell';
+  return 'plc';
+}
+
 export class ProjectsView {
   constructor(hooks = {}) {
     // open(path), ask(text, {name, path}) — put a request for the agent into the message box of a conversation
@@ -462,16 +473,23 @@ export class ProjectsView {
         toast(err.message, 'err', 6000);
       }
     };
+    // вариант — плитка с картинкой (что это и как выглядит), а не голая текстовая кнопка (просьба владельца 02.12)
     const line = (m, key, label) => (m[key].length ? h('div', { class: 'pj-menu-row' }, h('span', { class: 'k', text: label }),
-      ...m[key].map((o) => h('button', {
-        class: `pj-chip${o.chosen ? ' on' : ''}${o.available ? '' : ' off'}`, type: 'button', disabled: !o.available,
+      h('div', { class: 'pj-tiles' }, ...m[key].map((o) => h('button', {
+        class: `pj-tile${o.chosen ? ' on' : ''}${o.available ? '' : ' off'}${o.recommended ? ' rec' : ''}`, type: 'button', disabled: !o.available,
         title: o.available ? (o.chosen ? 'Выбрано' : 'Нажмите — выбрать') : `Нельзя: ${o.why}`,
         onclick: () => pick(m, key, o),
-      }, h('span', { text: o.title }), o.recommended ? h('i', { class: 'pj-rec', text: 'рекомендую' }) : null))) : null);
+      }, h('img', { src: `img/pick/${key === 'language' ? 'lang' : 'link'}-${o.value}.svg`, alt: '' }),
+      h('span', { class: 'nm', text: o.title }), h('span', { class: 'sub', text: o.available ? PICK_NOTE[o.value] || '' : o.why }),
+      o.chosen ? h('i', { class: 'pj-rec ok', text: 'выбрано' }) : o.recommended ? h('i', { class: 'pj-rec', text: 'рекомендую' }) : null)))) : null);
     return h('div', { class: 'pj-menu' }, h('div', { class: 'pj-tree-hd' }, h('span', { text: 'Выбор' }),
       h('span', { text: 'по первому прогону: что умеют контроллер и панель' })),
     ...menus.map((m) => h('div', { class: 'pj-menu-unit' },
-      h('b', { text: `${m.title}${m.name ? ` · ${m.name}` : ''}${m.program_title ? ` → ${m.program_title}` : ''}` }),
+      h('div', { class: 'pj-unit-hd' }, h('img', { class: 'pj-plc', src: `img/pick/${plcPicture(m)}.svg`, alt: m.controller || 'ПЛК' }),
+        h('div', { class: 'pj-unit-tx' }, h('span', { class: 'k', text: m.title }),
+          h('b', { text: m.controller || 'Контроллер' }), m.place ? h('span', { class: 'sub', text: m.place }) : null,
+          m.program_title ? h('span', { class: 'pj-prog' }, PROGRAM_IMG[m.program] ? h('img', { src: `img/format-${PROGRAM_IMG[m.program]}.svg`, alt: '' }) : null,
+            h('span', { text: m.program_title })) : null)),
       line(m, 'language', 'Язык'), line(m, 'link', 'Связь'))));
   }
 

@@ -54,8 +54,10 @@ function demo() {
   fs.writeFileSync(path.join(two, 'pipeline.json'), JSON.stringify({ stages: {
     materials: { state: 'done', note: 'Две линии: приёмка и сушка, у каждой свой шкаф' }, decisions: { state: 'done' },
   }, facts: { scope: 'full', order: 'sequential', units: [
-    { id: 'PLC1', title: 'ШУ-1 приёмка', controller: 'TM241CE40R', program: 'machine_expert', language: 'st', link: 'opcua', panel: 'cMT3072XH' },
-    { id: 'PLC2', title: 'ШУ-2 сушка', controller: 'T60S0T', program: 'haiwell_happy', language: 'ld', link: 'modbus_rtu', panel: 'MT8071iE' }] },
+    { id: 'PLC1', title: 'ШУ-1 приёмка', controller: 'TM241CE40R', program: 'machine_expert', language: 'st', link: 'opcua', panel: 'cMT3072XH',
+      choices: { languages: ['st', 'ld'], language_recommended: 'st', links: ['opcua', 'modbus_tcp'], link_recommended: 'opcua' } },
+    { id: 'PLC2', title: 'ШУ-2 сушка', controller: 'T60S0T', program: 'haiwell_happy', link: 'modbus_rtu', panel: 'MT8071iE',
+      choices: { links: ['modbus_rtu', 'modbus_tcp'], link_recommended: 'modbus_rtu' } }] },
   units: { PLC1: { plc: { state: 'done' }, build: { state: 'problem', note: 'Компиляция ждёт Machine Expert на ПК инженера' }, hmi: { state: 'done' } },
     PLC2: { plc: { state: 'work', note: 'LD: 14 механизмов, маршруты в блоке «Маршруты»' } } } }, null, 2));
   return new Projects(DEMO);

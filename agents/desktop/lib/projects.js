@@ -269,7 +269,8 @@ function pipeline(dir) {
   // the menu of every controller (one controller too: facts.units of one); the documents done — the project can go
   // to the archive (finish)
   const menus = units.map((u) => ({ id: u.id, title: units.length > 1 ? u.title_short : 'Контроллер',
-    name: [u.title, u.controller].filter(Boolean).join(' · '), program_title: u.program_title, ...u.menu }))
+    name: [u.title, u.controller].filter(Boolean).join(' · '), program_title: u.program_title,
+    controller: String(u.controller || ''), program: String(u.program || ''), place: String(u.title || ''), ...u.menu }))
     .filter((m) => m.language.length || m.link.length);
   return { stages, steps, facts, scope, order, units: multi, menus, next, next_unit: nextUnit,
     done: stages.filter((s) => s.state === 'done').length,

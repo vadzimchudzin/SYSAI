@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 56" width="96" height="56"><title>LD — релейные схемы</title>
+<rect x="1" y="1" width="94" height="54" rx="5" fill="#1e2228" stroke="#3a414b"/>
+<g stroke="#61afef" stroke-width="2" fill="none"><line x1="8" y1="7" x2="8" y2="49"/><line x1="88" y1="7" x2="88" y2="49"/></g>
+<g stroke="#abb2bf" stroke-width="1.4" fill="none">
+<path d="M8 18 H22 M22 12 V24 M28 12 V24 M28 18 H42 M42 12 V24 M48 12 V24 M48 18 H62 M76 18 H88"/>
+<path d="M66 12 Q61 18 66 24 M72 12 Q77 18 72 24"/><path d="M62 18 H64 M74 18 H76"/>
+<path d="M8 38 H22 M22 32 V44 M28 32 V44 M28 38 H62 M76 38 H88"/><path d="M22 44 L28 32" stroke="#e06c75"/>
+<path d="M66 32 Q61 38 66 44 M72 32 Q77 38 72 44"/><path d="M62 38 H64 M74 38 H76"/></g>
+<g font-family="Consolas,Menlo,monospace" font-size="5.5" fill="#e5c07b"><text x="19" y="10">Start</text><text x="40" y="10">Stop</text><text x="61" y="10">Motor</text></g>
+</svg>
