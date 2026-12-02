@@ -7,7 +7,7 @@ import { render as renderMd } from './md.js';
 import { describeTool, answeredError, builtProject, logoFor } from './toolname.mjs';
 import { split } from './chips.mjs';
 import { autoKind } from './autotext.mjs';
-import { planFromTool } from './livebar.mjs';
+import { planFromTool, mergePlan } from './livebar.mjs';
 
 export { describeTool, answeredError };
 
@@ -573,9 +573,14 @@ export class Conversation {
   // Hermes ведёт список дел инструментом todo: он и есть план над полем ввода (если ACP «plan» не пришёл)
   _todoPlan(u) {
     const t = this.tools.get(u.toolCallId);
-    const entries = planFromTool(t ? t.data : u);
+    const data = t ? t.data : u;
+    // этап проекта сдвинулся — окно перечитает ход проекта для плана над полем
+    if (/plc_stage_update/.test(String(data.title || '')) && data.status === 'completed') this._changed('stages');
+    const entries = planFromTool(data);
     if (!entries) return;
-    this.plan = entries;
+    let input = data.rawInput;
+    if (typeof input === 'string') { try { input = JSON.parse(input); } catch { input = null; } }
+    this.plan = mergePlan(this.plan, entries, Boolean(input && input.merge));
     this._changed('plan');
   }
 

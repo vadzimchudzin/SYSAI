@@ -21,6 +21,7 @@ export function planFromTool(data) {
     const list = v && (Array.isArray(v.todos) ? v.todos : Array.isArray(v) ? v : null);
     if (list && list.length) {
       return list.filter((x) => x && (x.content || x.text)).map((x) => ({
+        id: String(x.id || ''),
         content: String(x.content || x.text).slice(0, 200),
         status: STATUS[String(x.status || 'pending')] || 'pending',
         priority: 'medium',
@@ -28,6 +29,33 @@ export function planFromTool(data) {
     }
   }
   return null;
+}
+
+// todo с merge:true присылает только изменённые пункты: план не должен сжиматься до них (обновить по id, новые — в конец)
+export function mergePlan(prev, entries, merge) {
+  if (!merge || !Array.isArray(prev) || !prev.length) return entries;
+  const out = prev.map((x) => ({ ...x }));
+  for (const e of entries) {
+    const at = e.id ? out.findIndex((x) => x.id === e.id) : -1;
+    if (at >= 0) out[at] = { ...out[at], ...e };
+    else out.push(e);
+  }
+  return out;
+}
+
+// Ход проекта как план над полем (замечание владельца 02.12: «таскбаров не показывает»). Hermes переименовал
+// инструмент todo в todo_list и перестал слать ACP «plan», а агент проекта часто вовсе не ведёт todo — план пустовал.
+// Этапы проекта (pipeline.json) есть всегда: они и есть план, пока у агента нет своего списка.
+const STAGE_STATUS = { done: 'completed', work: 'in_progress', problem: 'in_progress', todo: 'pending' };
+export function planFromStages(pipeline) {
+  const stages = pipeline && Array.isArray(pipeline.stages) ? pipeline.stages : [];
+  const out = stages.filter((s) => s && !s.skipped && s.title).map((s) => ({
+    id: `stage:${s.stage}`,
+    content: `${s.title}${s.state === 'problem' ? ' — нужна помощь' : ''}`,
+    status: STAGE_STATUS[s.state] || 'pending',
+    priority: 'medium',
+  }));
+  return out.length ? out : null;
 }
 
 // Что показать в строке: { on, text, step, kind }. Строка — только для работы в фоне, когда хода агента нет, а работа

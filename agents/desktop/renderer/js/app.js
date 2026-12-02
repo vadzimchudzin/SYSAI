@@ -18,6 +18,7 @@ import { enqueue, dequeue, next as nextQueued, release as releaseQueue, hold, re
 import { applyAllowed, liveLine } from './combs.mjs';
 import { failedTurn, shouldNudge, nudgesAfterTurn, projectInWork, shouldRetry, sessionLost, MAX_NUDGES, MAX_RETRIES, RETRY_DELAYS_MS, NUDGE_TEXT, RETRY_TEXT, CUT_TEXT } from './keepgoing.mjs';
 import { shouldResume, briefOf, resumeText } from './resume.mjs';
+import { planFromStages } from './livebar.mjs';
 import { swarmBusy, swarmEnded, swarmLine, swarmWakeText } from './swarmwatch.mjs';
 
 const api = window.sysai;
@@ -140,6 +141,8 @@ function onConvChange(conv, what) {
     if (here) drawStatus();
   } else if (what === 'plan') {
     if (here) { composer.drawPlan(); composer.drawLive(); }
+  } else if (what === 'stages') {
+    stagePlan(conv);
   } else if (what === 'live') {
     if (here) composer.drawLive();
   } else if (what === 'running' || what === 'ask') {
@@ -248,6 +251,15 @@ function projectOf(cwd) {
   return name ? { name, path: `${root}${dir[root.length]}${name}` } : null;
 }
 
+// План над полем для разговора проекта: этапы из pipeline.json (livebar.planFromStages), пока у агента нет своего todo
+async function stagePlan(conv) {
+  const project = projectOf(conv && conv.cwd);
+  if (!project) return;
+  const info = await api.projects.info(project.name).catch(() => null);
+  conv.stagePlan = planFromStages(info && info.pipeline);
+  if (conv.id === S.current) { composer.drawPlan(); composer.drawLive(); }
+}
+
 function projectOfSession(id) {
   const conv = S.convs.get(id);
   const s = S.sessions.find((x) => x.sessionId === id);
@@ -282,6 +294,39 @@ async function askInProject(text, project) {
   }
   // кнопка — плашка над полем, а не простыня текста: поручение уходит агенту при отправке (chips.mjs)
   composer.chip(project && project.label ? `${project.name} · ${project.label}` : (project && project.name) || 'Задача', text);
+}
+
+// «Далее» в карточке «Выбор»: выбор уходит агенту в чат проекта, а окно человека остаётся где было — ни нового
+// разговора, ни перехода (просьба владельца 02.12: «чтобы ему улетала эта инфа, минуя моё окно»). Агент занят —
+// сообщение встаёт в очередь чата проекта и уйдёт по концу хода. Чата проекта на этом ПК нет — заводится тихо.
+async function tellProject(text, project) {
+  let chat = await api.projects.chat(project.name).catch(() => '');
+  let conv = null;
+  if (chatHere(chat)) {
+    conv = S.convs.get(chat);
+    if (!conv) {
+      conv = makeConv(chat);
+      conv.draft = false;
+      const s = S.sessions.find((x) => x.sessionId === chat);
+      if (s) { conv.title = conv.title || s.title || ''; conv.cwd = conv.cwd || s.cwd || ''; }
+      if (!conv.cwd) conv.cwd = project.path;
+    }
+  } else {
+    conv = await newDraft({ select: false, cwd: project.path });
+    conv.claimChat = project.name;
+    chat = conv.id;
+  }
+  S.projectChat.set(project.name, chat);
+  if (conv.running || (conv.queue || []).length) {
+    enqueue(conv, { text, files: [] });
+    if (conv.id === S.current) composer.update();
+    toast(`Выбор передан агенту: уйдёт, как только он закончит текущий шаг (${project.name})`, 'ok', 4000);
+    return true;
+  }
+  const ok = await send({ text, files: [] }, conv, { auto: true });
+  if (ok !== false) toast(`Выбор передан агенту в чат проекта ${project.name}`, 'ok', 3500);
+  drawSessions();
+  return ok !== false;
 }
 
 // Агент собрал файл проекта — в диалоге, под вызовом, плашка компиляции: лого среды из решений проекта, «Открыть в …»
@@ -538,6 +583,7 @@ async function sendOwned({ text, files }, conv) {
     const prompt = [{ type: 'text', text: said }, ...linked.map((p, i) => ({ type: 'resource_link', uri: urls[i], name: basename(p) }))];
     conv.addUser(text, files.map((p) => ({ name: basename(p), path: p })));
     conv.start();
+    stagePlan(conv);
     started = true;
     releaseSend(conv);
     releaseQueue(conv); // человек снова пишет агенту: если очередь ждала после «Остановить», она снова идёт сама
@@ -1038,7 +1084,7 @@ class Pane {
       attached: (name) => { if (this.projects.name === name && this.projects.info) this.projects.open(name, true); },
     });
     this.canvas = new CanvasView({ focus: () => this.show('canvas'), mention: (t) => composer.fill(t) });
-    this.projects = new ProjectsView({ open: (p) => openPath(p), ask: (t, project) => askInProject(t, project),
+    this.projects = new ProjectsView({ open: (p) => openPath(p), ask: (t, project) => askInProject(t, project), tell: (t, project) => tellProject(t, project),
       // проект удалён — его разговоры ушли вместе с ним (главный процесс их тоже убрал)
       deleted: (name) => {
         for (const s of [...S.sessions]) {

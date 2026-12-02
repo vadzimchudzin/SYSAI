@@ -512,7 +512,8 @@ export class Composer {
   // ---------- the plan of the agent (ACP «plan»): above the box while there is something to do
   drawPlan() {
     const conv = this.conv;
-    const entries = (conv && conv.plan) || [];
+    // свой список дел агента важнее; нет его — ход проекта (stagePlan, app.js)
+    const entries = (conv && ((conv.plan && conv.plan.length && conv.plan) || (conv.running && conv.stagePlan))) || [];
     const open = entries.some((e) => e.status !== 'completed');
     if (!entries.length || (!open && !(conv && conv.running))) { this.plan.hidden = true; this.planPill.hidden = true; return; }
     const done = entries.filter((e) => e.status === 'completed').length;

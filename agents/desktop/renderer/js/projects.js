@@ -5,6 +5,7 @@
 // the project shows where the work is. When the screens are done the window offers the documentation. A finished
 // project of the past is turned into a style with «Разобрать пример». The agent works by the skills plc-project and
 // project-docs.
+import { choiceText } from './autotext.mjs';
 import { h, icon, clear, size, when, basename, kindIcon } from './dom.js';
 import { openMenu, toast } from './ui.js';
 import { decisions, compileCard, workBeforeDocs, uploadCard, finishCard } from './decisions.mjs';
@@ -490,7 +491,15 @@ export class ProjectsView {
           h('b', { text: m.controller || 'Контроллер' }), m.place ? h('span', { class: 'sub', text: m.place }) : null,
           m.program_title ? h('span', { class: 'pj-prog' }, PROGRAM_IMG[m.program] ? h('img', { src: `img/format-${PROGRAM_IMG[m.program]}.svg`, alt: '' }) : null,
             h('span', { text: m.program_title })) : null)),
-      line(m, 'language', 'Язык'), line(m, 'link', 'Связь'))));
+      line(m, 'language', 'Язык'), line(m, 'link', 'Связь'))),
+    // «Далее»: выбор уходит агенту в чат проекта фоном, окно остаётся здесь (tellProject, app.js)
+    h('div', { class: 'pj-menu-next' }, h('span', { class: 'sub', text: 'Выбрали — передайте агенту: он запишет и продолжит в чате проекта' }),
+      h('button', { class: 'btn primary', type: 'button', disabled: !this.hooks.tell,
+        onclick: async (e) => {
+          const b = e.currentTarget;
+          b.disabled = true;
+          try { await this.hooks.tell(choiceText(info.name, menus), { name: info.name, path: info.path }); } finally { b.disabled = false; }
+        } }, h('span', { text: 'Далее' }), icon('chevR', 'sm'))));
   }
 
   // «Загрузить в контроллер»: after the compilation. The window asks the engineer first (a native question: the

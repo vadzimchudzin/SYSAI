@@ -3454,3 +3454,46 @@ test('служебные сообщения окна агенту узнаютс
   assert.match(draw, /classList\.toggle\('auto'/);
   assert.match(fs.readFileSync(path.join(__dirname, '../renderer/style.css'), 'utf8'), /\.msg\.user\.auto \{/);
 });
+
+// Регрессия 02.12: «таскбаров не показывает» — todo с merge сжимал план, а без todo плана не было вовсе.
+test('план над полем: todo с merge дополняет список, без todo — этапы проекта', async () => {
+  const { planFromTool, mergePlan, planFromStages } = await import('../renderer/js/livebar.mjs');
+  const first = planFromTool({ title: 'todo_list', rawInput: { todos: [{ id: 'a', content: 'Прочитать ТЗ', status: 'completed' },
+    { id: 'b', content: 'Написать ST', status: 'in_progress' }, { id: 'c', content: 'Экраны', status: 'pending' }] } });
+  assert.equal(first.length, 3, 'новое имя инструмента todo_list — тоже план');
+  const upd = planFromTool({ title: 'todo_list', rawInput: { merge: true, todos: [{ id: 'b', content: 'Написать ST', status: 'completed' }] } });
+  const merged = mergePlan(first, upd, true);
+  assert.deepEqual(merged.map((x) => [x.id, x.status]), [['a', 'completed'], ['b', 'completed'], ['c', 'pending']], 'merge не сжимает план до одного пункта');
+  assert.equal(mergePlan(first, upd, false).length, 1, 'без merge — новый список целиком');
+  const stages = planFromStages({ stages: [{ stage: 'materials', title: 'Материалы', state: 'done' }, { stage: 'plc', title: 'Программа ПЛК', state: 'work' },
+    { stage: 'build', title: 'Компиляция', state: 'todo', skipped: true }, { stage: 'hmi', title: 'Экраны', state: 'problem' }] });
+  assert.deepEqual(stages.map((x) => [x.content, x.status]), [['Материалы', 'completed'], ['Программа ПЛК', 'in_progress'], ['Экраны — нужна помощь', 'in_progress']]);
+  assert.equal(planFromStages({}), null);
+  const comp = fs.readFileSync(path.join(__dirname, '../renderer/js/composer.js'), 'utf8');
+  assert.match(comp, /conv\.running && conv\.stagePlan/, 'этапы проекта — план, пока агент работает');
+  const app = fs.readFileSync(path.join(__dirname, '../renderer/js/app.js'), 'utf8');
+  assert.match(app, /conv\.start\(\);\n\s*stagePlan\(conv\);/);
+});
+
+// Регрессия 02.12: «Далее» после выбора должно уходить агенту, не открывая новый чат и не уводя окно.
+test('«Далее» в «Выборе» шлёт выбор в чат проекта фоном, карточкой', async () => {
+  const { choiceText, autoKind } = await import('../renderer/js/autotext.mjs');
+  const menus = [{ title: 'ПЛК 1', controller: 'TM241CE40R', language: [{ title: 'ST', chosen: true }, { title: 'LD' }], link: [{ title: 'OPC UA', chosen: true }] },
+    { title: 'ПЛК 2', controller: 'T60S0T', language: [{ title: 'LD', chosen: true }], link: [{ title: 'Modbus TCP' }] }];
+  const t = choiceText('ЛПЗС', menus);
+  assert.match(t, /^Выбор по проекту ЛПЗС:/);
+  assert.match(t, /- ПЛК 2 \(T60S0T\): язык LD, связь не выбрано/);
+  const k = autoKind(t);
+  assert.equal(k.kind, 'choice');
+  assert.equal(k.line, 'ПЛК 1 (TM241CE40R): язык ST, связь OPC UA · ПЛК 2 (T60S0T): язык LD, связь не выбрано');
+  const app = fs.readFileSync(path.join(__dirname, '../renderer/js/app.js'), 'utf8');
+  const tell = app.slice(app.indexOf('async function tellProject'), app.indexOf('// Агент собрал файл проекта'));
+  assert.ok(tell.length > 100);
+  assert.ok(!/selectConv\(/.test(tell), 'окно человека не переключается');
+  assert.match(tell, /newDraft\(\{ select: false/, 'нет чата проекта — заводится тихо');
+  assert.match(tell, /enqueue\(conv/, 'агент занят — в очередь чата проекта');
+  assert.match(tell, /auto: true/);
+  const pj = fs.readFileSync(path.join(__dirname, '../renderer/js/projects.js'), 'utf8');
+  assert.match(pj, /this\.hooks\.tell\(choiceText\(info\.name, menus\)/);
+  assert.match(fs.readFileSync(path.join(__dirname, '../renderer/style.css'), 'utf8'), /width: 92px; padding: 5px/, 'плитки меньше (было 118px)');
+});
