@@ -4,6 +4,7 @@ The field, 03.12: the agent wrote a program without looking at how the company w
 past project (LD and ST, Machine Expert and Haiwell) taken apart and named by number — «630-01-LD» — so the agent
 finds the noria of a past object and writes the new one in the same manner. Customer projects are not in the
 repository: here a project is made from the test sample with an LD block, and a Haiwell project from the builder."""
+import json
 import importlib.util
 import shutil
 import sys
@@ -129,11 +130,20 @@ def test_the_first_pass_offers_the_projects_of_the_same_program_as_style_cards(t
     me, hw = got["facts"]["units"]
     assert [x["id"] for x in me["choices"]["styles"]] == ["630-01-LD", "612-01-ST"]
     assert me["choices"]["style_recommended"] == "630-01-LD"           # numbered, same series, more examples
-    assert me["choices"]["styles"][0]["name"] == "ЛПЗС-Тест"             # the object, as people say it
+    # the card is the number and the language only, no object names (просьба владельца 03.12)
+    assert me["choices"]["styles"][0] == {"id": "630-01-LD", "language": "LD", "examples": me["choices"]["styles"][0]["examples"]}
+    assert "ЛПЗС" not in json.dumps(got["facts"], ensure_ascii=False)
     assert [x["id"] for x in hw["choices"]["styles"]] == ["600-01-LD"]
-    assert "стиль: 630-01-LD ЛПЗС-Тест (рекомендую)" in plcunits.text(got)
+    assert "стиль: 630-01-LD (рекомендую), 612-01-ST" in plcunits.text(got)
     bad = plcunits.plan([{"controller": "TM241CE40R", "style": "600-01-LD"}], library=lib)
     assert any("стиля 600-01-LD нет" in p for p in bad["problems"])
+    # a style of one language: an LD style is not for ST and the other way round
+    st = plcunits.plan([{"controller": "TM241CE40R", "language": "st"}], library=lib)
+    assert [(x["id"], x["available"], x["recommended"]) for x in st["units"][0]["styles"]] == [
+        ("612-01-ST", True, True), ("630-01-LD", False, False)]
+    assert "630-01-LD (не для этого языка)" in plcunits.text(st)
+    bad = plcunits.plan([{"controller": "TM241CE40R", "language": "st", "style": "630-01-LD"}], library=lib)
+    assert any("стиль 630-01-LD на LD — для ST недоступен" in p for p in bad["problems"])
     # the chosen style leads the examples of a mechanism
     assert plcrefs.find(query="FB_Motor", library=lib, style="630-01-LD")[0]["project"] == "630-01-LD"
     assert plcrefs.find(query="FB_Motor", library=lib, style="612-01-ST")[0]["project"] == "612-01-ST"

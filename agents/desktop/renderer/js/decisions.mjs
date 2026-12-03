@@ -39,8 +39,8 @@ export function decisions(pl, env = {}, pictures = []) {
     plc.languageNote || '', 'language');
   const one = ((pl && pl.menus) || [])[0];
   const chosenStyle = one && (one.style || []).find((o) => o.chosen);
-  const style = row('style', 'Стиль', chosenStyle ? `${chosenStyle.value} ${chosenStyle.title}` : facts.style,
-    facts.style ? 'пишется по образцам этого проекта компании' : '', 'style');
+  const style = row('style', 'Стиль', chosenStyle ? chosenStyle.value : facts.style,
+    facts.style ? 'программа пишется в этом стиле' : '', 'style');
   const controller = row('controller', 'Контроллер', facts.controller, plc.serves && facts.controller ? plc.serves : '', 'controller',
     withPlc ? [program, language, style] : [program]);
 
@@ -65,8 +65,7 @@ export function decisions(pl, env = {}, pictures = []) {
         row(`unit_${u.id}_panel`, 'Панель', u.panel, '', withHmi ? 'panel' : ''),
         row(`unit_${u.id}_link`, 'Связь', u.link_title, '', 'link'),
         ...(((u.menu && u.menu.style) || []).length || u.style ? [row(`unit_${u.id}_style`, 'Стиль',
-          (((u.menu && u.menu.style) || []).find((o) => o.chosen) || {}).title ? `${u.style} ${u.menu.style.find((o) => o.chosen).title}` : u.style || '',
-          'пишется по образцам этого проекта', 'style')] : []),
+          u.style || '', 'программа пишется в этом стиле', 'style')] : []),
       ]));
     const order = pl.order === 'sequential' ? 'по очереди: ПЛК 1, потом ПЛК 2…' : 'все сразу, этап за этапом';
     const children = [row('units', 'Контроллеры', `${units.length}`, order, '', unitRows)];

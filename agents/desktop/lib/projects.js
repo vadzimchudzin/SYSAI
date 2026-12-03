@@ -186,16 +186,28 @@ function menuOf(u) {
     chosen: u.link === value, why: links.includes(value) ? '' : 'не умеют контроллер и панель вместе',
   }));
   // the style: a card per reference project of the company (plc_units → choices.styles from the library plc_refs_build):
-  // its number, the object, the controller, how many examples and of what. The program is written like the chosen one.
+  // only its number and the language it is written in, no object names (просьба владельца 03.12). A style is the
+  // manner of one language: an LD style is not offered for an ST program and the other way round.
   const styles = Array.isArray(ch.styles) ? ch.styles.filter((x) => x && typeof x === 'object' && typeof x.id === 'string'
     && /^[\w.-]{1,40}$/.test(x.id)) : [];
-  const style = styles.map((x) => ({
-    value: x.id, title: String(x.name || x.id).slice(0, 60), available: true, recommended: x.id === ch.style_recommended,
-    chosen: u.style === x.id, why: '', controller: String(x.controller || '').slice(0, 40),
-    language: String(x.language || '').slice(0, 4), examples: Number(x.examples) || 0,
-    mechanisms: (Array.isArray(x.mechanisms) ? x.mechanisms : []).map(String).slice(0, 4),
-  }));
+  const lang = String(u.language || (langs.length === 1 ? langs[0] : '') || '').toLowerCase();
+  const style = styles.map((x) => {
+    const sl = styleLanguage(x);
+    const ok = !lang || !sl || sl === lang;
+    return {
+      value: x.id, title: x.id, language: sl, available: ok, recommended: ok && x.id === ch.style_recommended,
+      chosen: u.style === x.id, why: ok ? '' : `стиль на ${sl.toUpperCase()} — для ${lang.toUpperCase()} недоступен`,
+    };
+  });
   return { language, link, style };
+}
+
+// the language of a style: what the library says, else the end of its number («630-01-LD» → ld)
+function styleLanguage(x) {
+  const l = String((x && x.language) || '').toLowerCase();
+  if (l === 'ld' || l === 'st') return l;
+  const m = /-(LD|ST)$/i.exec(String((x && x.id) || ''));
+  return m ? m[1].toLowerCase() : '';
 }
 
 // pipeline.json of a project as the window shows it: every stage with its title, state and note; the facts the
@@ -452,12 +464,21 @@ class Projects {
     const was = units[i][key];
     units[i] = { ...units[i], [key]: value };
     if (units.length === 1) facts[key] = value;
+    // a new language: a style written in the other one does not fit any more — it is taken off, the engineer picks again
+    let styleDropped = '';
+    if (key === 'language' && units[i].style) {
+      const st = menuOf(units[i]).style.find((o) => o.value === units[i].style);
+      if (st && !st.available) {
+        styleDropped = units[i].style;
+        units[i] = { ...units[i], style: '' };
+        if (units.length === 1) delete facts.style;
+      }
+    }
     const reopened = [];
     if (was && was !== value) {
       const now = new Date().toISOString().slice(0, 19);
       const what = { language: 'язык', link: 'связь', style: 'стиль' }[key];
-      const titles = key === 'style' ? Object.fromEntries(menuOf(units[i]).style.map((o) => [o.value, `${o.value} ${o.title}`]))
-        : key === 'language' ? LANGUAGES : LINKS;
+      const titles = key === 'style' ? {} : key === 'language' ? LANGUAGES : LINKS;
       const note = `выбор изменён: ${what} ${titles[was] || was} → ${item.title} — переделать`;
       // several controllers keep the stages per unit, one controller — in stages
       const multi = units.length > 1;
@@ -495,7 +516,7 @@ class Projects {
         archived.push(path.relative(dir, to).split(path.sep).join('/'));
       }
     }
-    return { unit: units[i].id, key, value, title: item.title, reopened, archived };
+    return { unit: units[i].id, key, value, title: item.title, reopened, archived, styleDropped };
   }
 
   // «Убрать в _work»: what lies in plc/, hmi/, docs/ and is not a result is moved (never deleted) to

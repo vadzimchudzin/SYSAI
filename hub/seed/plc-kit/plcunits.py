@@ -149,9 +149,24 @@ def plan(units, order: str = 'parallel', library: str = '') -> dict:
             ask.append(f'{u["controller"]}: модулей и каналов в каталоге нет — проверить по hw_plc')
         # the style: a reference project of the company the new program is written like (plcrefs, a card each)
         import plcrefs
-        sty = plcrefs.styles(prog['program'], u['controller'], u['language'], library) if pr else []
-        if u.get('style') and sty and u['style'] not in {x['id'] for x in sty}:
-            bad.append(f'стиля {u["style"]} нет среди образцов {pr["title"]}: можно ' + ', '.join(x['id'] for x in sty))
+        # a style is the manner of one language: an LD style is not for an ST program and the other way round
+        want = u['language']
+        sty = plcrefs.styles(prog['program'], u['controller'], want, library) if pr else []
+        if want:
+            for x in sty:
+                x['available'] = x['language'].lower() == want
+                x['recommended'] = False
+            sty.sort(key=lambda x: not x['available'])       # what can be picked first, the rest greyed after it
+            rec = next((x for x in sty if x['available'] and x['same_controller']), None) or \
+                next((x for x in sty if x['available']), None)
+            if rec:
+                rec['recommended'] = True
+        if u.get('style') and sty:
+            got = next((x for x in sty if x['id'] == u['style']), None)
+            if not got:
+                bad.append(f'стиля {u["style"]} нет среди образцов {pr["title"]}: можно ' + ', '.join(x['id'] for x in sty))
+            elif not got['available']:
+                bad.append(f'стиль {u["style"]} на {got["language"]} — для {u["language"].upper()} недоступен')
         rows.append({**u, 'styles': sty, 'program': prog['program'], 'program_title': pr['title'] if pr else '', 'vendor': prog['vendor'],
                      'languages': langs, 'links': lk['options'], 'link_recommended': lk['recommended'],
                      'link_why': lk['why'], 'panel_info': panel, 'problems': bad, 'ask': ask})
@@ -180,8 +195,7 @@ def choices_of(row: dict) -> dict:
         if row.get('link_recommended') and len(row['links']) > 1:
             out['link_recommended'] = row['link_recommended']
     if row.get('styles'):
-        out['styles'] = [{k: x[k] for k in ('id', 'name', 'controller', 'language', 'examples', 'mechanisms')}
-                         for x in row['styles']]
+        out['styles'] = [{k: x[k] for k in ('id', 'language', 'examples')} for x in row['styles']]   # no object names
         rec = next((x['id'] for x in row['styles'] if x.get('recommended')), '')
         if rec:
             out['style_recommended'] = rec
@@ -210,8 +224,9 @@ def text(p: dict) -> str:
                                               for o in u['links'])
                          + (f'; выбрана {plclink.LINK_RU.get(u["link"], u["link"]).split(" (")[0]}' if u['link'] else ''))
         if u.get('styles'):
-            lines.append('   стиль: ' + ', '.join(f'{x["id"]} {x["name"]}' + (' (рекомендую)' if x.get('recommended') else '')
-                                              for x in u['styles'][:6])
+            lines.append('   стиль: ' + ', '.join(x['id'] + (' (рекомендую)' if x.get('recommended') else '')
+                                              + ('' if x.get('available', True) else ' (не для этого языка)')
+                                              for x in u['styles'][:8])
                          + (f'; выбран {u["style"]}' if u.get('style') else ''))
         lines += [f'   ✗ {b}' for b in u['problems']] + [f'   ? {a}' for a in u['ask']]
     if p.get('shared_panel'):
