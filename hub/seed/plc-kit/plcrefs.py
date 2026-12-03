@@ -85,6 +85,18 @@ def number_of(path: str) -> str:
     return f'{m.group(1)}-{m.group(2)}' if m else ''
 
 
+def title_of(path: str) -> str:
+    """The name of the object people say: the folder «ЕФБШ-630.01-ЛПЗС-Родина» -> «ЛПЗС-Родина»; else the file name."""
+    parts = str(path).replace('\\', '/').split('/')
+    for d in reversed(parts[:-1]):
+        m = _NUMBER.search(d)
+        if m:
+            rest = d[m.end():].strip(' -_.')
+            if rest:
+                return rest
+    return os.path.splitext(parts[-1])[0]
+
+
 def tags_of(*texts) -> list:
     blob = ' '.join(str(t or '') for t in texts)[:4000]
     return [t for t, rx in _TAGS if rx.search(blob)]
@@ -233,8 +245,13 @@ def read_me(path: str) -> dict:
         folders[n.name] = plcproj._folder_path(p, n)
         examples.append({'name': n.name, 'kind': kind, 'language': language, 'folder': folders[n.name] or '',
                          'declaration': (decl or '').strip(), 'text': text})
+    try:   # the model of the controller («TM241CE40T/U»), not the name the engineer gave the device
+        import plctpl
+        model = plctpl.describe(path)['controller']
+    except Exception:
+        model = ''
     c = p.controller()
-    return {'controller': c.name if c else '', 'examples': examples}
+    return {'controller': model or (c.name if c else ''), 'examples': examples}
 
 
 def _haiwell():
@@ -344,7 +361,8 @@ def build(sources=None, library: str = '', numbers=None) -> dict:
                 fh.write(text + '\n')
             rows.append({'id': eid, 'name': e['name'], 'kind': e['kind'], 'language': e['language'],
                          'folder': e['folder'], 'tags': tags, 'mentions': mentions, 'lines': text.count('\n') + 1, 'file': f'{pid}/{fn}'})
-        projects.append({'id': pid, 'number': num, 'name': base, 'file': f, 'controller': got['controller'],
+        projects.append({'id': pid, 'number': num, 'name': title_of(f), 'file': f, 'controller': got['controller'],
+                         'program': 'haiwell_happy' if f.lower().endswith(EXT_HW) else 'machine_expert',
                          'language': language, 'languages': dict(langs), 'examples': rows,
                          'numbered': bool(numbers.get(os.path.basename(f).lower()) or numbers.get(base.lower())
                                           or number_of(f))})
@@ -366,8 +384,47 @@ def load(library: str = '') -> dict:
     return data
 
 
-def find(mechanism: str = '', query: str = '', language: str = '', library: str = '', limit: int = 20) -> list:
-    """Examples about a mechanism (a tag or a word: «нория», «noria»), the language of the new program first."""
+def _program(p: dict) -> str:
+    return p.get('program') or ('haiwell_happy' if str(p.get('file', '')).lower().endswith(EXT_HW) else 'machine_expert')
+
+
+def _family(model: str) -> str:
+    """TM241CE40R -> tm241, T60S0T -> t, AT16S0T -> at: the series a project and a new controller share."""
+    m = re.match(r'([A-Za-z]+\d{3})|([A-Za-z]+)', str(model or '').strip())
+    return (m.group(1) or m.group(2) or '').lower() if m else ''
+
+
+def styles(program: str = '', controller: str = '', language: str = '', library: str = '') -> list:
+    """The reference projects a new program can be written like: a card each in the field «Стиль» of the window.
+    Only projects of the same program (a Haiwell project is no style for Machine Expert); the recommended one — the
+    same series of controller, then the language of the new program, then the most examples. No library — []."""
+    try:
+        data = load(library)
+    except RefsError:
+        return []
+    fam, lang = _family(controller), str(language or '').upper()
+    rows = []
+    for p in data['projects']:
+        if program and _program(p) != program:
+            continue
+        rows.append({'id': p['id'], 'name': p['name'], 'controller': p.get('controller') or '',
+                     'language': p.get('language') or '', 'examples': len(p['examples']),
+                     'mechanisms': [t for t, _ in collections.Counter(
+                         t for e in p['examples'] for t in e['tags'] if t not in ('modes', 'alarm', 'io', 'hmi')
+                     ).most_common(4)],
+                     'same_controller': bool(fam) and _family(p.get('controller')) == fam,
+                     'numbered': bool(p.get('numbered'))})
+    rows.sort(key=lambda r: (-r['same_controller'], -(bool(lang) and r['language'] == lang), -r['numbered'],
+                             -r['examples'], r['id']))
+    if rows and (rows[0]['same_controller'] or len(rows) == 1):
+        rows[0]['recommended'] = True
+    return rows
+
+
+def find(mechanism: str = '', query: str = '', language: str = '', library: str = '', limit: int = 20,
+         style: str = '') -> list:
+    """Examples about a mechanism (a tag or a word: «нория», «noria»), the language of the new program first;
+    `style` — the reference project chosen as the style of the project: its examples come before all others."""
     data = load(library)
     want = set(tags_of(mechanism)) | ({mechanism.lower()} if mechanism.lower() in dict(TAGS) else set())
     q = str(query or '').lower().split()
@@ -392,6 +449,8 @@ def find(mechanism: str = '', query: str = '', language: str = '', library: str 
                 score += 4
             if e['kind'] == 'function_block':
                 score += 2                                   # the class of a mechanism, not its instances
+            if style and p['id'].lower() == style.lower():
+                score += 20                                  # the style chosen for the project leads
             out.append({**e, 'project': p['id'], 'project_name': p['name'], 'score': score})
     out.sort(key=lambda r: (-r['score'], r['id']))
     per, res = collections.Counter(), []

@@ -55,9 +55,18 @@ function demo() {
     materials: { state: 'done', note: 'Две линии: приёмка и сушка, у каждой свой шкаф' }, decisions: { state: 'done' },
   }, facts: { scope: 'full', order: 'sequential', units: [
     { id: 'PLC1', title: 'ШУ-1 приёмка', controller: 'TM241CE40R', program: 'machine_expert', language: 'st', link: 'opcua', panel: 'cMT3072XH',
-      choices: { languages: ['st', 'ld'], language_recommended: 'st', links: ['opcua', 'modbus_tcp'], link_recommended: 'opcua' } },
+      style: '630-01-LD',
+      choices: { languages: ['st', 'ld'], language_recommended: 'st', links: ['opcua', 'modbus_tcp'], link_recommended: 'opcua',
+        styles: [
+          { id: '630-01-LD', name: 'ЛПЗС-Родина', controller: 'TM241CE40T/U', language: 'LD', examples: 17, mechanisms: ['gate', 'noria', 'conveyor'] },
+          { id: '647-00-LD', name: 'Вульковский рассвет', controller: 'TM241CE40T/U', language: 'LD', examples: 19, mechanisms: ['gate', 'fan', 'noria'] },
+          { id: '621-01-ST', name: 'Достоево', controller: 'TM241CE40T/U', language: 'ST', examples: 13, mechanisms: ['noria', 'conveyor'] }],
+        style_recommended: '647-00-LD' } },
     { id: 'PLC2', title: 'ШУ-2 сушка', controller: 'T60S0T', program: 'haiwell_happy', link: 'modbus_rtu', panel: 'MT8071iE',
-      choices: { links: ['modbus_rtu', 'modbus_tcp'], link_recommended: 'modbus_rtu' } }] },
+      choices: { links: ['modbus_rtu', 'modbus_tcp'], link_recommended: 'modbus_rtu', styles: [
+        { id: '600-01-LD', name: 'Благовещенск', controller: 'T60S0T', language: 'LD', examples: 63, mechanisms: ['noria', 'conveyor', 'gate', 'fan'] },
+        { id: '648-03-LD', name: 'СОИ ВНИИ протр', controller: 'AT16S0T', language: 'LD', examples: 8, mechanisms: ['noria', 'fan'] }],
+      style_recommended: '600-01-LD' } }] },
   units: { PLC1: { plc: { state: 'done' }, build: { state: 'problem', note: 'Компиляция ждёт Machine Expert на ПК инженера' }, hmi: { state: 'done' } },
     PLC2: { plc: { state: 'work', note: 'LD: 14 механизмов, маршруты в блоке «Маршруты»' } } } }, null, 2));
   return new Projects(DEMO);

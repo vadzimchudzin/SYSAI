@@ -41,7 +41,9 @@ RESET_ERR -> (R) DA
 
 
 def _me_project(path: Path):
-    p = plcproj.open_project(str(ROOT / "tests" / "fixtures" / "me_engine_samples.project"))
+    from test_hub_seed_plc_templates import _template
+    _template(path, "TM241CE40T/U", ["TM3DI16K"])       # a controller model, as the projects of the company hold
+    p = plcproj.open_project(str(path))
     p.add_ld_pou("Noria_class", NORIA, plcld.parse(LADDER))
     p.add_ld_pou("Norias", "PROGRAM Norias\nVAR\n    Noria_4: Noria_class;\n    X: BOOL;\n    Y: BOOL;\nEND_VAR\n",
                  plcld.parse("Noria_4(START := X) -> Y"))
@@ -114,3 +116,25 @@ def test_the_server_builds_finds_and_shows(tmp_path):
     assert "600-01-LD.02" in r[3]["result"]["content"][0]["text"]
     assert "LD X2" in r[4]["result"]["content"][0]["text"]
     assert r[5]["result"].get("isError") is True
+
+
+def test_the_first_pass_offers_the_projects_of_the_same_program_as_style_cards(tmp_path):
+    """The engineer: «это нужно использовать как стиль, у нас есть такое поле, и к нему карточку к каждому» — the
+    field «Стиль» of the window offers a card per reference project; a Haiwell project is no style for Machine Expert."""
+    import plcunits
+    src = _sources(tmp_path)
+    lib = str(tmp_path / "lib")
+    plcrefs.build([str(src)], lib, numbers={"Bugry.project": "612-01"})
+    got = plcunits.plan([{"controller": "TM241CE40R"}, {"controller": "T60S0T"}], library=lib)
+    me, hw = got["facts"]["units"]
+    assert [x["id"] for x in me["choices"]["styles"]] == ["630-01-LD", "612-01-ST"]
+    assert me["choices"]["style_recommended"] == "630-01-LD"           # numbered, same series, more examples
+    assert me["choices"]["styles"][0]["name"] == "ЛПЗС-Тест"             # the object, as people say it
+    assert [x["id"] for x in hw["choices"]["styles"]] == ["600-01-LD"]
+    assert "стиль: 630-01-LD ЛПЗС-Тест (рекомендую)" in plcunits.text(got)
+    bad = plcunits.plan([{"controller": "TM241CE40R", "style": "600-01-LD"}], library=lib)
+    assert any("стиля 600-01-LD нет" in p for p in bad["problems"])
+    # the chosen style leads the examples of a mechanism
+    assert plcrefs.find(query="FB_Motor", library=lib, style="630-01-LD")[0]["project"] == "630-01-LD"
+    assert plcrefs.find(query="FB_Motor", library=lib, style="612-01-ST")[0]["project"] == "612-01-ST"
+    assert plcunits.plan([{"controller": "TM241CE40R"}], library=str(tmp_path / "нет"))["units"][0]["styles"] == []

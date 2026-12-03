@@ -5,7 +5,7 @@
 // the project shows where the work is. When the screens are done the window offers the documentation. A finished
 // project of the past is turned into a style with «Разобрать пример». The agent works by the skills plc-project and
 // project-docs.
-import { choiceText } from './autotext.mjs';
+import { styleSub, choiceText } from './autotext.mjs';
 import { h, icon, clear, size, when, basename, kindIcon } from './dom.js';
 import { openMenu, toast } from './ui.js';
 import { decisions, compileCard, workBeforeDocs, uploadCard, finishCard } from './decisions.mjs';
@@ -467,13 +467,24 @@ export class ProjectsView {
       }
       try {
         const done = await api.projects.choose(info.name, m.id, key, o.value);
-        toast(`${m.title}: ${key === 'language' ? 'язык' : 'связь'} — ${done.title}`
+        toast(`${m.title}: ${{ language: 'язык', link: 'связь', style: 'стиль' }[key]} — ${done.title}`
           + `${done.reopened.length ? `. Переделать: ${done.reopened.join(', ')}` : ''}`, done.reopened.length ? 'warn' : 'ok', 5000);
         this.open(info.name, true);
       } catch (err) {
         toast(err.message, 'err', 6000);
       }
     };
+    // стиль — карточка на каждый готовый проект компании (библиотека образцов): номер, объект, контроллер, что в нём;
+    // программа пишется как выбранный (просьба владельца 03.12)
+    const styleLine = (m) => ((m.style || []).length ? h('div', { class: 'pj-menu-row' }, h('span', { class: 'k', text: 'Стиль' }),
+      h('div', { class: 'pj-tiles pj-styles' }, ...m.style.map((o) => h('button', {
+        class: `pj-tile pj-style${o.chosen ? ' on' : ''}${o.recommended ? ' rec' : ''}`, type: 'button',
+        title: o.chosen ? 'Выбрано: программа пишется по образцам этого проекта' : `Писать как ${o.value} ${o.title}`,
+        onclick: () => pick(m, 'style', o),
+      }, h('span', { class: 'pj-style-no', text: o.value }),
+      h('img', { src: `img/pick/${plcPicture({ controller: o.controller })}.svg`, alt: '' }),
+      h('span', { class: 'nm', text: o.title }), h('span', { class: 'sub', text: styleSub(o) }),
+      o.chosen ? h('i', { class: 'pj-rec ok', text: 'выбрано' }) : o.recommended ? h('i', { class: 'pj-rec', text: 'рекомендую' }) : null)))) : null);
     // вариант — плитка с картинкой (что это и как выглядит), а не голая текстовая кнопка (просьба владельца 02.12)
     const line = (m, key, label) => (m[key].length ? h('div', { class: 'pj-menu-row' }, h('span', { class: 'k', text: label }),
       h('div', { class: 'pj-tiles' }, ...m[key].map((o) => h('button', {
@@ -491,7 +502,7 @@ export class ProjectsView {
           h('b', { text: m.controller || 'Контроллер' }), m.place ? h('span', { class: 'sub', text: m.place }) : null,
           m.program_title ? h('span', { class: 'pj-prog' }, PROGRAM_IMG[m.program] ? h('img', { src: `img/format-${PROGRAM_IMG[m.program]}.svg`, alt: '' }) : null,
             h('span', { text: m.program_title })) : null)),
-      line(m, 'language', 'Язык'), line(m, 'link', 'Связь'))),
+      line(m, 'language', 'Язык'), line(m, 'link', 'Связь'), styleLine(m))),
     // «Далее»: выбор уходит агенту в чат проекта фоном, окно остаётся здесь (tellProject, app.js)
     h('div', { class: 'pj-menu-next' }, h('span', { class: 'sub', text: 'Выбрали — передайте агенту: он запишет и продолжит в чате проекта' }),
       h('button', { class: 'btn primary', type: 'button', disabled: !this.hooks.tell,

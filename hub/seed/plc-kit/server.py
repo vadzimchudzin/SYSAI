@@ -302,13 +302,16 @@ TOOLS = [
         "Быстрый первый прогон по схемам и ТЗ: какие контроллеры на объекте (у каждой линии / шкафа — свой), в какой "
         "среде делается каждый (Schneider M241/M251/M262 — Machine Expert, языки ST и LD; Haiwell — Haiwell Happy, "
         "только LD), какие связи умеют контроллер и панель вместе и какую рекомендую (OPC UA, Modbus TCP, Modbus RTU), "
-        "разрешение панели; что не сходится (problems) и что спросить (ask). Ответ facts — записать в pipeline "
+        "разрешение панели, стиль — проекты-образцы компании той же среды (библиотека plc_refs_build), «рекомендую» "
+        "на том же контроллере; что не сходится (problems) и что спросить (ask). Ответ facts — записать в pipeline "
         "(plc_stage_update facts) после того, как человек выбрал язык и связь в карточках. units — по одному на "
-        "контроллер: {id, title, controller, panel, language, link, cabinet, src}; order — parallel или sequential.",
+        "контроллер: {id, title, controller, panel, language, link, style, cabinet, src}; order — parallel или sequential.",
         {"units": {"type": "array", "items": {"type": "object"},
                    "description": "[{\"title\": \"Шкаф 1 · приёмка\", \"controller\": \"TM241CE40R\", \"panel\": "
                                   "\"cMT3072XH\", \"src\": \"Э3 лист 2\"}, {\"controller\": \"T60S0T\", …}]"},
-         "order": {"type": "string", "enum": list(plcunits.ORDERS)}},
+         "order": {"type": "string", "enum": list(plcunits.ORDERS)},
+         "library": {"type": "string", "description": "Библиотека образцов (по умолчанию SYSAI\\references\\_library): "
+                                                     "её проекты той же среды — карточки поля «Стиль»"}},
         ("units",)),
     _ro("hw_modules", "Модули расширения под каналы объекта — экономно",
         "Подобрать модули расширения под число каналов объекта: сначала каналы процессора, на остаток — модули его "
@@ -399,6 +402,8 @@ TOOLS = [
         "не больше двух. Текст образца — plc_refs_show.",
         {"mechanism": {"type": "string"}, "query": {"type": "string"},
          "language": {"type": "string", "enum": ["LD", "ST", "ld", "st"]},
+         "style": {"type": "string", "description": "Стиль проекта — номер проекта-образца из «Выбора» («630-01-LD»): "
+                                                   "его образцы первыми"},
          "library": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}}, ()),
     _ro("plc_refs_show", "Текст образца",
         "Объявление и текст образца по номеру («630-01-LD.05»). Пиши новый механизм в той же манере: те же входы, "
@@ -623,7 +628,7 @@ def _call(name, args):
             return _text(text, data={"written": True, "out_file": out, "errors": errors[:200], "warnings": warn[:200],
                                      "skipped": skipped})
         if name == "plc_units":
-            got = plcunits.plan(args.get("units"), args.get("order") or "parallel")
+            got = plcunits.plan(args.get("units"), args.get("order") or "parallel", args.get("library") or "")
             return _text(plcunits.text(got), data=got)
         if name == "hw_modules":
             need = {k: args.get(k) or 0 for k in ("di", "do", "ai", "ao")}
@@ -1007,7 +1012,7 @@ def _call(name, args):
             return _text("\n".join(lines), data=data)
         if name == "plc_refs_find":
             rows = plcrefs.find(args.get("mechanism") or "", args.get("query") or "", args.get("language") or "",
-                                args.get("library") or "", args.get("limit") or 20)
+                                args.get("library") or "", args.get("limit") or 20, args.get("style") or "")
             if not rows:
                 return _text("Образцов нет: механизм новый — пиши сам и пометь «новое, проверь».",
                              data={"examples": []})

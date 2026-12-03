@@ -15,10 +15,22 @@ const KINDS = [
 ];
 
 // «Далее» в карточке «Выбор» проекта: текст для агента (кнопка шлёт его в чат проекта, не открывая его)
+// механизмы проекта-образца на карточке стиля — словами инженера
+const MECH_RU = { noria: 'нории', conveyor: 'конвейеры', screw: 'шнеки', fan: 'вентиляторы', sluice: 'шлюзы',
+  gate: 'шиберы', separator: 'сепараторы', level: 'уровни', dryer: 'сушилка', dosing: 'дозаторы', mixer: 'смесители',
+  vfd: 'ПЧ', route: 'маршруты', motohours: 'моточасы' };
+export function styleSub(o) {
+  return [[o.controller, o.language].filter(Boolean).join(' · '), o.examples ? `${o.examples} образцов` : '',
+    (o.mechanisms || []).map((x) => MECH_RU[x] || x).join(', ')].filter(Boolean).join(' · ');
+}
+
 export function choiceText(name, menus) {
   const pick = (list) => ((list || []).find((o) => o.chosen) || {}).title || 'не выбрано';
-  const rows = (menus || []).map((m) => `- ${m.title}${m.controller ? ` (${m.controller})` : ''}: язык ${pick(m.language)}, связь ${pick(m.link)}`);
+  const style = (m) => { const o = (m.style || []).find((x) => x.chosen); return o ? `, стиль ${o.value} ${o.title}` : ''; };
+  const rows = (menus || []).map((m) => `- ${m.title}${m.controller ? ` (${m.controller})` : ''}: язык ${pick(m.language)}, связь ${pick(m.link)}${style(m)}`);
+  const styled = (menus || []).some((m) => (m.style || []).some((x) => x.chosen));
   return [`Выбор по проекту ${name}:`, ...rows,
+    ...(styled ? ['Стиль — проект-образец: механизмы пиши по его образцам (plc_refs_find со style = его номер, затем plc_refs_show).'] : []),
     'Это выбор инженера в карточке «Выбор». Запиши его в решения проекта и продолжай работу с текущего этапа. Готовое не переделывай.'].join('\n');
 }
 

@@ -107,7 +107,7 @@ async function withPipelineLock(dir, fn, wait = 10000) {
 }
 
 // What a changed choice sends back to work: the language — the program and its compilation; the link — the screens too.
-const REOPEN = { language: ['plc', 'build'], link: ['plc', 'build', 'hmi'] };
+const REOPEN = { language: ['plc', 'build'], link: ['plc', 'build', 'hmi'], style: ['plc', 'build'] };
 // The scope of a project, chosen when it is created (the same as SCOPES and SKIP of plcstage.py: a test compares).
 // The stages a scope leaves out are skipped: not work to do. No scope written down — the whole project.
 const SCOPES = [
@@ -185,7 +185,17 @@ function menuOf(u) {
     value, title: LINKS[value], available: links.includes(value), recommended: value === linkRec,
     chosen: u.link === value, why: links.includes(value) ? '' : 'не умеют контроллер и панель вместе',
   }));
-  return { language, link };
+  // the style: a card per reference project of the company (plc_units → choices.styles from the library plc_refs_build):
+  // its number, the object, the controller, how many examples and of what. The program is written like the chosen one.
+  const styles = Array.isArray(ch.styles) ? ch.styles.filter((x) => x && typeof x === 'object' && typeof x.id === 'string'
+    && /^[\w.-]{1,40}$/.test(x.id)) : [];
+  const style = styles.map((x) => ({
+    value: x.id, title: String(x.name || x.id).slice(0, 60), available: true, recommended: x.id === ch.style_recommended,
+    chosen: u.style === x.id, why: '', controller: String(x.controller || '').slice(0, 40),
+    language: String(x.language || '').slice(0, 4), examples: Number(x.examples) || 0,
+    mechanisms: (Array.isArray(x.mechanisms) ? x.mechanisms : []).map(String).slice(0, 4),
+  }));
+  return { language, link, style };
 }
 
 // pipeline.json of a project as the window shows it: every stage with its title, state and note; the facts the
@@ -271,7 +281,7 @@ function pipeline(dir) {
   const menus = units.map((u) => ({ id: u.id, title: units.length > 1 ? u.title_short : 'Контроллер',
     name: [u.title, u.controller].filter(Boolean).join(' · '), program_title: u.program_title,
     controller: String(u.controller || ''), program: String(u.program || ''), place: String(u.title || ''), ...u.menu }))
-    .filter((m) => m.language.length || m.link.length);
+    .filter((m) => m.language.length || m.link.length || m.style.length);
   return { stages, steps, facts, scope, order, units: multi, menus, next, next_unit: nextUnit,
     done: stages.filter((s) => s.state === 'done').length,
     started: stages.some((s) => s.state !== 'todo') || Object.values(per).some((r) => Object.values(r).some((x) => x.state !== 'todo')) };
@@ -419,7 +429,7 @@ class Projects {
   }
 
   async _choose(dir, unit, key, value, attempt = 0) {
-    if (!['language', 'link'].includes(key)) throw new ProjectsError('выбрать можно язык или связь');
+    if (!['language', 'link', 'style'].includes(key)) throw new ProjectsError('выбрать можно язык, связь или стиль');
     const file = path.join(dir, 'pipeline.json');
     let data;
     let raw = '';
@@ -434,7 +444,10 @@ class Projects {
     const i = units.findIndex((u) => u && typeof u === 'object' && String(u.id).toLowerCase() === String(unit || '').toLowerCase());
     if (i < 0) throw new ProjectsError(`нет контроллера ${unit} в решениях проекта`);
     const item = menuOf(units[i])[key].find((o) => o.value === value);
-    if (!item) throw new ProjectsError(key === 'language' ? 'для этого контроллера меню языков ещё нет' : 'такой связи в меню нет');
+    if (!item) {
+      throw new ProjectsError({ language: 'для этого контроллера меню языков ещё нет', link: 'такой связи в меню нет',
+        style: 'такого проекта-образца в меню нет' }[key]);
+    }
     if (!item.available) throw new ProjectsError(`${item.title} нельзя: ${item.why}`);
     const was = units[i][key];
     units[i] = { ...units[i], [key]: value };
@@ -442,7 +455,10 @@ class Projects {
     const reopened = [];
     if (was && was !== value) {
       const now = new Date().toISOString().slice(0, 19);
-      const note = `выбор изменён: ${key === 'language' ? 'язык' : 'связь'} ${(key === 'language' ? LANGUAGES : LINKS)[was] || was} → ${item.title} — переделать`;
+      const what = { language: 'язык', link: 'связь', style: 'стиль' }[key];
+      const titles = key === 'style' ? Object.fromEntries(menuOf(units[i]).style.map((o) => [o.value, `${o.value} ${o.title}`]))
+        : key === 'language' ? LANGUAGES : LINKS;
+      const note = `выбор изменён: ${what} ${titles[was] || was} → ${item.title} — переделать`;
       // several controllers keep the stages per unit, one controller — in stages
       const multi = units.length > 1;
       if (multi) data.units = data.units && typeof data.units === 'object' ? data.units : {};
