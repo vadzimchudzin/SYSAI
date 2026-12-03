@@ -116,7 +116,7 @@ def check_budget(everything: bool = False) -> None:
     spent = spent_today(own=not everything)
     if spent >= limit:
         raise BudgetError(f"Дневной лимит расходов на ИИ исчерпан: ${spent:.2f} из ${limit:.2f}. "
-                       "Новые запросы пойдут завтра (по UTC) или после увеличения лимита в настройках")
+                       "Новые запросы пойдут завтра (по UTC) или после увеличения лимита на странице «Расходы»")
 
 
 def record_cost(model: str, usage) -> None:

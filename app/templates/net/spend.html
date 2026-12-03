@@ -1,15 +1,60 @@
-{% extends "base.html" %}{% block title %}Расходы агентов — SYSAI{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ asset('net.css') }}">{% endblock %}
+{% extends "base.html" %}{% block title %}Расходы на ИИ — SYSAI{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ asset('net.css') }}"><link rel="stylesheet" href="{{ asset('spend.css') }}">{% endblock %}
 {% macro usd(v) %}${{ ('%.4f' if v and v < 0.01 else '%.2f')|format(v or 0) }}{% endmacro %}
 {% macro day(iso) %}{{ iso[8:10] }}.{{ iso[5:7] }}{% endmacro %}
 {% block body %}
 {% set q = ('&agent=%d'|format(chosen)) if chosen else '' %}
 {% set period_ru = {1: 'сегодня', 7: '7 дней', 30: '30 дней', 90: '90 дней'} %}
 {% set head_ru = {'agent': 'Агент', 'project': 'Проект', 'skill': 'Навык', 'tier': 'Уровень', 'model': 'Модель, что ответила', 'role': 'Кто спросил'} %}
-<div class="page-h"><div><h1>Расходы агентов</h1>
-  <p>На что ушли деньги на нейронки: по агентам, проектам, навыкам, уровням, моделям и тем, кто спрашивал (главная модель, исполнители, сжатие, зрение). Отказы и сбои — с причиной, они ничего не стоят. Цены — от OpenRouter, сутки — по UTC.{% if not boss %} Видны только ваши агенты.{% endif %}</p></div>
-  <div class="actions"><a class="btn" href="/agents">← Агенты</a><a class="btn" href="/agents/spend.csv?days={{ r.days }}{{ q }}">{{ icon('download') }} CSV для Excel</a></div></div>
+<div class="page-h"><div><h1>Расходы на ИИ</h1>
+  <p>Сколько сегодня потрачено, какие лимиты действуют и на что ушли деньги. Цены — от OpenRouter, сутки — по UTC.{% if not boss %} Видны только ваши агенты.{% endif %}</p></div>
+  <div class="actions">{% if net_on %}<a class="btn" href="/agents">← Агенты</a><a class="btn" href="/agents/spend.csv?days={{ r.days }}{{ q }}">{{ icon('download') }} CSV для Excel</a>{% endif %}</div></div>
+{% if msg %}<div class="card note" role="status">{{ msg }}</div>{% endif %}
+{% if error %}<div class="card note warn" role="alert">{{ error }}</div>{% endif %}
 
+{% if today %}{% set t = today %}
+<section class="card spend-today" id="limits">
+  <div class="spend-head">
+    <div><p class="spend-eyebrow">СЕГОДНЯ · UTC</p><h2>Потрачено и лимиты</h2></div>
+  </div>
+  <div class="spend-grid">
+    <article class="spend-card">
+      <div class="spend-card-top"><span>Весь SYSAI</span><span class="spend-pill">общий потолок для ПК-агентов</span></div>
+      <div class="spend-value">${{ '%.2f'|format(t.spent) }}<span>{% if t.daily_limit > 0 %} / ${{ '%.2f'|format(t.daily_limit) }}{% else %} · без лимита{% endif %}</span></div>
+      {% if t.daily_limit > 0 %}{% set pct = [100, (t.spent / t.daily_limit * 100)|round|int]|min %}<div class="spend-track" role="progressbar" aria-label="Общий лимит расходов" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ pct }}"><i style="width:{{ pct }}%"></i></div>{% endif %}
+      <div class="spend-breakdown"><span>Сияй и встречи <b>${{ '%.2f'|format(t.spent_own) }}</b></span><span>Агенты на ПК <b>${{ '%.2f'|format(t.spent_agents) }}</b></span></div>
+    </article>
+    <form method="post" action="/agents/spend/limit" class="spend-card spend-company">
+      <input type="hidden" name="days" value="{{ r.days }}">
+      <div class="spend-card-top"><span>Дневной лимит компании</span></div>
+      <label class="spend-limit-label" for="daily-budget">Долларов в день · 0 — без лимита</label>
+      <div class="spend-limit-row">
+        <input id="daily-budget" class="spend-limit-input" type="number" min="0" step="0.01" inputmode="decimal" name="daily_budget_usd" value="{{ '%.2f'|format(t.daily_limit) }}" aria-describedby="daily-budget-help" required>
+        <button type="submit" class="btn primary sm">Сохранить</button>
+      </div>
+      <p id="daily-budget-help" class="spend-help">Тратят Сияй, расшифровка встреч, проверки и агенты на ПК. Когда лимит исчерпан, новые запросы ждут следующих суток или нового лимита.</p>
+    </form>
+  </div>
+  <p class="spend-note">Лимитов два уровня. Общий лимит компании — потолок на весь SYSAI. Личный лимит агента — его собственный потолок внутри общего: агент остановится на том, что кончится раньше.</p>
+  <div class="spend-agents-head"><h3>Агенты на компьютерах</h3>{% if net_on %}<a href="/agents/access">Профили доступа ↗</a>{% endif %}</div>
+  {% if t.agents %}
+    <div class="spend-agents">
+    {% for agent in t.agents %}
+      <div class="spend-agent">
+        <div class="spend-agent-main"><span class="spend-agent-name">{{ agent.name }}</span><span class="spend-agent-host">{{ agent.host or agent.harness or 'агент' }}</span></div>
+        <div class="spend-agent-budget">${{ '%.2f'|format(agent.spent) }} <span>/ {% if agent.limit > 0 %}${{ '%.2f'|format(agent.limit) }}{% else %}без личного лимита{% endif %}</span></div>
+        {% if agent.limit > 0 %}{% set apct = [100, (agent.spent / agent.limit * 100)|round|int]|min %}<div class="spend-track spend-agent-track" role="progressbar" aria-label="Личный лимит {{ agent.name }}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ apct }}"><i style="width:{{ apct }}%"></i></div>{% if apct >= 100 %}<p class="spend-stop">Личный лимит исчерпан: агент ждёт завтра или новый лимит</p>{% endif %}{% endif %}
+        <a class="spend-agent-link" href="/agents/{{ agent.id }}#access">Изменить личный лимит ↗</a>
+      </div>
+    {% endfor %}
+    </div>
+  {% else %}<p class="spend-empty">Пока нет подключённых агентов.</p>{% endif %}
+</section>
+{% endif %}
+
+{% if net_on %}
+<h2 class="spend-section-title">Отчёт по агентам</h2>
+<p class="small muted spend-section-hint">На что ушли деньги агентов: по агентам, проектам, навыкам, уровням, моделям и тем, кто спрашивал. Отказы и сбои — с причиной, они ничего не стоят.</p>
 <div class="sp-filter">
   <div class="nx-chips" role="group" aria-label="Период">{% for d in periods %}<a class="nx-chip{{ ' on' if r.days == d }}" href="?days={{ d }}{{ q }}">{{ period_ru[d] }}</a>{% endfor %}</div>
   {% if agents|length > 1 %}
@@ -77,6 +122,7 @@
     <thead><tr><th>Причина</th><th class="num">Сколько</th><th>Пример</th></tr></thead>
     <tbody>{% for f in r.failures %}<tr><td>{{ f.ru }}<div class="small muted">{{ f.code }}</div></td><td class="num">{{ f.count }}</td><td class="small sp-example">{{ f.example }}</td></tr>{% endfor %}</tbody></table></div>
 </section>
+{% endif %}
 {% endif %}
 {% endif %}
 {% endblock %}

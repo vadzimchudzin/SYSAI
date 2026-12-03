@@ -1,0 +1,22 @@
+/* Settings: a table of contents on top and the sections grouped by what they are about. */
+.settings-toc{position:sticky;top:8px;z-index:5;display:flex;flex-wrap:wrap;gap:6px;max-width:760px;margin:0 0 18px;padding:8px;border:1px solid var(--line);border-radius:14px;background:var(--card);box-shadow:0 6px 18px rgba(0,0,0,.18)}
+.settings-toc a{padding:5px 11px;border:1px solid var(--line);border-radius:99px;color:var(--soft);font-size:12px;text-decoration:none;white-space:nowrap}
+.settings-toc a:hover,.settings-toc a:focus-visible{border-color:var(--clay);color:var(--text)}
+.settings-group{display:flex;flex-direction:column;gap:12px;max-width:760px;scroll-margin-top:60px}
+.settings-group+.settings-group{margin-top:14px}
+.settings-group-h h2{margin:0;font-size:19px}
+.settings-group-h p{margin:3px 0 0;color:var(--muted);font-size:13px}
+.settings-group .setup-step{scroll-margin-top:60px}
+.settings-after{max-width:760px;margin-top:16px}
+#g-elsewhere{margin-top:28px}
+.settings-links{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
+.settings-link{display:flex;flex-direction:column;gap:4px;padding:14px 16px;color:var(--text);text-decoration:none;transition:border-color .15s}
+.settings-link:hover,.settings-link:focus-visible{border-color:var(--clay)}
+.settings-link span{color:var(--muted);font-size:12px;line-height:1.45}
+@media(max-width:600px){.settings-toc{position:static}.settings-links{grid-template-columns:1fr}}
+.settings-toc a.on{border-color:var(--clay);background:var(--clay-bg);color:var(--text)}
+.settings-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 14px}
+.settings-fields .f{margin-top:8px}
+@media(max-width:700px){.settings-fields{grid-template-columns:1fr}}
+.settings-links .settings-link{display:flex;flex-direction:column;align-items:flex-start;margin:0}
+.settings-links .settings-link span{display:block}

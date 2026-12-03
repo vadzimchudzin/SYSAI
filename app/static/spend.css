@@ -1,4 +1,4 @@
-/* Compact, scannable spend controls for the settings page. */
+/* Today's spend and the limits at the top of «Расходы» (/agents/spend). */
 .spend-head,.spend-card-top,.spend-breakdown,.spend-agents-head,.spend-agent-main,.spend-agent-budget{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .spend-head{margin-bottom:16px}.spend-head h2,.spend-agents-head h3{margin:0}.spend-eyebrow{margin:0 0 3px;color:var(--clay);font-size:10px;font-weight:700;letter-spacing:.14em}
 .spend-grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(220px,.8fr);gap:12px}.spend-card{min-width:0;padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--bg2)}
@@ -10,3 +10,6 @@
 .spend-help,.spend-note,.spend-empty{margin:8px 0 0;color:var(--muted);font-size:12px;line-height:1.5}.spend-note{margin:12px 0 20px;padding:10px 12px;border-left:2px solid var(--sblue);background:var(--sblue-bg);border-radius:0 8px 8px 0}
 .spend-agents-head{margin:0 0 8px}.spend-agents-head h3{font-size:14px;font-weight:600}.spend-agents-head a,.spend-agent-link{font-size:11px}.spend-agents{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px}.spend-agent{min-width:0;padding:11px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card)}.spend-agent-main{justify-content:flex-start;min-width:0}.spend-agent-name{overflow:hidden;color:var(--text);font-size:12px;font-weight:600;text-overflow:ellipsis;white-space:nowrap}.spend-agent-host{overflow:hidden;color:var(--muted);font-size:10px;text-overflow:ellipsis;white-space:nowrap}.spend-agent-budget{justify-content:flex-start;margin-top:8px;color:var(--text);font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}.spend-agent-budget span{color:var(--muted);font-size:11px;font-weight:450}.spend-agent-track{height:4px;margin:7px 0}.spend-agent-link{display:inline-block;margin-top:4px}
 @media(max-width:700px){.spend-grid{grid-template-columns:1fr}.spend-head{align-items:flex-start}.spend-value{font-size:26px}.spend-agents{grid-template-columns:1fr}}
+.spend-today{margin-bottom:22px}.spend-company{margin:0}.spend-limit-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:5px}.spend-limit-row .spend-limit-input{margin-top:0}
+.spend-section-title{margin:8px 0 4px;font-size:18px}.spend-section-hint{margin:0 0 12px}
+.spend-stop{margin:6px 0 0;color:var(--red);font-size:11px}
