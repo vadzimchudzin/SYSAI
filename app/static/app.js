@@ -236,3 +236,17 @@
   // Кнопок две: в боковом меню (видна на большом экране) и в верхней панели (на телефоне).
   btns.forEach((btn) => btn.addEventListener('click', flip));
 })();
+
+// Быстрый выбор в группе чипов: «Всех», «Никого», «Будни»… Кнопка с data-pick-set="all|none|0,1,2"
+// и data-pick-for="имя поля" отмечает нужные галочки в своей форме.
+document.addEventListener('click', (event) => {
+  const btn = event.target.closest('[data-pick-set]');
+  if (!btn) return;
+  const scope = btn.closest('form') || document;
+  const want = btn.dataset.pickSet;
+  const values = want === 'all' || want === 'none' ? null : want.split(',');
+  scope.querySelectorAll(`input[name="${btn.dataset.pickFor}"]:not(:disabled)`).forEach((box) => {
+    box.checked = values ? values.includes(box.value) : want === 'all';
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+});

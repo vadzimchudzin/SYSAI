@@ -84,11 +84,13 @@
     <div class="settings-group-h"><h2>ИИ-сотрудник</h2><p>Когда она пишет людям первой и как ведёт поручения. Характер, модели и права — на странице <a href="/ai">Сияй</a>.</p></div>
   <section class="card setup-step" id="quiet-hours">
     <h2>Когда пишет первой</h2>
-    <label class="f">Тихие часы: не писать с <input type="number" min="0" max="23" name="quiet_from_hour" value="{{ s.quiet_from_hour }}"> до <input type="number" min="0" max="23" name="quiet_to_hour" value="{{ s.quiet_to_hour }}"> часов</label>
+    <div class="row"><label class="f sm">Тихие часы: не писать с, ч <input type="number" min="0" max="23" name="quiet_from_hour" value="{{ s.quiet_from_hour }}"></label>
+      <label class="f sm">до, ч <input type="number" min="0" max="23" name="quiet_to_hour" value="{{ s.quiet_to_hour }}"></label></div>
     <p class="small muted">По времени сервиса (TIMEZONE). В это время сообщения людям и ответы ждут утра. Одинаковые часы означают, что тихих часов нет.</p>
     <input type="hidden" name="present_quiet_days" value="1">
     <div class="f">Выходные: первым не писать
-      <div class="chips">{% for d in range(7) %}<label class="chip"><input type="checkbox" name="quiet_days" value="{{ d }}" {{ 'checked' if d in (s.quiet_days or []) }}>{{ ('пн','вт','ср','чт','пт','сб','вс')[d] }}</label>{% endfor %}</div>
+      <span class="pick-tools"><button type="button" data-pick-for="quiet_days" data-pick-set="5,6">Сб и вс</button><button type="button" data-pick-for="quiet_days" data-pick-set="none">Без выходных</button></span>
+      <div class="days">{% for d in range(7) %}<label class="day"><input type="checkbox" name="quiet_days" value="{{ d }}" {{ 'checked' if d in (s.quiet_days or []) }}><span>{{ ('Пн','Вт','Ср','Чт','Пт','Сб','Вс')[d] }}</span></label>{% endfor %}</div>
     </div>
     <p class="small muted">В выходные ассистент никому не пишет первым (задачи, напоминания по делам, сообщения о молчании ждут утра рабочего дня). На сообщения людей отвечает. Напоминания «на время», о которых попросили, уходят всегда.</p>
     <label class="f sm">Не больше сообщений одному человеку в час <input type="number" min="0" max="30" name="person_hourly_limit" value="{{ s.person_hourly_limit }}"></label>
@@ -119,11 +121,12 @@
       <label class="f">Как часто
         <select name="digest_frequency">{% for k, label in digest_frequencies.items() %}<option value="{{ k }}" {{ 'selected' if s.digest_frequency == k }}>{{ label }}</option>{% endfor %}</select></label>
       <label class="f sm">Во сколько <input type="time" name="digest_time" value="{{ '%02d:%02d'|format(s.digest_hour|int, (s.digest_minute or 0)|int) }}"></label>
-      <label class="f">День недели (для «раз в неделю»)
-        <select name="digest_weekday">{% for d in weekdays %}<option value="{{ loop.index0 }}" {{ 'selected' if s.digest_weekday == loop.index0 }}>{{ d }}</option>{% endfor %}</select></label>
     </div>
+    <div class="f">День недели, если «раз в неделю»
+      <div class="days" role="radiogroup" aria-label="День недели сводки">{% for d in ('Пн','Вт','Ср','Чт','Пт','Сб','Вс') %}<label class="day" title="{{ weekdays[loop.index0] }}"><input type="radio" name="digest_weekday" value="{{ loop.index0 }}" {{ 'checked' if s.digest_weekday == loop.index0 }}><span>{{ d }}</span></label>{% endfor %}</div></div>
     <input type="hidden" name="present_digest_recipients" value="1">
-    <div class="f">Кому
+    <div class="f">Кому{% if digest_people|length > 3 %}
+      <span class="pick-tools"><button type="button" data-pick-for="digest_recipients" data-pick-set="all">Всех</button><button type="button" data-pick-for="digest_recipients" data-pick-set="none">Никого</button></span>{% endif %}
       <div class="chips">{% for p in digest_people %}<label class="chip" title="{{ p.position }}"><input type="checkbox" name="digest_recipients" value="{{ p.id }}" {{ 'checked' if p.id in (s.digest_recipients or []) }}>{{ p.name }}</label>{% else %}<span class="small muted">Нет сотрудников с Telegram.</span>{% endfor %}</div>
     </div>
     <p class="small muted">Никого не выбрано — получают проверяющие.</p>
