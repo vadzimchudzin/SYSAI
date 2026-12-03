@@ -184,12 +184,36 @@ def _spend_scope(me: dict, agent: str):
     return mine, None, (None if me["role"] == "superuser" else [a["id"] for a in mine])
 
 
+def _spend_person(request: Request) -> dict:
+    """«Расходы» holds the company AI limit too, so a superuser has the page even with the agents network off."""
+    m = _m()
+    m.guard(request)
+    me = m.current_user(request)
+    if not enabled() and me["role"] != "superuser":
+        raise HTTPException(404, "Not Found")
+    return me
+
+
 @router.get("/agents/spend", response_class=HTMLResponse)
-def spend_page(request: Request, days: str = "7", agent: str = ""):
-    me = _person(request)
-    mine, chosen, ids = _spend_scope(me, agent)
+def spend_page(request: Request, days: str = "7", agent: str = "", msg: str = "", error: str = ""):
+    me = _spend_person(request)
+    boss = me["role"] == "superuser"
+    mine, chosen, ids = _spend_scope(me, agent) if enabled() else ([], None, [])
     return _page(request, "net/spend.html", r=spend.report(ids, spend.period(days)), agents=mine, chosen=chosen,
-                 boss=me["role"] == "superuser", periods=spend.PERIODS, groups=spend.GROUPS, fmt_tokens=trace.tokens)
+                 boss=boss, periods=spend.PERIODS, groups=spend.GROUPS, fmt_tokens=trace.tokens,
+                 today=_m().spend_today() if boss else None, msg=msg, error=error)
+
+
+@router.post("/agents/spend/limit")
+def spend_limit_save(request: Request, daily_budget_usd: str = Form(...), days: str = Form("7")):
+    """The company daily AI limit (Сияй, meetings and the shared ceiling of the PC agents). Superusers only."""
+    me = _spend_person(request)
+    if me["role"] != "superuser":
+        raise HTTPException(403, "Раздел доступен только суперпользователю.")
+    value = _m().parse_daily_budget(daily_budget_usd)
+    settings_store.set_many({"daily_budget_usd": value})
+    shown = f"${value:.2f} в день" if value else "без лимита"
+    return _back(f"/agents/spend?days={spend.period(days)}#limits", msg=f"Лимит сохранён: {shown}")
 
 
 @router.get("/agents/spend.csv")

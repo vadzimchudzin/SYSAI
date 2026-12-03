@@ -207,14 +207,25 @@ def test_the_card_is_not_shown_in_bot_mode(client):
 # ----------------------------------------------------------------------------- settings
 def test_the_budget_and_quiet_hours_are_saved_and_checked(client, tgacc):
     page = client.get("/settings").text
-    assert "Расходы на ИИ" in page and "Тихие часы: не писать с" in page
-    assert "Весь SYSAI" in page and "Лимит Сияй и встреч" in page
-    assert "Агенты на компьютерах" in page and "Подробный отчёт" in page
-    assert 'name="daily_budget_usd"' in page and 'step="0.01"' in page
-    ok = client.post("/settings", data={"daily_budget_usd": "2,5", "quiet_from_hour": "22", "quiet_to_hour": "8"},
-                     follow_redirects=False)
-    assert ok.status_code == 303
+    assert "Тихие часы: не писать с" in page and 'id="quiet-hours"' in page
+    assert "Расходы на ИИ" in page and 'href="/agents/spend"' in page  # only a link: spend lives on «Расходы»
+    assert 'name="daily_budget_usd"' not in page and "Весь SYSAI" not in page
+    assert page.count('class="settings-group"') >= 5 and 'class="settings-toc"' in page
+    spend_page = client.get("/agents/spend").text
+    assert "Потрачено и лимиты" in spend_page and "Весь SYSAI" in spend_page and "Дневной лимит компании" in spend_page
+    assert "Агенты на компьютерах" in spend_page
+    assert 'action="/agents/spend/limit"' in spend_page and 'name="daily_budget_usd"' in spend_page and 'step="0.01"' in spend_page
+    saved = client.post("/agents/spend/limit", data={"daily_budget_usd": "2,5", "days": "1"}, follow_redirects=False)
+    assert saved.status_code == 303 and saved.headers["location"].startswith("/agents/spend?days=1&msg=")
+    assert saved.headers["location"].endswith("#limits")
     assert settings_store.get("daily_budget_usd") == 2.5
+    assert "$2.50" in client.get("/agents/spend").text
+    assert client.post("/agents/spend/limit", data={"daily_budget_usd": "много"}).status_code == 400
+    assert settings_store.get("daily_budget_usd") == 2.5
+    ok = client.post("/settings", data={"daily_budget_usd": "3", "quiet_from_hour": "22", "quiet_to_hour": "8"},
+                     follow_redirects=False)  # an old form still saves the limit
+    assert ok.status_code == 303
+    assert settings_store.get("daily_budget_usd") == 3.0
     assert settings_store.get("quiet_from_hour") == 22 and settings_store.get("quiet_to_hour") == 8
     assert client.post("/settings", data={"daily_budget_usd": "много"}).status_code == 400
     assert client.post("/settings", data={"quiet_from_hour": "25"}).status_code == 400

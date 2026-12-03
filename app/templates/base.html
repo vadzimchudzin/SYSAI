@@ -8,7 +8,7 @@
 {% set nav_open = (nav_cookie if nav_cookie else 'work').split('.') %}
 {% set on_work = path.startswith('/meetings') or path.startswith('/progress') or path.startswith('/calendar') or path.startswith('/reminders') or path == '/app/new' %}
 {% set on_company = path.startswith('/employees') or path.startswith('/departments') or path.startswith('/entities') or path.startswith('/documents') or path.startswith('/tables') %}
-{% set on_ai = path.startswith('/skills') or path.startswith('/memory') or path == '/ai' %}
+{% set on_ai = path.startswith('/skills') or path.startswith('/memory') or path == '/ai' or (path.startswith('/agents/spend') and not net_on) %}
 {% set on_net = path.startswith('/agents') or path.startswith('/hub') or path.startswith('/files') %}
 {% set on_admin = path.startswith('/admin') or path.startswith('/integrations') or path.startswith('/settings') %}
 {% macro nav(href, ic, label, on, tip='') %}<a class="nav{{ ' on' if on }}" href="{{ href }}" title="{{ tip or label }}"{% if on %} aria-current="page"{% endif %}>{{ icon(ic) }}<span class="nav-t">{{ label }}</span>{% if caller is defined %}{{ caller() }}{% endif %}</a>{% endmacro %}
@@ -43,6 +43,7 @@
       {{ nav('/ai', 'bot', ai_display_name(), path == '/ai', 'Сияй: характер, когда отвечает, модели, права и фото') }}
       {{ nav('/skills', 'spark', 'Навыки', path.startswith('/skills'), 'Что ИИ-сотрудник делает сам в чатах') }}
       {{ nav('/memory', 'brain', 'Память', path.startswith('/memory')) }}
+      {% if not net_on %}{{ nav('/agents/spend', 'coins', 'Расходы', path.startswith('/agents/spend'), 'Сколько потрачено на ИИ сегодня и дневной лимит') }}{% endif %}
     {% endcall %}
     {% endif %}
     {% if net_on %}
@@ -50,7 +51,7 @@
       {{ nav('/agents', 'bot', 'Агенты' if boss else 'Мой агент', path.startswith('/agents') and not path.startswith('/agents/access') and not path.startswith('/agents/spend') and not path.startswith('/agents/swarm') and not path.startswith('/agents/a2a')) }}
       {{ nav('/agents/a2a', 'team', 'A2A', path.startswith('/agents/a2a'), 'A2A: живая карта — агенты и сервисы, кто кому помогает, миссии, журнал и права') }}
       {% if boss %}{{ nav('/agents/swarm', 'comb', 'Рой агентов', path.startswith('/agents/swarm'), 'Рой агентов: кому включён и сколько агентов работают разом') }}{% endif %}
-      {{ nav('/agents/spend', 'coins', 'Расходы', path.startswith('/agents/spend'), 'Сколько стоили нейронки агентов и на что') }}
+      {{ nav('/agents/spend', 'coins', 'Расходы', path.startswith('/agents/spend'), 'Расходы на ИИ: сколько потрачено сегодня, лимиты и на что ушли деньги') }}
       {{ nav('/hub', 'box', 'Хаб', path.startswith('/hub'), 'SYSAI_Hub: навыки и инструменты, которые берут агенты') }}
       {{ nav('/files', 'folder', 'Хранилище', path.startswith('/files') or path.startswith('/pictures'), 'Общие файлы людей и агентов, в том числе пак картинок оборудования') }}
       {% if boss %}{{ nav('/agents/access', 'shield', 'Доступы', path.startswith('/agents/access'), 'Что можно агентам: профили доступа') }}{% endif %}

@@ -61,7 +61,7 @@
         <option value="work"{{ ' selected' if talk.others == 'work' }}>только в рабочие часы (не ночью и не в выходные)</option>
         <option value="night"{{ ' selected' if talk.others == 'night' }}>в любой день, кроме ночи</option>
       </select></label>
-    <p class="small muted">Рабочие часы и выходные задаются в <a href="/settings">настройках</a> (тихие часы). Сообщения, пришедшие вне рабочего времени, она не теряет: ответит утром.</p>
+    <p class="small muted">Рабочие часы и выходные задаются в <a href="/settings#quiet-hours">настройках</a> (тихие часы). Сообщения, пришедшие вне рабочего времени, она не теряет: ответит утром.</p>
     <h2>Как пишет</h2>
     <label class="ai-check"><input type="checkbox" name="talk_split" value="1"{{ ' checked' if talk.split }}> Несколькими короткими сообщениями, улыбка «)))» — отдельным, как человек</label>
     <p class="small muted">Списки и длинные ответы по делу уходят одним сообщением.</p>
