@@ -175,9 +175,37 @@ def report(agent_ids=None, days: int = 7) -> dict:
     peak = max((d["cost"] for d in daily), default=0.0)
     for d in daily:
         d["bar"] = round(100 * d["cost"] / peak) if peak else 0
+    pies = {key: pie(groups[key], total["cost"]) for key in ("model", "agent", "project")}
     return {"days": days, "since": since, "until": today.isoformat(), "total": total, "groups": groups, "daily": daily,
+            "pies": pies,
             "failures": sorted(failures.values(), key=lambda f: -f["count"]), "sizes": sizes, "anatomy": anatomy,
             "avg": round(total["cost"] / total["requests"], 6) if total["requests"] else 0.0}
+
+
+# the slices of a pie, in order; the last one is «остальное»
+PIE_COLORS = ("#e07a5f", "#81b29a", "#f2cc8f", "#7aa5d8", "#b48ead", "#d4a373", "#8d99ae")
+PIE_SLICES = 6
+
+
+def pie(rows: list, total: float) -> list:
+    """Where the money went, as slices of a donut: the biggest few and «остальное». Each slice has its share in
+    percent and where it starts and ends on the circle, so the page draws it with one CSS conic-gradient."""
+    rows = [r for r in rows if r.get("cost", 0) > 0]
+    if not total or not rows:
+        return []
+    top, rest = rows[:PIE_SLICES], rows[PIE_SLICES:]
+    items = [{"label": str(r.get("label") or "—"), "cost": r["cost"], "requests": r.get("requests", 0)} for r in top]
+    if rest:
+        items.append({"label": f"остальное ({len(rest)})", "cost": sum(r["cost"] for r in rest),
+                      "requests": sum(r.get("requests", 0) for r in rest)})
+    start = 0.0
+    for i, item in enumerate(items):
+        part = 100 * item["cost"] / total
+        item.update(color=PIE_COLORS[i % len(PIE_COLORS)], pct=round(part, 1), start=round(start, 2),
+                    end=round(min(100.0, start + part), 2))
+        start += part
+    items[-1]["end"] = 100.0
+    return items
 
 
 def csv_rows(agent_ids=None, days: int = 7) -> str:

@@ -144,3 +144,23 @@ def test_the_catalog_gives_the_price_of_a_cached_token(monkeypatch):
     assert gateway.price_parts("a/with-cache") == (0.000002, 0.0000002, 0.00001)
     assert gateway.price_parts("b/no-cache") == (0.000001, 0.000001, 0.000004)      # no cache price: the full one
     assert gateway.price_parts("c/unknown") is None
+
+
+def test_the_report_draws_donuts_by_model_and_agent(client, net_agent):
+    with SessionLocal() as s:
+        s.add_all([_row(net_agent["id"], cost=3.0), _row(net_agent["id"], cost=1.0, project="25-001")])
+        s.commit()
+    r = spend.report(None, 7)
+    model, agent = r["pies"]["model"], r["pies"]["agent"]
+    assert model and agent and agent[0]["label"] == "opo-sysai" and agent[-1]["end"] == 100.0
+    assert abs(sum(x["pct"] for x in model) - 100) < 0.5
+    page = client.get("/agents/spend?days=7").text
+    assert 'id="pie-model"' in page and 'id="pie-agent"' in page and "conic-gradient(" in page
+
+
+def test_a_pie_folds_the_tail_into_the_rest():
+    rows = [{"label": f"m{i}", "cost": 10 - i, "requests": 1} for i in range(9)]
+    got = spend.pie(rows, sum(r["cost"] for r in rows))
+    assert len(got) == spend.PIE_SLICES + 1 and got[-1]["label"] == "остальное (3)" and got[-1]["end"] == 100.0
+    assert [x["start"] for x in got] == sorted(x["start"] for x in got)
+    assert spend.pie([], 0) == [] and spend.pie([{"label": "x", "cost": 0}], 1) == []
