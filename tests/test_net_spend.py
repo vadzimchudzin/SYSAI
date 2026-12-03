@@ -64,7 +64,7 @@ def test_the_page_and_the_csv(client, net_agent):
         s.add_all([_row(net_agent["id"], cost=0.123456), _row(ivan_agent.id, cost=0.5, project="25-001")])
         s.commit()
     page = client.get("/agents/spend?days=30").text
-    assert "Расходы агентов" in page and "opo-sysai" in page and "opo-ivan" in page and "25-001" in page
+    assert "Расходы на ИИ" in page and "Отчёт по агентам" in page and "opo-sysai" in page and "opo-ivan" in page and "25-001" in page
     assert 'href="/agents/spend"' in page and 'aria-current="page"' in page.split('href="/agents/spend"')[1][:120]
     one = client.get(f"/agents/spend?agent={net_agent['id']}").text
     assert "opo-sysai" in one and "25-001" not in one
@@ -79,6 +79,8 @@ def test_the_page_and_the_csv(client, net_agent):
         c.post("/login", data={"username": "ivan", "password": "correct-horse"})
         page = c.get("/agents/spend?days=30").text
         assert "opo-ivan" in page and "opo-sysai" not in page and "25-001" in page and "24-017" not in page
+        assert "Потрачено и лимиты" not in page and 'name="daily_budget_usd"' not in page  # the company limit is the boss's
+        assert c.post("/agents/spend/limit", data={"daily_budget_usd": "99"}).status_code == 403
         assert c.get(f"/agents/spend?agent={net_agent['id']}").status_code == 404
         assert c.get(f"/agents/spend.csv?agent={net_agent['id']}").status_code == 404
         assert "opo-sysai" not in c.get("/agents/spend.csv?days=30").content.decode("utf-8")
