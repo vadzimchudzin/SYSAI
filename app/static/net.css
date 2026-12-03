@@ -428,3 +428,20 @@ details[open] > .ac-head { border-bottom: 1px solid var(--line); border-radius: 
 .hive-layout .combs { margin: 0; }
 .hive-layout .combs .comb-wrap { gap: 16px; }
 @media (max-width: 760px) { .hive-layout .hive { --w: 104px; --h: 92px; } .hive-layout .hx-mini { display: none; } }
+/* the spend report: donuts by model, agent and project; tables one per row so names stay on one line */
+.sp-pies { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 16px; margin-bottom: 16px; }
+.sp-pie-card { margin: 0; }
+.sp-pie-body { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
+.sp-donut { position: relative; width: 150px; height: 150px; flex: none; border-radius: 50%; }
+.sp-donut-hole { position: absolute; inset: 26px; border-radius: 50%; background: var(--card, var(--bg)); display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+.sp-donut-hole b { font-size: 17px; font-variant-numeric: tabular-nums; }
+.sp-donut-hole span { font-size: 11.5px; color: var(--muted); }
+.sp-legend { list-style: none; margin: 0; padding: 0; flex: 1 1 160px; min-width: 0; display: grid; gap: 7px; }
+.sp-legend li { display: flex; align-items: center; gap: 8px; font-size: 13px; min-width: 0; }
+.sp-legend i { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.sp-legend-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-legend-num { flex: none; font-variant-numeric: tabular-nums; }
+.sp-legend-num small { color: var(--muted); margin-left: 6px; font-size: 11.5px; }
+.grid2.sp-grid { grid-template-columns: 1fr; }
+.sp-grid .sp-table td.sp-name { min-width: 200px; overflow-wrap: normal; word-break: normal; }
+@media (max-width: 520px) { .sp-pie-body { flex-direction: column; align-items: stretch; } .sp-donut { align-self: center; } .sp-legend { flex-basis: auto; } }

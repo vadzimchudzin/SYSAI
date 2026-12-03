@@ -77,6 +77,25 @@
 {% if not r.total.requests %}
 <section class="card"><p class="muted">За этот период запросов к нейронкам не было.</p></section>
 {% else %}
+{% set pie_titles = {"model": "Модели", "agent": "Агенты", "project": "Проекты"} %}
+{% if r.pies and (r.pies.model or r.pies.agent) %}
+<div class="sp-pies">
+{% for key in ("model", "agent", "project") %}{% set p = r.pies[key] %}{% if p %}
+<section class="card sp-pie-card" id="pie-{{ key }}"><h2>{{ pie_titles[key] }}</h2>
+  <div class="sp-pie-body">
+    <div class="sp-donut" role="img" aria-label="{{ pie_titles[key] }}: {% for x in p %}{{ x.label }} {{ x.pct }}%{{ ', ' if not loop.last }}{% endfor %}"
+         style="background: conic-gradient({% for x in p %}{{ x.color }} {{ x.start }}% {{ x.end }}%{{ ', ' if not loop.last }}{% endfor %})">
+      <div class="sp-donut-hole"><b>{{ usd(r.total.cost) }}</b><span>за период</span></div>
+    </div>
+    <ul class="sp-legend">{% for x in p %}
+      <li title="{{ x.label }} · {{ usd(x.cost) }} · {{ x.requests }} запросов"><i style="background: {{ x.color }}"></i><span class="sp-legend-name">{{ x.label|truncate(38, true, '…', 0) }}</span><span class="sp-legend-num">{{ usd(x.cost) }}<small>{{ x.pct|round|int }}%</small></span></li>
+    {% endfor %}</ul>
+  </div>
+</section>
+{% endif %}{% endfor %}
+</div>
+{% endif %}
+
 {% if r.days > 1 %}
 <section class="card"><h2>По дням</h2>
   <div class="sp-days" role="img" aria-label="Расход по дням: больше всего {{ usd(r.daily|map(attribute='cost')|max) }} за день">{% for d in r.daily %}<div class="sp-day{{ ' bad' if d.errors }}" title="{{ day(d.key) }} · {{ usd(d.cost) }} · {{ d.requests }} запросов{{ (' · %d с ошибкой'|format(d.errors)) if d.errors }}"><i style="height: {{ d.bar if d.bar or not d.requests else 1 }}%"></i></div>{% endfor %}</div>
@@ -90,7 +109,7 @@
   <div class="table-wrap"><table class="sp-table">
     <thead><tr><th>{{ head_ru[key] }}</th><th class="num">Сумма</th><th class="num" title="Из чего сложилась сумма по ценам модели: новый вход / чтение кэша / ответ">Вход / кэш / ответ</th><th class="num">Доля</th><th class="num">Запросов</th><th class="num">Токенов</th></tr></thead>
     <tbody>{% for x in rows[:30] %}
-      <tr><td>{% if x.href %}<a href="{{ x.href }}">{{ x.label }}</a>{% else %}{{ x.label }}{% endif %}{% if x.owner and boss %}<span class="small muted"> · {{ x.owner }}</span>{% endif %}
+      <tr><td class="sp-name" title="{{ x.label }}">{% if x.href %}<a href="{{ x.href }}">{{ x.label|truncate(60, true, '…', 0) }}</a>{% else %}{{ x.label|truncate(60, true, '…', 0) }}{% endif %}{% if x.owner and boss %}<span class="small muted"> · {{ x.owner }}</span>{% endif %}
         {% if x.limit is defined %}<div class="small {{ 'warn' if x.limit and x.budget_pct >= 80 else 'muted' }}">сегодня {{ usd(x.today) }}{% if x.limit %} из {{ usd(x.limit) }} в день · {{ x.budget_pct }}%{% else %} · без дневного лимита{% endif %}</div>{% endif %}</td>
         <td class="num">{{ usd(x.cost) }}</td><td class="num small muted">{% if x.cost %}{{ usd(x.cost_in) }} / {{ usd(x.cost_cache) }} / {{ usd(x.cost_out) }}{% endif %}</td><td class="num">{{ x.share }}%</td>
         <td class="num">{{ x.requests }}{% if x.errors %}<div class="small warn">{{ x.errors }} с ошибкой</div>{% endif %}</td>
