@@ -2,7 +2,7 @@
 name: plc-kit
 kind: mcp
 description: Читает, проверяет и собирает программу ПЛК Schneider Machine Expert / CODESYS на языках ST и LD без Machine Expert — в том числе сам файл .project (читает любой и пишет настоящий из папки ST и шаблона), программы, блоки, переменные, адреса Modbus, каналы ввода-вывода, теги для панели (Modbus и OPC UA), стиль проекта, PLCopen XML; спецификация объекта и программа по ней; решает связь панели и контроллера по моделям из ТЗ и ведёт этапы проекта «под ключ». Экраны панели — не здесь: ONI это oni-project, EasyBuilder это ebpro-cmtp, Haiwell Happy это haiwell-happy.
-version: 2.12.0
+version: 2.13.0
 run: python server.py
 platform: any
 tools: plc_info, plc_pous, plc_pou, plc_variables, plc_addresses, plc_hmi_tags, plc_tag_check, plc_check, plc_style, plc_style_save, plc_style_list, plc_style_show, plc_link, plc_package, plc_stage_update, plc_spec_new, plc_spec_check, plc_generate, plc_export_st, plc_build, plc_formats, hw_panel, hw_plc, plc_channels, plc_templates, me_devices, plc_units, hw_modules, plc_export, plc_project_build, plc_project_template, plc_io, plc_io_list, plc_io_map

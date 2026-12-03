@@ -30,7 +30,7 @@ import plctpl  # noqa: E402
 import mekit  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.12.0"
+VERSION = "2.13.0"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
@@ -205,6 +205,8 @@ TOOLS = [
          "unit": UNIT,
          "file": {"type": "string", "description": "Или путь к файлу спецификации"},
          "template_file": {"type": "string", "description": "Шаблон или проект .project — сверить каналы с контроллером"},
+         "drawing": {"type": "string", "description": "Схема PDF: каждый механизм с двигателем на схеме должен быть в "
+                     "спецификации (у механизма drawing — его номер на схеме)"},
          "io_map": {"type": "boolean", "description": "Вернуть changes для plc_io_map"}, **PAGING}, ()),
     _rw("plc_generate", "Программа по спецификации",
         "Написать программу ПЛК по спецификации проекта — кодом, без модели: каналы и привязка (IO, BIND, BIND_OUT, «!» у "
@@ -531,6 +533,17 @@ def _auto_template(src_dir: str):
     return r
 
 
+def _drawn(path: str) -> list:
+    """The mechanisms of a scheme (PDF) by drawing-kit, which sits next to this kit in the hub."""
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    kit = os.path.join(os.path.dirname(here), "drawing-kit", "drawkit.py")
+    spec = importlib.util.spec_from_file_location("drawkit_for_plc", kit)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.mechanisms(mod.load(path))
+
+
 def _no_spec(base: str, unit: str, file: str) -> str:
     """The specification is not there: what to call, with this very unit — not «give me a template»."""
     units = plcstage.read(base)["facts"].get("units") or []
@@ -712,9 +725,19 @@ def _call(name, args):
                 return _text(_no_spec(args["project_dir"], unit, file), True)
             data = plcspec.load(file)
             channels = plcproj.io(args["template_file"]) if args.get("template_file") else None
-            got = plcspec.check(data, channels)
+            drawn, draw_note = None, ""
+            if args.get("drawing"):
+                try:
+                    drawn = _drawn(args["drawing"])
+                except Exception as exc:  # no scheme reader on this PC: the check runs without it and says so
+                    draw_note = f"схему не прочитать ({exc}): сверка механизмов со схемой не сделана"
+            got = plcspec.check(data, channels, drawn)
             part, meta = _page(got["issues"], args)
             out = {"file": file, "summary": got["summary"], **meta, "issues": part}
+            if drawn is not None:
+                out["drawing"] = {"mechanisms": len(drawn), "with_drive": sum(1 for r in drawn if r.get("drive"))}
+            if draw_note:
+                out["drawing_note"] = draw_note
             if got["summary"].get("errors"):
                 out["next"] = ("исправьте ошибки в спецификации и проверьте снова; имена каналов — plc_channels "
                                "(шаблон для этого не нужен)")
