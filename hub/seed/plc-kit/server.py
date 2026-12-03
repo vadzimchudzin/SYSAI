@@ -16,6 +16,7 @@ import hwcat  # noqa: E402
 import plcbuild  # noqa: E402
 import plcchan  # noqa: E402
 import plciolist  # noqa: E402
+import plcrefs  # noqa: E402
 import plclink  # noqa: E402
 import plcme  # noqa: E402
 import plcformats  # noqa: E402
@@ -30,7 +31,7 @@ import plctpl  # noqa: E402
 import mekit  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.13.0"
+VERSION = "2.14.0"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
@@ -380,6 +381,30 @@ TOOLS = [
         {"src_dir": {"type": "string", "description": "Папка программы (out_dir plc_generate)"},
          "out_file": {"type": "string", "description": "Куда записать .xlsx"}},
         ("src_dir", "out_file")),
+    _rw("plc_refs_build", "Библиотека образцов",
+        "Разобрать готовые проекты компании (Machine Expert .project — ST и LD, Haiwell .gpc — LD) на образцы с "
+        "номерами: проект «630-01-LD» (номер объекта ЕФБШ-630.01 и язык), его блок «630-01-LD.05». У каждого образца "
+        "язык, вид (программа, блок), механизм (tags: noria, conveyor, fan…) и текст: ST как есть, LD — цепями "
+        "«условие -> катушка» и вызовами блоков. sources — папки или файлы (по умолчанию SYSAI\\references и "
+        "SYSAI\\templates\\me); numbers — номер для проекта, в пути которого его нет ({\"Bugry.project\": \"612-01\"}). "
+        "Библиотека — рядом с проектами (references\\_library), в репозиторий проекты не идут.",
+        {"sources": {"type": "array", "items": {"type": "string"}, "maxItems": 100},
+         "library": {"type": "string", "description": "Папка библиотеки (по умолчанию SYSAI\\references\\_library)"},
+         "numbers": {"type": "object", "additionalProperties": {"type": "string"},
+                     "description": "Имя файла или проекта → номер объекта"}}, ()),
+    _ro("plc_refs_find", "Найти образец",
+        "Перед тем как писать механизм — найди, как его уже писали: mechanism — механизм (нория, конвейер, шибер, "
+        "вентилятор, шлюз, сепаратор…), query — слова в имени, language — LD или ST новой программы (её образцы "
+        "первыми). Блоки, названные по механизму, идут раньше тех, что его только упоминают; от одного объекта — "
+        "не больше двух. Текст образца — plc_refs_show.",
+        {"mechanism": {"type": "string"}, "query": {"type": "string"},
+         "language": {"type": "string", "enum": ["LD", "ST", "ld", "st"]},
+         "library": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}}, ()),
+    _ro("plc_refs_show", "Текст образца",
+        "Объявление и текст образца по номеру («630-01-LD.05»). Пиши новый механизм в той же манере: те же входы, "
+        "таймеры, режимы, сброс ошибок. Механизм, которого нет ни в одном образце, помечай в комментарии "
+        "«новое, проверь».",
+        {"id": {"type": "string"}, "library": {"type": "string"}}, ("id",)),
     _rw("plc_io_map", "Переменные на каналы",
         "Поставить переменные программы на каналы устройств в файле .project: changes — [{device, channel, variable}] "
         "(variable — имя переменной программы, например x0_0 или In_Out.Start; пусто — снять). Переменная должна быть "
@@ -964,6 +989,35 @@ def _call(name, args):
                 return _text("В папке нет io_map.json: сначала plc_generate.", True, {"written": False})
             n = plciolist.write(rows, args["out_file"])
             return _text(f"IO-лист → {args['out_file']}: сигналов {n}.", data={"out_file": args["out_file"], "rows": n})
+        if name == "plc_refs_build":
+            got = plcrefs.build(args.get("sources") or None, args.get("library") or "", args.get("numbers") or {})
+            lines = [f"Образцы → {got['library']}: проектов {len(got['projects'])}, "
+                     f"образцов {sum(len(p['examples']) for p in got['projects'])}", ""]
+            for p in got["projects"]:
+                kinds = ", ".join(f"{k} {n}" for k, n in sorted(p["languages"].items()))
+                lines.append(f"- {p['id']} — {p['name']} ({p['controller'] or 'контроллер ?'}): {len(p['examples'])} "
+                             f"образцов, {kinds}" + ("" if p["numbered"] else " · номера объекта в пути нет — "
+                                                     "дайте его в numbers"))
+            for s in got["skipped"]:
+                lines.append(f"- пропущен {s['file']}: {s['why']}")
+            data = {"library": got["library"], "skipped": got["skipped"],
+                    "projects": [{k: p[k] for k in ("id", "name", "file", "controller", "language", "languages",
+                                                     "numbered")} | {"examples": len(p["examples"])}
+                                 for p in got["projects"]]}
+            return _text("\n".join(lines), data=data)
+        if name == "plc_refs_find":
+            rows = plcrefs.find(args.get("mechanism") or "", args.get("query") or "", args.get("language") or "",
+                                args.get("library") or "", args.get("limit") or 20)
+            if not rows:
+                return _text("Образцов нет: механизм новый — пиши сам и пометь «новое, проверь».",
+                             data={"examples": []})
+            lines = [f"- {r['id']} · {r['name']} · {r['kind']} · {r['language']} · {r['project_name']} "
+                     f"({', '.join(r['tags']) or '—'}; {r['lines']} строк)" for r in rows]
+            return _text("\n".join(lines), data={"examples": rows})
+        if name == "plc_refs_show":
+            e = plcrefs.show(args["id"], args.get("library") or "")
+            return _text(e["text"], data={k: e[k] for k in ("id", "name", "kind", "language", "tags", "project",
+                                                             "project_name")})
         if name == "plc_io_map":
             rep = plcproj.set_io(args["path"], args["changes"], args["out_file"])
             _CACHE.clear()
@@ -1152,7 +1206,7 @@ def _call(name, args):
             return _text(f"Записано файлов: {len(files)} → {args['out_dir']}", data={"files": files})
         return _text(f"нет инструмента {name}", True)
     except (plcunits.UnitError, plcme.PlcError, plcproj.ProjectFileError, plcstage.StageError, plcspec.SpecError, plcgen.GenError,
-            plcpackage.PackageError) as exc:
+            plcpackage.PackageError, plcrefs.RefsError) as exc:
         return _text(str(exc), True)
     except KeyError as exc:
         return _text(f"не хватает поля {exc}", True)
