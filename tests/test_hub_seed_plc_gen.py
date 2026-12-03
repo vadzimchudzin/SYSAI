@@ -48,7 +48,7 @@ def test_the_same_specification_gives_the_same_program_and_it_passes_the_check(t
     file, out = _write(tmp_path, _spec())
     rep = plcgen.generate(str(file), str(out))
     assert rep["written"] == ["BIND.st", "BIND_OUT.st", "FB_Mech.st", "FB_Pulse.st", "HMI.st", "IO.st", "Mech.st", "Mechs.st", "Routes.st",
-                              "Signals.st", "project.json"]
+                              "Signals.st", "project.json", "io_map.json"]
     assert (rep["mechanisms"], rep["routes"], rep["channels"]) == (3, 1, 11) and rep["outputs_nothing_drives"] == ["C1_lamp"]
     assert rep["tasks"] == ["BIND", "Routes", "Mech", "BIND_OUT"] and rep["signals_without_channel"] == []
     assert any("F1 в этом маршруте нет" in n for n in rep["notes"])       # N1 waits for a fan the route does not start
@@ -72,7 +72,7 @@ def test_the_same_specification_gives_the_same_program_and_it_passes_the_check(t
     assert "F1_want := FALSE;" in routes
     assert hmi.splitlines()[1] == "{attribute 'symbol' := 'readwrite'}" and "N1_state: INT;" in hmi and " AT %" not in hmi
     assert json.loads(texts["project.json"])["link"] == {"kind": "opcua", "lists": ["HMI"]}
-    assert rep["io_map"][0] == {"device": "DI", "channel": "I0", "variable": "IO.x_DI_I0"} and len(rep["io_map"]) == 11
+    assert {k: rep["io_map"][0][k] for k in ("device", "channel", "variable")} == {"device": "DI", "channel": "I0", "variable": "IO.x_DI_I0"} and rep["io_map"][0]["mechanism"] == "N1" and len(rep["io_map"]) == 11
 
 
 def test_modbus_gets_addresses_bits_first_and_words_after_them(tmp_path):

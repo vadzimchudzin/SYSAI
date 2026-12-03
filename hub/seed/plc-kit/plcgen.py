@@ -221,12 +221,25 @@ def _program(name: str, body: list, variables=()) -> str:
     return '\n'.join(out + [''] + body) + '\n'
 
 
+IO_MAP = 'io_map.json'   # channel -> variable of the generated program; plc_project_build applies it
+
+
+def load_io_map(src_dir: str) -> list:
+    """The channel bindings the generator left in `src_dir`, or [] when there are none."""
+    path = os.path.join(src_dir, IO_MAP)
+    if not os.path.isfile(path):
+        return []
+    with open(path, encoding='utf-8-sig') as f:
+        rows = json.load(f)
+    return [r for r in rows if isinstance(r, dict) and r.get('device') and r.get('channel') and r.get('variable')]
+
+
 def _io(model: dict) -> tuple:
     """(IO.st, BIND.st, BIND_OUT.st, the changes for plc_io_map, signals without a channel)."""
     raw, bind, bind_out, changes, loose = [], [], [], [], []
     seen = {}
 
-    def one(var, direction, typ, channel, title):
+    def one(var, direction, typ, channel, title, mech=''):
         if channel is None:
             loose.append(var)
             return
@@ -235,7 +248,8 @@ def _io(model: dict) -> tuple:
         if name.lower() not in seen:
             seen[name.lower()] = True
             raw.append(f"\t{name}: {typ}; //{device}.{ch} — {_comment(title)}")
-            changes.append({'device': device, 'channel': ch, 'variable': f'IO.{name}'})
+            changes.append({'device': device, 'channel': ch, 'variable': f'IO.{name}', 'signal': var,
+                            'direction': direction, 'type': typ, 'mechanism': mech, 'title': title})
         neg = 'NOT ' if inverted and typ == 'BOOL' else ''
         if direction == 'in':
             bind.append(f"{var} := {neg}IO.{name}; //{_comment(title)}")
@@ -243,7 +257,7 @@ def _io(model: dict) -> tuple:
             bind_out.append(f"IO.{name} := {neg}{var}; //{_comment(title)}")
     for m in model['mechs']:
         for s in m['signals']:
-            one(f"{m['id']}_{s['role']}", s['dir'], s['type'], s['channel'], f"{m['title']}: {s['role']}")
+            one(f"{m['id']}_{s['role']}", s['dir'], s['type'], s['channel'], f"{m['title']}: {s['role']}", m['id'])
     for s in model['signals']:
         one(s['id'], s['dir'], s['type'], s['channel'], s['title'])
     return (_gvl(raw or ['\t//каналов в спецификации нет']),
@@ -509,4 +523,8 @@ def generate(spec_file: str, out_dir: str) -> dict:
         json.dump(got['project'], f, ensure_ascii=False, indent=1)
         f.write('\n')
     written.append('project.json')
+    with open(os.path.join(out_dir, IO_MAP), 'w', encoding='utf-8', newline='\n') as f:
+        json.dump(got['io_map'], f, ensure_ascii=False, indent=1)  # the build puts these on the channels itself
+        f.write('\n')
+    written.append(IO_MAP)
     return {**got['report'], 'out_dir': out_dir, 'written': written, 'removed': removed, 'io_map': got['io_map']}

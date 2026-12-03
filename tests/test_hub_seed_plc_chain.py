@@ -142,7 +142,10 @@ def test_two_controllers_go_from_the_first_pass_to_the_program_without_a_templat
     assert data["out_dir"] == str(proj / "_work" / "st" / "PLC1")
     meta = json.loads((proj / "_work" / "st" / "PLC1" / "project.json").read_text(encoding="utf-8"))
     assert meta["controller"] == ME                      # me_create takes the controller and its modules from here
-    assert "me_create" in text and "шаблон не нужен" in text
+    assert "один шаг: plc_project_build" in text and "plc_io_list" in text   # one build path, no menu of four
+    assert "me_create" not in text
+    bound = json.loads((proj / "_work" / "st" / "PLC1" / "io_map.json").read_text(encoding="utf-8"))
+    assert len(bound) == 5 and all(b["variable"].startswith("IO.") and b["mechanism"] is not None for b in bound)
     text, _, bad = _result(r, 3)
     assert bad and "hawell_export" in text                # Haiwell is written by its own tool, in LD
     stage = json.loads(_result(r, 4)[0])
@@ -195,3 +198,21 @@ def test_me_create_without_a_folder_names_the_step_before_it():
     me = _load("me_server_chain2", ROOT / "hub" / "seed" / "machine-expert" / "server.py")
     said = me._missing("me_create", {"out_file": "C:/x/plc/A.project", "controller": ME})
     assert "src_dir" in said and "plc_generate" in said and "Шаблон для этого не нужен" in said
+
+
+def test_io_list_writes_every_bound_signal(tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("plciolist_t", ROOT / "hub" / "seed" / "plc-kit" / "plciolist.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    rows = [{"device": "Module_2", "channel": "I3", "variable": "IO.x_DI_I3", "signal": "M1_run", "direction": "in",
+             "type": "BOOL", "mechanism": "M1", "title": "Нория: run"},
+            {"device": "Module_1", "channel": "Q0", "variable": "IO.y_DQ_Q0", "signal": "M1_on", "direction": "out",
+             "type": "BOOL", "mechanism": "M1", "title": "Нория: on"}]
+    out = tmp_path / "docs" / "IO.xlsx"
+    assert mod.write(rows, str(out)) == 2
+    from openpyxl import load_workbook
+    ws = load_workbook(out).active
+    assert ws["B2"].value == "Module_1" and ws["F2"].value == "Выход" and ws["D3"].value == "IO.x_DI_I3"
+    csv_out = tmp_path / "IO.csv"
+    assert mod.write(rows, str(csv_out)) == 2 and "Module_2;I3" in csv_out.read_text(encoding="utf-8-sig")

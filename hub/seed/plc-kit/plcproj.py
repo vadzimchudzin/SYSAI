@@ -261,7 +261,20 @@ def _clean_io(p: meproject.MEProject, source, mode: str) -> list:
     return [f"{r['device']}.{r['channel']} ← {r['variable']}" for r in rows]
 
 
-def create(source, template_file: str, out_file: str, overwrite=False, keep_program=False, io_mode='keep') -> dict:
+def _bind(p: meproject.MEProject, io_map) -> dict:
+    """Put the generated variables on the channels. -> {'bound': [...], 'failed': [...]}."""
+    bound, failed = [], []
+    for c in io_map or []:
+        try:
+            p.set_io(str(c['device']), str(c['channel']), str(c['variable']))
+            bound.append(f"{c['device']}.{c['channel']} ← {c['variable']}")
+        except meproject.ProjectError as exc:
+            failed.append(f"{c['device']}.{c['channel']} ← {c['variable']}: {exc}")
+    return {'bound': bound, 'failed': failed}
+
+
+def create(source, template_file: str, out_file: str, overwrite=False, keep_program=False, io_mode='keep',
+           io_map=None) -> dict:
     """A new `.project`: the template (controller, modules, libraries, settings) with the program of `source` (the
     model of a folder of ST files). With `keep_program` what the template holds stays and is matched by name.
     `io_mode` — what to do with the variables the template keeps on its channels (IO_MODES)."""
@@ -273,6 +286,7 @@ def create(source, template_file: str, out_file: str, overwrite=False, keep_prog
         rep['io_removed'] = _clean_io(p, source, io_mode)
     except meproject.ProjectError as exc:
         raise ProjectFileError(str(exc)) from None
+    rep['io_bind'] = _bind(p, io_map)
     rep['io'] = io_report(p, source)
     rep['bytes'] = _save(p, out_file, overwrite)
     rep['out_file'] = out_file
@@ -282,7 +296,7 @@ def create(source, template_file: str, out_file: str, overwrite=False, keep_prog
     return rep
 
 
-def update(file: str, source, out_file: str = '') -> dict:
+def update(file: str, source, out_file: str = '', io_map=None) -> dict:
     """Write the changed ST files into an existing project (objects are matched by name; nothing is removed)."""
     p = open_project(file)
     try:
@@ -291,6 +305,7 @@ def update(file: str, source, out_file: str = '') -> dict:
         raise ProjectFileError(str(exc)) from None
     out = out_file or file
     rep['io_removed'] = []
+    rep['io_bind'] = _bind(p, io_map)
     rep['io'] = io_report(p, source)
     rep['bytes'] = _save(p, out, True)
     rep['out_file'] = out
