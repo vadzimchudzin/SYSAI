@@ -16,7 +16,7 @@ import mesrc  # noqa: E402
 import mefix  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 FILE = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
 SRC = {"type": "string", "description": r"Папка с файлами .st и project.json (её пишут и проверяют с plc-kit)"}
 TIMEOUT = {"type": "integer", "minimum": 30, "maximum": 3600,
@@ -105,6 +105,12 @@ TOOLS = [
          "timeout_s": TIMEOUT}, ("file",), destructive=True),
     _ro("me_open", "Открыть проект инженеру",
         "Открыть .project в окне Machine Expert — чтобы инженер посмотрел и проверил сам.", {"file": FILE}, ("file",)),
+    _rw("me_background", "Machine Expert в фоне",
+        "Machine Expert, который держит агент: открыт один раз без окна и делает задачи (компиляцию, сборку, export) "
+        "одну за другой, не открываясь и не закрываясь каждый раз. status — жив ли, сколько задач сделал, что делает "
+        "сейчас; stop — закрыть (после текущей задачи; следующая задача снова его поднимет). Выключить совсем — "
+        "SYSAI_ME_PERSIST=0.",
+        {"action": {"type": "string", "enum": ["status", "stop"]}}, ("action",)),
 ]
 
 
@@ -321,6 +327,19 @@ def _call(name, args):
                     lines += [f"- {k} = {v['value']}" for k, v in list(rows.items())[:60] if v["ok"]]
                     lines += [f"- НЕТ {k}: {v['error']}" for k, v in list(bad.items())[:60]]
             return _text("\n".join(lines + _notes(out)), data=res)
+        if name == "me_background":
+            if str(args["action"]) == "stop":
+                gone = mehost.stop_listener()
+                return _text("Machine Expert в фоне закрыт." if gone else "Machine Expert в фоне ещё делает задачу — "
+                             "закроется после неё.", data={"stopped": gone, **mehost.listener()})
+            st = mehost.listener()
+            if not st["alive"]:
+                off = "" if mehost.persistent() else " Постоянный режим выключен (SYSAI_ME_PERSIST=0)."
+                return _text("Machine Expert в фоне не запущен: поднимется с первой задачей." + off,
+                             data={**st, "persistent": mehost.persistent()})
+            return _text(f"Machine Expert в фоне работает (процесс {st['pid']}), задач сделано: {st['jobs']}"
+                         + (f"; сейчас: {st['job']}" if st["job"] else "; ждёт задачу") + ".",
+                         data={**st, "persistent": mehost.persistent()})
         if name == "me_open":
             how = mehost.open_in_program(os.path.abspath(str(args["file"])))
             return _text(f"Открыто в Machine Expert: {args['file']} ({how}).")

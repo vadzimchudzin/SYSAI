@@ -21,7 +21,8 @@ sys.path.append(str(SEED))          # at the end: other seed tools have a `serve
 import mehost  # noqa: E402
 import mesrc  # noqa: E402
 
-TOOLS = ["me_find", "me_devices", "me_create", "me_update", "me_build", "me_export", "me_scan", "me_online", "me_open"]
+TOOLS = ["me_find", "me_devices", "me_create", "me_update", "me_build", "me_export", "me_scan", "me_online", "me_open",
+         "me_background"]
 GVL = "{attribute 'symbol' := 'readwrite'}\nVAR_GLOBAL\n\t//Нория 1\n\tStart_1: BOOL; //пуск\n\tSP_1: INT := 40;\n\tNoria_1: Noria;\nEND_VAR"
 FB = "FUNCTION_BLOCK Noria\nVAR_INPUT\n\trun: BOOL;\nEND_VAR\nVAR_OUTPUT\n\ton: BOOL;\nEND_VAR\n\non := run;"
 MAIN = "PROGRAM Main\nVAR\n\tstep: INT;\nEND_VAR\n\nNoria_1(run := Start_1);\nstep := step + 1;"
@@ -49,6 +50,7 @@ def _src(tmp_path, main=MAIN, link=True) -> Path:
 def _env(tmp_path, **more) -> dict:
     env = dict(os.environ, PYTHONIOENCODING="utf-8", SYSAI_ME_WORK=str(tmp_path / "work"),
                SYSAI_ME_CMD=f'"{sys.executable}" "{FAKE}" "{{script}}"')
+    env.setdefault("SYSAI_ME_IDLE", "20")          # the hidden Machine Expert of a test does not outlive it
     env.pop("SYSAI_ME_EXE", None)
     env.update(more)
     return env
@@ -267,3 +269,41 @@ def test_no_machine_expert_and_a_program_that_does_not_answer(tmp_path, monkeypa
     cmds = mehost.commands("job.py")
     assert cmds[0][1][1:] == ["job.py"]
     assert cmds[1][1][1:] == ["--profile=EcoStruxure Machine Expert V2.2", "--noUI", "--runscript=job.py"]
+
+
+def test_machine_expert_stays_open_in_the_background_and_takes_the_jobs_one_after_another(tmp_path):
+    """The engineer: «Machine Expert будет открыт в любом случае — нужно, чтобы агент одно окно запускал и оно всегда
+    было у него открыто в фоне». The first job starts the program once, hidden; the next ones go to the same program."""
+    src = _src(tmp_path)
+    project = tmp_path / "out" / "Line.project"
+    r = _server(tmp_path, [("me_background", {"action": "status"}),
+                           ("me_create", {"src_dir": str(src), "out_file": str(project)}),
+                           ("me_build", {"file": str(project), "src_dir": str(src)}),
+                           ("me_background", {"action": "status"})])
+    assert "не запущен" in r[0]["content"][0]["text"]
+    first, second = r[1]["structuredContent"], r[2]["structuredContent"]
+    assert first["build"]["ok"] and second["build"]["ok"]
+    st = r[3]["structuredContent"]
+    assert st["alive"] and st["jobs"] == 2 and "ждёт задачу" in r[3]["content"][0]["text"]
+    # a new session of the agent finds the same program, it is not started again
+    r = _server(tmp_path, [("me_build", {"file": str(project), "src_dir": str(src)}),
+                           ("me_background", {"action": "status"}),
+                           ("me_background", {"action": "stop"}),
+                           ("me_background", {"action": "status"})])
+    assert r[1]["structuredContent"]["pid"] == st["pid"] and r[1]["structuredContent"]["jobs"] == 3
+    assert r[2]["structuredContent"]["stopped"] and not r[3]["structuredContent"]["alive"]
+    assert not (tmp_path / "work" / "listener" / "listener.json").exists()
+
+
+def test_without_the_background_program_the_job_is_done_the_old_way(tmp_path):
+    src = _src(tmp_path)
+    project = tmp_path / "out" / "Line.project"
+    # cannot stay open: the reason is not lost, the job is still done by a program of its own
+    r = _server(tmp_path, [("me_create", {"src_dir": str(src), "out_file": str(project)}),
+                           ("me_background", {"action": "status"})], FAKE_ME_NO_LISTEN="1")
+    assert r[0]["structuredContent"]["build"]["ok"] and not r[1]["structuredContent"]["alive"]
+    # switched off: one program per job, the status says so
+    r = _server(tmp_path, [("me_build", {"file": str(project), "src_dir": str(src)}),
+                           ("me_background", {"action": "status"})], SYSAI_ME_PERSIST="0")
+    assert r[0]["structuredContent"]["build"]["ok"] and "SYSAI_ME_PERSIST=0" in r[1]["content"][0]["text"]
+    assert not (tmp_path / "work" / "listener" / "inbox").exists() or not any((tmp_path / "work" / "listener" / "inbox").iterdir())

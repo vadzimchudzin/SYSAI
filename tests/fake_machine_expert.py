@@ -347,4 +347,6 @@ if __name__ == "__main__":
         code = compile(f.read(), script, "exec")
     if os.environ.get("FAKE_ME_REFUSE"):          # an installation that does not take scripts this way
         sys.exit(3)
+    if os.environ.get("FAKE_ME_NO_LISTEN") and os.environ.get("SYSAI_ME_LISTEN"):   # cannot stay open
+        sys.exit(4)
     exec(code, scope)       # noqa: S102 — this is what the program does with a script

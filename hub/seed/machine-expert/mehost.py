@@ -1,5 +1,8 @@
 """Finding EcoStruxure Machine Expert on the computer and running one job in it.
 
+Machine Expert is started once, hidden, and stays open listening to a folder (see `_through_listener`); without it
+(SYSAI_ME_PERSIST=0, or it does not come up) a job starts its own program as below.
+
 A job is a JSON file; Machine Expert is started with the script `me_job.py`, which reads the job (its path is in the
 environment variable SYSAI_ME_JOB), does it through the scripting interface and writes `result.json` next to it.
 The process is started hidden, without a window, and is closed by the script; one job at a time (a lock file).
@@ -177,6 +180,10 @@ def run(job: dict, timeout: float = DEFAULT_TIMEOUT) -> dict:
     env = dict(os.environ, SYSAI_ME_JOB=job_file, PYTHONIOENCODING='utf-8')
     tried, started = [], time.monotonic()
     try:
+        if persistent():
+            got = _through_listener(todo, job_file, result_file, timeout, tried, started)
+            if got is not None:
+                return got
         return _attempts(todo, folder, job_file, result_file, env, timeout, tried, started)
     finally:
         if job.get('password'):          # the password of the controller does not stay on the disk
@@ -186,6 +193,131 @@ def run(job: dict, timeout: float = DEFAULT_TIMEOUT) -> dict:
             except OSError:
                 pass
         _prune(os.path.dirname(folder))
+
+
+# ---- the Machine Expert that stays open ---------------------------------------------------------------------------
+# Opening Machine Expert takes a minute; doing it for every compilation is what the engineer saw as the agent opening
+# and closing the program. Now the first job starts it once, hidden (no window), with me_job.py listening to a folder;
+# the next jobs are dropped there as tickets and done by the same program. SYSAI_ME_PERSIST=0 — the old way, one
+# program per job. If the listener does not come up or dies, the job is done the old way and the reason is told.
+BEAT_FRESH = 10          # seconds: a beat older than this — the listener is gone
+
+
+def persistent() -> bool:
+    return (os.environ.get('SYSAI_ME_PERSIST') or '1').strip().lower() not in ('0', 'no', 'false', 'нет')
+
+
+def listener_dir() -> str:
+    folder = os.path.join(work_dir(), 'listener')
+    os.makedirs(os.path.join(folder, 'inbox'), exist_ok=True)
+    return folder
+
+
+def listener() -> dict:
+    """{'alive', 'pid', 'jobs', 'job', 'since'} of the hidden Machine Expert; alive False when there is none."""
+    try:
+        with open(os.path.join(listener_dir(), 'listener.json'), encoding='utf-8') as f:
+            beat = json.load(f)
+    except (OSError, ValueError):
+        return {'alive': False}
+    alive = time.time() - float(beat.get('beat') or 0) < BEAT_FRESH
+    return {'alive': alive, 'pid': beat.get('pid'), 'jobs': beat.get('jobs', 0), 'job': beat.get('job') or '',
+            'since': beat.get('started')}
+
+
+def stop_listener(wait: float = 30) -> bool:
+    """Ask the hidden Machine Expert to close (after the job it is doing). -> True when it has gone."""
+    if not listener()['alive']:
+        return True
+    with open(os.path.join(listener_dir(), 'stop'), 'w', encoding='utf-8') as f:
+        f.write('stop')
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        if not listener()['alive']:
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def _start_listener(todo, tried) -> bool:
+    folder = listener_dir()
+    for name in ('stop', 'listener.json'):
+        try:
+            os.remove(os.path.join(folder, name))
+        except OSError:
+            pass
+    env = dict(os.environ, SYSAI_ME_LISTEN=folder, PYTHONIOENCODING='utf-8')
+    env.pop('SYSAI_ME_JOB', None)
+    try:
+        wait = float(os.environ.get('SYSAI_ME_START') or 240)
+    except ValueError:
+        wait = 240.0
+    for n, (title, cmd) in enumerate(todo):
+        log = os.path.join(folder, f'log{n}.txt')
+        flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
+        try:
+            with open(log, 'wb') as out:      # the program keeps the handle; closing ours does not stop it
+                proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,
+                                        cwd=folder, creationflags=flags, start_new_session=os.name != 'nt',
+                                        close_fds=True)
+        except OSError as exc:
+            tried.append(f'{title} (постоянный): не запустился ({exc})')
+            continue
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
+            if listener()['alive']:
+                return True
+            if proc.poll() is not None:
+                break
+            time.sleep(0.25)
+        if proc.poll() is None:
+            proc.kill()
+        tried.append(f'{title} (постоянный): не поднялся' + (f' — закрылся с кодом {proc.returncode}'
+                                                             if proc.returncode is not None else f' за {int(wait)} с'))
+    return False
+
+
+def _through_listener(todo, job_file, result_file, timeout, tried, started):
+    """The job through the hidden Machine Expert. -> the result, or None to do it the old way."""
+    with _Lock():
+        state = listener()
+        fresh = not state['alive']
+        if fresh and not _start_listener(todo, tried):
+            return None
+        ticket = os.path.join(listener_dir(), 'inbox', time.strftime('%Y%m%d-%H%M%S-') + uuid.uuid4().hex[:6] + '.ticket')
+        with open(ticket + '.tmp', 'w', encoding='utf-8') as f:
+            f.write(job_file)
+        os.replace(ticket + '.tmp', ticket)
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if os.path.isfile(result_file):
+                try:
+                    with open(result_file, encoding='utf-8') as f:
+                        result = json.load(f)
+                except ValueError:        # being written
+                    time.sleep(0.2)
+                    continue
+                result['how'] = 'Machine Expert в фоне' + (' (запущен)' if fresh else '')
+                result['seconds'] = round(time.monotonic() - started, 1)
+                result['job_dir'] = os.path.dirname(job_file)
+                result['listener'] = listener()
+                return result
+            if not listener()['alive']:
+                tried.append('Machine Expert в фоне закрылся посреди задачи')
+                break
+            time.sleep(0.25)
+        else:
+            tried.append(f'Machine Expert в фоне не ответил за {int(timeout)} с')
+        try:
+            os.remove(ticket)
+        except OSError:
+            pass
+        if not stop_listener(5):          # stuck on the job: closed, so the job done the old way does not meet it
+            try:
+                os.kill(int(listener().get('pid') or 0), 9 if os.name != 'nt' else 1)
+            except (OSError, ValueError, TypeError):
+                pass
+        return None
 
 
 def _prune(jobs_dir: str, keep: int = 40) -> None:
