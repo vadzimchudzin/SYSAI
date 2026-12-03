@@ -107,7 +107,7 @@ async function withPipelineLock(dir, fn, wait = 10000) {
 }
 
 // What a changed choice sends back to work: the language — the program and its compilation; the link — the screens too.
-const REOPEN = { language: ['plc', 'build'], link: ['plc', 'build', 'hmi'] };
+const REOPEN = { language: ['plc', 'build'], link: ['plc', 'build', 'hmi'], style: ['plc', 'build'] };
 // The scope of a project, chosen when it is created (the same as SCOPES and SKIP of plcstage.py: a test compares).
 // The stages a scope leaves out are skipped: not work to do. No scope written down — the whole project.
 const SCOPES = [
@@ -185,7 +185,29 @@ function menuOf(u) {
     value, title: LINKS[value], available: links.includes(value), recommended: value === linkRec,
     chosen: u.link === value, why: links.includes(value) ? '' : 'не умеют контроллер и панель вместе',
   }));
-  return { language, link };
+  // the style: a card per reference project of the company (plc_units → choices.styles from the library plc_refs_build):
+  // only its number and the language it is written in, no object names (просьба владельца 03.12). A style is the
+  // manner of one language: an LD style is not offered for an ST program and the other way round.
+  const styles = Array.isArray(ch.styles) ? ch.styles.filter((x) => x && typeof x === 'object' && typeof x.id === 'string'
+    && /^[\w.-]{1,40}$/.test(x.id)) : [];
+  const lang = String(u.language || (langs.length === 1 ? langs[0] : '') || '').toLowerCase();
+  const style = styles.map((x) => {
+    const sl = styleLanguage(x);
+    const ok = !lang || !sl || sl === lang;
+    return {
+      value: x.id, title: x.id, language: sl, available: ok, recommended: ok && x.id === ch.style_recommended,
+      chosen: u.style === x.id, why: ok ? '' : `стиль на ${sl.toUpperCase()} — для ${lang.toUpperCase()} недоступен`,
+    };
+  });
+  return { language, link, style };
+}
+
+// the language of a style: what the library says, else the end of its number («630-01-LD» → ld)
+function styleLanguage(x) {
+  const l = String((x && x.language) || '').toLowerCase();
+  if (l === 'ld' || l === 'st') return l;
+  const m = /-(LD|ST)$/i.exec(String((x && x.id) || ''));
+  return m ? m[1].toLowerCase() : '';
 }
 
 // pipeline.json of a project as the window shows it: every stage with its title, state and note; the facts the
@@ -271,7 +293,7 @@ function pipeline(dir) {
   const menus = units.map((u) => ({ id: u.id, title: units.length > 1 ? u.title_short : 'Контроллер',
     name: [u.title, u.controller].filter(Boolean).join(' · '), program_title: u.program_title,
     controller: String(u.controller || ''), program: String(u.program || ''), place: String(u.title || ''), ...u.menu }))
-    .filter((m) => m.language.length || m.link.length);
+    .filter((m) => m.language.length || m.link.length || m.style.length);
   return { stages, steps, facts, scope, order, units: multi, menus, next, next_unit: nextUnit,
     done: stages.filter((s) => s.state === 'done').length,
     started: stages.some((s) => s.state !== 'todo') || Object.values(per).some((r) => Object.values(r).some((x) => x.state !== 'todo')) };
@@ -419,7 +441,7 @@ class Projects {
   }
 
   async _choose(dir, unit, key, value, attempt = 0) {
-    if (!['language', 'link'].includes(key)) throw new ProjectsError('выбрать можно язык или связь');
+    if (!['language', 'link', 'style'].includes(key)) throw new ProjectsError('выбрать можно язык, связь или стиль');
     const file = path.join(dir, 'pipeline.json');
     let data;
     let raw = '';
@@ -434,15 +456,30 @@ class Projects {
     const i = units.findIndex((u) => u && typeof u === 'object' && String(u.id).toLowerCase() === String(unit || '').toLowerCase());
     if (i < 0) throw new ProjectsError(`нет контроллера ${unit} в решениях проекта`);
     const item = menuOf(units[i])[key].find((o) => o.value === value);
-    if (!item) throw new ProjectsError(key === 'language' ? 'для этого контроллера меню языков ещё нет' : 'такой связи в меню нет');
+    if (!item) {
+      throw new ProjectsError({ language: 'для этого контроллера меню языков ещё нет', link: 'такой связи в меню нет',
+        style: 'такого проекта-образца в меню нет' }[key]);
+    }
     if (!item.available) throw new ProjectsError(`${item.title} нельзя: ${item.why}`);
     const was = units[i][key];
     units[i] = { ...units[i], [key]: value };
     if (units.length === 1) facts[key] = value;
+    // a new language: a style written in the other one does not fit any more — it is taken off, the engineer picks again
+    let styleDropped = '';
+    if (key === 'language' && units[i].style) {
+      const st = menuOf(units[i]).style.find((o) => o.value === units[i].style);
+      if (st && !st.available) {
+        styleDropped = units[i].style;
+        units[i] = { ...units[i], style: '' };
+        if (units.length === 1) delete facts.style;
+      }
+    }
     const reopened = [];
     if (was && was !== value) {
       const now = new Date().toISOString().slice(0, 19);
-      const note = `выбор изменён: ${key === 'language' ? 'язык' : 'связь'} ${(key === 'language' ? LANGUAGES : LINKS)[was] || was} → ${item.title} — переделать`;
+      const what = { language: 'язык', link: 'связь', style: 'стиль' }[key];
+      const titles = key === 'style' ? {} : key === 'language' ? LANGUAGES : LINKS;
+      const note = `выбор изменён: ${what} ${titles[was] || was} → ${item.title} — переделать`;
       // several controllers keep the stages per unit, one controller — in stages
       const multi = units.length > 1;
       if (multi) data.units = data.units && typeof data.units === 'object' ? data.units : {};
@@ -479,7 +516,7 @@ class Projects {
         archived.push(path.relative(dir, to).split(path.sep).join('/'));
       }
     }
-    return { unit: units[i].id, key, value, title: item.title, reopened, archived };
+    return { unit: units[i].id, key, value, title: item.title, reopened, archived, styleDropped };
   }
 
   // «Убрать в _work»: what lies in plc/, hmi/, docs/ and is not a result is moved (never deleted) to

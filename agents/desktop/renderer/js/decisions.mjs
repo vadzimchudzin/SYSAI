@@ -37,7 +37,10 @@ export function decisions(pl, env = {}, pictures = []) {
   const only = plc.languages && plc.languages.length === 1 && plc.writes && plc.writes.length === 1 ? plc.writes[0] : '';
   const language = row('language', 'Язык', facts.language_title || (only ? only.toUpperCase() : ''),
     plc.languageNote || '', 'language');
-  const style = row('style', 'Стиль', facts.style, facts.style ? 'по разобранному проекту прошлых лет' : '', 'style');
+  const one = ((pl && pl.menus) || [])[0];
+  const chosenStyle = one && (one.style || []).find((o) => o.chosen);
+  const style = row('style', 'Стиль', chosenStyle ? chosenStyle.value : facts.style,
+    facts.style ? 'программа пишется в этом стиле' : '', 'style');
   const controller = row('controller', 'Контроллер', facts.controller, plc.serves && facts.controller ? plc.serves : '', 'controller',
     withPlc ? [program, language, style] : [program]);
 
@@ -61,6 +64,8 @@ export function decisions(pl, env = {}, pictures = []) {
         row(`unit_${u.id}_language`, 'Язык', u.language_title, u.program === 'haiwell_happy' ? 'Haiwell Happy — только LD' : '', 'language'),
         row(`unit_${u.id}_panel`, 'Панель', u.panel, '', withHmi ? 'panel' : ''),
         row(`unit_${u.id}_link`, 'Связь', u.link_title, '', 'link'),
+        ...(((u.menu && u.menu.style) || []).length || u.style ? [row(`unit_${u.id}_style`, 'Стиль',
+          u.style || '', 'программа пишется в этом стиле', 'style')] : []),
       ]));
     const order = pl.order === 'sequential' ? 'по очереди: ПЛК 1, потом ПЛК 2…' : 'все сразу, этап за этапом';
     const children = [row('units', 'Контроллеры', `${units.length}`, order, '', unitRows)];

@@ -467,13 +467,27 @@ export class ProjectsView {
       }
       try {
         const done = await api.projects.choose(info.name, m.id, key, o.value);
-        toast(`${m.title}: ${key === 'language' ? 'язык' : 'связь'} — ${done.title}`
-          + `${done.reopened.length ? `. Переделать: ${done.reopened.join(', ')}` : ''}`, done.reopened.length ? 'warn' : 'ok', 5000);
+        toast(`${m.title}: ${{ language: 'язык', link: 'связь', style: 'стиль' }[key]} — ${done.title}`
+          + `${done.reopened.length ? `. Переделать: ${done.reopened.join(', ')}` : ''}`
+          + `${done.styleDropped ? `. Стиль ${done.styleDropped} снят — он на другом языке, выберите новый` : ''}`,
+          done.reopened.length || done.styleDropped ? 'warn' : 'ok', 5000);
         this.open(info.name, true);
       } catch (err) {
         toast(err.message, 'err', 6000);
       }
     };
+    // стиль — маленькая карточка на каждый проект-образец: картинка языка, номер и язык, без названий объектов;
+    // стиль на LD для ST недоступен и наоборот (просьба владельца 03.12)
+    const styleLine = (m) => ((m.style || []).length ? h('div', { class: 'pj-menu-row' }, h('span', { class: 'k', text: 'Стиль' }),
+      h('div', { class: 'pj-tiles pj-styles' }, ...m.style.map((o) => h('button', {
+        class: `pj-tile pj-style${o.chosen ? ' on' : ''}${o.recommended ? ' rec' : ''}${o.available ? '' : ' off'}`, type: 'button',
+        disabled: !o.available || undefined,
+        title: !o.available ? o.why : o.chosen ? 'Выбрано: программа пишется в этом стиле' : `Писать в стиле ${o.value}`,
+        onclick: () => o.available && pick(m, 'style', o),
+      }, h('img', { src: `img/pick/lang-${o.language || 'st'}.svg`, alt: '' }),
+      h('span', { class: 'nm', text: o.value }),
+      h('span', { class: 'sub', text: `для ${(o.language || '').toUpperCase()}` }),
+      o.chosen ? h('i', { class: 'pj-rec ok', text: 'выбрано' }) : o.recommended ? h('i', { class: 'pj-rec', text: 'рекомендую' }) : null)))) : null);
     // вариант — плитка с картинкой (что это и как выглядит), а не голая текстовая кнопка (просьба владельца 02.12)
     const line = (m, key, label) => (m[key].length ? h('div', { class: 'pj-menu-row' }, h('span', { class: 'k', text: label }),
       h('div', { class: 'pj-tiles' }, ...m[key].map((o) => h('button', {
@@ -491,7 +505,7 @@ export class ProjectsView {
           h('b', { text: m.controller || 'Контроллер' }), m.place ? h('span', { class: 'sub', text: m.place }) : null,
           m.program_title ? h('span', { class: 'pj-prog' }, PROGRAM_IMG[m.program] ? h('img', { src: `img/format-${PROGRAM_IMG[m.program]}.svg`, alt: '' }) : null,
             h('span', { text: m.program_title })) : null)),
-      line(m, 'language', 'Язык'), line(m, 'link', 'Связь'))),
+      line(m, 'language', 'Язык'), line(m, 'link', 'Связь'), styleLine(m))),
     // «Далее»: выбор уходит агенту в чат проекта фоном, окно остаётся здесь (tellProject, app.js)
     h('div', { class: 'pj-menu-next' }, h('span', { class: 'sub', text: 'Выбрали — передайте агенту: он запишет и продолжит в чате проекта' }),
       h('button', { class: 'btn primary', type: 'button', disabled: !this.hooks.tell,

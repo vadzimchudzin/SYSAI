@@ -25,7 +25,7 @@ PROGRAMS = {
 }
 LANGUAGE_TITLE = {'st': 'ST', 'ld': 'LD'}
 ORDERS = ('parallel', 'sequential')   # all units stage by stage, or one unit to the end, then the next
-FIELDS = ('id', 'title', 'controller', 'panel', 'language', 'link', 'cabinet', 'src')
+FIELDS = ('id', 'title', 'controller', 'panel', 'language', 'link', 'style', 'cabinet', 'src')
 ID = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,15}$')
 MAX_UNITS = 8
 
@@ -98,7 +98,7 @@ def _links(controller: str, panel: str, wish: str) -> dict:
     return {'options': opts, 'recommended': rec, 'why': d['why'], 'ask': d['ask']}
 
 
-def plan(units, order: str = 'parallel') -> dict:
+def plan(units, order: str = 'parallel', library: str = '') -> dict:
     """The first pass over the controllers of the object.
 
     -> {'ok', 'order', 'units': [{id, title, controller, program, program_title, languages: [{language, title,
@@ -147,7 +147,27 @@ def plan(units, order: str = 'parallel') -> dict:
             ask.append('панель этого шкафа не названа — есть ли у него своя панель?')
         if prog['cpu'] is None and prog['program']:
             ask.append(f'{u["controller"]}: модулей и каналов в каталоге нет — проверить по hw_plc')
-        rows.append({**u, 'program': prog['program'], 'program_title': pr['title'] if pr else '', 'vendor': prog['vendor'],
+        # the style: a reference project of the company the new program is written like (plcrefs, a card each)
+        import plcrefs
+        # a style is the manner of one language: an LD style is not for an ST program and the other way round
+        want = u['language']
+        sty = plcrefs.styles(prog['program'], u['controller'], want, library) if pr else []
+        if want:
+            for x in sty:
+                x['available'] = x['language'].lower() == want
+                x['recommended'] = False
+            sty.sort(key=lambda x: not x['available'])       # what can be picked first, the rest greyed after it
+            rec = next((x for x in sty if x['available'] and x['same_controller']), None) or \
+                next((x for x in sty if x['available']), None)
+            if rec:
+                rec['recommended'] = True
+        if u.get('style') and sty:
+            got = next((x for x in sty if x['id'] == u['style']), None)
+            if not got:
+                bad.append(f'стиля {u["style"]} нет среди образцов {pr["title"]}: можно ' + ', '.join(x['id'] for x in sty))
+            elif not got['available']:
+                bad.append(f'стиль {u["style"]} на {got["language"]} — для {u["language"].upper()} недоступен')
+        rows.append({**u, 'styles': sty, 'program': prog['program'], 'program_title': pr['title'] if pr else '', 'vendor': prog['vendor'],
                      'languages': langs, 'links': lk['options'], 'link_recommended': lk['recommended'],
                      'link_why': lk['why'], 'panel_info': panel, 'problems': bad, 'ask': ask})
         problems += [f'{u["id"]}: {b}' for b in bad]
@@ -174,6 +194,11 @@ def choices_of(row: dict) -> dict:
         out['links'] = [o['link'] for o in row['links']]
         if row.get('link_recommended') and len(row['links']) > 1:
             out['link_recommended'] = row['link_recommended']
+    if row.get('styles'):
+        out['styles'] = [{k: x[k] for k in ('id', 'language', 'examples')} for x in row['styles']]   # no object names
+        rec = next((x['id'] for x in row['styles'] if x.get('recommended')), '')
+        if rec:
+            out['style_recommended'] = rec
     return out
 
 
@@ -198,6 +223,11 @@ def text(p: dict) -> str:
             lines.append('   связь: ' + ', '.join(o['title'] + (' (рекомендую)' if o['recommended'] else '')
                                               for o in u['links'])
                          + (f'; выбрана {plclink.LINK_RU.get(u["link"], u["link"]).split(" (")[0]}' if u['link'] else ''))
+        if u.get('styles'):
+            lines.append('   стиль: ' + ', '.join(x['id'] + (' (рекомендую)' if x.get('recommended') else '')
+                                              + ('' if x.get('available', True) else ' (не для этого языка)')
+                                              for x in u['styles'][:8])
+                         + (f'; выбран {u["style"]}' if u.get('style') else ''))
         lines += [f'   ✗ {b}' for b in u['problems']] + [f'   ? {a}' for a in u['ask']]
     if p.get('shared_panel'):
         lines.append('Одна модель панели у нескольких шкафов — это разные панели или одна на два контроллера? Уточнить.')

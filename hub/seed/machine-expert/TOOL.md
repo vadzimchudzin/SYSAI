@@ -2,11 +2,11 @@
 name: machine-expert
 kind: mcp
 description: Ведёт EcoStruxure Machine Expert на ПК инженера его же скриптовым интерфейсом — создаёт файл .project из папки ST (plc-kit), компилирует и возвращает ошибки компилятора с файлом и строкой, достаёт программу из любого .project (и закрытого), находит контроллеры в сети, входит в контроллер или симуляцию, загружает проект, читает и пишет переменные. Только Windows, нужен установленный Machine Expert.
-version: 0.3.0
+version: 0.4.0
 run: python server.py
 platform: windows
 timeout: 3700
-tools: me_find, me_devices, me_create, me_update, me_build, me_export, me_scan, me_online, me_open
+tools: me_find, me_devices, me_create, me_update, me_build, me_export, me_scan, me_online, me_open, me_background
 requires: python>=3.11, EcoStruxure Machine Expert
 ---
 # Machine Expert: проект, компиляция, контроллер
@@ -15,6 +15,12 @@ requires: python>=3.11, EcoStruxure Machine Expert
 Expert без окна со скриптом `me_job.py` (Python внутри программы, тот же интерфейс, что у CODESYS V3.5) и читает
 результат. Так файл получается настоящим: его открывает, компилирует и загружает та же программа, которой работает
 инженер.
+
+**Machine Expert в фоне.** Первая задача поднимает Machine Expert один раз, без окна, и он остаётся открытым: слушает
+папку `%LOCALAPPDATA%\SYSAI\machine-expert\listener\inbox` и делает задачи одну за другой. Инженер не видит, как
+программа открывается и закрывается на каждую компиляцию. `me_background` — жив ли он и что делает, `stop` —
+закрыть. Не поднялся или упал — задача делается по-старому (своя программа на задачу), причина в ответе. Выключить:
+`SYSAI_ME_PERSIST=0`; простой дольше `SYSAI_ME_IDLE` секунд (4 ч) — закрывается сам.
 
 **Файл `.project` теперь читает и пишет plc-kit — без Machine Expert** (`plc_info`, `plc_export_st`,
 `plc_project_build`: новый проект из папки ST и шаблона). Этот инструмент нужен для того, что делает только сама
@@ -60,6 +66,7 @@ Expert. Первые запуски — при инженере; что не с�
 | `me_scan` | контроллеры в сети: имя узла, тип, адрес |
 | `me_online` | вход в контроллер или симуляцию: загрузка, пуск/стоп, чтение и запись переменных |
 | `me_open` | открыть проект в окне Machine Expert инженеру |
+| `me_background` | Machine Expert в фоне: жив ли, сколько задач, что делает; закрыть |
 
 ## Проект с нуля
 

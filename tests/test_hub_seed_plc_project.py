@@ -344,7 +344,8 @@ def test_the_server_builds_templates_and_maps(tmp_path):
     assert r[12]["structuredContent"]["io"] == {"bound": 0, "free": 4, "undeclared": [], "duplicates": [], "types": [],
                                                 "undeclared_count": 0, "duplicates_count": 0, "types_count": 0}
     assert "С каналов снято переменных: 4" in r[13]["content"][0]["text"] and r[13]["structuredContent"]["channels_with_variables"] == 0
-    assert not r[14].get("isError") and "ОШИБКА" not in r[14]["content"][0]["text"]
+    t14 = r[14]["content"][0]["text"]       # a clean template and no io_map: no channel has a variable — the stage stays open
+    assert not r[14].get("isError") and "ни на одном канале нет переменной" in t14 and r[14]["structuredContent"]["ok"] is False
     # a project that fails the check is never written, whatever the agent asks
     assert r[15]["isError"] and not (tmp_path / "srv" / "forced.project").exists()
     assert plcbuild.load_dir(str(tmp_path / "srv" / "st")).pou("Main")["body"] == "Noria_1(run := Start_1);\nstep := step + 1;"

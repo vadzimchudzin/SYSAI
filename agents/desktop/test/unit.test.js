@@ -2568,7 +2568,8 @@ test('the window builds the menu from the first pass, refuses what the menu does
     await assert.rejects(projects.choose('Линия', 'PLC2', 'language', 'st'), /ST нельзя: Haiwell Happy/);
     await assert.rejects(projects.choose('Линия', 'PLC2', 'link', 'opcua'), /нельзя/);
     await assert.rejects(projects.choose('Линия', 'PLC9', 'link', 'opcua'), /нет контроллера/);
-    await assert.rejects(projects.choose('Линия', 'PLC1', 'style', 'x'), /язык или связь/);
+    await assert.rejects(projects.choose('Линия', 'PLC1', 'color', 'x'), /язык, связь или стиль/);
+    await assert.rejects(projects.choose('Линия', 'PLC1', 'style', 'x'), /проекта-образца в меню нет/);
     assert.equal((await projects.choose('Линия', 'PLC2', 'link', 'modbus_rtu')).title, 'Modbus RTU');
     await projects.choose('Линия', 'plc1', 'language', 'ld');
     pl = projectPipeline(dir);
@@ -2584,6 +2585,39 @@ test('the window builds the menu from the first pass, refuses what the menu does
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'pipeline.json'), 'utf8')).facts.language, 'ld');
     fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({ facts: { controller: 'TM241CE40R' } }));
     assert.deepEqual(projectPipeline(dir).menus, [], 'нет первого прогона — нет меню');
+
+    // the style: a small card per reference project — its number and its language, no object names; an LD style is
+    // not offered for ST and the other way round; a changed style sends the program back to work (просьба владельца 03.12)
+    fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({ stages: { plc: { state: 'done' } }, facts: { units: [{
+      id: 'PLC1', program: 'machine_expert', controller: 'TM241CE40R', language: 'ld', style: '630-01-LD',
+      choices: { languages: ['st', 'ld'], styles: [
+        { id: '630-01-LD', name: 'ЛПЗС-Родина', controller: 'TM241CE40T/U', language: 'LD', examples: 17 },
+        { id: '647-00-LD', name: 'Вульковский рассвет', controller: 'TM241CE40T/U', language: 'LD', examples: 19 },
+        { id: '621-01-ST', name: 'Достоево', controller: 'TM241CE40T/U', language: 'ST', examples: 13 },
+        { id: '../x', name: 'чужое' }], style_recommended: '630-01-LD' } }] } }));
+    pl = projectPipeline(dir);
+    assert.deepEqual(pl.menus[0].style.map((o) => [o.value, o.title, o.language, o.available, o.recommended, o.chosen]), [
+      ['630-01-LD', '630-01-LD', 'ld', true, true, true], ['647-00-LD', '647-00-LD', 'ld', true, false, false],
+      ['621-01-ST', '621-01-ST', 'st', false, false, false]]);
+    assert.ok(!JSON.stringify(pl.menus[0].style).includes('Родина'), 'названий объектов в карточках нет');
+    assert.equal(pl.menus[0].style[2].why, 'стиль на ST — для LD недоступен');
+    await assert.rejects(projects.choose('Линия', 'PLC1', 'style', '621-01-ST'), /621-01-ST нельзя: стиль на ST — для LD недоступен/);
+    const ch = await projects.choose('Линия', 'PLC1', 'style', '647-00-LD');
+    assert.deepEqual(ch.reopened, ['Программа ПЛК']);
+    let saved = JSON.parse(fs.readFileSync(path.join(dir, 'pipeline.json'), 'utf8'));
+    assert.equal(saved.facts.style, '647-00-LD');
+    assert.match(saved.stages.plc.note, /стиль 630-01-LD → 647-00-LD/);
+    // ST chosen: the LD style is taken off, the ST one becomes available
+    const st = await projects.choose('Линия', 'PLC1', 'language', 'st');
+    assert.equal(st.styleDropped, '647-00-LD');
+    saved = JSON.parse(fs.readFileSync(path.join(dir, 'pipeline.json'), 'utf8'));
+    assert.equal(saved.facts.units[0].style, '');
+    assert.equal(saved.facts.style, undefined);
+    assert.deepEqual(projectPipeline(dir).menus[0].style.map((o) => o.available), [false, false, true]);
+    // Haiwell has only LD: its ST styles are never offered
+    fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({ facts: { units: [{ id: 'PLC1', program: 'haiwell_happy',
+      choices: { styles: [{ id: '600-01-LD' }, { id: '700-01-ST' }] } }] } }));
+    assert.deepEqual(projectPipeline(dir).menus[0].style.map((o) => [o.value, o.available]), [['600-01-LD', true], ['700-01-ST', false]]);
 
     // upload: only after the compilation; Machine Expert — the button, Haiwell — from Happy
     const stages = (s) => ({ stages: STAGES.map(([stage]) => ({ stage, state: s[stage] || 'todo', skipped: false })), units: [] });

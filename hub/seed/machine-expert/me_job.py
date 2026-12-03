@@ -17,6 +17,7 @@ import json
 import os
 import re
 import sys
+import time
 import traceback
 
 try:                                    # the names are globals inside Machine Expert; the import covers module use
@@ -725,10 +726,79 @@ JOBS = {'devices': job_devices, 'create': job_apply, 'update': job_apply, 'build
 
 
 def main():
+    listen_dir = os.environ.get('SYSAI_ME_LISTEN') or ''
+    if listen_dir:
+        return listen(listen_dir)
     job_file = os.environ.get('SYSAI_ME_JOB') or ''
     if not job_file or not os.path.isfile(job_file):
         print('SYSAI_ME_JOB is not set: this script is started by the tool machine-expert')
         return 2
+    return do_job(job_file)
+
+
+def _write_json(path, data):
+    tmp = path + '.tmp'
+    with io.open(tmp, 'w', encoding='utf-8') as f:
+        f.write(text_of(json.dumps(data, ensure_ascii=False)))
+    if os.path.exists(path):
+        os.remove(path)
+    os.rename(tmp, path)
+
+
+def listen(folder):
+    """The hidden Machine Expert that stays open: started once, it takes the jobs the tool drops into `inbox` (a
+    ticket — a file with the path of job.json) one after another, so the program is not opened and closed for every
+    compilation. It tells it is alive in `listener.json` (beat every second); a file `stop` or no job for
+    SYSAI_ME_IDLE seconds (4 h by default) closes it. The engineer sees no window: the program was started without one."""
+    inbox = os.path.join(folder, 'inbox')
+    if not os.path.isdir(inbox):
+        os.makedirs(inbox)
+    try:
+        idle = float(os.environ.get('SYSAI_ME_IDLE') or 14400)
+    except ValueError:
+        idle = 14400.0
+    beat_file = os.path.join(folder, 'listener.json')
+    started = time.time()
+    last_job, done, current = time.time(), 0, ''
+    stop = os.path.join(folder, 'stop')
+    while True:
+        _write_json(beat_file, {'pid': os.getpid(), 'started': started, 'beat': time.time(), 'jobs': done,
+                                'job': current})
+        if os.path.exists(stop):
+            break
+        tickets = sorted(n for n in os.listdir(inbox) if n.endswith('.ticket'))
+        if not tickets:
+            if time.time() - last_job > idle:
+                break
+            time.sleep(0.5)
+            continue
+        ticket = os.path.join(inbox, tickets[0])
+        try:
+            with io.open(ticket, encoding='utf-8') as f:
+                job_file = f.read().strip()
+            os.remove(ticket)
+        except (IOError, OSError):
+            time.sleep(0.2)
+            continue
+        current = job_file
+        _write_json(beat_file, {'pid': os.getpid(), 'started': started, 'beat': time.time(), 'jobs': done,
+                                'job': current})
+        del WARNINGS[:]
+        if os.path.isfile(job_file):
+            do_job(job_file)
+        done, current, last_job = done + 1, '', time.time()
+    try:
+        os.remove(beat_file)
+    except OSError:
+        pass
+    try:
+        os.remove(stop)
+    except OSError:
+        pass
+    return 0
+
+
+def do_job(job_file):
     result_file = os.path.join(os.path.dirname(job_file), 'result.json')
     out = {'ok': False}
     try:
@@ -755,14 +825,9 @@ def main():
         out = {'ok': False, 'error': text_of(exc)}
     except Exception as exc:            # noqa: BLE001 — everything goes into the result: nobody watches the console
         out = {'ok': False, 'error': u'%s: %s' % (type(exc).__name__, text_of(exc)), 'trace': traceback.format_exc()[-3000:]}
-    out['warnings'] = WARNINGS
+    out['warnings'] = list(WARNINGS)
     close_all()
-    tmp = result_file + '.tmp'
-    with io.open(tmp, 'w', encoding='utf-8') as f:
-        f.write(text_of(json.dumps(out, ensure_ascii=False)))
-    if os.path.exists(result_file):
-        os.remove(result_file)
-    os.rename(tmp, result_file)
+    _write_json(result_file, out)
     return 0 if out.get('ok') else 1
 
 

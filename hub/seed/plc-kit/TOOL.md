@@ -2,10 +2,10 @@
 name: plc-kit
 kind: mcp
 description: Читает, проверяет и собирает программу ПЛК Schneider Machine Expert / CODESYS на языках ST и LD без Machine Expert — в том числе сам файл .project (читает любой и пишет настоящий из папки ST и шаблона), программы, блоки, переменные, адреса Modbus, каналы ввода-вывода, теги для панели (Modbus и OPC UA), стиль проекта, PLCopen XML; спецификация объекта и программа по ней; решает связь панели и контроллера по моделям из ТЗ и ведёт этапы проекта «под ключ». Экраны панели — не здесь: ONI это oni-project, EasyBuilder это ebpro-cmtp, Haiwell Happy это haiwell-happy.
-version: 2.11.0
+version: 2.15.0
 run: python server.py
 platform: any
-tools: plc_info, plc_pous, plc_pou, plc_variables, plc_addresses, plc_hmi_tags, plc_tag_check, plc_check, plc_style, plc_style_save, plc_style_list, plc_style_show, plc_link, plc_package, plc_stage_update, plc_spec_new, plc_spec_check, plc_generate, plc_export_st, plc_build, plc_formats, hw_panel, hw_plc, plc_channels, plc_templates, me_devices, plc_units, hw_modules, plc_export, plc_project_build, plc_project_template, plc_io, plc_io_map
+tools: plc_info, plc_pous, plc_pou, plc_variables, plc_addresses, plc_hmi_tags, plc_tag_check, plc_check, plc_style, plc_style_save, plc_style_list, plc_style_show, plc_link, plc_package, plc_stage_update, plc_spec_new, plc_spec_check, plc_generate, plc_export_st, plc_build, plc_formats, hw_panel, hw_plc, plc_channels, plc_templates, me_devices, plc_units, hw_modules, plc_export, plc_project_build, plc_project_template, plc_io, plc_io_list, plc_refs_build, plc_refs_find, plc_refs_show, plc_io_map
 requires: python>=3.11
 ---
 # ПЛК: Machine Expert / CODESYS, языки ST и LD
@@ -85,6 +85,10 @@ XML в Machine Expert тоже не проверен.
 | `plc_project_build` | папка `.st` + шаблон → новый `.project`; без шаблона — изменённые `.st` в существующий `.project` |
 | `plc_project_template` | готовый `.project` → шаблон: программа вынута, контроллер, модули, библиотеки и задачи остались |
 | `plc_io` | каналы контроллера и модулей из `.project`: канал, направление, тип, переменная |
+| `plc_io_list` | IO-лист Excel: модуль, канал, переменная, механизм, описание |
+| `plc_refs_build` | Готовые проекты компании (ME .project, Haiwell .gpc) → библиотека образцов с номерами «630-01-LD.05» |
+| `plc_refs_find` | Образцы механизма (нория, шибер…): выбранный стиль проекта и язык новой программы первыми |
+| `plc_refs_show` | Текст образца: ST как есть, LD — цепями «условие -> катушка» |
 | `plc_io_map` | поставить переменные программы на каналы |
 
 ## Адреса и Modbus
@@ -188,7 +192,8 @@ XML в Machine Expert тоже не проверен.
 
 | Файл | Что в нём |
 |---|---|
-| `IO.st` | переменные каналов: `x_DI_I0`, `y_DQ_Q3` — их ставит на каналы `plc_io_map` (`io_map` из ответа) |
+| `IO.st` | переменные каналов: `x_DI_I0`, `y_DQ_Q3` — `plc_project_build` ставит их на каналы сам по `io_map.json` |
+| `io_map.json` | канал → переменная; по нему сборка заполняет модули, а `plc_io_list` пишет IO-лист |
 | `BIND.st`, `BIND_OUT.st` | каналы → сигналы и сигналы → выходы; канал `!DI.I1` — нормально замкнутый контакт, ставится `NOT` |
 | `Signals.st` | переменная на сигнал: `N1_speed`, `N1_run`; `N1_fault`, `N1_permit`, `N1_want`; сигналы вне механизмов |
 | `HMI.st` | для панели: `N1_auto`, `N1_cmd_start`, `N1_cmd_stop`, `N1_on`, `N1_alarm`, `N1_state`, `R1_cmd_start`, `R1_active`, `Alarms_reset` — опубликованы в OPC UA или с адресами `%M` (Modbus) |

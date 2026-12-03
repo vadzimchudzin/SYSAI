@@ -10,7 +10,7 @@ made from this file, not from what was said in a conversation.
      "mechanisms": [{"id": "N1", "type": "noria", "title": "Нория 1",
                      "in": {"speed": "DI.I0", "belt": "DI.I1"}, "out": {"run": "DQ.Q0"},
                      "params": {"start_delay_s": 5}, "interlocks": {"requires_running": ["C1"], "stops": ["S2"]},
-                     "src": "Э3 лист 7; ТЗ п.4.2"}],
+                     "drawing": "7", "src": "Э3 лист 7; ТЗ п.4.2"}],
      "signals":    [{"id": "EStop", "title": "Аварийный стоп", "dir": "in", "channel": "!DI.I5", "role": "estop", "src": "Э3 лист 2"}],
      "routes":     [{"id": "R1", "title": "Приём в силос 1", "mechanisms": ["N1", "C1"]}]}        from the start of the flow
 
@@ -148,7 +148,39 @@ def signals(data: dict) -> list:
     return rows
 
 
-def check(data: dict, channels=None) -> dict:
+def _num(v) -> str:
+    m = re.match(r'\s*(\d+)', str(v or ''))
+    return str(int(m.group(1))) if m else ''
+
+
+def _against_drawing(mechanisms: list, drawn: list, add) -> None:
+    """Every mechanism with a motor on the scheme (drawkit.mechanisms) has its line in the specification: a
+    mechanism names its number on the scheme in `drawing` («14» for 14M1). The count of `expected` is written by the
+    same model that writes the list, so it can miss the same mechanism twice; the scheme cannot."""
+    named = {}
+    for m in mechanisms:
+        if isinstance(m, dict):
+            n = _num(m.get('drawing'))
+            if n:
+                named.setdefault(n, []).append(str(m.get('id') or '?'))
+            else:
+                add('warning', 'схема', f"у механизма {m.get('id') or '?'} нет drawing — номера на схеме («14» для 14M1): "
+                                        'без него его не сверить со схемой')
+    on_scheme = {_num(r.get('mechanism')): r for r in drawn if isinstance(r, dict) and _num(r.get('mechanism'))}
+    for n, r in sorted(on_scheme.items(), key=lambda kv: int(kv[0])):
+        if r.get('drive') and n not in named:
+            devs = ', '.join((r.get('devices') or [])[:6])
+            sheets = ', '.join(str(s) for s in (r.get('sheets') or [])[:4])
+            add('error', 'схема', f'на схеме механизм {n} с двигателем ({devs}; листы {sheets}) — в спецификации его нет: '
+                                  'допишите механизм с drawing: "' + n + '"')
+    for n, ids in sorted(named.items(), key=lambda kv: int(kv[0])):
+        if n not in on_scheme:
+            add('warning', 'схема', f"{', '.join(ids)}: номера {n} на схеме нет — проверьте drawing")
+        elif len(ids) > 1:
+            add('warning', 'схема', f"номер {n} на схеме у нескольких механизмов: {', '.join(ids)}")
+
+
+def check(data: dict, channels=None, drawn=None) -> dict:
     """-> {'summary': {...}, 'issues': [{level, where, text}]}. `channels` — the rows of `plcproj.io` of the template
     (or of the built project): then every channel of the specification is looked up in the controller. Without them
     the channels are looked up in the catalog by `project.controller` (plcchan): the processor always, the modules when
@@ -360,6 +392,8 @@ def check(data: dict, channels=None) -> dict:
                                      f"{'не хватает' if want > counted[key] else 'лишних'} {abs(want - counted[key])}"
                                      + (' (expected.signals — ВСЕ сигналы: in/out механизмов плюс signals вне механизмов)'
                                         if key == 'signals' else ''))
+    if drawn is not None:
+        _against_drawing(mechanisms, drawn, add)
     free = None
     if known is not None:
         free = sum(1 for key in known if key not in used)
