@@ -35,7 +35,7 @@
 
     <fieldset class="ac-group"><legend>{{ sections.models }}</legend>
       <p class="ac-hint">Агент просит уровень, а не модель: какая модель стоит за уровнем — в <a href="#models">моделях сети</a>.</p>
-      <div class="net-checks ac-tiers">{% for t in tiers %}<label><input type="checkbox" name="tier_{{ t }}" {{ 'checked' if t in r.models.tiers }}> <b>sysai/{{ t }}</b> {{ tier_ru[t] }}</label>{% endfor %}</div>
+      <div class="chips ac-tiers">{% for t in tiers %}<label class="chip" title="sysai/{{ t }}"><input type="checkbox" name="tier_{{ t }}" {{ 'checked' if t in r.models.tiers }}>{{ tier_ru[t] }} <span class="muted">sysai/{{ t }}</span></label>{% endfor %}</div>
       <div class="ac-fields three">
         <label class="f">Главная модель <select name="model_main">{% for t in tiers if t != 'vision' %}<option value="{{ t }}" {{ 'selected' if r.models.main == t }}>sysai/{{ t }} — {{ tier_ru[t] }}</option>{% endfor %}</select><small class="muted">Думает, планирует, раздаёт подзадачи. Лучше одна на весь разговор: «авто» меняет модель между запросами, и кэш не работает.</small></label>
         <label class="f">Модель исполнителей <select name="model_workers">{% for t in tiers if t != 'vision' %}<option value="{{ t }}" {{ 'selected' if r.models.workers == t }}>sysai/{{ t }} — {{ tier_ru[t] }}</option>{% endfor %}</select><small class="muted">Для подзадач (delegate_task). Только из отмеченных уровней.</small></label>

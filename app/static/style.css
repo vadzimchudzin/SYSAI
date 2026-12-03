@@ -1013,23 +1013,45 @@ html[data-theme="light"] .card.note.warn { border-left-color: var(--amber); }
 
 /* ---------- свои галочки и переключатели: не стоковый квадрат браузера ---------- */
 input[type=checkbox], input[type=radio] { appearance: none; -webkit-appearance: none; margin: 0; flex: none; padding: 0;
-  width: 19px; height: 19px; min-height: 0; border: 1.5px solid var(--muted); background: var(--card); border-radius: 6px;
+  width: 18px; height: 18px; min-height: 0; border: 1.5px solid var(--line2); background: var(--bg2); border-radius: 5px;
   cursor: pointer; position: relative; display: inline-grid; place-content: center; vertical-align: -3px;
   transition: border-color .15s, background .15s, box-shadow .15s, transform .12s; }
 input[type=radio] { border-radius: 50%; }
 input[type=checkbox]:hover, input[type=radio]:hover { border-color: var(--clay); }
 input[type=checkbox]:focus-visible, input[type=radio]:focus-visible { outline: 0; border-color: var(--clay); box-shadow: 0 0 0 3px var(--clay-bg); }
 input[type=checkbox]:active, input[type=radio]:active { transform: scale(.93); }
-input[type=checkbox]:checked, input[type=radio]:checked { border-color: transparent;
-  background: linear-gradient(155deg, var(--clay) 0%, var(--clay2) 55%, var(--sblue) 100%);
-  box-shadow: 0 2px 8px -3px var(--clay), inset 0 1px 0 rgba(255,255,255,.35); }
-input[type=checkbox]:checked::after { content: ""; width: 10px; height: 5px; border-left: 2px solid #fff;
-  border-bottom: 2px solid #fff; transform: rotate(-45deg) translate(1px, -1px); }
-input[type=radio]:checked::after { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #fff; }
+input[type=checkbox]:checked, input[type=radio]:checked { border-color: var(--clay); background: var(--clay); }
+input[type=checkbox]:checked::after { content: ""; width: 9px; height: 5px; border-left: 2px solid #1a1310;
+  border-bottom: 2px solid #1a1310; transform: rotate(-45deg) translate(1px, -1px); }
+input[type=radio]:checked::after { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #1a1310; }
 input[type=checkbox]:indeterminate { border-color: var(--clay); background: var(--clay-bg); }
 input[type=checkbox]:indeterminate::after { content: ""; width: 9px; height: 2px; border-radius: 1px; background: var(--clay); }
 input[type=checkbox]:disabled, input[type=radio]:disabled { opacity: .45; cursor: not-allowed; }
 .net-checks label, .ag-table td { --box: 1; }
+
+/* ---------- выбор нажатием: чипы, дни, люди, переключатели — без квадратика внутри ----------
+   Сама галочка прячется (остаётся для клавиатуры и формы), выбранным становится весь чип. */
+:is(.chip, .day, .person, .toggle, .radio-cards label, .seg-switch label) { position: relative; }
+:is(.chip, .day, .person, .toggle, .radio-cards label, .seg-switch label) > input:is([type=checkbox], [type=radio]) {
+  position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; border: 0; box-shadow: none;
+  cursor: inherit; z-index: 1; display: block; appearance: none; -webkit-appearance: none; transform: none; }
+:is(.chip, .day, .person, .radio-cards label, .seg-switch label):has(> input:focus-visible),
+.toggle:has(> input:focus-visible) .sw { outline: 2px solid var(--clay); outline-offset: 2px; }
+.chip, .person, .day span { transition: border-color .15s, background .15s, color .15s, transform .1s; user-select: none; }
+.chip:hover, .person:not(.off):hover { border-color: var(--clay); color: var(--text); }
+.chip:active, .day:active span, .person:not(.off):active { transform: scale(.97); }
+.chip:has(> input:checked) { font-weight: 500; }
+.chip:has(> input:checked)::before { content: ""; width: 8px; height: 4px; margin: 0 1px 2px 0; flex: none;
+  border-left: 2px solid var(--clay); border-bottom: 2px solid var(--clay); transform: rotate(-45deg); }
+.chip:has(> input:disabled), .day:has(> input:disabled) { opacity: .45; cursor: not-allowed; }
+.day span { display: block; min-width: 40px; padding: 7px 10px; font-size: 13px; }
+.day:hover span { border-color: var(--clay); color: var(--text); }
+.day input:checked + span { font-weight: 600; }
+.person:has(> input:checked) .av { background: var(--clay); color: #1a1310; }
+.pick-tools { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 8px; vertical-align: middle; }
+.f > .pick-tools { margin: 2px 0 0; align-self: flex-start; }
+.pick-tools button { font-size: 12px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line2); background: transparent;
+  color: var(--muted); cursor: pointer; } .pick-tools button:hover { color: var(--text); border-color: var(--clay); }
 
 /* ---------- переключатель темы в верхней панели ---------- */
 .theme-tog { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; padding: 0;
@@ -1045,3 +1067,14 @@ html:not([data-theme="light"]) .theme-tog .ic-moon { display: none; }
 .side .theme-tog.side-theme { width: 30px; height: 30px; flex: none; border-color: transparent; background: transparent; }
 .side .theme-tog.side-theme:hover { background: var(--card2); border-color: var(--line); }
 html.side-mini .side .theme-tog.side-theme { display: none; }
+
+/* ---------- настройка «вкл/выкл» в строке: переключатель, а не квадратик ---------- */
+label.check { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; line-height: 1.45; }
+label.check > input[type=checkbox] { width: 34px; height: 20px; border-radius: 99px; border: 1px solid var(--line2);
+  background: var(--line2); margin-top: 1px; display: block; transition: background .18s, border-color .18s; }
+label.check > input[type=checkbox]::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
+  border: 0; border-radius: 50%; background: var(--soft); transform: none; transition: left .18s, background .18s; }
+label.check > input[type=checkbox]:checked { background: var(--clay); border-color: var(--clay); }
+label.check > input[type=checkbox]:checked::after { left: 16px; background: #1a1310; border: 0; transform: none; }
+label.check > input[type=checkbox]:active { transform: none; }
+label.check:hover > input[type=checkbox]:not(:checked) { border-color: var(--clay); }

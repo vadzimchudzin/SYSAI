@@ -10,6 +10,7 @@
     </label>
   </div>
   <div class="f">Дни недели
+    <span class="pick-tools"><button type="button" data-pick-for="weekdays" data-pick-set="0,1,2,3,4">Будни</button><button type="button" data-pick-for="weekdays" data-pick-set="all">Каждый день</button><button type="button" data-pick-for="weekdays" data-pick-set="5,6">Выходные</button></span>
     <div class="days">{% for i, name in weekdays %}<label class="day"><input type="checkbox" name="weekdays" value="{{ i }}" {{ 'checked' if (i in a.weekdays if a else i in default_days) }}><span>{{ name }}</span></label>{% endfor %}</div>
   </div>
   <label class="f">Или один раз, в дату <input type="date" name="once_date" value="{{ a.once_iso if a }}">
@@ -17,7 +18,7 @@
   <label class="f">Куда прийти, что подготовить <input name="details" maxlength="500" value="{{ a.details if a }}" placeholder="Переговорная 2, возьмите отчёт за неделю"></label>
   <div class="f">
     <span class="row between rm-who-h"><span>Кому напомнить</span>
-      <span class="rm-tools"><button type="button" class="btn sm ghost" data-pick="all">Всех</button> <button type="button" class="btn sm ghost" data-pick="none">Никого</button></span></span>
+      <span class="rm-tools"><span class="pick-tools"><button type="button" data-pick-for="recipients" data-pick-set="all">Всех</button><button type="button" data-pick-for="recipients" data-pick-set="none">Никого</button></span></span></span>
     {% if not employees %}<p class="muted small">Сначала добавьте сотрудников в разделе «Сотрудники».</p>{% endif %}
     <div class="people">{% for e in employees %}
       <label class="person {{ '' if e.reachable else 'off' }}" title="{{ 'нет Telegram-контакта: написать нельзя' if not e.reachable }}">
@@ -61,13 +62,4 @@
   </section>
   <section class="card rm-new"><h2>Новое напоминание</h2>{{ form(None) }}</section>
 </div>
-<script>
-document.querySelectorAll('.rm-form').forEach(function (f) {
-  f.querySelectorAll('[data-pick]').forEach(function (b) {
-    b.addEventListener('click', function () {
-      f.querySelectorAll('input[name=recipients]:not(:disabled)').forEach(function (c) { c.checked = b.dataset.pick === 'all'; });
-    });
-  });
-});
-</script>
 {% endblock %}
