@@ -935,3 +935,31 @@ html[data-theme="light"] .stage-pill, html[data-theme="light"] .chip { backgroun
 .auto-card > summary b { color: var(--soft); font-weight: 600; white-space: nowrap; }
 .auto-card > summary span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .auto-card .auto-full { padding: 0 10px 8px 30px; white-space: pre-wrap; color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+
+/* ---- Цвета чата (просьба владельца 04.12: «приятно смотреть, не радуга»). Два тона бренда, и только они:
+   тёплый (clay) — человек, холодный (sblue) — действия агента; зелёный/жёлтый/красный — только на значке статуса,
+   не на тексте. Текст ответа агента остаётся обычным, без фона: его читают, он не должен пестрить. */
+:root { --you-bg: rgba(217,142,138,.11); --you-line: rgba(217,142,138,.26); --act-line: rgba(143,168,216,.34);
+  --act-bg: rgba(143,168,216,.06); --warn-ink: #efcf9f; --head-ink: #ecc7c3; }
+html[data-theme="light"] { --you-bg: #fbeeec; --you-line: #efd3ce; --act-line: rgba(48,87,127,.26); --act-bg: rgba(48,87,127,.035);
+  --warn-ink: #7a520a; --head-ink: #7e3424; }
+.msg.user .bubble, html[data-theme="light"] .msg.user .bubble { background: var(--you-bg); border-color: var(--you-line); box-shadow: none; }
+/* шаги агента — одна тонкая синяя черта слева и едва заметный фон: видно, где он действовал, а где говорит */
+.conv > .tools { padding: 4px 6px 4px 12px; border-left: 2px solid var(--act-line); background: var(--act-bg); border-radius: 0 var(--r) var(--r) 0; }
+html[data-theme="light"] .conv > .tools .tool { background: transparent; }
+.tool .k { color: var(--sblue); opacity: .85; }
+.tool.failed .label { color: var(--soft); } .tool.failed .st { color: var(--red); }
+.tool.answered-error .label { color: var(--soft); } .tool.answered-error .st { color: var(--amber); }
+.notice.warn { color: var(--warn-ink); }
+/* ответ: заголовки и маркеры списков — в тёплый тон, таблица — с лёгкой шапкой; жирный — просто ярче */
+.msg.agent .md h1, .msg.agent .md h2, .msg.agent .md h3 { color: var(--head-ink); }
+.md li::marker { color: var(--clay); }
+.md strong { color: var(--text); }
+.md th { background: var(--act-bg); color: var(--text); }
+.md blockquote { border-left-color: var(--act-line); }
+.thought .body { border-left-color: var(--act-line); }
+/* служебные карточки окна (итог роя, «продолжай», предохранитель) — холодный тон, тише сообщений человека */
+.auto-card { background: var(--act-bg); box-shadow: inset 0 0 0 1px var(--act-line); }
+.auto-card > summary .ico, .auto-card > summary svg { color: var(--sblue); }
+/* модель внизу: настоящая LLM видна, уровень — в подсказке */
+.picker.model-pick.static { cursor: default; }

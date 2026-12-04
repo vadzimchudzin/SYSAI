@@ -33,8 +33,10 @@
   ];
   const text = (t) => ({ type: 'text', text: t });
   const out = (t) => [{ type: 'content', content: text(t) }];
-  const MODEL = [{ id: 'model', name: 'Модель', type: 'select', currentValue: 'strong', options: [
-    { value: 'strong', name: 'Claude Sonnet — сильная' }, { value: 'mid', name: 'GPT — средняя' }, { value: 'cheap', name: 'Kimi — быстрая' }] }];
+  // как Hermes называет модели на самом деле: провайдер «Custom endpoint» и уровень SYSAI — без настоящей LLM
+  const MODEL = [{ id: 'model', name: 'Модель', type: 'select', currentValue: 'sysai/strong', options: [
+    { value: 'sysai/strong', name: 'Custom endpoint · sysai/strong' }, { value: 'sysai/mid', name: 'Custom endpoint · sysai/mid' },
+    { value: 'sysai/cheap', name: 'Custom endpoint · sysai/cheap' }] }];
 
   function script(sid) {
     const u = (update) => emit('acp:notification', { method: 'session/update', params: { sessionId: sid, update } });
@@ -168,6 +170,8 @@
         onState: (fn) => { subs.add(fn); return () => subs.delete(fn); },
       };
     })(),
+    models: { now: async () => ({ ok: true, tiers: { strong: 'anthropic/claude-sonnet-4.5', mid: 'google/gemini-3.5-flash-lite',
+      cheap: 'google/gemini-2.5-flash-lite' }, served: { tier: 'strong', model: 'anthropic/claude-sonnet-4.5', at: new Date().toISOString() } }) },
     updates: {
       check: async () => (new URLSearchParams(location.search).get('upd') === 'bad'
         ? { ok: false, status: 401, local: { version: '0.4.11' }, log: ['2026-11-20 09:12:04 WARNING SYSAI не принял токен агента'],

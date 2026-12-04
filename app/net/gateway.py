@@ -739,8 +739,30 @@ def models_list(ctx: AgentCtx) -> dict:
         size = window_of(t, rules) if known else 0
         if size:
             item["context_length"] = size
+        # the model behind the tier now (the settings of SYSAI): the window of the agent shows it instead of the tier
+        # alone — «Custom endpoint · sysai/strong» told nobody which LLM works (просьба владельца 04.12)
+        real = "" if t == "auto" else model_for(t)
+        if real:
+            item["model"] = real
         out.append(item)
-    return {"object": "list", "data": out}
+    return {"object": "list", "data": out, "served": last_served(ctx.agent_id)}
+
+
+def last_served(agent_id: int) -> dict:
+    """The model that last answered the agent's main conversation (not workers, compression or swarm cells):
+    {tier, model, at, route} or {}."""
+    try:
+        with SessionLocal() as s:
+            row = (s.query(NetSpend).filter(NetSpend.agent_id == agent_id, NetSpend.ok.is_(True), NetSpend.model != "",
+                                             func.coalesce(NetSpend.role, "") == "")
+                   .order_by(NetSpend.id.desc()).first())
+            if not row:
+                return {}
+            at = row.at.isoformat() if row.at else ""
+            return {"tier": row.tier or "", "model": row.model, "at": at, "route": row.route or ""}
+    except Exception:  # noqa: BLE001  the list of models must answer even when the bookkeeping cannot
+        log.exception("last served model of agent %s", agent_id)
+        return {}
 
 
 def summary(agent_id: int | None = None, days: int = 7) -> dict:

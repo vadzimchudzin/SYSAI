@@ -148,7 +148,8 @@ export class SwarmPanel {
       st.result && st.result.conflicts && st.result.conflicts.length
         ? `${st.result.conflicts.length} спорных` : '',
     ].filter(Boolean).join(' · ');
-    this.box.append(
+    // a native append() writes null as the text «null» (no cell picked): only real nodes go in
+    this.box.append(...[
       h('div', { class: 'swarm-q-said', text: st.question }),
       this.drawGrid(),
       h('div', { class: 'comb-tail', text: tail }),
@@ -160,7 +161,8 @@ export class SwarmPanel {
         st.result && st.result.path
           ? h('button', { class: 'btn soft', text: 'Открыть отчёт', onclick: () => this.api.shell.open(st.result.path) })
           : null,
-        st.stage === 'done' ? h('span', { class: 'comb-done', text: 'Соты остаются с итогом, пока вы не запустите новый рой' }) : null));
+        st.stage === 'done' ? h('span', { class: 'comb-done', text: 'Соты остаются с итогом, пока вы не запустите новый рой' }) : null),
+    ].filter(Boolean));
   }
 
   dispose() {
