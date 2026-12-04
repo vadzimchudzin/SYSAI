@@ -16,7 +16,6 @@ import { reserveSend, releaseSend } from './send-lock.mjs';
 import { split as splitChips, wrap } from './chips.mjs';
 import { enqueue, dequeue, next as nextQueued, release as releaseQueue, hold, restore, heldReport, forget, messagesWaiting } from './queue.mjs';
 import { applyAllowed, liveLine } from './combs.mjs';
-import { modelLabel } from './modelname.mjs';
 import { LoopGuard, steerText, stopNotice, autoLimitNotice } from './loopguard.mjs';
 import { failedTurn, shouldNudge, nudgesAfterTurn, projectInWork, shouldRetry, sessionLost, MAX_NUDGES, MAX_RETRIES, RETRY_DELAYS_MS, NUDGE_TEXT, RETRY_TEXT, CUT_TEXT } from './keepgoing.mjs';
 import { shouldResume, briefOf, resumeText } from './resume.mjs';
@@ -45,7 +44,6 @@ const BG2 = '#181816';
 
 const S = {
   info: {},
-  models: null, // {tiers: {strong: 'anthropic/…'}, served: {tier, model, at}} — models:now
   acp: { state: 'starting' },
   readyGen: -1,
   sessions: [],
@@ -632,7 +630,6 @@ async function sendOwned({ text, files }, conv) {
     }
     touch(conv.id);
     saveConv(conv, true);
-    refreshModels(true);
     // ход с действием (инструменты работали) — не пустой круг: счёт толчков «продолжай» заново
     const acted = conv.tools.size > toolsBefore;
     // ход кончился ошибкой (или текстом Hermes об ошибке) — помним когда: ПК проснулся — продолжаем его (onWake)
@@ -684,21 +681,6 @@ function autoSend(conv, text, delay = 600, why = '') {
     if (conv.guard) conv.guard.noteAuto();
     send({ text, files: [] }, conv, { auto: true });
   }, delay);
-}
-
-// Какая LLM за уровнем SYSAI и какая ответила последней (modelname.mjs): спросить SYSAI, не чаще раза в 15 с.
-let modelsAsked = 0;
-function refreshModels(force = false) {
-  if (!api.models || (!force && Date.now() - modelsAsked < 15000)) return;
-  modelsAsked = Date.now();
-  api.models.now().then((got) => {
-    if (!got || !got.ok) return;
-    const before = JSON.stringify(S.models || null);
-    S.models = { tiers: got.tiers || {}, served: got.served || {} };
-    if (JSON.stringify(S.models) === before) return;
-    if (composer) composer.update();
-    drawStatus();
-  }).catch(() => {});
 }
 
 // Предохранитель от кругов (loopguard.mjs): окно само пишет агенту не бесконечно, и не после остановки за круг.
@@ -1613,8 +1595,10 @@ function drawStatus() {
   if (S.info.agent) items.push(h('span', { class: 'item', title: 'Агент SYSAI этого компьютера' }, icon('users', 'sm'), h('span', { text: S.info.agent })));
   const model = conv && (conv.config || []).find((o) => o.id === 'model');
   if (model) {
-    const ml = modelLabel(model, S.models);
-    items.push(h('span', { class: 'item', title: ml.title }, icon('cube', 'sm'), h('span', { text: ml.text })));
+    const all = [];
+    for (const o of model.options || []) { if (Array.isArray(o.options)) all.push(...o.options); else all.push(o); }
+    const cur = all.find((o) => o.value === model.currentValue);
+    items.push(h('span', { class: 'item', title: 'Модель разговора' }, icon('cube', 'sm'), h('span', { text: (cur && cur.name) || model.currentValue || '' })));
   }
   if (conv && conv.usage && conv.usage.size) {
     const pct = Math.max(0, Math.min(100, Math.round((conv.usage.used / conv.usage.size) * 100)));
@@ -1770,7 +1754,6 @@ function liveWhy() {
 
 async function main() {
   S.info = await api.info().catch(() => ({}));
-  refreshModels(true);
   document.title = S.info.agent ? `Агент SYSAI — ${S.info.agent}` : 'Агент SYSAI';
   S.auto = await api.auto.get().catch(() => ({ on: false, count: 0 }));
   swarmPanel = new SwarmPanel({ api,
@@ -1781,7 +1764,7 @@ async function main() {
     if (composer) composer.updateSwarm({ on: swarmPanel.allowed.on, busy: swarmBusy(state) });
     onSwarmState(state);
   };
-  composer = new Composer({ models: () => S.models, send, stop, setConfig, auto: () => S.auto, setAuto, undoEdit, recentEdits: () => api.auto.recent(),
+  composer = new Composer({ send, stop, setConfig, auto: () => S.auto, setAuto, undoEdit, recentEdits: () => api.auto.recent(),
     swarm: () => swarmPanel.open(), ...queueHooks(),
     project: () => { const c = current(); const p = c && projectOf(c.cwd); return p ? p.name : ''; }, ready: () => S.acp.state === 'ready' && Boolean(current()),
     idle: () => (!S.info.connected ? 'Компьютер не подключён к SYSAI' : S.acp.state === 'ready' ? 'Открываю разговор…'

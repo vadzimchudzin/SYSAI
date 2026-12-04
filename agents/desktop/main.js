@@ -847,22 +847,6 @@ function cleanPaste() {
 
 // Один запрос к SYSAI из главного процесса: {status, body}. Тело — JSON или текст; сеть здесь, потому что странице
 // она запрещена (CSP), и потому что токен агента не должен попадать в renderer.
-async function modelsNow() {
-  const cfg = config.load(HOME);
-  if (!cfg.server || !cfg.token) return { ok: false, tiers: {}, served: {} };
-  const got = await netJson(`${cfg.server}/v1/models`, { Authorization: `Bearer ${cfg.token}`, Accept: 'application/json' }, 8000)
-    .catch(() => null);
-  if (!got || got.status !== 200 || !got.body || typeof got.body !== 'object') return { ok: false, tiers: {}, served: {} };
-  const tiers = {};
-  for (const m of Array.isArray(got.body.data) ? got.body.data : []) {
-    const id = String((m && m.id) || '');
-    if (id.startsWith('sysai/') && m.model) tiers[id.slice(6)] = String(m.model);
-  }
-  const s = got.body.served && typeof got.body.served === 'object' ? got.body.served : {};
-  return { ok: true, tiers, served: s.model ? { tier: String(s.tier || ''), model: String(s.model), at: String(s.at || ''),
-    route: String(s.route || '') } : {} };
-}
-
 function netJson(url, headers = {}, timeout = 15000) {
   return new Promise((resolve, reject) => {
     const lib = String(url).startsWith('https:') ? require('node:https') : require('node:http');
@@ -1308,9 +1292,6 @@ function ipc() {
     return updates.check({ home: HOME, server: cfg.server, token: cfg.token, request: netJson, window: VERSION });
   });
   handle('update:now', () => updates.wake(HOME, startLoop));
-  // «Модель» внизу окна: Hermes называет только уровень («Custom endpoint · sysai/strong»), какая LLM за ним —
-  // знает SYSAI (настройки уровней и последний ответ). Сеть только здесь: у страницы её нет (CSP).
-  handle('models:now', () => modelsNow());
   // «Что с обновлением сейчас»: окно спрашивает каждые пару секунд после «Установить» — ставит синхронизатор в
   // фоне, и человек должен видеть, что дело идёт (и где встало, если не идёт).
   handle('update:status', () => updates.status({ home: HOME }));

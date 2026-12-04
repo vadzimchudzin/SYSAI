@@ -3610,38 +3610,6 @@ test('loop guard is wired into the window: every finished call is judged once, n
   assert.match(app, /if \(conv\.guard && conv\.guard\.stopped\) return true;/);
 });
 
-// Owner 04.12: «Custom endpoint · sysai/s…» did not say which LLM works: the chip names the model behind the tier.
-test('model chip names the real LLM behind the SYSAI tier, not «Custom endpoint»', async () => {
-  const { modelLabel, shortModel, tierOf } = await import('../renderer/js/modelname.mjs');
-  const opt = { id: 'model', currentValue: 'sysai/strong', options: [{ value: 'sysai/strong', name: 'Custom endpoint · sysai/strong' },
-    { value: 'sysai/auto', name: 'Custom endpoint · sysai/auto' }] };
-  assert.equal(tierOf('Custom endpoint · sysai/strong'), 'strong');
-  assert.equal(shortModel('anthropic/claude-sonnet-4.5'), 'Claude Sonnet 4.5');
-  assert.equal(shortModel('openai/gpt-6.1-terra'), 'GPT 6.1 Terra');
-  const info = { tiers: { strong: 'anthropic/claude-sonnet-4.5' }, served: { tier: 'strong', model: 'anthropic/claude-sonnet-4.5' } };
-  const l = modelLabel(opt, info);
-  assert.equal(l.text, 'Claude Sonnet 4.5 · сильная');
-  assert.equal(l.short, 'Claude Sonnet 4.5');
-  assert.ok(l.real && !/Custom endpoint/.test(l.text));
-  assert.match(l.title, /sysai\/strong/);
-  // no answer from SYSAI yet: the tier in plain words, never «Custom endpoint»
-  const none = modelLabel(opt, null);
-  assert.equal(none.text, 'Сильная · sysai/strong');
-  assert.equal(none.real, false);
-  // auto: the model that answered last is the honest name
-  const auto = modelLabel({ ...opt, currentValue: 'sysai/auto' }, { tiers: {}, served: { tier: 'auto', model: 'google/gemini-3.8-flash' } });
-  assert.equal(auto.text, 'Gemini 3.8 Flash · авто');
-  assert.equal(modelLabel({ currentValue: 'Custom endpoint · my-llm', options: [] }, null).text, 'my-llm');
-});
-
-test('models:now goes through the main process, the page has no network', () => {
-  const main = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
-  const pre = fs.readFileSync(path.join(__dirname, '../preload.js'), 'utf8');
-  assert.match(main, /handle\('models:now', \(\) => modelsNow\(\)\)/);
-  assert.match(main, /\$\{cfg\.server\}\/v1\/models/);
-  assert.match(pre, /models: \{ now: \(\) => call\('models:now'\) \}/);
-});
-
 // Owner 04.12, the swarm window: while the cells worked and none was picked it printed «null» under the counters —
 // a native append() writes null as text. Only real nodes go into the panel.
 test('swarm panel never appends null (no «null» under the counters)', () => {

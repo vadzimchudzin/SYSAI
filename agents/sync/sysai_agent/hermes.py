@@ -122,7 +122,11 @@ def memory_config(profile_dir: Path, shared) -> bool:
         backup = path.with_name("config.before-sysai.json")
         if not backup.exists():
             fsutil.atomic_write(backup, text)
-    want = {"sysai": True, "mode": "local_external", "bank_id": str(shared.get("bank") or "sysai"), "timeout": 30}
+    # Owner 04.12: «если в нашей чего-то нет — подгружать из общей, и всё записывать в общую». Said explicitly, not left
+    # to the plugin's defaults: before each turn the plugin brings what the shared memory knows on the subject
+    # (auto_recall), after it — keeps the exchange there (auto_retain), and the tools stay for a deliberate search.
+    want = {"sysai": True, "mode": "local_external", "bank_id": str(shared.get("bank") or "sysai"), "timeout": 30,
+            "memory_mode": "hybrid", "auto_recall": True, "auto_retain": True, "retain_async": True}
     if current == want:
         return False
     path.parent.mkdir(parents=True, exist_ok=True)

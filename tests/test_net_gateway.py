@@ -55,25 +55,6 @@ def test_models_are_the_allowed_tiers(client, net_agent):
     assert [m["id"] for m in client.get("/v1/models", headers=net_agent["headers"]).json()["data"]] == ["sysai/cheap"]
 
 
-def test_models_name_the_real_model_and_the_last_one_that_answered(client, net_agent, monkeypatch):
-    """Owner 04.12: the window showed «Custom endpoint · sysai/strong» — not which LLM works. /v1/models names the
-    model behind each tier and the model that last answered the agent's own conversation (not its swarm cells)."""
-    settings_store.set_many({"agents_models": {"strong": "anthropic/claude-sonnet-4.5"}})
-    data = client.get("/v1/models", headers=net_agent["headers"]).json()
-    by = {m["id"]: m for m in data["data"]}
-    assert by["sysai/strong"]["model"] == "anthropic/claude-sonnet-4.5"
-    assert by["sysai/cheap"]["model"] == gateway.DEFAULT_MODELS["cheap"] and "model" not in by["sysai/auto"]
-    assert data["served"] == {}
-    up = Upstream()
-    monkeypatch.setattr(gateway, "_post", up.post)
-    assert _ask(client, net_agent, model="sysai/strong").status_code == 200
-    with SessionLocal() as s:   # a swarm cell answered later: it is not «the model of the conversation»
-        s.add(NetSpend(day="2026-12-04", agent_id=net_agent["id"], tier="cheap", model="google/x", role="swarm", ok=True))
-        s.commit()
-    served = client.get("/v1/models", headers=net_agent["headers"]).json()["served"]
-    assert (served["tier"], served["model"]) == ("strong", "anthropic/claude-sonnet-4.5") and served["at"]
-
-
 def test_a_request_goes_to_the_tier_model_and_is_counted(client, net_agent, monkeypatch):
     up = Upstream()
     monkeypatch.setattr(gateway, "_post", up.post)

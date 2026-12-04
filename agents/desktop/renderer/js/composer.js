@@ -8,7 +8,6 @@ import { openMenu, menuOpenFor, closeMenu, toast } from './ui.js';
 import { agentSwarmCap } from './combs.mjs';
 import { add as addChip, wrap } from './chips.mjs';
 import { liveLine } from './livebar.mjs';
-import { modelLabel, tierOf, shortModel, TIER_RU } from './modelname.mjs';
 
 const api = window.sysai;
 const PLAN_HIDDEN = 'sysai.planHidden';
@@ -404,22 +403,14 @@ export class Composer {
       const values = flat(opt.options);
       if (values.length < 2 && spec.id !== 'model') continue;
       const cur = values.find((v) => v.value === opt.currentValue);
-      // модель: не «Custom endpoint · sysai/strong», а LLM, которая за уровнем на самом деле (modelname.mjs)
-      const ml = spec.id === 'model' ? modelLabel(opt, this._models()) : null;
-      const b = h('button', { class: `picker${ml ? ' model-pick' : ''}`, title: ml ? ml.title : spec.title }, icon(spec.icon, 'sm'),
-        h('span', { text: ml ? ml.short : spec.label(opt, cur) }), values.length > 1 ? icon('chevD', 'sm') : null);
-      if (values.length < 2) { b.disabled = spec.id !== 'model'; b.classList.add('static'); this.pickers.append(b); continue; }
+      const b = h('button', { class: 'picker', title: spec.title }, icon(spec.icon, 'sm'), h('span', { text: spec.label(opt, cur) }), icon('chevD', 'sm'));
       b.addEventListener('click', () => {
         if (menuOpenFor(b)) { closeMenu(); return; }
         const items = [{ header: spec.title }];
         let group = '';
         for (const v of values) {
           if (v.group && v.group !== group) { group = v.group; items.push({ header: group }); }
-          const t = spec.id === 'model' ? tierOf(v.value) || tierOf(v.name) : '';
-          const mi = this._models();
-          const real = t && mi && mi.tiers ? mi.tiers[t] : '';
-          items.push({ label: t ? `${TIER_RU[t] || t}${real ? ` · ${shortModel(real)}` : ''}` : spec.name ? spec.name(v) : v.name || v.value,
-            sub: t ? (real || `sysai/${t}`) : spec.sub ? spec.sub(v) : v.description || '',
+          items.push({ label: spec.name ? spec.name(v) : v.name || v.value, sub: spec.sub ? spec.sub(v) : v.description || '',
             value: v.value, checked: v.value === opt.currentValue });
         }
         openMenu(b, items, { above: true, minWidth: 240, onPick: (value) => {
@@ -429,9 +420,6 @@ export class Composer {
       this.pickers.append(b);
     }
   }
-
-  // what SYSAI said about the models (app.js → models:now): {tiers, served} or null
-  _models() { return this.hooks.models ? this.hooks.models() : null; }
 
   // ---------- «/» commands of the agent
   _slash() {

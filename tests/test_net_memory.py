@@ -76,6 +76,48 @@ def test_hindsight_away_the_remember_is_kept_and_recall_answers_from_the_journal
     assert memory.status(probe=False)["ok"] is True
 
 
+def test_what_hindsight_missed_is_sent_by_sysai_itself_when_it_is_back(client, net_agent, hindsight):
+    """Owner 04.12: «записывать всё в общую». A remember made while Hindsight was down used to stay undelivered for
+    ever unless the plugin resent the very same text; now the watch sends the journal on by itself."""
+    hindsight.down = True
+    assert _retain(client, net_agent, "На объекте Восток стоит ПЛК Siemens S7-1500").status_code == 503
+    # SYSAI's own remember (a mission's result) that found Hindsight away: only the journal has it
+    memory.journal(net_agent["id"], "sysai", [{"content": "Миссия 7: шкаф ШУ-3 проверен", "context": "a2a:mission:7"}])
+    with SessionLocal() as s:
+        assert s.query(NetMemory).filter(NetMemory.delivered.is_(False)).count() == 2
+    hindsight.down = False
+    hindsight.calls.clear()
+    assert memory.redeliver(older_than=0) == 2
+    sent = [json.loads(c["body"])["items"][0] for c in hindsight.calls]
+    assert [i["content"] for i in sent] == ["На объекте Восток стоит ПЛК Siemens S7-1500", "Миссия 7: шкаф ШУ-3 проверен"]
+    assert sent[0]["document_id"] == "session-1" and sent[1]["context"] == "a2a:mission:7"
+    with SessionLocal() as s:
+        assert s.query(NetMemory).filter(NetMemory.delivered.is_(False)).count() == 0
+    assert memory.redeliver(older_than=0) == 0   # nothing twice
+
+
+def test_redelivery_stops_while_hindsight_is_down_and_never_overwrites_a_newer_document(client, net_agent, hindsight):
+    hindsight.down = True
+    _retain(client, net_agent, "Сессия 1: черновик")
+    assert memory.redeliver(older_than=0) == 0
+    with SessionLocal() as s:
+        assert s.query(NetMemory).filter(NetMemory.delivered.is_(False)).count() == 1
+    hindsight.down = False
+    assert _retain(client, net_agent, "Сессия 1: черновик и решение — ПЛК M241").status_code == 200  # newer version
+    hindsight.calls.clear()
+    assert memory.redeliver(older_than=0) == 0 and hindsight.calls == []   # the old text would overwrite the new one
+    with SessionLocal() as s:
+        assert s.query(NetMemory).filter(NetMemory.delivered.is_(False)).count() == 0
+
+
+def test_a_fresh_row_is_left_to_the_request_that_carries_it(client, net_agent, hindsight):
+    hindsight.down = True
+    _retain(client, net_agent, "только что")
+    hindsight.down = False
+    hindsight.calls.clear()
+    assert memory.redeliver() == 0 and hindsight.calls == []
+
+
 def test_hindsight_errors_pass_through_and_server_errors_fall_back(client, net_agent, hindsight):
     hindsight.status, hindsight.data = 404, {"detail": "bank not found"}
     r = client.post(RECALL, headers=net_agent["headers"], json={"query": "x"})
@@ -144,3 +186,7 @@ def test_the_character_tells_to_look_into_the_shared_memory_only_when_it_is_on(n
     monkeypatch.setattr(config, "MEMORY_KEY", "hs-secret")
     soul = access.document(net_agent["id"])["doc"]["soul"]
     assert "## Долгосрочная память" in soul and "hindsight_recall" in soul and "hindsight_retain" in soul
+    # Owner 04.12: own memory first, what is missing — from the shared one; everything for later — into the shared one;
+    # a project's decision is tagged, a newer one wins, the shared memory is right about a project
+    assert "сначала своя память, а чего в ней нет — `hindsight_recall` в общей" in soul
+    assert "Проект <имя> · <тема>" in soul and "верно более позднее" in soul and "верна общая" in soul

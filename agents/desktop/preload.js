@@ -68,8 +68,6 @@ contextBridge.exposeInMainWorld('sysai', {
     onCompiled: on('apps:compiled'), // проект скомпилирован в самой программе (след компиляции рядом с файлом)
   },
   dialog: { files: (opts) => call('dialog:files', opts || {}) },
-  // какая LLM на самом деле стоит за уровнем SYSAI (sysai/strong…) и какая ответила последней: GET /v1/models
-  models: { now: () => call('models:now') },
   // «Проверить обновление»: check — что предлагает SYSAI и что стоит здесь, now — попросить синхронизатор
   // поставить это сейчас (окно само ничего не устанавливает).
   updates: {
