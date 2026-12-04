@@ -8,7 +8,7 @@
 import { choiceText } from './autotext.mjs';
 import { h, icon, clear, size, when, basename, kindIcon } from './dom.js';
 import { openMenu, toast } from './ui.js';
-import { decisions, compileCard, workBeforeDocs, uploadCard, finishCard } from './decisions.mjs';
+import { decisions, compileCard, workBeforeDocs, uploadCard, finishCard, pipelineViewStamp } from './decisions.mjs';
 
 const api = window.sysai;
 const STATE_TEXT = { todo: 'не начат', work: 'идёт', done: 'готов', problem: 'нужен инженер' };
@@ -59,14 +59,18 @@ export class ProjectsView {
     if (!this.name || !this.el.isConnected || document.hidden || this.el.querySelector('.pj-new')) return;
     const seq = this.seq;
     const info = await api.projects.info(this.name).catch(() => null);
-    if (info && seq === this.seq && this._stamp(info) !== this.stamp) this.open(this.name, true);
+    if (info && seq === this.seq && this._stamp(info) !== this.stamp) {
+      const hadChoices = Boolean(this.info && this.info.pipeline && this.info.pipeline.menus && this.info.pipeline.menus.length);
+      const hasChoices = Boolean(info.pipeline && info.pipeline.menus && info.pipeline.menus.length);
+      this.open(this.name, true, !hadChoices && hasChoices);
+    }
   }
 
   _stamp(info) {
     const files = [...info.materials, ...info.plc, ...info.hmi, ...info.docs].map((f) => `${f.rel}:${f.size}:${f.mtime}`);
-    return JSON.stringify([info.pipeline.stages.map((s) => [s.state, s.note]), info.pipeline.facts, files, info.work.files, info.work.size,
+    return JSON.stringify([pipelineViewStamp(info.pipeline), files, info.work.files, info.work.size,
       (info.sources || []).map((x) => [x.path, x.role]), (info.dialogs || []).map((d) => [d.id, d.messages]),
-      (info.package || []).map((f) => `${f.rel}:${f.size}:${f.mtime}`), info.pipeline.units.map((u) => [u.id, u.language, u.link])]);
+      (info.package || []).map((f) => `${f.rel}:${f.size}:${f.mtime}`)]);
   }
 
   start() {
@@ -167,7 +171,7 @@ export class ProjectsView {
   }
 
   // --- one project
-  async open(name, quiet = false) {
+  async open(name, quiet = false, revealChoices = false) {
     const seq = ++this.seq;
     let info = null;
     try {
@@ -179,7 +183,7 @@ export class ProjectsView {
       return;
     }
     if (seq !== this.seq) return;
-    const scroll = quiet && this.el.querySelector('.ex-list') ? this.el.querySelector('.ex-list').scrollTop : 0;
+    const scroll = quiet ? this.el.scrollTop : 0;
     this.name = info.name;
     this.info = info;
     this.stamp = this._stamp(info);
@@ -254,7 +258,8 @@ export class ProjectsView {
       for (const f of files) list.append(this._row(f, 'materials/', this._source(info, f)));
     }
     if (info.truncated) list.append(message('Файлов очень много', 'Показаны первые 3000.'));
-    if (scroll) list.scrollTop = scroll;
+    if (revealChoices) this.el.scrollTop = 0;
+    else if (scroll) this.el.scrollTop = scroll;
   }
 
   // «Открыть в программе»: кнопка на каждый формат, который уже есть в проекте. Нажатие открывает среду вендора на

@@ -1870,6 +1870,32 @@ test('a new project is made with the scope the person chose, and the scope skips
   }
 });
 
+test('a new PLC choice refreshes the project pane and becomes the next step', async () => {
+  const { pipelineViewStamp } = await import('../renderer/js/decisions.mjs');
+  const base = { stages: [{ stage: 'decisions', state: 'work', note: '' }], facts: { units: [{ id: 'PLC1' }] },
+    menus: [], next: 'decisions', next_unit: '' };
+  const menuReady = { ...base, menus: [{ id: 'PLC1', language: [{ value: 'ld', available: true }], link: [], style: [] }] };
+  assert.notEqual(pipelineViewStamp(base), pipelineViewStamp(menuReady), 'новые плитки выбора должны обновить вид проекта');
+  assert.notEqual(pipelineViewStamp(base), pipelineViewStamp({ ...base, next: 'plc' }), 'смена этапа должна обновить вид');
+  assert.notEqual(pipelineViewStamp(base), pipelineViewStamp({ ...base, facts: { units: [{ id: 'PLC1', choices: { links: ['modbus_tcp'] } }] } }),
+    'изменение списка вариантов должно обновить вид');
+
+  const projects = fs.readFileSync(path.join(__dirname, '../renderer/js/projects.js'), 'utf8');
+  assert.match(projects, /!hadChoices && hasChoices/, 'первое появление выбора возвращает панель к карточкам');
+  const css = fs.readFileSync(path.join(__dirname, '../renderer/style.css'), 'utf8');
+  assert.match(css, /\.pane-section\.projects\s*\{[^}]*overflow-y:\s*auto/s, 'всю карточку проекта можно прокрутить');
+  assert.match(css, /\.ex-list\s*\{[^}]*overflow:\s*visible/s, 'вложенный список не перехватывает прокрутку от карточек');
+});
+
+test('markdown tables have a keyboard-accessible scroll region', () => {
+  const md = fs.readFileSync(path.join(__dirname, '../renderer/js/md.js'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../renderer/style.css'), 'utf8');
+  assert.match(md, /querySelectorAll\('table'\)[\s\S]*?md-table-scroll/);
+  assert.match(md, /role: 'region'[\s\S]*?tabindex: '0'/);
+  assert.match(css, /\.md-table-scroll\s*\{[^}]*overflow:\s*auto/s, 'таблица прокручивается по обеим осям');
+  assert.match(css, /\.md \.md-table-scroll th\s*\{[^}]*position:\s*sticky/s, 'шапка таблицы остаётся видна');
+});
+
 test('the decisions tree shows what was chosen and what follows, and never makes a value up', async () => {
   const { decisions, compileCard } = await import('../renderer/js/decisions.mjs');
   const root = tmp();

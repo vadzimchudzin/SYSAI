@@ -34,6 +34,15 @@ export function toHtml(text) {
 }
 
 function enhance(root) {
+  // Long tables must not push answers out of view. Give each table its own two-axis scroll area;
+  // the surrounding conversation remains independently scrollable.
+  for (const table of root.querySelectorAll('table')) {
+    if (table.parentElement && table.parentElement.classList.contains('md-table-scroll')) continue;
+    const wrap = h('div', { class: 'md-table-scroll', role: 'region', tabindex: '0',
+      'aria-label': 'Таблица. Прокрутите, чтобы увидеть остальные строки и столбцы.' });
+    table.parentNode.insertBefore(wrap, table);
+    wrap.append(table);
+  }
   for (const pre of root.querySelectorAll('pre')) {
     if (pre.querySelector('.code-head')) continue;
     const code = pre.querySelector('code');

@@ -6,6 +6,14 @@
 
 const STATE = { todo: 'не начата', work: 'идёт', done: 'готова', problem: 'нужен инженер' };
 const DOCS = { todo: 'не начаты', work: 'идут', done: 'готовы', problem: 'нужен инженер' };
+
+// The project pane polls pipeline.json. Include every pipeline field that can change a visible decision tile,
+// the step in hand, or its status, so new choices are not lost behind an unchanged stage summary.
+export function pipelineViewStamp(pl) {
+  pl = pl || {};
+  return JSON.stringify({ stages: pl.stages, steps: pl.steps, facts: pl.facts, scope: pl.scope, order: pl.order,
+    units: pl.units, menus: pl.menus, next: pl.next, next_unit: pl.next_unit });
+}
 const SCOPE_WHY = {
   full: 'ПЛК → компиляция → экраны → документы',
   plc: 'программа контроллера и компиляция, экранов нет',
