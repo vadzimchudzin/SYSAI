@@ -10,6 +10,7 @@ Machine Expert (ST or LD), the other on Haiwell Happy (only LD). Each such contr
 the controller is made in, the languages that program accepts (Haiwell Happy — LD only, so ST is not offered), the
 links the panel and the controller can both do with the one to recommend, the screen of the panel; and what is wrong
 or missing — never a guess."""
+import os
 import re
 
 import hwcat
@@ -98,13 +99,167 @@ def _links(controller: str, panel: str, wish: str) -> dict:
     return {'options': opts, 'recommended': rec, 'why': d['why'], 'ask': d['ask']}
 
 
-def plan(units, order: str = 'parallel', library: str = '') -> dict:
+def _key(text) -> str:
+    return re.sub(r'\s+', ' ', str(text or '')).strip().lower()
+
+
+def keep_ids(units, before) -> list:
+    """The ids of the controllers do not follow the order of the list. The agent writes the list again (plc_units once
+    more, after a restart) and may name the cabinets in another order: before, the second of the list became PLC2
+    whatever it was, and the specification, the progress and the program of one cabinet went to the other (owner
+    04.12: «он раз 6 создал 2 программы, потом отменил»). A unit without an id takes the id of the unit of the last
+    pass with the same src, cabinet or title — or the same controller and panel, when only one has them; a new one takes
+    the first free PLC<n>."""
+    if not isinstance(units, list):
+        return units
+    old = [u for u in before or [] if isinstance(u, dict) and str(u.get('id') or '').strip()]
+    taken = {str(u.get('id')).strip().lower() for u in units if isinstance(u, dict) and str(u.get('id') or '').strip()}
+    free = [u for u in old if str(u['id']).strip().lower() not in taken]
+    out = []
+    for u in units:
+        if not isinstance(u, dict) or str(u.get('id') or '').strip():
+            out.append(u)
+            continue
+        hit = None
+        for field in ('src', 'cabinet', 'title'):
+            if not _key(u.get(field)):
+                continue
+            same = [o for o in free if _key(o.get(field)) == _key(u.get(field))]
+            if len(same) == 1:
+                hit = same[0]
+                break
+        if hit is None and _key(u.get('controller')):
+            same = [o for o in free if (_key(o.get('controller')), _key(o.get('panel'))) == (_key(u.get('controller')), _key(u.get('panel')))]
+            if len(same) == 1:
+                hit = same[0]
+        if hit is not None:
+            free.remove(hit)
+            taken.add(str(hit['id']).strip().lower())
+            out.append({**u, 'id': str(hit['id']).strip()})
+        else:
+            out.append(u)
+    n = 0
+    for i, u in enumerate(out):
+        if isinstance(u, dict) and not str(u.get('id') or '').strip():
+            n += 1
+            while f'plc{n}' in taken or any(str(o['id']).strip().lower() == f'plc{n}' for o in free):
+                n += 1
+            taken.add(f'plc{n}')
+            out[i] = {**u, 'id': f'PLC{n}'}
+    return out
+
+
+# what the cabinet of a scheme is called on its sheets: «ШУ-1», «ШУ1», «Шкаф управления 2», «ЩУ-3»
+_CABINET = re.compile(r'\b(Ш[УКС]|Щ[УС]|ШАУ|ШУН)[\s\-№]*\d{1,2}(?:\.\d)?\b')
+
+
+def from_digest(dig: dict, known=None) -> dict:
+    """The controllers of the object from the one pass over its schemes (drawing-kit project_digest): every processor
+    the catalog knows, named on the sheets of a file, is a cabinet — with the modules and the panel named in the same
+    file. A proposal for the first pass of plc_units, not a decision: what can be read two ways goes to `ask`.
+    `known` — what is already settled (plcfind.facts): `cabinets:<file>` — the cabinets of one scheme, a number or
+    their names, said by the engineer. One scheme often holds two cabinets on one model of processor (owner 04.12,
+    «Золотой початок»): the sheet titles name them (ШУ-1, ШУ-2) — a unit each; nothing names them but the processor
+    is drawn on several sheets — the question «сколько шкафов на этой схеме» goes to `questions`, asked once.
+    -> {'units': [{title, controller, panel, cabinet, src}], 'modules': {src: [{model, count, pages}]}, 'ask': [...],
+        'questions': [{key, question}]}"""
+    known = known or {}
+    units, modules, ask, questions = [], {}, [], []
+    seen_cpu = {}
+    for f in dig.get('files') or []:
+        parts = f.get('parts') or {}
+        cpus, mods, panels = [], [], []
+        for model, where in parts.items():
+            r = hwcat.find_controller(model)
+            if r['cpu'] and not r['modules'] and not r['unknown']:
+                cpus.append((r['cpu']['model'], where))
+                continue
+            if r['modules'] and not r['unknown'] and not r['cpu']:
+                mods.append({'model': r['modules'][0]['model'], 'count': where['count'], 'pages': where['pages'][:12]})
+                continue
+            p = hwcat.find_panel(model)
+            if p['found'] and not p.get('note'):
+                panels.append((p['panel']['model'], where))
+        if not cpus:
+            continue
+        modules[f['file']] = mods
+        panel = ''
+        if len(panels) == 1:
+            panel = panels[0][0]
+        elif panels:
+            ask.append(f'{f["file"]}: на листах несколько панелей ({", ".join(p[0] for p in panels)}) — какая у какого шкафа?')
+        cab = _cabinets(f)
+        said = known.get(f'cabinets:{f["file"]}')
+        if isinstance(said, str) and said.strip().isdigit():
+            said = int(said.strip())
+        if said == 1:
+            said = None                    # the engineer said: one cabinet — the scheme stays one unit, its src the file
+        elif isinstance(said, int) and said > 0:
+            said = cab if len(cab) == said else [f'шкаф {n}' for n in range(1, said + 1)]
+        elif isinstance(said, str) and said.strip():
+            said = [x.strip() for x in said.replace(';', ',').split(',') if x.strip()]
+        names = said if isinstance(said, list) and said else (cab if len(cab) > 1 and len(cpus) == 1 else [])
+        if names and len(cpus) == 1:
+            title = f.get('title') or os.path.splitext(os.path.basename(f['file']))[0]
+            for name in names:
+                units.append({'title': f'{title} · {name}', 'controller': cpus[0][0], 'src': f'{f["file"]} · {name}',
+                              'cabinet': name})
+            seen_cpu.setdefault(cpus[0][0], []).append(f['file'])
+            if len(panels) == 1:
+                ask.append(f'{f["file"]}: панель {panels[0][0]} на схеме одна, шкафов {len(names)} — она у какого?')
+            if mods:
+                ask.append(f'{f["file"]}: модули на листах — ' + ', '.join(m['model'] for m in mods)
+                           + ' — сколько каждого у какого шкафа: допишите в controller шкафа')
+            continue
+        cpu_pages = cpus[0][1].get('pages') or [] if len(cpus) == 1 else []
+        if len(cpus) == 1 and not cab and f'cabinets:{f["file"]}' not in known and cpus[0][1].get('count', 0) > 1 and len(cpu_pages) > 1:
+            key = f'cabinets:{f["file"]}'
+            questions.append({'key': key, 'question': f'{f["file"]}: процессор {cpus[0][0]} нарисован на листах '
+                              f'{", ".join(map(str, cpu_pages[:8]))} — сколько шкафов (контроллеров) на этой схеме? '
+                              'Ответ числом или именами шкафов через запятую.'})
+        for n, (cpu, where) in enumerate(sorted(cpus, key=lambda c: min(c[1]['pages'] or [0])), 1):
+            title = f.get('title') or os.path.splitext(os.path.basename(f['file']))[0]
+            src = f['file'] if len(cpus) == 1 else f'{f["file"]} лист {min(where["pages"] or [0])}'
+            unit = {'title': title if len(cpus) == 1 else f'{title} · {cpu}', 'controller': cpu, 'src': src}
+            if panel and len(cpus) == 1:
+                unit['panel'] = panel
+            if len(cab) == 1 and len(cpus) == 1:
+                unit['cabinet'] = cab[0]
+            units.append(unit)
+            seen_cpu.setdefault(cpu, []).append(f['file'])
+        if len(cpus) > 1:
+            ask.append(f'{f["file"]}: на одной схеме {len(cpus)} процессора ({", ".join(c[0] for c in cpus)}) — '
+                       'это разные шкафы? чья панель какая?')
+        if mods:
+            ask.append(f'{f["file"]}: модули на листах — ' + ', '.join(f'{m["model"]} (листы {", ".join(map(str, m["pages"][:6]))})' for m in mods)
+                       + ' — сколько каждого и в каком порядке на шине: допишите в controller («' + cpus[0][0]
+                       + ' + 2×…»), иначе имена каналов модулей не подсказать')
+    for cpu, files in seen_cpu.items():
+        if len(files) > 1:
+            ask.append(f'{cpu} назван в {len(files)} файлах ({", ".join(files)}) — один шкаф в двух документах или два шкафа?')
+    if not units:
+        ask.append('ни на одной схеме не найден процессор из каталога — назовите контроллеры по ТЗ (units)')
+    ask += [q['question'] for q in questions]
+    return {'units': units, 'modules': modules, 'ask': ask, 'questions': questions}
+
+
+def _cabinets(f: dict) -> list:
+    found = []
+    for r in f.get('sheets') or []:
+        for m in _CABINET.finditer(r.get('title') or ''):
+            name = re.sub(r'[\s№]+', '', m.group(0)).replace('--', '-')
+            if name not in found:
+                found.append(name)
+    return found
+
+
+def plan(units, order: str = 'parallel', library: str = '', before=None) -> dict:
     """The first pass over the controllers of the object.
 
     -> {'ok', 'order', 'units': [{id, title, controller, program, program_title, languages: [{language, title,
        recommended}], language, links: [{link, title, recommended}], link, panel, resolution, problems, ask}],
        'problems', 'facts': {'units': [...], 'order'}}"""
-    units = _clean(units)
+    units = _clean(keep_ids(units, before))
     order = str(order or 'parallel').strip().lower()
     if order not in ORDERS:
         raise UnitError('order: parallel (все контроллеры сразу, этап за этапом) или sequential (по очереди)')

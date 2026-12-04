@@ -141,6 +141,28 @@ def _units_lenient(value) -> list:
     return out
 
 
+def _stable_ids(value, before: list):
+    """A cabinet keeps its id. A controller written without an id takes the id it had (by src, cabinet, title — see
+    plcunits.keep_ids), not the place in the list; a controller written with the id another cabinet had (the same src,
+    another id) is refused: its specification, progress and program would land on the other cabinet (owner 04.12)."""
+    if not isinstance(value, list):
+        return value
+    import plcunits
+    value = plcunits.keep_ids(value, before)
+    by_src = {}
+    for u in before or []:
+        if isinstance(u, dict) and u.get('id') and str(u.get('src') or '').strip():
+            by_src.setdefault(' '.join(str(u['src']).split()).lower(), []).append(str(u['id']))
+    for u in value:
+        if not isinstance(u, dict) or not str(u.get('src') or '').strip() or not u.get('id'):
+            continue
+        was = by_src.get(' '.join(str(u['src']).split()).lower()) or []
+        if len(was) == 1 and was[0].lower() != str(u['id']).strip().lower():
+            raise StageError(f'units: шкаф «{u["src"]}» уже {was[0]}, а записан как {u["id"]} — id шкафа не меняется '
+                             f'(спецификация, ход и программа {was[0]} — его). Запишите его как {was[0]} или без id.')
+    return value
+
+
 def _merge_units(new: list, before: list, drop=()) -> list:
     """facts.units from the agent names the controllers it writes about: those are replaced, the others stay. Before, a
     list with one controller (the agent answering «Связь» for PLC2) erased PLC1 and the per-controller progress, and
@@ -295,7 +317,7 @@ def _update(project_dir: str, stage: str = '', state: str = '', note=None, facts
             drop = facts.get('drop_units') or []
             if not isinstance(drop, list):
                 raise StageError('drop_units — список id контроллеров, которых на объекте больше нет: ["PLC2"]')
-            units = _keep_picks(_units(facts.get('units')), before)
+            units = _keep_picks(_units(_stable_ids(facts.get('units'), before)), before)
             if units or 'units' not in facts or facts['units'] not in ([], None, ''):
                 units = _merge_units(units, before, drop)   # an empty list said outright still clears them all
             data['facts']['units'] = units

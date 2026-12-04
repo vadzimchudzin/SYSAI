@@ -463,3 +463,144 @@ def table(doc: dict, page_no: int) -> list:
     for ph in lines_of(page, gap=9.0):
         rows.setdefault(round(ph['y'] / 5), []).append(ph)
     return [[p['text'] for p in sorted(rows[k], key=lambda p: p['x'])] for k in sorted(rows)]
+
+
+# ----------------------------------------------------------------------------- one pass over the whole project
+# Owner 04.12: «ищет 1 тип переменных — прогоняет 60 страниц, потом другой тип — ещё 60, это 50 млн токенов; за раз
+# нельзя всё сложить, а потом уточнять?». It can: the schemes of the project are read once here — every sheet, every
+# designator, every channel with what stands on it, every model of hardware named on the sheets — and written into the
+# project (_work/drawing/scheme.json and a table per file). The agent then answers every question of the
+# specification from these files, all kinds of signals at once, and never walks the 60 sheets again.
+DIGEST_VERSION = 1
+DIGEST_DIR = os.path.join('_work', 'drawing')
+DIGEST_FILE = 'scheme.json'
+# a model of hardware as the sheets write it: TM241CE40T, TM3DI32K, T60S0T, H40DI, cMT3072XH, ATV320U15N4B …
+_PART = re.compile(r'^[A-Z]{1,5}\d[A-Z0-9\-/]{2,16}$')
+MAX_PARTS = 300
+
+
+def _parts(doc: dict) -> dict:
+    """The words of the file that look like a model of hardware: {model: {'pages': [...], 'count'}} — what the
+    controller, its modules, the panel and the drives are, to be resolved against the catalog by plc-kit."""
+    found = {}
+    style = doc.get('style', 'iq')
+    for page in doc['pages']:
+        for w in page['words']:
+            for piece in re.split(r'[\s,;()«»"]+', w['t']):
+                word = piece.strip().strip('.:').upper().translate(_LOOKALIKE)
+                if len(word) < 5 or not _PART.match(word) or designator(word):
+                    continue
+                if (_CHANNEL_XY.match(word) if style == 'xy' else _CHANNEL.match(word)):
+                    continue
+                row = found.setdefault(word, {'pages': [], 'count': 0})
+                row['count'] += 1
+                if page['page'] not in row['pages']:
+                    row['pages'].append(page['page'])
+    top = sorted(found.items(), key=lambda kv: (-kv[1]['count'], kv[0]))[:MAX_PARTS]
+    return dict(sorted(top))
+
+
+def digest(doc: dict, rel: str = '') -> dict:
+    """Everything the specification needs from one PDF, in one pass: the sheets, the mechanisms, every channel of the
+    controller with its device and caption, the models of hardware named on the sheets."""
+    sh = sheets(doc)
+    style = doc.get('style', 'iq')
+    channels = []
+    for page in doc['pages']:
+        for row in channel_map(page, style=style):
+            channels.append({'page': page['page'], **{k: v for k, v in row.items() if k not in ('x', 'y')}})
+    mech = mechanisms(doc)
+    return {'file': rel or doc['file'], 'sha256': doc['sha256'], 'title': next((r['title'] for r in sh['sheets'] if r['title']), ''),
+            'pages': sh['pages'], 'scans': sh['scans'], 'channel_style': style,
+            'sheets': [{k: r[k] for k in ('page', 'title', 'scan', 'kinds', 'mechanisms', 'modules', 'channels')} for r in sh['sheets']],
+            'mechanisms': mech, 'with_drive': sum(1 for m in mech if m['drive']),
+            'channels': channels, 'with_device': sum(1 for c in channels if c.get('device')),
+            'modules': sorted({m for r in sh['sheets'] for m in r['modules']}),
+            'parts': _parts(doc)}
+
+
+def _stem(rel: str) -> str:
+    """A file name for the tables of one PDF: its path inside materials, the separators made «__»."""
+    base = os.path.splitext(rel.replace('\\', '/'))[0]
+    return re.sub(r'[^0-9A-Za-zА-Яа-яЁё_.-]+', '_', base.replace('/', '__'))[:120] or 'scheme'
+
+
+def _tsv(value) -> str:
+    return str('' if value is None else value).replace('\t', ' ').replace('\n', ' ')
+
+
+def write_tables(out_dir: str, item: dict) -> dict:
+    """The channels and the mechanisms of one file as tables of one line per row — the form the agent reads once and
+    fills the specification from. -> {'channels': path, 'mechanisms': path}"""
+    stem = _stem(item['file'])
+    ch = os.path.join(out_dir, f'{stem}.channels.tsv')
+    me = os.path.join(out_dir, f'{stem}.mechanisms.tsv')
+    rows = ['лист\tмодуль\tканал\tвход/выход\tустройство\tчто это\tподпись колонки\tdistance']
+    for c in sorted(item['channels'], key=lambda c: (c.get('module') or '', c['page'], c['dir'], c['channel'])):
+        rows.append('\t'.join(_tsv(c.get(k)) for k in ('page', 'module', 'channel', 'dir', 'device', 'what', 'caption', 'distance')))
+    _write(ch, '\n'.join(rows) + '\n')
+    rows = ['механизм\tпривод\tвиды устройств\tустройства\tлисты']
+    for m in item['mechanisms']:
+        rows.append('\t'.join([m['mechanism'], 'да' if m['drive'] else 'нет',
+                               ', '.join(f'{k}×{v}' for k, v in m['kinds'].items()), ', '.join(m['devices']),
+                               ', '.join(str(s) for s in m['sheets'])]))
+    _write(me, '\n'.join(rows) + '\n')
+    return {'channels': ch, 'mechanisms': me}
+
+
+def _write(path: str, text: str) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = f'{path}.{os.getpid()}.tmp'
+    with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def read_digest(project_dir: str) -> dict:
+    """The saved pass over the schemes of the project, or {} when there is none (or it is of another version)."""
+    try:
+        with open(os.path.join(project_dir, DIGEST_DIR, DIGEST_FILE), encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) and data.get('version') == DIGEST_VERSION and isinstance(data.get('files'), list) else {}
+
+
+def project_digest(project_dir: str, files=None, cache_dir: str = '') -> dict:
+    """Read the schemes of the project once: every PDF of materials/ (or `files`), written to _work/drawing.
+    A file whose content did not change since the last pass is not read again (its sha256 is the key), so a second
+    call — after a restart, on «Продолжить» — costs nothing.
+    -> {'version', 'files': [digest + tables], 'read': [files read now], 'kept': [files taken from the last pass],
+        'errors': [{file, error}]}"""
+    project_dir = os.path.abspath(project_dir)
+    if not os.path.isdir(project_dir):
+        raise DrawError(f'нет папки проекта: {project_dir}')
+    out_dir = os.path.join(project_dir, DIGEST_DIR)
+    cache_dir = cache_dir or os.path.join(out_dir, 'cache')
+    paths = [os.path.abspath(os.path.join(project_dir, f)) for f in files] if files else pdfs(os.path.join(project_dir, 'materials'))
+    before = {x['file']: x for x in read_digest(project_dir).get('files', [])}
+    result, read, kept, errors = [], [], [], []
+    for path in paths:
+        rel = os.path.relpath(path, project_dir).replace(os.sep, '/')
+        try:
+            digest_of = sha256(path)
+        except OSError as exc:
+            errors.append({'file': rel, 'error': f'файл не читается: {exc}'})
+            continue
+        old = before.get(rel)
+        if old and old.get('sha256') == digest_of:
+            item = old
+            kept.append(rel)
+        else:
+            try:
+                item = digest(load(path, cache_dir), rel)
+            except DrawError as exc:
+                errors.append({'file': rel, 'error': str(exc)})
+                continue
+            read.append(rel)
+        item = {**item, 'tables': {k: os.path.relpath(v, project_dir).replace(os.sep, '/')
+                                   for k, v in write_tables(out_dir, item).items()}}
+        result.append(item)
+    data = {'version': DIGEST_VERSION, 'files': result}
+    _write(os.path.join(out_dir, DIGEST_FILE), json.dumps(data, ensure_ascii=False, separators=(',', ':')))
+    return {**data, 'read': read, 'kept': kept, 'errors': errors}
