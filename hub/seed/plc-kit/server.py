@@ -14,6 +14,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hwcat  # noqa: E402
 import plcbuild  # noqa: E402
+import plcfind  # noqa: E402
 import plcchan  # noqa: E402
 import plciolist  # noqa: E402
 import plcrefs  # noqa: E402
@@ -31,7 +32,7 @@ import plctpl  # noqa: E402
 import mekit  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.16.0"
+VERSION = "2.17.0"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
@@ -425,6 +426,19 @@ TOOLS = [
              "type": "object", "properties": {"device": {"type": "string"}, "channel": {"type": "string"},
                                               "variable": {"type": "string"}}, "required": ["device", "channel"]}}},
         ("path", "out_file", "changes")),
+    _rw("plc_findings", "Что уже выяснено по схемам — копится от прогона к прогону",
+        "Память уточнений проекта (_work/drawing/findings.json). Без add/ask/answer — следующий шаг: сомнительные "
+        "каналы первого прогона (нет устройства, подпись далеко), которые ещё не выяснены, по листам, и открытые "
+        "вопросы инженеру. Прочитай только эти листы (draw_text), запиши найденное в add {key, value, src} и листы в "
+        "checked — второй раз они не попадут в список. Чего не понять — ask {key, question}, спроси карточкой, ответ — "
+        "answer {key, answer}. Записанное не стирается: другое значение того же key — conflicts (replace — исправить).",
+        {"project_dir": {"type": "string", "description": "Папка проекта"},
+         "add": {"type": "array", "items": {"type": "object"}, "description": "[{key: \"channel:<файл>:<модуль>.<канал>\", value, src}]"},
+         "ask": {"type": "array", "items": {"type": "object"}, "description": "[{key, question}]"},
+         "answer": {"type": "array", "items": {"type": "object"}, "description": "[{key, answer}] — ответ инженера"},
+         "checked": {"type": "array", "items": {"type": "object"}, "description": "[{file, pages: [12, 13]}]"},
+         "replace": {"type": "boolean"}},
+        ("project_dir",)),
 ]
 
 
@@ -626,7 +640,7 @@ def _units_from_scheme(base: str) -> tuple:
     dig = dk.read_digest(base)
     if not dig.get("files"):
         dig = dk.project_digest(base, cache_dir=_draw_cache())
-    return plcunits.from_digest(dig), dig
+    return plcunits.from_digest(dig, plcfind.facts(base)), dig
 
 
 def _no_spec(base: str, unit: str, file: str) -> str:
@@ -682,6 +696,31 @@ def _call(name, args):
                     "machine-expert (me_create по папке ST, me_build).")
             return _text(text, data={"written": True, "out_file": out, "errors": errors[:200], "warnings": warn[:200],
                                      "skipped": skipped})
+        if name == "plc_findings":
+            base = args["project_dir"]
+            got = plcfind.update(base, args.get("add"), args.get("ask"), args.get("answer"), args.get("checked"),
+                                 bool(args.get("replace")))
+            dk = _drawkit()
+            dig = dk.read_digest(base)
+            if not dig.get("files"):
+                dig = dk.project_digest(base, cache_dir=_draw_cache())
+            todo = plcfind.todo(base, dig)
+            out = {k: got[k] for k in ("added", "same", "conflicts", "asked", "answered", "checked")}
+            out.update({"known": len(got["data"]["facts"]), **{k: todo[k] for k in ("rows", "done", "doubtful", "sheets_left")},
+                        "sheets": todo["sheets"], "questions": todo["questions"]})
+            lines = []
+            if got["conflicts"]:
+                lines.append("Не записано — уже известно другое (проверьте, replace — если прежнее было ошибкой): " + "; ".join(
+                    f"{c['key']}: было «{c['known']}» ({c['known_src']}), новое «{c['new']}»" for c in got["conflicts"]))
+            lines.append(plcfind.text(todo))
+            if todo["sheets"]:
+                out["next"] = "прочитать только эти листы (draw_text), записать add и checked, вызвать снова"
+            elif todo["questions"]:
+                out["next"] = "спросить инженера карточкой открытые вопросы, ответ — answer"
+            else:
+                out["next"] = "по схемам всё выяснено: дописать спецификацию и plc_spec_check"
+            lines.append("Дальше: " + out["next"] + ".")
+            return _text("\n".join(lines), data=out)
         if name == "plc_units":
             base = args.get("project_dir") or ""
             units, found = args.get("units"), None
@@ -689,6 +728,8 @@ def _call(name, args):
                 if not base:
                     return _text("Назовите контроллеры (units) или папку проекта (project_dir): по её схемам они найдутся сами.", True)
                 found, _ = _units_from_scheme(base)
+                if found.get("questions"):    # asked once: the answer, kept in findings, settles it on the next call
+                    plcfind.update(base, ask=found["questions"])
                 units = found["units"]
                 if not units:
                     return _text("\n".join(found["ask"]), True, data=found)

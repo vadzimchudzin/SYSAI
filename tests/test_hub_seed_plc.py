@@ -28,7 +28,7 @@ TOOLS = ["plc_info", "plc_pous", "plc_pou", "plc_variables", "plc_addresses", "p
          "plc_link", "plc_package", "plc_stage_update", "plc_spec_new", "plc_spec_check", "plc_generate", "plc_export_st", "plc_build",
          "plc_formats", "hw_panel", "hw_plc", "plc_channels", "plc_templates", "me_devices", "plc_units", "hw_modules",
          "plc_export", "plc_project_build", "plc_project_template", "plc_io", "plc_io_list", "plc_refs_build", "plc_refs_find",
-         "plc_refs_show", "plc_io_map"]
+         "plc_refs_show", "plc_io_map", "plc_findings"]
 
 GVL = """VAR_GLOBAL
 	PUSK AT %MX0.0:BOOL; //ПУСК
@@ -394,7 +394,7 @@ def test_server_reads_checks_and_builds(tmp_path):
         ("plc_build", {"src_dir": str(out / "st"), "out_file": str(out / "plc.xml")}), ("plc_info", {"path": str(out / "st")}),
         ("plc_info", {"path": str(tmp_path / "x.project")}), ("plc_pou", {"path": exp, "name": "Nope"}),
     ])
-    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.16.0"}
+    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.17.0"}
     assert [t["name"] for t in replies[1]["result"]["tools"]] == TOOLS
     r = [x["result"] for x in replies[2:]]
     assert json.loads(r[0]["content"][0]["text"])["pous"] == 3
@@ -1051,3 +1051,82 @@ def test_the_specification_check_reads_the_scheme_from_the_one_pass(tmp_path, mo
         encoding="utf-8")
     monkeypatch.setattr(dk, "read_pages", lambda path: (_ for _ in ()).throw(AssertionError("схема читается заново")))
     assert srv._drawn(str(pdf), str(tmp_path)) == [{"mechanism": "10", "drive": True}]
+
+
+def test_two_cabinets_drawn_on_one_scheme_become_two_controllers():
+    """Owner 04.12, «Золотой початок»: both cabinets are on one Э3, one model of processor. One unit per PDF made one
+    cabinet of them. The sheet titles name the cabinets — a unit each; nothing names them — one question, asked once,
+    and the answer (a number or names) splits the scheme."""
+    import plcunits
+    named = {"version": 1, "files": [{"file": "materials/Э3.pdf", "title": "Э3", "sheets": [
+        {"title": "ШУ-1 Схема"}, {"title": "ШУ-2 Схема"}], "parts": {"TM241CE40T": {"count": 2, "pages": [4, 20]}}}]}
+    got = plcunits.from_digest(named)
+    assert [(u["controller"], u["cabinet"], u["src"]) for u in got["units"]] == [
+        ("TM241CE40T", "ШУ-1", "materials/Э3.pdf · ШУ-1"), ("TM241CE40T", "ШУ-2", "materials/Э3.pdf · ШУ-2")]
+    assert [u["id"] for u in plcunits.plan(got["units"])["units"]] == ["PLC1", "PLC2"]
+    bare = {"version": 1, "files": [{"file": "materials/Э3.pdf", "title": "Э3", "sheets": [{"title": "Схема"}],
+                                     "parts": {"TM241CE40T": {"count": 3, "pages": [4, 20, 33]}}}]}
+    got = plcunits.from_digest(bare)
+    assert len(got["units"]) == 1 and got["questions"][0]["key"] == "cabinets:materials/Э3.pdf"
+    assert "сколько шкафов" in got["questions"][0]["question"]
+    two = plcunits.from_digest(bare, {"cabinets:materials/Э3.pdf": "2"})
+    assert [u["cabinet"] for u in two["units"]] == ["шкаф 1", "шкаф 2"] and not two["questions"]
+    one = plcunits.from_digest(bare, {"cabinets:materials/Э3.pdf": 1})
+    assert [u["src"] for u in one["units"]] == ["materials/Э3.pdf"] and not one["questions"]
+    names = plcunits.from_digest(bare, {"cabinets:materials/Э3.pdf": "ЩУ-44, ЩУ-46"})
+    assert [u["cabinet"] for u in names["units"]] == ["ЩУ-44", "ЩУ-46"]
+    first = plcunits.plan(one["units"])["facts"]["units"]
+    split = plcunits.plan(two["units"], before=first)["units"]
+    assert [u["id"] for u in split] == ["PLC1", "PLC2"], "прежний PLC1 остаётся первым шкафом схемы"
+
+
+def test_what_is_found_is_kept_and_only_the_rest_is_read_again(tmp_path):
+    """Owner 04.12: «за каждый прогон пытается всё извлечь, кладёт в кэш, если что-то не понятно — уточняет». The
+    doubtful channels of the first pass are the work of the next one, sheet by sheet; what was found or read by hand
+    leaves the list; a known fact is never overwritten silently; a question is asked once."""
+    import plcfind
+    d = str(tmp_path)
+    dig = {"files": [{"file": "materials/Э3.pdf", "channels": [
+        {"page": 12, "module": "A1", "channel": "I0", "dir": "in", "device": "", "distance": 10},
+        {"page": 12, "module": "A1", "channel": "I1", "dir": "in", "device": "SB1", "distance": 90},
+        {"page": 12, "module": "A1", "channel": "I2", "dir": "in", "device": "SB2", "distance": 5},
+        {"page": 14, "module": "A2", "channel": "Q0", "dir": "out", "device": "", "distance": 0}]}]}
+    first = plcfind.todo(d, dig)
+    assert first["doubtful"] == 3 and first["rows"] == 3 and [s["page"] for s in first["sheets"]] == [12, 14]
+    got = plcfind.update(d, add=[{"key": "channel:materials/Э3.pdf:A1.I0", "value": "SQ1 — концевик", "src": "лист 12"}])
+    assert got["added"] == ["channel:materials/Э3.pdf:A1.I0"]
+    plcfind.update(d, checked=[{"file": "materials/Э3.pdf", "pages": [14]}])
+    after = plcfind.todo(d, dig)
+    assert after["rows"] == 1 and after["done"] == 2 and [r["channel"] for s in after["sheets"] for r in s["rows"]] == ["I1"]
+    clash = plcfind.update(d, add=[{"key": "channel:materials/Э3.pdf:A1.I0", "value": "SB9", "src": "догадка"}])
+    assert clash["conflicts"] and plcfind.facts(d)["channel:materials/Э3.pdf:A1.I0"] == "SQ1 — концевик"
+    assert plcfind.update(d, ask=[{"key": "k", "question": "Что на A1.I1?"}])["asked"] == ["k"]
+    assert plcfind.update(d, ask=[{"key": "k", "question": "Что на A1.I1?"}])["asked"] == [], "второй раз не спрашивает"
+    plcfind.update(d, answer=[{"key": "k", "answer": "кнопка пуска"}])
+    assert plcfind.facts(d)["k"] == "кнопка пуска" and plcfind.todo(d, dig)["questions"] == []
+
+
+def test_the_server_keeps_the_findings_and_asks_about_cabinets_once(tmp_path):
+    proj = tmp_path / "початок"
+    (proj / "_work" / "drawing").mkdir(parents=True)
+    spec = __import__("importlib.util").util.spec_from_file_location("plc_server_for_find", SEED / "server.py")
+    srv = __import__("importlib.util").util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+    dk = srv._drawkit()
+    (proj / "_work" / "drawing" / "scheme.json").write_text(json.dumps({"version": dk.DIGEST_VERSION, "files": [
+        {"file": "materials/Э3.pdf", "sha256": "x", "title": "Э3", "sheets": [{"title": "Схема"}],
+         "parts": {"TM241CE40T": {"count": 3, "pages": [4, 20, 33]}},
+         "channels": [{"page": 12, "module": "A1", "channel": "I0", "dir": "in", "device": "", "distance": 0}]}]}),
+        encoding="utf-8")
+    r = _server([("plc_units", {"project_dir": str(proj)}), ("plc_findings", {"project_dir": str(proj)}),
+                 ("plc_findings", {"project_dir": str(proj), "answer": [{"key": "cabinets:materials/Э3.pdf", "answer": "2"}],
+                                   "add": [{"key": "channel:materials/Э3.pdf:A1.I0", "value": "SQ1", "src": "лист 12"}]}),
+                 ("plc_units", {"project_dir": str(proj)})])
+    first = r[2]["result"]["structuredContent"]
+    assert len(first["units"]) == 1 and any("сколько шкафов" in a for a in first["ask_scheme"])
+    todo = r[3]["result"]["structuredContent"]
+    assert todo["rows"] == 1 and todo["questions"][0]["key"] == "cabinets:materials/Э3.pdf"
+    done = r[4]["result"]["structuredContent"]
+    assert done["rows"] == 0 and done["questions"] == [] and "всё выяснено" in done["next"]
+    again = r[5]["result"]["structuredContent"]
+    assert [u["id"] for u in again["units"]] == ["PLC1", "PLC2"] and not any("сколько шкафов" in a for a in again["ask_scheme"])

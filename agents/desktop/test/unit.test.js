@@ -3335,6 +3335,9 @@ test('«Продолжить» в начатом проекте — продол
     assert.match(fresh.create, /новый проход по листам на каждый вид сигнала запрещён/);
     assert.match(fresh.create, /plc_units \{project_dir\}/);
     assert.match(fresh.create, /общей на два шкафа нет/);
+    // 04.12 «за каждый прогон извлекает что можно, кладёт в кэш, непонятное уточняет»: память уточнений
+    assert.match(fresh.create, /plc_findings \{project_dir\}/);
+    assert.match(pr.create, /выясненное заново не ищи/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -153,12 +153,18 @@ def keep_ids(units, before) -> list:
 _CABINET = re.compile(r'\b(Ш[УКС]|Щ[УС]|ШАУ|ШУН)[\s\-№]*\d{1,2}(?:\.\d)?\b')
 
 
-def from_digest(dig: dict) -> dict:
+def from_digest(dig: dict, known=None) -> dict:
     """The controllers of the object from the one pass over its schemes (drawing-kit project_digest): every processor
     the catalog knows, named on the sheets of a file, is a cabinet — with the modules and the panel named in the same
     file. A proposal for the first pass of plc_units, not a decision: what can be read two ways goes to `ask`.
-    -> {'units': [{title, controller, panel, cabinet, src}], 'modules': {src: [{model, count, pages}]}, 'ask': [...]}"""
-    units, modules, ask = [], {}, []
+    `known` — what is already settled (plcfind.facts): `cabinets:<file>` — the cabinets of one scheme, a number or
+    their names, said by the engineer. One scheme often holds two cabinets on one model of processor (owner 04.12,
+    «Золотой початок»): the sheet titles name them (ШУ-1, ШУ-2) — a unit each; nothing names them but the processor
+    is drawn on several sheets — the question «сколько шкафов на этой схеме» goes to `questions`, asked once.
+    -> {'units': [{title, controller, panel, cabinet, src}], 'modules': {src: [{model, count, pages}]}, 'ask': [...],
+        'questions': [{key, question}]}"""
+    known = known or {}
+    units, modules, ask, questions = [], {}, [], []
     seen_cpu = {}
     for f in dig.get('files') or []:
         parts = f.get('parts') or {}
@@ -183,6 +189,34 @@ def from_digest(dig: dict) -> dict:
         elif panels:
             ask.append(f'{f["file"]}: на листах несколько панелей ({", ".join(p[0] for p in panels)}) — какая у какого шкафа?')
         cab = _cabinets(f)
+        said = known.get(f'cabinets:{f["file"]}')
+        if isinstance(said, str) and said.strip().isdigit():
+            said = int(said.strip())
+        if said == 1:
+            said = None                    # the engineer said: one cabinet — the scheme stays one unit, its src the file
+        elif isinstance(said, int) and said > 0:
+            said = cab if len(cab) == said else [f'шкаф {n}' for n in range(1, said + 1)]
+        elif isinstance(said, str) and said.strip():
+            said = [x.strip() for x in said.replace(';', ',').split(',') if x.strip()]
+        names = said if isinstance(said, list) and said else (cab if len(cab) > 1 and len(cpus) == 1 else [])
+        if names and len(cpus) == 1:
+            title = f.get('title') or os.path.splitext(os.path.basename(f['file']))[0]
+            for name in names:
+                units.append({'title': f'{title} · {name}', 'controller': cpus[0][0], 'src': f'{f["file"]} · {name}',
+                              'cabinet': name})
+            seen_cpu.setdefault(cpus[0][0], []).append(f['file'])
+            if len(panels) == 1:
+                ask.append(f'{f["file"]}: панель {panels[0][0]} на схеме одна, шкафов {len(names)} — она у какого?')
+            if mods:
+                ask.append(f'{f["file"]}: модули на листах — ' + ', '.join(m['model'] for m in mods)
+                           + ' — сколько каждого у какого шкафа: допишите в controller шкафа')
+            continue
+        cpu_pages = cpus[0][1].get('pages') or [] if len(cpus) == 1 else []
+        if len(cpus) == 1 and not cab and f'cabinets:{f["file"]}' not in known and cpus[0][1].get('count', 0) > 1 and len(cpu_pages) > 1:
+            key = f'cabinets:{f["file"]}'
+            questions.append({'key': key, 'question': f'{f["file"]}: процессор {cpus[0][0]} нарисован на листах '
+                              f'{", ".join(map(str, cpu_pages[:8]))} — сколько шкафов (контроллеров) на этой схеме? '
+                              'Ответ числом или именами шкафов через запятую.'})
         for n, (cpu, where) in enumerate(sorted(cpus, key=lambda c: min(c[1]['pages'] or [0])), 1):
             title = f.get('title') or os.path.splitext(os.path.basename(f['file']))[0]
             src = f['file'] if len(cpus) == 1 else f'{f["file"]} лист {min(where["pages"] or [0])}'
@@ -205,7 +239,8 @@ def from_digest(dig: dict) -> dict:
             ask.append(f'{cpu} назван в {len(files)} файлах ({", ".join(files)}) — один шкаф в двух документах или два шкафа?')
     if not units:
         ask.append('ни на одной схеме не найден процессор из каталога — назовите контроллеры по ТЗ (units)')
-    return {'units': units, 'modules': modules, 'ask': ask}
+    ask += [q['question'] for q in questions]
+    return {'units': units, 'modules': modules, 'ask': ask, 'questions': questions}
 
 
 def _cabinets(f: dict) -> list:
