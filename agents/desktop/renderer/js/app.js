@@ -6,6 +6,7 @@ import { Conversation } from './chat.js';
 import { Preview } from './preview.js';
 import { Explorer, StorageView } from './explorer.js';
 import { ProjectsView } from './projects.js';
+import { SignalCheckView } from './signalcheck.js';
 import { CanvasView, isProject } from './canvas.js';
 import { Composer } from './composer.js';
 import { openMenu, toast } from './ui.js';
@@ -1140,6 +1141,7 @@ class Pane {
       attached: (name) => { if (this.projects.name === name && this.projects.info) this.projects.open(name, true); },
     });
     this.canvas = new CanvasView({ focus: () => this.show('canvas'), mention: (t) => composer.fill(t) });
+    this.signalCheck = new SignalCheckView();
     this.projects = new ProjectsView({ open: (p) => openPath(p), ask: (t, project) => askInProject(t, project), tell: (t, project) => tellProject(t, project),
       // проект удалён — его разговоры ушли вместе с ним (главный процесс их тоже убрал)
       deleted: (name) => {
@@ -1165,11 +1167,12 @@ class Pane {
         toast(`Хранилище: у файла или папки нажмите «В материалы проекта «${project.name}»» — они скопируются в проект.`, 'info', 7000);
       } });
     this.sections = { preview: this.preview, canvas: this.canvas, files: this.explorer, storage: this.storage,
-      projects: this.projects };
+      projects: this.projects, signalcheck: this.signalCheck };
     this.tabs = {};
     for (const [key, label, ico] of [['preview', 'Просмотр', 'eye'], ['canvas', 'Холст', 'canvas'], ['files', 'Файлы', 'monitor'],
-      ['storage', 'Хранилище', 'cloud'], ['projects', 'Проекты', 'folder']]) {
-      this.tabs[key] = h('button', { class: 'tab', onclick: () => this.show(key) }, icon(ico, 'sm'), h('span', { text: label }));
+      ['storage', 'Хранилище', 'cloud'], ['projects', 'Проекты', 'folder'], ['signalcheck', 'Проверка связи', 'panel']]) {
+      const shortLabel = key === 'signalcheck' ? 'Связь' : label;
+      this.tabs[key] = h('button', { class: 'tab', title: label, 'aria-label': label, onclick: () => this.show(key) }, icon(ico, 'sm'), h('span', { text: shortLabel }));
     }
     this.maxBtn = h('button', { class: 'icon-btn sm', title: 'Развернуть', onclick: () => this.setMax(!this.max) }, icon('max', 'sm'));
     this.head.append(...Object.values(this.tabs), h('span', { class: 'grow' }), this.maxBtn,
@@ -1188,6 +1191,7 @@ class Pane {
     if (tab === 'storage') this.storage.start();
     if (tab === 'canvas') this.canvas.start();
     if (tab === 'projects') this.projects.start();
+    if (tab === 'signalcheck') this.signalCheck.start();
     if (!this.opened) {
       this.opened = true;
       this.el.hidden = false;
