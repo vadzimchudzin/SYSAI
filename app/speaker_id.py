@@ -471,6 +471,7 @@ CONFIRMED_CONSENT_VERSION = "meeting-voice-consent-v3"
 READY_INDEPENDENT_SAMPLES = 3
 VOICE_SAMPLE_RETENTION_DAYS = 180
 MAX_DB_AUDIO_BYTES = 1_000_000  # 30s mono, PCM16 16kHz plus WAV header
+MAX_PROFILE_UPLOAD_BYTES = 25_000_000
 READINESS_HEURISTIC = (
     "Проверка количества и согласованности образцов, не оценка точности: "
     "нужны разные записи встреч, согласие и настоящие совместимые голосовые признаки. "
@@ -958,6 +959,63 @@ def retry_sample_cleanup(session):
             session.delete(row)
         except (SpeakerIdentityError, OSError):
             continue
+
+
+def store_manual_sample(session, *, employee_id, raw_audio, confirmed_by="", access_owner="",
+                        consent_version=CONSENT_VERSION):
+    """Store one consented upload as a bounded sample; never trust its claimed audio format."""
+    from .db import EmployeeVoiceSample, Employee, now
+    from sqlalchemy.exc import IntegrityError
+    import datetime as dt
+    if config.weak_secret_key():
+        raise SpeakerIdentityError("Для образцов нужен надёжный постоянный SECRET_KEY.")
+    if not confirmed_by:
+        raise SpeakerIdentityError("Нужно подтвердить согласие сотрудника.")
+    employee = session.get(Employee, employee_id)
+    if employee is None or not employee.active:
+        raise SpeakerIdentityError("Активный сотрудник не найден.")
+    if not raw_audio or len(raw_audio) > MAX_PROFILE_UPLOAD_BYTES:
+        raise SpeakerIdentityError("Файл пуст или превышает лимит 25 МБ.")
+    with tempfile.TemporaryDirectory(prefix="sysai_voice_upload_") as tmp:
+        source = pathlib.Path(tmp) / "input-audio"
+        target = pathlib.Path(tmp) / "sample.wav"
+        source.write_bytes(raw_audio)
+        try:
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(source), "-t", "30",
+                            "-vn", "-ac", "1", "-ar", "16000", "-acodec", "pcm_s16le", str(target)],
+                           check=True, capture_output=True, timeout=45)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise SpeakerIdentityError("Не удалось прочитать аудио. Загрузите запись в WAV, MP3, M4A, OGG или WEBM.") from exc
+        try:
+            normalized = target.read_bytes()
+            pcm, duration, quality = _wav_info(normalized)
+        except (OSError, SpeakerIdentityError):
+            raise SpeakerIdentityError("Нужен фрагмент речи длиной от 5 до 30 секунд.") from None
+        if not clip_has_speech(target):
+            raise SpeakerIdentityError("В начале записи мало чистой речи. Загрузите короткий фрагмент без пауз.")
+    digest = hashlib.sha256(pcm).hexdigest()
+    if session.query(EmployeeVoiceSample.id).filter_by(content_sha256=digest).first():
+        raise SpeakerIdentityError("Этот голосовой фрагмент уже загружен.")
+    source_digest = hashlib.sha256(raw_audio).hexdigest()
+    row = EmployeeVoiceSample(
+        employee_id=employee_id, sample_blob_path="", encrypted_audio=_fernet().encrypt(normalized),
+        audio_mime="audio/wav", audio_bytes=len(normalized), encrypted_embedding=b"", embedding_status="pending",
+        embedding_dimensions=0, model_version="", sample_duration=duration, waveform_data=[],
+        source_kind="manual", source_meeting_id=None, source_start=0, source_end=duration,
+        content_sha256=digest, source_audio_sha256=source_digest, quality_metrics=quality,
+        confirmed_by=confirmed_by, access_owner=access_owner, consent_version=consent_version,
+        consent_at=now(), expires_at=now() + dt.timedelta(days=VOICE_SAMPLE_RETENTION_DAYS),
+    )
+    try:
+        with session.begin_nested():
+            session.add(row)
+            session.flush()
+    except IntegrityError as exc:
+        if session.query(EmployeeVoiceSample.id).filter_by(content_sha256=digest).first():
+            raise SpeakerIdentityError("Этот голосовой фрагмент уже загружен.") from exc
+        raise
+    embed_pending_sample(session, row)
+    return row
 
 
 def store_confirmed_meeting_sample(session, *, employee_id, meeting_id, start, end, wav_path,
