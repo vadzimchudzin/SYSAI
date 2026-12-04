@@ -73,10 +73,9 @@ def read(project_dir: str) -> dict:
         out['stages'][key] = {'state': state, 'note': str(s.get('note') or '')[:500], 'updated': str(s.get('updated') or '')}
     facts = data.get('facts') if isinstance(data.get('facts'), dict) else {}
     out['facts'] = {k: facts[k] for k in FACTS if facts.get(k) not in (None, '')}
-    try:
-        units = _units(out['facts'].get('units'))
-    except StageError:
-        units = []
+    # one broken row (written by hand, by an older window) costs that row, not the whole list: before, read() dropped
+    # every controller, the tree went back to «не выбран» and the agent began the project again (owner 04.12)
+    units = _units_lenient(out['facts'].get('units'))
     if units:
         out['facts']['units'] = units
     else:
@@ -122,6 +121,38 @@ def _units(value) -> list:
             raise StageError(f'units: {x["id"]}: language — st или ld')
         seen.add(x['id'].lower())
         out.append(x)
+    return out
+
+
+def _units_lenient(value) -> list:
+    """The controllers that read; a broken one is skipped, the others stay."""
+    if not isinstance(value, list):
+        return []
+    out, seen = [], set()
+    for n, u in enumerate(value, 1):
+        try:
+            x = _units([dict(u, id=u.get('id') or f'PLC{n}')] if isinstance(u, dict) else [u])[0]
+        except StageError:
+            continue
+        if x['id'].lower() in seen:
+            continue
+        seen.add(x['id'].lower())
+        out.append(x)
+    return out
+
+
+def _merge_units(new: list, before: list, drop=()) -> list:
+    """facts.units from the agent names the controllers it writes about: those are replaced, the others stay. Before, a
+    list with one controller (the agent answering «Связь» for PLC2) erased PLC1 and the per-controller progress, and
+    the project began again (owner 04.12). A controller goes only when `drop_units` names it."""
+    drop = {str(d).lower() for d in drop or ()}
+    named = {u['id'].lower(): u for u in new}
+    out = []
+    for u in before:
+        if not isinstance(u, dict) or not u.get('id') or u['id'].lower() in drop:
+            continue
+        out.append(named.pop(u['id'].lower(), u))
+    out += [u for u in new if u['id'].lower() in named and u['id'].lower() not in drop]
     return out
 
 
@@ -257,10 +288,16 @@ def _update(project_dir: str, stage: str = '', state: str = '', note=None, facts
         raise StageError(f'нет папки проекта {project_dir}')
     data = read(project_dir)
     now = datetime.datetime.now().replace(microsecond=0).isoformat()
-    if isinstance(facts, dict) and ('units' in facts or 'order' in facts):
+    if isinstance(facts, dict) and ('units' in facts or 'order' in facts or 'drop_units' in facts):
         # the controllers first: a stage of the same call is marked against the new list
-        if 'units' in facts:
-            units = _keep_picks(_units(facts['units']), data['facts'].get('units') or [])
+        if 'units' in facts or 'drop_units' in facts:
+            before = data['facts'].get('units') or []
+            drop = facts.get('drop_units') or []
+            if not isinstance(drop, list):
+                raise StageError('drop_units — список id контроллеров, которых на объекте больше нет: ["PLC2"]')
+            units = _keep_picks(_units(facts.get('units')), before)
+            if units or 'units' not in facts or facts['units'] not in ([], None, ''):
+                units = _merge_units(units, before, drop)   # an empty list said outright still clears them all
             data['facts']['units'] = units
             if not units:
                 data['facts'].pop('units', None)
@@ -272,7 +309,7 @@ def _update(project_dir: str, stage: str = '', state: str = '', note=None, facts
             else:
                 data['facts']['order'] = facts['order']
         data = _rebuild(data)
-        facts = {k: v for k, v in facts.items() if k not in ('units', 'order')}
+        facts = {k: v for k, v in facts.items() if k not in ('units', 'order', 'drop_units')}
     multi = units_of(data)
     unit = str(unit or '').strip()
     if unit and not stage:
