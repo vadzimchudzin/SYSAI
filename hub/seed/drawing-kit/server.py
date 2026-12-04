@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import drawkit  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "1.1.2"
+VERSION = "1.2.0"
 PAGE = 60
 PAGE_MAX = 500
 FILE = {"type": "string", "description": r"Файл PDF: схема Э3, технологическая схема, спецификация, например "
@@ -22,7 +22,10 @@ LIMIT = {"type": "integer", "minimum": 1, "maximum": PAGE_MAX, "description": f"
 OFFSET = {"type": "integer", "minimum": 0, "description": "С какой строки (0 — с первой): для следующей страницы"}
 INSTRUCTIONS = (
     "Схемы и чертежи в PDF — текстом, без картинок: у схемы, выгруженной из CAD, есть слой текста, и он точнее и в "
-    "сотни раз дешевле снимка листа. Сначала draw_sheets (file — листы: что на каждом; dir — какие PDF есть). Механизмы "
+    "сотни раз дешевле снимка листа. В проекте — сначала draw_project {project_dir}: один прогон по всем схемам "
+    "materials/, всё — механизмы, каналы с устройствами и подписями, модели оборудования — ложится в _work/drawing "
+    "(таблица каналов и таблица механизмов на файл). Все виды сигналов бери из этих таблиц за раз, а не новым "
+    "проходом по листам на каждый вид. Отдельный файл — draw_sheets (file — листы: что на каждом; dir — какие PDF есть). Механизмы "
     "и устройства схемы — draw_devices (mechanisms: true — перечень механизмов по номерам, по нему считают "
     "спецификацию). Что стоит на каналах контроллера — draw_channels: канал, устройство в его колонке, подпись. Где "
     "нарисовано 10SQ2 — draw_find. Слова одного листа — draw_text, лист-таблица (спецификация, перечень оборудования) "
@@ -37,7 +40,21 @@ def _ro(name, title, description, props, required=("file",)):
             "annotations": {"readOnlyHint": True, "openWorldHint": False}}
 
 
+def _rw(name, title, description, props, required):
+    t = _ro(name, title, description, props, required)
+    t["annotations"] = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
+    return t
+
+
 TOOLS = [
+    _rw("draw_project", "Все схемы проекта одним прогоном",
+        "Все PDF materials/ за один прогон → _work/drawing: scheme.json и на файл <файл>.channels.tsv (канал, модуль, "
+        "устройство, подпись) и <файл>.mechanisms.tsv. Неизменённый файл не читается снова. Сигналы всех видов бери "
+        "из этих таблиц за раз; draw_text — только где таблица сомнительна.",
+        {"project_dir": {"type": "string", "description": "Папка проекта (в ней materials/)"},
+         "files": {"type": "array", "items": {"type": "string"},
+                   "description": "Только эти PDF (пути от папки проекта); без него — все PDF materials/"}},
+        ("project_dir",)),
     _ro("draw_sheets", "Листы схемы",
         "Что в файле PDF, лист за листом: название листа из основной надписи, сколько текста, какие устройства (по видам: "
         "M — двигатели, KM — контакторы, SQ / SR — датчики…), номера механизмов, модули контроллера, сколько каналов; scan — "
@@ -128,6 +145,16 @@ def _call(name, args):
     if said:
         return _text(said, True)
     try:
+        if name == "draw_project":
+            got = drawkit.project_digest(args["project_dir"], args.get("files") or None, _cache())
+            files = [{"file": f["file"], "title": f["title"], "pages": f["pages"], "scans": f["scans"],
+                      "channel_style": f["channel_style"], "mechanisms": len(f["mechanisms"]), "with_drive": f["with_drive"],
+                      "channels": len(f["channels"]), "with_device": f["with_device"], "modules": f["modules"],
+                      "tables": f["tables"]} for f in got["files"]]
+            return _text(_json({"written": os.path.join(drawkit.DIGEST_DIR, drawkit.DIGEST_FILE).replace(os.sep, "/"),
+                                "read_now": got["read"], "from_last_pass": got["kept"], "errors": got["errors"], "files": files,
+                                "next": "заполняй спецификацию по таблицам *.channels.tsv и *.mechanisms.tsv — все виды "
+                                        "сигналов за один раз; контроллеры шкафов — plc_units {project_dir}"}))
         if name == "draw_sheets":
             if args.get("dir") and not args.get("file"):
                 rows = []

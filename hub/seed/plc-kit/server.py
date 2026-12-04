@@ -31,7 +31,7 @@ import plctpl  # noqa: E402
 import mekit  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.15.3"
+VERSION = "2.16.0"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
@@ -312,9 +312,12 @@ TOOLS = [
                    "description": "[{\"title\": \"Шкаф 1 · приёмка\", \"controller\": \"TM241CE40R\", \"panel\": "
                                   "\"cMT3072XH\", \"src\": \"Э3 лист 2\"}, {\"controller\": \"T60S0T\", …}]"},
          "order": {"type": "string", "enum": list(plcunits.ORDERS)},
+         "project_dir": {"type": "string", "description": "Папка проекта: без units контроллеры, модули и панели "
+                                                         "найдутся по её схемам (один прогон drawing-kit в _work/drawing); "
+                                                         "id прошлого прогона (PLC1, PLC2) сохраняются за теми же шкафами"},
          "library": {"type": "string", "description": "Библиотека образцов (по умолчанию SYSAI\\references\\_library): "
                                                      "её проекты той же среды — карточки поля «Стиль»"}},
-        ("units",)),
+        ()),
     _ro("hw_modules", "Модули расширения под каналы объекта — экономно",
         "Подобрать модули расширения под число каналов объекта: сначала каналы процессора, на остаток — модули его "
         "серии (Haiwell T/H/N — H и S, AT/AH/AC — A; Modicon — TM3), так чтобы лишних каналов было меньше всего, а при "
@@ -565,15 +568,65 @@ def _auto_template(src_dir: str):
     return r
 
 
-def _drawn(path: str) -> list:
-    """The mechanisms of a scheme (PDF) by drawing-kit, which sits next to this kit in the hub."""
-    import importlib.util
-    here = os.path.dirname(os.path.abspath(__file__))
-    kit = os.path.join(os.path.dirname(here), "drawing-kit", "drawkit.py")
-    spec = importlib.util.spec_from_file_location("drawkit_for_plc", kit)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod.mechanisms(mod.load(path))
+_DRAWKIT = []
+
+
+def _drawkit():
+    """drawing-kit, which sits next to this kit in the hub — loaded once."""
+    if not _DRAWKIT:
+        import importlib.util
+        here = os.path.dirname(os.path.abspath(__file__))
+        kit = os.path.join(os.path.dirname(here), "drawing-kit", "drawkit.py")
+        spec = importlib.util.spec_from_file_location("drawkit_for_plc", kit)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _DRAWKIT.append(mod)
+    return _DRAWKIT[0]
+
+
+def _draw_cache() -> str:
+    """The same cache of read PDFs drawing-kit keeps: a scheme read by one kit is not read again by the other."""
+    return os.environ.get("SYSAI_DRAWING_CACHE") or os.path.join(tempfile.gettempdir(), "sysai-drawing-kit")
+
+
+def _drawn(path: str, project_dir: str = "") -> list:
+    """The mechanisms of a scheme (PDF): from the one pass over the project (_work/drawing) when it holds this very file,
+    else read with the cache of drawing-kit. Before, every plc_spec_check {drawing} read the 60 sheets anew."""
+    dk = _drawkit()
+    if project_dir:
+        try:
+            digest = dk.sha256(path)
+        except OSError:
+            digest = ""
+        for f in dk.read_digest(project_dir).get("files", []):
+            if f.get("sha256") == digest:
+                return f["mechanisms"]
+    return dk.mechanisms(dk.load(path, _draw_cache()))
+
+
+def _need_unit(base: str, unit: str, what: str) -> str:
+    """Two cabinets — two programs: with several controllers in facts.units nothing is made for «the project» as a
+    whole. Before, plc_spec_new, plc_spec_check and plc_generate without unit wrote one common specification and one
+    common program for both cabinets, and the agent then undid it (owner 04.12)."""
+    if not base or unit:
+        return ""
+    units = plcstage.read(base)["facts"].get("units") or []
+    if len(units) < 2:
+        return ""
+    ids = ", ".join(u["id"] for u in units)
+    first = units[0]["id"]
+    return (f"Контроллеров на объекте {len(units)} ({ids}): {what} — у каждого шкафа своя. Назовите unit: "
+            f"plc_spec_new {{project_dir, unit: {first}}}, потом plc_spec_check и plc_generate с тем же unit; затем то же "
+            f"для {units[1]['id']}. Общей спецификации и общей программы на два шкафа не бывает.")
+
+
+def _units_from_scheme(base: str) -> tuple:
+    """The first pass by the schemes of the project: read them once (or take the last pass), propose the controllers."""
+    dk = _drawkit()
+    dig = dk.read_digest(base)
+    if not dig.get("files"):
+        dig = dk.project_digest(base, cache_dir=_draw_cache())
+    return plcunits.from_digest(dig), dig
 
 
 def _no_spec(base: str, unit: str, file: str) -> str:
@@ -630,8 +683,27 @@ def _call(name, args):
             return _text(text, data={"written": True, "out_file": out, "errors": errors[:200], "warnings": warn[:200],
                                      "skipped": skipped})
         if name == "plc_units":
-            got = plcunits.plan(args.get("units"), args.get("order") or "parallel", args.get("library") or "")
-            return _text(plcunits.text(got), data=got)
+            base = args.get("project_dir") or ""
+            units, found = args.get("units"), None
+            if not units:
+                if not base:
+                    return _text("Назовите контроллеры (units) или папку проекта (project_dir): по её схемам они найдутся сами.", True)
+                found, _ = _units_from_scheme(base)
+                units = found["units"]
+                if not units:
+                    return _text("\n".join(found["ask"]), True, data=found)
+            before = plcstage.read(base)["facts"].get("units") or [] if base else []
+            got = plcunits.plan(units, args.get("order") or "parallel", args.get("library") or "", before)
+            if found:
+                got["ask_scheme"] = found["ask"]
+                got["modules_seen"] = found["modules"]
+            lines = [plcunits.text(got)]
+            if found:
+                lines.insert(0, "Контроллеры — по схемам проекта (_work/drawing, один прогон): проверьте по ТЗ.")
+                lines += [f"? {a}" for a in found["ask"]]
+            lines.append("Запишите facts этого ответа: plc_stage_update {project_dir, facts} — окно покажет карточки "
+                         "выбора. id контроллеров не меняйте: PLC1 — всегда тот же шкаф.")
+            return _text("\n".join(lines), data=got)
         if name == "hw_modules":
             need = {k: args.get(k) or 0 for k in ("di", "do", "ai", "ao")}
             reserve = args.get("reserve", 0.1)
@@ -676,6 +748,10 @@ def _call(name, args):
         if name == "plc_generate":
             base = args.get("project_dir") or ""
             unit = str(args.get("unit") or "").strip()
+            if not args.get("spec_file"):
+                said = _need_unit(base, unit, "спецификация и программа")
+                if said:
+                    return _text(said, True)
             spec_file = args.get("spec_file") or (plcspec.path_of(base, unit) if base else "")
             out_dir = args.get("out_dir") or (os.path.join(base, "_work", "st", *([unit] if unit else [])) if base else "")
             if base and not args.get("spec_file") and not os.path.isfile(spec_file):
@@ -729,6 +805,10 @@ def _call(name, args):
             return _text("\n".join(lines), data=rep)
         if name in ("plc_spec_new", "plc_spec_check"):
             unit = str(args.get("unit") or "").strip()
+            if not args.get("out_file" if name == "plc_spec_new" else "file"):
+                said = _need_unit(args.get("project_dir") or "", unit, "спецификация")
+                if said:
+                    return _text(said, True)
             file = args.get("out_file" if name == "plc_spec_new" else "file") or (
                 plcspec.path_of(args["project_dir"], unit) if args.get("project_dir") else "")
             if not file:
@@ -763,7 +843,7 @@ def _call(name, args):
             drawn, draw_note = None, ""
             if args.get("drawing"):
                 try:
-                    drawn = _drawn(args["drawing"])
+                    drawn = _drawn(args["drawing"], args.get("project_dir") or "")
                 except Exception as exc:  # no scheme reader on this PC: the check runs without it and says so
                     draw_note = f"схему не прочитать ({exc}): сверка механизмов со схемой не сделана"
             got = plcspec.check(data, channels, drawn)

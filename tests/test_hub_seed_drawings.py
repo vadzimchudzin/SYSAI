@@ -17,7 +17,7 @@ import drawkit  # noqa: E402
 
 from app.net import hub  # noqa: E402
 
-TOOLS = ["draw_sheets", "draw_devices", "draw_channels", "draw_find", "draw_text", "draw_table"]
+TOOLS = ["draw_project", "draw_sheets", "draw_devices", "draw_channels", "draw_find", "draw_text", "draw_table"]
 
 
 # the advance of a Helvetica glyph, 1/1000 of the size: letters of a word stand as a CAD puts them
@@ -127,7 +127,7 @@ def test_the_server_answers_in_pages(scheme, tmp_path):
                          capture_output=True, text=True, timeout=120, encoding="utf-8",
                          env={**os.environ, "SYSAI_DRAWING_CACHE": str(tmp_path / "c")}).stdout.splitlines()
     replies = [json.loads(x) for x in out]
-    assert replies[0]["result"]["serverInfo"] == {"name": "drawing-kit", "title": "Схемы и чертежи в PDF", "version": "1.1.2"}
+    assert replies[0]["result"]["serverInfo"] == {"name": "drawing-kit", "title": "Схемы и чертежи в PDF", "version": "1.2.0"}
     assert [t["name"] for t in replies[1]["result"]["tools"]] == TOOLS
     assert len(json.dumps(replies[1]["result"]["tools"], ensure_ascii=False)) < 7000     # the definitions stay small
     data = [json.loads(r["result"]["content"][0]["text"]) for r in replies[2:8]]
@@ -154,3 +154,63 @@ def test_channels_named_x_and_y_are_read_on_a_scheme_that_uses_them(tmp_path):
     other.write_bytes(_pdf([iq]))
     doc = drawkit.load(str(other))
     assert doc["style"] == "iq" and {c["name"] for c in drawkit.card(doc["pages"][0])["channels"]} == {f"I{i}" for i in range(12)}
+
+
+def test_the_schemes_of_a_project_are_read_once(scheme, tmp_path, monkeypatch):
+    """Owner 04.12: «ищет 1 тип переменных — прогоняет 60 страниц, потом другой тип — ещё 60; за раз нельзя всё сложить,
+    а потом уточнять?». One pass over materials/ writes everything the specification needs — the mechanisms, every
+    channel with its device and caption, the models on the sheets — into _work/drawing; a second pass reads nothing."""
+    project = scheme.parent.parent
+    got = drawkit.project_digest(str(project), cache_dir=str(tmp_path / "c"))
+    assert got["read"] == ["materials/E3.pdf"] and got["kept"] == [] and got["errors"] == []
+    f = got["files"][0]
+    assert f["pages"] == 3 and f["with_drive"] == 2 and len(f["channels"]) == 5 and f["with_device"] == 4
+    assert {"TM3DI32K", "TM3DQ32TK"} <= set(f["parts"]) and "10KM1" not in f["parts"] and "I14" not in f["parts"]
+    table = (project / f["tables"]["channels"]).read_text(encoding="utf-8").splitlines()
+    assert table[0].startswith("лист\tмодуль\tканал") and any("I14\tin\t10SR1" in row for row in table)
+    assert "10\tда" in (project / f["tables"]["mechanisms"]).read_text(encoding="utf-8")
+    assert drawkit.read_digest(str(project))["files"][0]["sha256"] == f["sha256"]
+    monkeypatch.setattr(drawkit, "read_pages", lambda path: (_ for _ in ()).throw(AssertionError("прочитано второй раз")))
+    again = drawkit.project_digest(str(project))
+    assert again["read"] == [] and again["kept"] == ["materials/E3.pdf"] and again["files"][0]["channels"] == f["channels"]
+
+
+def test_the_server_reads_the_project_in_one_call(scheme, tmp_path):
+    project = scheme.parent.parent
+    lines = [{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}},
+             {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "draw_project", "arguments": {"project_dir": str(project)}}}]
+    out = subprocess.run([sys.executable, str(SEED / "server.py")], input="\n".join(json.dumps(x) for x in lines) + "\n",
+                         capture_output=True, text=True, timeout=120, encoding="utf-8",
+                         env={**os.environ, "SYSAI_DRAWING_CACHE": str(tmp_path / "c")}).stdout.splitlines()
+    data = json.loads(json.loads(out[1])["result"]["content"][0]["text"])
+    assert data["read_now"] == ["materials/E3.pdf"] and data["files"][0]["channels"] == 5
+    assert (project / "_work" / "drawing" / "scheme.json").is_file()
+    assert len(json.dumps(data, ensure_ascii=False)) < 3000, "ответ короткий: всё подробное — в файлах"
+
+
+def test_plc_units_finds_the_cabinets_on_the_schemes_in_one_pass(tmp_path):
+    """The whole first pass the way an engineer does it: two schemes in materials/, one per cabinet → plc_units
+    {project_dir} reads them once, names a controller per cabinet with its panel and the links both can do; a second
+    call reads no PDF and keeps PLC1 on the same cabinet."""
+    mat = tmp_path / "materials"
+    mat.mkdir()
+    (mat / "ShU1.pdf").write_bytes(_pdf([[(100, 100, "TM241CE40T"), (300, 100, "CMT3072XH"), (500, 100, "10KM1")]]))
+    (mat / "ShU2.pdf").write_bytes(_pdf([[(100, 100, "T60S0T"), (300, 100, "H40DI"), (500, 100, "20KM1")]]))
+    plc = SEED.parent / "plc-kit" / "server.py"
+
+    def call(**args):
+        lines = [{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}},
+                 {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "plc_units", "arguments": args}}]
+        out = subprocess.run([sys.executable, str(plc)], input="\n".join(json.dumps(x) for x in lines) + "\n",
+                             capture_output=True, text=True, timeout=120, encoding="utf-8",
+                             env={**os.environ, "SYSAI_DRAWING_CACHE": str(tmp_path / "c")}).stdout.splitlines()
+        return json.loads(out[1])["result"]
+
+    got = call(project_dir=str(tmp_path))
+    data = got["structuredContent"] if "structuredContent" in got else json.loads(got["content"][-1]["text"])
+    units = {u["src"]: u for u in data["units"]}
+    assert set(units) == {"materials/ShU1.pdf", "materials/ShU2.pdf"}, got["content"][0]["text"]
+    assert (units["materials/ShU1.pdf"]["id"], units["materials/ShU1.pdf"]["program"]) == ("PLC1", "machine_expert")
+    assert units["materials/ShU1.pdf"]["panel"] == "cMT3072XH" and units["materials/ShU1.pdf"]["links"]
+    assert units["materials/ShU2.pdf"]["program"] == "haiwell_happy" and any("H40DI" in a for a in data["ask_scheme"])
+    assert (tmp_path / "_work" / "drawing" / "scheme.json").is_file()

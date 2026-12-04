@@ -3324,10 +3324,17 @@ test('«Продолжить» в начатом проекте — продол
     // 04.12 «нажал на связь — всё сбросил и начал заново»: вопрос о решении — не новый проект
     assert.match(pr.decide.link, /plc_units заново не запускай/);
     assert.match(pr.decide.link, /только\s+с ним: остальные останутся/);
+    // 04.12 «ищет 1 тип переменных — прогоняет 60 страниц, потом другой тип»: схемы — один прогон, не заново
+    assert.match(pr.create, /одним прогоном в _work\/drawing: заново по листам не ходи/);
     // ещё не начатый проект — по-прежнему с нуля
     fs.writeFileSync(path.join(root, 'pipeline.json'), JSON.stringify({ version: 1, stages: {}, facts: {} }));
     const fresh = projectPrompts({ name: 'Линия 1', path: root, sources: [], pipeline: projectPipeline(root) });
     assert.match(fresh.create, /с нуля/);
+    // один прогон: draw_project, потом plc_units по нему; у каждого шкафа своя спецификация и программа
+    assert.match(fresh.create, /draw_project \{project_dir\}/);
+    assert.match(fresh.create, /новый проход по листам на каждый вид сигнала запрещён/);
+    assert.match(fresh.create, /plc_units \{project_dir\}/);
+    assert.match(fresh.create, /общей на два шкафа нет/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
