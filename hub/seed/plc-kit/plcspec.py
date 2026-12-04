@@ -88,8 +88,15 @@ def files(project_dir: str, units=()) -> list:
 def new(out_file: str, name: str = '', overwrite: bool = False, project=None) -> dict:
     """An empty specification with two kinds of mechanisms as an example of how a kind is written. `project` — what is
     already decided (the controller, the panel, the link of a unit from facts.units) goes into the project section."""
-    if os.path.exists(out_file) and not overwrite:
-        raise SpecError(f'файл уже есть: {out_file} (overwrite — заменить)')
+    kept = ''
+    if os.path.exists(out_file):
+        # Owner 04.12: «сбрасывает каждый раз, по новой начинает». The answer used to end with «(overwrite —
+        # заменить)», and on every «Продолжить» the agent did just that: the filled specification went and the schemes
+        # were written out again. Now it is told what is in the file and to go on with it; an overwrite asked for
+        # anyway keeps the old file in old/ next to it — the work is never lost.
+        if not overwrite:
+            raise SpecError(started(out_file))
+        kept = _keep_old(out_file)
     data = json.loads(json.dumps(SKELETON))
     data['project']['name'] = str(name or '')[:120]
     for key, value in (project or {}).items():
@@ -99,7 +106,50 @@ def new(out_file: str, name: str = '', overwrite: bool = False, project=None) ->
     with open(out_file, 'w', encoding='utf-8', newline='\n') as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
         f.write('\n')
+    if kept:
+        data = dict(data, kept=kept)
     return data
+
+
+def _filled(file: str) -> tuple:
+    """(mechanisms, signals) already written in a specification; (0, 0) when it does not read."""
+    try:
+        data = load(file)
+    except SpecError:
+        return 0, 0
+    count = lambda key: len(data.get(key)) if isinstance(data.get(key), list) else 0  # noqa: E731
+    return count('mechanisms'), count('signals')
+
+
+def started(file: str) -> str:
+    """What to say when the specification is already there: it is the work so far, go on with it."""
+    mech, sig = _filled(file)
+    if mech or sig:
+        what = f'в ней уже {mech} механизм(ов) и {sig} сигнал(ов) вне механизмов'
+    else:
+        what = 'она пока пустая'
+    return (f'спецификация уже есть: {file} — {what}. Это начатая работа: не создавайте её заново, дополняйте этот '
+            'файл; чего не хватает до схемы — покажет plc_spec_check. Начать с нуля — только если человек сам попросил '
+            '(тогда overwrite: true, прежний файл сохранится в _work/spec/old).')
+
+
+def _keep_old(file: str) -> str:
+    """Copy a specification about to be replaced into old/ next to it; the path of the copy ('' when it was empty)."""
+    if _filled(file) == (0, 0):
+        return ''
+    import datetime
+    import shutil
+    folder = os.path.join(os.path.dirname(os.path.abspath(file)), 'old')
+    os.makedirs(folder, exist_ok=True)
+    stem = os.path.splitext(os.path.basename(file))[0]
+    stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
+    target = os.path.join(folder, f'{stem}.{stamp}.json')
+    n = 1
+    while os.path.exists(target):
+        n += 1
+        target = os.path.join(folder, f'{stem}.{stamp}-{n}.json')
+    shutil.copy2(file, target)
+    return target
 
 
 def load(file: str) -> dict:

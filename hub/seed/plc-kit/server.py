@@ -31,7 +31,7 @@ import plctpl  # noqa: E402
 import mekit  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.15.1"
+VERSION = "2.15.3"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
@@ -170,7 +170,9 @@ TOOLS = [
         "Без stage — только прочитать ход и записать facts. Несколько контроллеров на объекте (две линии, два шкафа): "
         "facts.units — их список из plc_units, facts.order — parallel (все сразу, этап за этапом) или sequential (по "
         "очереди: полоса получает шаги «ПЛК 1», «ПЛК 2»…); тогда plc, build, hmi отмечаются для каждого: unit — его id "
-        "(PLC1, PLC2), а в ответе next_unit — чей этап следующий. В ответе extra — лишние "
+        "(PLC1, PLC2), а в ответе next_unit — чей этап следующий. facts.units меняет только названные контроллеры, "
+        "остальные остаются как были: решение одного (связь PLC2) пишите списком из одного его; убрать контроллер с "
+        "объекта — facts.drop_units: [\"PLC2\"]. В ответе extra — лишние "
         "файлы в plc/, hmi/, docs/ (там только результат: .project, проект панели, .docx): перенесите их в _work/.",
         {"project_dir": {"type": "string", "description": r"Папка проекта, например C:\Users\me\Documents\SYSAI Проекты\Линия 1"},
          "stage": {"type": "string", "enum": [k for k, _, _ in plcstage.STAGES]},
@@ -737,9 +739,12 @@ def _call(name, args):
                 if unit:
                     name_of = f"{name_of} · {decided.pop('title', '') or unit}".strip(" ·")
                 decided.pop("title", None)
-                plcspec.new(file, name_of, bool(args.get("overwrite")), decided)
+                made = plcspec.new(file, name_of, bool(args.get("overwrite")), decided)
                 head = [f"Спецификация → {file}" + (f" (контроллер {decided['controller']})" if decided.get("controller") else "")
                         + ". Заполните project, expected (счёт по схеме), types, mechanisms, signals и проверьте plc_spec_check."]
+                if made.get("kept"):
+                    head.append("Прежняя спецификация сохранена в _work/spec/old: "
+                                + os.path.basename(made["kept"]) + " — если замена была ошибкой, верните её оттуда.")
                 if decided.get("controller"):
                     try:
                         got = plcchan.channels(decided["controller"])

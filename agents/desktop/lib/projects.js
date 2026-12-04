@@ -855,13 +855,20 @@ function prompts(info) {
   // a decision not recorded yet: the window asks the agent to put the question to the person — a card, not a guess
   const ask = (what, how) => `Проект «${info.name}», навык plc-project. ${where}
 В решениях проекта не записано: ${what}. `
-    + `Спроси меня карточкой (${how}), запиши ответ в факты pipeline (plc_stage_update) и в project.md, ничего не додумывай.`;
+    + `Спроси меня карточкой (${how}), запиши ответ в факты pipeline (plc_stage_update) и в project.md, ничего не додумывай. `
+    // 04.12 «нажал на связь — он всё сбросил и начал заново»: the question is one decision, not a new first pass
+    + 'Это одно решение в начатом проекте, не новый проект: plc_units заново не запускай, спецификации и готовое не '
+    + 'переделывай. Контроллеров несколько (facts.units) — спроси, для какого, и запиши facts {units: [{id, …}]} только '
+    + 'с ним: остальные останутся как есть. Язык, связь и стиль из меню «Выбор» окна не спрашивай — скажи, что выбор там. '
+    + 'После ответа продолжи с этапа next.';
   const doneList = pl.stages.filter((s) => s.state === 'done' && !s.skipped).map((s) => `«${s.title}»`).join(', ');
   const continueText = pl.started && next
     ? `Продолжи проект «${info.name}» по навыку plc-project — это продолжение, не новый проект. ${where}\n${route}`
       + `${resume} Сначала plc_stage_update с одной project_dir (где ты, этап next) и project.md. `
       + `${doneList ? `Готово и не переделывается: ${doneList}. ` : ''}`
       + 'Готовые файлы в _work, plc, hmi не создавай заново — дополняй и исправляй. '
+      + 'Спецификация в _work/spec (plc_spec_new) — начатая работа: plc_spec_new заново не вызывай и overwrite не ставь, '
+      + 'дописывай этот файл с того места, где остановился (чего не хватает — plc_spec_check). '
       + `Иди по этапам и отмечай каждый (plc_stage_update): ${steps} → в конце предложи мне документацию. `
       + 'Среда — уже в решениях (project.md, факты pipeline): не выбирай её заново. '
       + 'Работай до конца этапа сам, не останавливайся на «сообщу результат». Чего нет в материалах и в решениях — '
