@@ -6,6 +6,7 @@ import { Conversation } from './chat.js';
 import { Preview } from './preview.js';
 import { Explorer, StorageView } from './explorer.js';
 import { ProjectsView } from './projects.js';
+import { compileCards } from './decisions.mjs';
 import { SignalCheckView } from './signalcheck.js';
 import { CanvasView, isProject } from './canvas.js';
 import { Composer } from './composer.js';
@@ -346,29 +347,25 @@ function compileInChat(conv, kind) {
     if (!x || !y) return false;
     return x === y || x.endsWith('/' + y) || y.endsWith('/' + x);
   };
-  const box = h('div', { class: 'pj-compile-q chat-compile', hidden: true });
-  (async () => {
-    const info = await api.projects.info(project.name);
-    const pl = info.pipeline || {};
-    const hmi = kind === 'hmi';
-    const stage = (pl.stages || []).find((x) => x.stage === (hmi ? 'hmi' : 'build'));
-    // экраны агент сам отмечает готовыми до компиляции инженером — для них карточка уходит по ответу (hmi_compiled)
-    const settled = hmi ? Boolean((pl.facts || {}).hmi_compiled) : stage && stage.state === 'done';
-    if (!stage || stage.skipped || settled) { box.remove(); return; }
-    const plan = await api.apps.plan(info.path, pl.facts || {}).catch(() => null);
-    const side = ((plan && plan.environment) || {})[kind === 'hmi' ? 'hmi' : 'plc'] || {};
+  const hmi = kind === 'hmi';
+  const outer = h('div', { class: 'chat-compile-units', hidden: true });
+  // одна карточка: side — среда и файл, ask(what) — текст агенту, title — шкаф («ПЛК 1») или ''
+  const card = (info, side, ask, title, name) => {
+    const box = h('div', { class: 'pj-compile-q chat-compile' });
     const open = side.ready && side.id ? { id: side.id, title: side.program, file: side.file } : null;
-    const program = side.program || COMPILE_LOGO[side.id] || (kind === 'hmi' ? 'среде панели' : 'среде контроллера');
+    const program = side.program || COMPILE_LOGO[side.id] || (hmi ? 'среде панели' : 'среде контроллера');
     const say = (what, label) => {
+      const text = ask(what);
+      if (!text) return;
       for (const b of box.querySelectorAll('button')) b.disabled = true;
-      send({ text: wrap([{ label: `${info.name} · ${label}`, text: info.prompts[what] }], ''), files: [] }, conv);
+      send({ text: wrap([{ label: `${info.name} · ${title ? `${title}: ` : ''}${label}`, text }], ''), files: [] }, conv);
     };
     const openApp = () => pane.projects.openIn(open);
     // лого — тоже кнопка «открыть в программе»; скомпилировали там — окно увидит след компиляции и скажет агенту само
     const seen = h('span', { class: 'compile-seen', hidden: true });
     if (open && api.apps.onCompiled) {
       const off = api.apps.onCompiled((ev) => {
-        // тот же формат — ещё не тот проект: у двух проектов может быть одна программа (Machine Expert)
+        // тот же формат — ещё не тот проект: у двух проектов (и у двух шкафов) может быть одна программа
         if (!ev || ev.id !== open.id || !box.isConnected || !sameFile(ev.file, open.file)) return;
         if (off) off();
         const at = new Date(ev.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
@@ -377,26 +374,53 @@ function compileInChat(conv, kind) {
         say(hmi ? 'hmiCompiled' : 'compiled', `скомпилировано в ${open.title}`);
       });
     }
+    const what = hmi ? `Экраны собраны — скомпилируйте в ${program}`
+      : title ? `${title}: проект собран — скомпилируйте в ${program}` : `Проект собран — скомпилируйте в ${program}`;
+    const here = !hmi && (!open || open.id === 'me') && side.id !== 'hawell' && ask('compileHere');
     box.append(open ? h('button', { class: 'logo-btn', title: `Открыть в ${open.title}`, onclick: openApp },
-      h('img', { class: 'logo', src: `img/format-${open.id}.svg`, alt: open.title })) : icon('code', 'sm'),
-      h('div', {}, h('b', { text: hmi ? `Экраны собраны — скомпилируйте в ${program}` : `Проект собран — скомпилируйте в ${program}` }),
-        h('span', { text: !open ? 'Файл для среды не найден в проекте: откройте его вручную и скажите, что вышло.'
-          : hmi ? 'Откройте, скомпилируйте и скажите, что вышло. Загрузить на панель можно прямо из среды.'
-            : open.id === 'me' ? 'Скомпилируйте здесь — или откройте (лого) и скомпилируйте в Machine Expert: окно увидит это само.'
-              : 'Откройте, скомпилируйте и скажите, что вышло. Подключиться к контроллеру можно прямо из среды.' }), seen),
-      h('div', { class: 'pj-compile-acts' },
-        !hmi && (!open || open.id === 'me') ? h('button', { class: 'btn sm', onclick: () => say('compileHere', 'скомпилировать здесь') },
-          icon('play', 'sm'), h('span', { text: 'Скомпилировать здесь' })) : null,
-        open ? h('button', { class: 'open-app', onclick: openApp },
-          h('img', { src: `img/format-${open.id}.svg`, alt: '' }), h('span', { text: `Открыть в ${open.title}` })) : null,
-        !hmi ? h('button', { class: 'btn sm', onclick: () => say('connect', 'подключиться к контроллеру') },
-          icon('globe', 'sm'), h('span', { text: 'Подключиться к контроллеру' })) : null,
-        h('button', { class: 'btn sm ok', onclick: () => say(hmi ? 'hmiCompiled' : 'compiled', hmi ? 'экраны скомпилированы' : 'скомпилировано без ошибок') }, icon('check', 'sm'), h('span', { text: 'Скомпилировалось' })),
-        h('button', { class: 'btn sm warn', onclick: () => say(hmi ? 'hmiCompileErrors' : 'compileErrors', 'ошибки компиляции') }, icon('alert', 'sm'), h('span', { text: 'Есть ошибки' }))));
-    box.hidden = false;
+      h('img', { class: 'logo', src: `img/format-${open.id}.svg`, alt: open.title }))
+      : side.id ? h('img', { class: 'logo', src: `img/format-${side.id}.svg`, alt: program }) : icon('code', 'sm'),
+    h('div', {}, h('b', { text: what }), name ? h('span', { text: name }) : null,
+      h('span', { text: !open ? 'Файл для среды не найден в проекте: откройте его вручную и скажите, что вышло.'
+        : hmi ? 'Откройте, скомпилируйте и скажите, что вышло. Загрузить на панель можно прямо из среды.'
+          : open.id === 'me' ? 'Скомпилируйте здесь — или откройте (лого) и скомпилируйте в Machine Expert: окно увидит это само.'
+            : 'Откройте, скомпилируйте и скажите, что вышло. Подключиться к контроллеру можно прямо из среды.' }), seen),
+    h('div', { class: 'pj-compile-acts' },
+      here ? h('button', { class: 'btn sm', onclick: () => say('compileHere', 'скомпилировать здесь') },
+        icon('play', 'sm'), h('span', { text: 'Скомпилировать здесь' })) : null,
+      open ? h('button', { class: 'open-app', onclick: openApp },
+        h('img', { src: `img/format-${open.id}.svg`, alt: '' }), h('span', { text: `Открыть в ${open.title}` })) : null,
+      !hmi && !title ? h('button', { class: 'btn sm', onclick: () => say('connect', 'подключиться к контроллеру') },
+        icon('globe', 'sm'), h('span', { text: 'Подключиться к контроллеру' })) : null,
+      h('button', { class: 'btn sm ok', onclick: () => say(hmi ? 'hmiCompiled' : 'compiled', hmi ? 'экраны скомпилированы' : 'скомпилировано без ошибок') }, icon('check', 'sm'), h('span', { text: 'Скомпилировалось' })),
+      h('button', { class: 'btn sm warn', onclick: () => say(hmi ? 'hmiCompileErrors' : 'compileErrors', 'ошибки компиляции') }, icon('alert', 'sm'), h('span', { text: 'Есть ошибки' }))));
+    return box;
+  };
+  (async () => {
+    const info = await api.projects.info(project.name);
+    const pl = info.pipeline || {};
+    const stage = (pl.stages || []).find((x) => x.stage === (hmi ? 'hmi' : 'build'));
+    // экраны агент сам отмечает готовыми до компиляции инженером — для них карточка уходит по ответу (hmi_compiled)
+    const settled = hmi ? Boolean((pl.facts || {}).hmi_compiled) : stage && stage.state === 'done';
+    if (!stage || stage.skipped || settled) { outer.remove(); return; }
+    const plan = await api.apps.plan(info.path, pl.facts || {}).catch(() => null);
+    const env = (plan && plan.environment) || {};
+    const units = (pl.units || []);
+    if (!hmi && units.length > 1) {
+      // два шкафа и больше: карточка на каждый, у каждого свой файл и свой ответ агенту (unit)
+      for (const c of compileCards(pl, env)) {
+        const asks = (info.prompts.units || {})[c.unit] || {};
+        outer.append(card(info, { id: c.id, program: c.program, ready: Boolean(c.open), file: c.open ? c.open.file : '' },
+          (what) => asks[what] || '', c.title, c.name));
+      }
+      if (!outer.childElementCount) { outer.remove(); return; }
+    } else {
+      outer.append(card(info, env[hmi ? 'hmi' : 'plc'] || {}, (what) => info.prompts[what] || '', '', ''));
+    }
+    outer.hidden = false;
     if (conv.id === S.current) stick();
-  })().catch(() => box.remove());
-  return box;
+  })().catch(() => outer.remove());
+  return outer;
 }
 
 async function newChat() {

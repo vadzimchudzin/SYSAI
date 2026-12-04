@@ -112,6 +112,18 @@ def test_the_export_writes_a_gpc_that_reads_back_as_the_il(tmp_path):
     assert back["matches_il"] is True and back["networks"] == got["rungs"] and back["comments"] >= 8
 
 
+def test_each_cabinet_gets_its_own_gpc_folder(tmp_path):
+    # 04.12: два шкафа на Haiwell — у каждого свой .gpc (hawell/PLC1, hawell/PLC2), окно находит файл шкафа по id
+    one = hawell.export(_spec(tmp_path), tmp_path, unit="PLC1")
+    two = hawell.export(_spec(tmp_path), tmp_path, unit="PLC2")
+    assert Path(one["gpc"]).parent == tmp_path / "hawell" / "PLC1"
+    assert Path(two["gpc"]).parent == tmp_path / "hawell" / "PLC2"
+    assert hawell.read_export(tmp_path, unit="PLC2")["gpc"]["matches_il"] is True
+    assert not (tmp_path / "hawell" / "io.csv").exists(), "общей папки на два шкафа нет"
+    with pytest.raises(hawell.HawellError, match="unit"):
+        hawell.export(_spec(tmp_path), tmp_path, unit="../x")
+
+
 def test_write_makes_a_gpc_from_networks_and_does_not_overwrite(tmp_path):
     p = tmp_path / "plc" / "Line.gpc"
     nets = [["LD X0", "OR M0", "ANI X1", "OUT M0"], ["LD M0", "TON T0, K50, 100ms"], ["LD T0", "OUT Y0"]]
@@ -233,7 +245,7 @@ def test_the_server_says_which_environment_it_is():
                          input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n",
                          capture_output=True, text=True, encoding="utf-8", timeout=120)
     got = json.loads(out.stdout.strip().splitlines()[0])["result"]
-    assert got["serverInfo"] == {"name": "haiwell-happy", "title": "Haiwell Happy (.gpc, LD)", "version": "1.9.1"}
+    assert got["serverInfo"] == {"name": "haiwell-happy", "title": "Haiwell Happy (.gpc, LD)", "version": "1.10.0"}
     assert "hawell_write" in got["instructions"] and "закрыт" not in got["instructions"]
 
 

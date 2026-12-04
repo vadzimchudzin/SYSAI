@@ -109,6 +109,61 @@ function detect(dir, { readdir = require('node:fs').readdirSync, stat = require(
   }));
 }
 
+// Шкафов на объекте два и больше (facts.units): у каждого свой файл проекта — `plc/<имя>-PLC1.project` у Machine
+// Expert, `hawell/PLC2/<имя>.gpc` у Haiwell (hawell_export с unit). Файл шкафа — тот, в пути которого стоит его id отдельным словом
+// (PLC1 не находит PLC10) и чей формат — среда этого шкафа. Один файл двум шкафам не достаётся. -> [{unit, title,
+// name, controller, id, program, file, ready}] в порядке units.
+const PROGRAM_FORMAT = { machine_expert: 'me', haiwell_happy: 'hawell' };
+function formatOfUnit(u) {
+  const byProgram = PROGRAM_FORMAT[String((u && u.program) || '')];
+  if (byProgram) return byProgram;
+  const c = String((u && u.controller) || '');
+  if (/haiwell|hawell|^(T|C|H|AT)\d{2}S/i.test(c)) return 'hawell';
+  if (/schneider|tm2|tm5|m2\d\d|m5\d\d|machine expert/i.test(c)) return 'me';
+  return '';
+}
+
+function unitFiles(dir, { readdir = require('node:fs').readdirSync } = {}) {
+  const out = [];
+  const walk = (base, depth) => {
+    let names;
+    try {
+      names = readdir(base, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of names.slice(0, 4000)) {
+      const full = path.join(base, ent.name);
+      if (ent.isDirectory()) {
+        if (depth > 0 && !SKIP.has(ent.name.toLowerCase())) walk(full, depth - 1);
+        continue;
+      }
+      const low = ent.name.toLowerCase();
+      for (const id of ['me', 'hawell']) if (FORMATS[id].exts.some((e) => low.endsWith(e))) out.push({ id, file: full });
+    }
+  };
+  walk(dir, 3);
+  return out;
+}
+
+function unitsEnvironment(units, files, root = '') {
+  const list = Array.isArray(units) ? units.filter((u) => u && u.id) : [];
+  if (list.length < 2) return [];
+  const taken = new Set();
+  return list.map((u) => {
+    const id = formatOfUnit(u);
+    const token = new RegExp(`(^|[^A-Za-z0-9])${String(u.id).replace(/[^A-Za-z0-9_]/g, '')}(?![0-9])`, 'i');
+    const rel = (f) => (root && f.startsWith(root) ? f.slice(root.length) : f);
+    const hit = (files || []).find((f) => f.id === id && !taken.has(f.file) && token.test(rel(f.file)));
+    if (hit) taken.add(hit.file);
+    return {
+      unit: String(u.id), title: String(u.title_short || u.id), name: String(u.title || ''),
+      controller: String(u.controller || ''), id, program: id ? FORMATS[id].title : '',
+      file: hit ? hit.file : '', ready: Boolean(hit && id),
+    };
+  });
+}
+
 // ONI открывает проект целиком, а .wcfg лежит в HMI/Frame/… — отдаём папку, в которой есть HMI.
 function projectRoot(id, file, stat = require('node:fs').statSync) {
   if (id !== 'oni') return file;
@@ -236,4 +291,5 @@ function listDir(dir) {
   }
 }
 
-module.exports = { FORMATS, IDS, VENDORS, LANGUAGES, COMPILED, format, candidates, detect, projectRoot, pasteScript, plan, environment, pickFor, compiledSince };
+module.exports = { FORMATS, IDS, VENDORS, LANGUAGES, COMPILED, format, candidates, detect, projectRoot, pasteScript, plan, environment, pickFor, compiledSince,
+  unitFiles, unitsEnvironment, formatOfUnit };
