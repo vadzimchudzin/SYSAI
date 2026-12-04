@@ -105,7 +105,7 @@
         ctx.fillStyle = `rgba(${node[0] | 0},${node[1] | 0},${node[2] | 0},${front ? .95 : .35})`; ctx.beginPath(); ctx.arc(p[0], p[1], 2.6 * p[3], 0, 6.283); ctx.fill();
         ctx.strokeStyle = `rgba(243,240,233,${front ? .18 : .06})`; ctx.beginPath(); ctx.arc(p[0], p[1], 7 * p[3], 0, 6.283); ctx.stroke();
         const side = p[0] > cx0 ? 1 : -1, w = a.el.offsetWidth, h = a.el.offsetHeight;
-        const lx = p[0] + side * 14, ly = clamp(p[1] - h / 2, 34, H - h - 34); const xx = side > 0 ? lx : lx - w;
+        const lx = p[0] + side * 14, ly = clamp(p[1] - h / 2, 34, H - h - 34); const xx = clamp(side > 0 ? lx : lx - w, 4, W - w - 4);
         ctx.strokeStyle = `rgba(243,240,233,${front ? .22 : .07})`; ctx.beginPath(); ctx.moveTo(p[0] + side * 7 * p[3], p[1]); ctx.lineTo(lx, p[1]); ctx.stroke();
         a.el.style.transform = `translate(${xx.toFixed(1)}px,${ly.toFixed(1)}px) scale(${(.86 + .14 * (1 - p[2]) / 2).toFixed(3)})`;
         a.el.style.opacity = (intro < 1.1 ? smooth((intro - .8) / .3) : 1) * (front ? 1 : .22); a.el.style.zIndex = front ? 5 : 1; });

@@ -105,3 +105,4 @@ html{scroll-behavior:smooth}
 .n-final h2{margin:14px 0 0;font-size:clamp(30px,4vw,48px);letter-spacing:-.03em;font-weight:500}
 .n-final p{max-width:520px;margin:16px auto 30px;color:var(--soft);line-height:1.55}
 @media (prefers-reduced-motion:reduce){.n-marq div{animation:none}.n-word{transition:none}}
+@media (max-width:640px){.n-hud-b.r,.n-hud-t.l,.n-ruler{display:none}.n-hud-b.l{left:12px}.n-hud-t.r{right:12px}.n-chip small{display:none}.n-chip{padding:5px 8px;font-size:11px}.n-stage{height:420px;min-height:0}.n-word{width:84%}}
