@@ -2776,6 +2776,28 @@ test('every renderer module parses (review #59: a lost brace stopped the whole w
   }
 });
 
+test('signal check: project I/O becomes bounded, timed demo paths, and custom maps are validated', async () => {
+  const { signalsFromSpec, normalizeSignalMap, pulseDuration, MAX_SIGNALS } = await import('../renderer/js/signal-map.mjs');
+  const spec = { project: { controller: 'TM241', panel: 'cMT', link: 'modbus_tcp' },
+    types: { conveyor: { title: 'Конвейер', out: ['run'] } },
+    mechanisms: [{ id: 'C1', type: 'conveyor', title: 'Конвейер 1', out: { run: 'DQ.Q1' }, in: { speed: 'DI.I2' }, timer_ms: 1500 }],
+    signals: [{ id: 'EStop', title: 'Аварийный стоп', dir: 'in', channel: '!DI.I5' }] };
+  const rows = signalsFromSpec(spec);
+  assert.deepEqual(rows.map((x) => [x.id, x.address, x.direction, x.timed]), [
+    ['C1-out-run', 'DQ.Q1', 'out', true], ['C1-in-speed', 'DI.I2', 'in', true], ['EStop', '!DI.I5', 'in', false],
+  ]);
+  assert.equal(pulseDuration({ timer_ms: 999999 }), 30000);
+  assert.equal(pulseDuration({ timer_ms: 1 }), 100);
+  assert.equal(normalizeSignalMap({ version: 1, protocol: 'Modbus TCP', signals: [{ id: 'run', address: 'Q1', timer_ms: 700 }] }).signals[0].durationMs, 700);
+  assert.throws(() => normalizeSignalMap({ version: 2, signals: [] }), /version 1/);
+  assert.equal(signalsFromSpec({ mechanisms: Array.from({ length: MAX_SIGNALS + 10 }, (_, i) => ({
+    id: `M${i}`, out: { run: `Q${i}` },
+  })) }).length, MAX_SIGNALS);
+  const view = fs.readFileSync(path.join(__dirname, '../renderer/js/signalcheck.js'), 'utf8');
+  assert.match(view, /Реальное соединение не подтверждено/);
+  assert.match(view, /выходы ПЛК не переключаются/);
+});
+
 test('the window waits for the agent lock on pipeline.json and takes over a stale one', async () => {
   const root = tmp();
   try {
