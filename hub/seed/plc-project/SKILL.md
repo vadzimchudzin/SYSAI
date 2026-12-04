@@ -1,7 +1,7 @@
 ---
 name: plc-project
 description: Проект автоматизации с нуля под ключ из папки «Проекты» окна «Агент SYSAI» — по ТЗ, схемам и чертежам решить контроллер, панель и связь (OPC UA или Modbus), написать программу ПЛК на ST, собрать и скомпилировать проект Machine Expert, собрать экраны панели с картинками из библиотеки и предложить документацию; а также разобрать готовый проект в стиль.
-version: 2.23.0
+version: 2.24.0
 ---
 # Проект под ключ: от материалов до скомпилированного ПЛК и экранов
 
@@ -199,7 +199,12 @@ Machine Expert или панели, `example` — образец стиля, `pi
   **У каждого контроллера своя спецификация** — `plc_spec_new {project_dir, unit: "PLC1"}` →
   `_work/spec/PLC1.spec.json` (контроллер, панель и связь в `project` уже из `facts.units`), затем `plc_channels`,
   `plc_spec_check` и `plc_generate` с тем же `unit` (Machine Expert → `_work/st/PLC1`); программа Haiwell — `hawell_export
-  {spec_file: _work/spec/PLC2.spec.json}`. Контроллер в `facts.units` пиши с модулями: «TM241CE40T + 2×TM3DI32K».
+  {spec_file: _work/spec/PLC2.spec.json, out_dir: <папка проекта>, unit: "PLC2"}` → `hawell/PLC2/<имя>.gpc`.
+  **У каждого шкафа свой файл проекта**, и в его имени — id шкафа: Machine Expert — `plc_project_build {src_dir:
+  _work/st/PLC1, out_file: plc/<имя>-PLC1.project}`, компиляция — `me_build {file: plc/<имя>-PLC1.project, src_dir:
+  _work/st/PLC1}`. Окно по этому id находит файл шкафа и ставит **карточку компиляции на каждый шкаф** с лого его
+  среды; ответ карточки («Скомпилировалось», «Есть ошибки», «Скомпилировать здесь») называет шкаф — отмечай
+  `plc_stage_update {stage: build, unit}` только ему. Общий `plc/<имя>.project` на два шкафа не собирай. Контроллер в `facts.units` пиши с модулями: «TM241CE40T + 2×TM3DI32K».
   Один раз прошёл этап — не начинай проект заново: `plc_stage_update` без stage покажет, где он.
 - **Модули расширения — экономно:** `hw_modules {controller, di, do, ai, ao}` — каналы процессора, на остаток
   модули его серии с запасом 10 %, лишних каналов меньше всего (на 12 входов — 16-канальный, не 32), предел модулей

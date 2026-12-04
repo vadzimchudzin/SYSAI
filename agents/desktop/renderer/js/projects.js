@@ -8,7 +8,7 @@
 import { choiceText } from './autotext.mjs';
 import { h, icon, clear, size, when, basename, kindIcon } from './dom.js';
 import { openMenu, toast } from './ui.js';
-import { decisions, compileCard, workBeforeDocs, uploadCard, finishCard, pipelineViewStamp } from './decisions.mjs';
+import { decisions, compileCards, workBeforeDocs, uploadCard, finishCard, pipelineViewStamp } from './decisions.mjs';
 
 const api = window.sysai;
 const STATE_TEXT = { todo: 'не начат', work: 'идёт', done: 'готов', problem: 'нужен инженер' };
@@ -429,27 +429,48 @@ export class ProjectsView {
 
   // «Компиляция»: the window does not compile. It opens the program of the controller with our project and asks the
   // person how it went; the answer goes to the agent — «да, окей», the next stage; errors, it goes through them.
+  // Два шкафа и больше — карточка на каждый: лого его среды, его файл, и ответ называет шкаф (unit), иначе агент
+  // гадал бы, какой шкаф скомпилирован (04.12).
   _compile(info, planned) {
     const box = h('div', { class: 'pj-compile', hidden: true });
     planned.then((plan) => {
       // The plan failed: there is no environment to lean on. An empty one would claim the project file
       // does not exist yet — the reason lives in the where-block, with a way to retry.
       if (!plan || plan.error) return;
-      const card = compileCard(info.pipeline, (plan && plan.environment) || {});
-      if (!card) return;
-      const send = (what) => this.ask(what);
-      box.append(h('div', { class: 'pj-compile-q' }, icon(card.state === 'problem' ? 'alert' : 'code', 'sm'),
-        h('div', {}, h('b', { text: card.state === 'problem' ? 'Компиляция не прошла' : `Компиляция в ${card.program}` }),
-          h('span', { text: card.open ? 'Откройте среду, скомпилируйте и скажите агенту, что вышло.'
-            : 'Файла проекта ещё нет: агент соберёт его, потом — компиляция в среде.' }))),
-      h('div', { class: 'pj-compile-acts' },
-        card.open ? h('button', { class: 'open-app', onclick: () => this.openIn(card.open) },
-          h('img', { src: `img/format-${card.open.id}.svg`, alt: '' }), h('span', { text: `Открыть ${card.open.title}` })) : null,
-        h('button', { class: 'btn sm ok', onclick: () => send('compiled') }, icon('check', 'sm'), h('span', { text: 'Скомпилировалось' })),
-        h('button', { class: 'btn sm warn', onclick: () => send('compileErrors') }, icon('alert', 'sm'), h('span', { text: 'Есть ошибки' }))));
+      const cards = compileCards(info.pipeline, (plan && plan.environment) || {});
+      if (!cards.length) return;
+      for (const card of cards) box.append(this._compileOne(info, card));
       box.hidden = false;
     });
     return box;
+  }
+
+  _compileOne(info, card) {
+    const unitAsk = card.unit && info.prompts && info.prompts.units && info.prompts.units[card.unit];
+    const send = (what, label) => {
+      if (!unitAsk) return this.ask(what);
+      if (!unitAsk[what] || !this.hooks.ask) return;
+      this.hooks.ask(unitAsk[what], { name: info.name, path: info.path, label: `${card.title}: ${label}` });
+    };
+    const logo = card.id ? h('img', { class: 'pj-compile-logo', src: `img/format-${card.id}.svg`, alt: card.program }) : icon('code', 'sm');
+    const head = card.unit
+      ? (card.state === 'problem' ? `${card.title}: компиляция не прошла` : `${card.title}: компиляция в ${card.program}`)
+      : (card.state === 'problem' ? 'Компиляция не прошла' : `Компиляция в ${card.program}`);
+    const hint = !card.open ? 'Файла проекта ещё нет: агент соберёт его, потом — компиляция в среде.'
+      : card.id === 'hawell' ? 'Откройте проект в Haiwell Happy, скомпилируйте и скажите агенту, что вышло.'
+        : 'Откройте среду, скомпилируйте и скажите агенту, что вышло.';
+    return h('div', { class: `pj-compile-unit${card.unit ? ' multi' : ''}` },
+      h('div', { class: 'pj-compile-q' },
+        card.open ? h('button', { class: 'logo-btn', type: 'button', title: `Открыть в ${card.open.title}`, onclick: () => this.openIn(card.open) }, logo) : logo,
+        h('div', {}, h('b', { text: head }), card.name ? h('span', { class: 'pj-compile-name', text: card.name }) : null,
+          h('span', { text: hint }))),
+      h('div', { class: 'pj-compile-acts' },
+        card.open ? h('button', { class: 'open-app', onclick: () => this.openIn(card.open) },
+          h('img', { src: `img/format-${card.open.id}.svg`, alt: '' }), h('span', { text: `Открыть ${card.open.title}` })) : null,
+        unitAsk && unitAsk.compileHere ? h('button', { class: 'btn sm', onclick: () => send('compileHere', 'скомпилировать здесь') },
+          icon('play', 'sm'), h('span', { text: 'Скомпилировать здесь' })) : null,
+        h('button', { class: 'btn sm ok', onclick: () => send('compiled', 'скомпилировано без ошибок') }, icon('check', 'sm'), h('span', { text: 'Скомпилировалось' })),
+        h('button', { class: 'btn sm warn', onclick: () => send('compileErrors', 'ошибки компиляции') }, icon('alert', 'sm'), h('span', { text: 'Есть ошибки' }))));
   }
 
   // «Выбор»: the menu of every controller, built by the window from the first pass (plc_units → facts.units choices):

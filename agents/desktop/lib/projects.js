@@ -818,6 +818,31 @@ async function storageFiles(cfg, item, list, limit = 3000) {
 // What the person sends to the agent with the buttons of a project. The work itself is the agent's (the skills
 // plc-project and project-docs with the tools plc-kit, machine-expert, ebpro-cmtp, pic-index, doc-kit); the folder
 // must be open to it for writing in SYSAI.
+// чем шкаф открывается и где его файлы: Machine Expert — _work/st/<id> и plc/<имя>-<id>.project, Haiwell — hawell/<id>/<имя>.gpc
+function unitCompile(name, where, u) {
+  const hw = u.program === 'haiwell_happy';
+  const who = `Шкаф ${u.title_short || u.id} (unit ${u.id}${u.title ? `, ${u.title}` : ''}${u.controller ? `, ${u.controller}` : ''}). `;
+  const files = hw
+    ? `Его проект Haiwell — hawell/${u.id}/*.gpc (hawell_export {spec_file: _work/spec/${u.id}.spec.json, out_dir: <папка проекта>, unit: "${u.id}"}). `
+    : `Его программа — _work/st/${u.id}, файл проекта — plc/<имя>-${u.id}.project. `;
+  const mark = `Этап отмечай только для этого шкафа: plc_stage_update {stage: build, unit: "${u.id}"}; другие шкафы не трогай. `;
+  const head = `Проект «${name}», навык plc-project. ${where}\n${who}${files}`;
+  return {
+    compiled: `${head}Да, окей: я скомпилировал программу этого шкафа в ${hw ? 'Haiwell Happy' : 'среде'} — ошибок нет. `
+      + (hw ? '' : `Если я что-то правил в среде и сохранил — сначала перечитай его файл проекта и перенеси правки в _work/st/${u.id}. `)
+      + `${mark}Отметь «Компиляцию» этого шкафа готовой (state done) и переходи к этапу next.`,
+    compileErrors: `${head}Компиляция программы этого шкафа не прошла — есть ошибки. ${mark}`
+      + 'Отметь его «Компиляцию» как problem, спроси меня текст ошибок'
+      + (hw ? ' (Haiwell Happy скриптом не компилируется; сам файл проверь hawell_check)'
+        : ` (или прочитай их me_build по его файлу с src_dir: _work/st/${u.id}, если Machine Expert на этом ПК есть)`)
+      + ', разбери каждую, исправь программу этого шкафа и собери его файл заново; потом я скомпилирую ещё раз.',
+    compileHere: hw ? '' : `${head}Скомпилируй программу этого шкафа сам: me_find — есть ли Machine Expert на этом ПК; `
+      + `есть — me_build {file: plc/<имя>-${u.id}.project, src_dir: _work/st/${u.id}}, ошибки разбери по файлу и строке, `
+      + `исправь, собери его файл заново и компилируй снова до нуля ошибок. ${mark}Ноль — отметь «Компиляцию» этого шкафа `
+      + 'готовой. Machine Expert нет — скажи мне, я скомпилирую в самой программе.',
+  };
+}
+
 function prompts(info) {
   // what each material is for, when somebody said so: the agent need not guess which file is the template
   const said = (info.sources || []).filter((x) => x.role !== 'material');
@@ -962,6 +987,9 @@ function prompts(info) {
         + 'Machine Expert: генератор пишет ST, LD для него пока не генерируется — так и скажи; Haiwell: только LD, hawell_export пишет проект .gpc'),
       style: ask('стиль проекта', 'навыки style-… в Хабе: hub_search; нет — предложи разобрать готовый проект'),
     },
+    // «Компиляция» шкафа: карточка у каждого шкафа своя, и ответ называет шкаф, его папку программы и файл проекта.
+    // Общее «скомпилировалось» при двух шкафах не годится: plc_stage_update без unit его отклонит (04.12).
+    units: Object.fromEntries((pl.units || []).map((u) => [u.id, unitCompile(info.name, where, u)])),
     stage: (stage, unit = '') => {
       const s = pl.stages.find((x) => x.stage === stage);
       if (!s) return '';

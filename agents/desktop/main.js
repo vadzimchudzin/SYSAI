@@ -1343,8 +1343,11 @@ function ipc() {
   // «Где и что будет»: что открывается (detect) и какая программа отвечает названному железу (environment) — одной
   // выдачей, чтобы окно не выбирало программу само.
   handle('apps:plan', (dir, facts) => {
-    const openers = apps.detect(need(dir));
-    return { openers, environment: apps.environment(facts || {}, openers) };
+    const root = need(dir);
+    const openers = apps.detect(root);
+    const units = facts && Array.isArray(facts.units) && facts.units.length > 1
+      ? apps.unitsEnvironment(facts.units, apps.unitFiles(root), root) : [];
+    return { openers, environment: { ...apps.environment(facts || {}, openers), units } };
   });
   handle('apps:open', async (id, file) => { const r = await openInApp(String(id || ''), file); watchCompile(r); return r; });
   ipcMain.on('canvas:pointer', (event, p) => {

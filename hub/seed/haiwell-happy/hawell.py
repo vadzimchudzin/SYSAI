@@ -705,8 +705,23 @@ def gpc_bytes(prog: dict) -> bytes:
         raise HawellError(f"программа не укладывается в .gpc: {exc}") from exc
 
 
-def export(spec_file, out_dir) -> dict:
-    """Пишет папку hawell/ из спецификации проекта. Возвращает, что записано и с какими замечаниями."""
+UNIT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}$")
+
+
+def _folder(out_dir, unit=None) -> pathlib.Path:
+    """hawell/ проекта; у шкафа объекта из нескольких (unit PLC2) — своя папка hawell/PLC2."""
+    folder = pathlib.Path(str(out_dir)) / FOLDER
+    unit = str(unit or "").strip()
+    if not unit:
+        return folder
+    if not UNIT_RE.match(unit):
+        raise HawellError(f"unit — id шкафа (PLC1, PLC2…), а не «{unit}»")
+    return folder / unit
+
+
+def export(spec_file, out_dir, unit=None) -> dict:
+    """Пишет папку hawell/ из спецификации проекта (у шкафа unit — hawell/<unit>/). Возвращает, что записано и с
+    какими замечаниями."""
     spec_path = pathlib.Path(str(spec_file))
     if not spec_path.is_file():
         raise HawellError(f"нет файла спецификации: {spec_path} (его делает plc_spec)")
@@ -714,8 +729,8 @@ def export(spec_file, out_dir) -> dict:
         spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
     except ValueError as exc:
         raise HawellError(f"спецификация не читается как JSON: {exc}") from exc
+    folder = _folder(out_dir, unit)
     prog = build(spec)
-    folder = pathlib.Path(str(out_dir)) / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     project = gpc_bytes(prog)
     files = {"program.il": il_text(prog), "program.ld.txt": ladder_text(prog), "io.csv": io_csv(prog),
@@ -732,9 +747,9 @@ def export(spec_file, out_dir) -> dict:
             "notes": prog["notes"]}
 
 
-def read_export(out_dir) -> dict:
+def read_export(out_dir, unit=None) -> dict:
     """Обратное чтение того, что записали: адреса и сигналы из io.csv — чтобы проверить, что файл читается."""
-    folder = pathlib.Path(str(out_dir)) / FOLDER
+    folder = _folder(out_dir, unit)
     csv_file = folder / "io.csv"
     if not csv_file.is_file():
         raise HawellError(f"нет {csv_file}: сначала haw_export")

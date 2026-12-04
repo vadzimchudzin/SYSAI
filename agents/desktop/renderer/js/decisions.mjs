@@ -106,6 +106,40 @@ export function compileCard(pl, env = {}) {
   };
 }
 
+// «Компиляция» по шкафам: у двух и более шкафов — карточка на каждый, со своей средой (лого Machine Expert или
+// Haiwell Happy) и своим файлом (env.units — apps.unitsEnvironment). Карточка шкафа видна, пока его «Компиляция»
+// не готова и до неё дошло: она в работе или с ошибками, программа шкафа готова, или следующий шаг — его сборка.
+// Один шкаф — прежняя одна карточка без unit. -> [{unit, title, name, state, program, id, open}]
+export function compileCards(pl, env = {}) {
+  const stages = (pl && pl.stages) || [];
+  const build = stages.find((s) => s.stage === 'build');
+  const units = (pl && pl.units) || [];
+  if (units.length < 2) {
+    const one = compileCard(pl, env);
+    if (!one) return [];
+    const plc = env.plc || {};
+    return [{ unit: '', title: '', name: '', id: plc.id || '', ...one }];
+  }
+  if (!build || build.skipped) return [];
+  const plcStage = stages.find((s) => s.stage === 'plc');
+  const seen = Array.isArray(env.units) ? env.units : [];
+  const out = [];
+  for (const u of units) {
+    const row = (build.units || []).find((x) => x.unit === u.id) || { state: 'todo' };
+    if (row.state === 'done') continue;
+    const prog = plcStage && !plcStage.skipped ? ((plcStage.units || []).find((x) => x.unit === u.id) || {}).state : 'done';
+    const reached = row.state === 'work' || row.state === 'problem' || prog === 'done'
+      || (pl.next === 'build' && pl.next_unit === u.id);
+    if (!reached) continue;
+    const e = seen.find((x) => x.unit === u.id) || {};
+    const id = e.id || (u.program === 'haiwell_happy' ? 'hawell' : u.program === 'machine_expert' ? 'me' : '');
+    const program = e.program || (id === 'hawell' ? 'Haiwell Happy' : id === 'me' ? 'EcoStruxure Machine Expert' : u.program_title || 'среда контроллера');
+    out.push({ unit: u.id, title: u.title_short || u.id, name: [u.title, u.controller].filter(Boolean).join(' · '),
+      state: row.state, program, id, open: e.ready && e.file && id ? { id, title: program, file: e.file } : null });
+  }
+  return out;
+}
+
 // «Работа до документов сделана»: у объёма «только ПЛК» это компиляция, у полного и «только экраны» — экраны.
 // Считаем по последнему не пропущенному объёмом этапу до документов: так «только ПЛК» предлагает документы после
 // сборки, а не ждёт экранов, которых в этом объёме нет.

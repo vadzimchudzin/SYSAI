@@ -14,10 +14,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hawell  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "1.9.1"
+VERSION = "1.10.0"
 PATH = {"type": "string", "description": r"Файл проекта Haiwell Happy (.gpc), например C:\Projects\line\plc\Line.gpc"}
 SPEC = {"type": "string", "description": r"Файл спецификации проекта (_work\spec\project.spec.json) — его делает plc_spec"}
 OUT = {"type": "string", "description": r"Папка проекта, куда положить hawell/, например C:\Projects\line"}
+UNIT = {"type": "string", "description": "Шкаф объекта из нескольких (PLC1, PLC2…): проект ложится в hawell/<unit>/, "
+        "у каждого шкафа свой .gpc. Один шкаф — не нужен."}
 INSTRUCTIONS = (
     "Программа контроллера Haiwell Happy (.gpc, язык LD). hawell_info читает .gpc: проект, контроллер и модули "
     "(DI/DO/AI/AQ с первыми адресами X/Y), блоки (основные, подпрограммы, прерывания), программу по сетям списком "
@@ -71,11 +73,11 @@ TOOLS = [
         "Пишет папку hawell/ рядом с проектом: <проект>.gpc — готовый проект Haiwell Happy (программа, подписи "
         "адресов, заголовки сетей; открывается File → Open), program.il (та же программа списком инструкций), "
         "program.ld.txt (лестница текстом), io.csv (сигналы и адреса), comments.txt и README.txt.",
-        {"spec_file": SPEC, "out_dir": OUT}, ("spec_file", "out_dir")),
+        {"spec_file": SPEC, "out_dir": OUT, "unit": UNIT}, ("spec_file", "out_dir")),
     _ro("hawell_read", "Прочитать записанный экспорт",
         "Обратное чтение hawell/: адреса из io.csv (адрес один на сигнал), инструкции program.il, и .gpc — "
         "прочитанный обратно и сверенный с program.il (`gpc.matches_il`).",
-        {"out_dir": OUT}, ("out_dir",)),
+        {"out_dir": OUT, "unit": UNIT}, ("out_dir",)),
     _ro("hawell_models", "Контроллер Haiwell по моделям в тексте",
         "Находит в тексте (ТЗ, спецификация, перечень оборудования) модели Haiwell по справочнику самой среды Happy "
         "— процессор и модули, и кириллицей «Т60S0Т»: число входов и выходов, адреса X/Y каждого модуля, строку для "
@@ -163,9 +165,9 @@ def _call(name, args):
             return _both({"project": prog["project"], "rungs": prog["rungs"], "io": prog["io"],
                           "notes": prog["notes"], "il": hawell.il_text(prog)})
         if name == "hawell_export":
-            return _both(hawell.export(args["spec_file"], args["out_dir"]))
+            return _both(hawell.export(args["spec_file"], args["out_dir"], args.get("unit")))
         if name == "hawell_read":
-            return _both(hawell.read_export(args["out_dir"]))
+            return _both(hawell.read_export(args["out_dir"], args.get("unit")))
         if name == "hawell_models":
             return _both(hawell.models(args["text"]))
         if name == "hawell_write":

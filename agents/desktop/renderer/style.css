@@ -1005,3 +1005,11 @@ html[data-theme="light"] .conv > .tools .tool { background: transparent; }
 /* служебные карточки окна (итог роя, «продолжай», предохранитель) — холодный тон, тише сообщений человека */
 .auto-card { background: var(--act-bg); box-shadow: inset 0 0 0 1px var(--act-line); }
 .auto-card > summary .ico, .auto-card > summary svg { color: var(--sblue); }
+/* «Компиляция» по шкафам (04.12): карточка на каждый шкаф, лого его среды — как плитки «Выбора» */
+.pj-compile-unit { display: flex; flex-direction: column; gap: 8px; }
+.pj-compile-unit.multi + .pj-compile-unit.multi { border-top: 1px solid var(--line); padding-top: 9px; }
+.pj-compile-unit .logo-btn { flex: none; padding: 2px; border: 0; border-radius: 8px; background: none; cursor: pointer; }
+.pj-compile-unit .logo-btn:hover { box-shadow: inset 0 0 0 1px var(--line2); background: var(--bg); }
+.pj-compile-logo { display: block; width: 34px; height: 34px; border-radius: 7px; flex: none; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); padding: 3px; }
+.pj-compile-q .pj-compile-name { color: var(--soft); font-size: 11.5px; }
+.chat-compile-units { display: flex; flex-direction: column; gap: 6px; }

@@ -2,7 +2,7 @@
 name: haiwell-happy
 kind: mcp
 description: Проект контроллера Haiwell Happy (.gpc) — читает и пишет. Из спецификации проекта собирает готовый .gpc (программа LD, подписи адресов, заголовки сетей), который открывает Haiwell Happy, плюс список инструкций, лестницу и таблицу адресов X/Y/M/T/V для чтения и диффа. Читает чужой .gpc — программу по сетям и подписи.
-version: 1.9.1
+version: 1.10.0
 run: python server.py
 platform: any
 tools: hawell_models, hawell_program, hawell_export, hawell_read, hawell_write, hawell_info, hawell_check
@@ -26,7 +26,7 @@ CRC-16/MODBUS; программа — поток инструкций с код�
 |---|---|
 | `hawell_models` | модели Haiwell в тексте ТЗ или перечня (и кириллицей «Т60S0Т») по справочнику Happy: процессор, модули, их входы-выходы и адреса X/Y, строка для `project.controller`. Нет моделей — не Haiwell. |
 | `hawell_program` | собирает программу из `project.spec.json` и показывает: сети списком инструкций, таблицу сигналов и адресов, замечания. Ничего не пишет. |
-| `hawell_export` | пишет папку `hawell/`: **`<проект>.gpc`** (готовый проект — File → Open), `program.il` (та же программа текстом), `program.ld.txt` (лестница), `io.csv` (сигнал → адрес), `comments.txt`, `README.txt`. |
+| `hawell_export` | пишет папку `hawell/` (шкаф объекта из нескольких — `unit: "PLC2"` → `hawell/PLC2/`, у каждого шкафа свой `.gpc`): **`<проект>.gpc`** (готовый проект — File → Open), `program.il` (та же программа текстом), `program.ld.txt` (лестница), `io.csv` (сигнал → адрес), `comments.txt`, `README.txt`. |
 | `hawell_read` | читает записанное обратно: адреса из `io.csv` (один адрес — один сигнал), инструкции `program.il`, и `.gpc` — прочитанный и сверенный с `program.il` (`gpc.matches_il`). |
 | `hawell_write` | пишет `.gpc` из сетей IL (`networks` — один блок) или блоков (`blocks` — блок на механизм) под контроллер (`controller: "T60S0T + H40DI"`; процессор и модули попадают в «Hardware configuration» Happy с адресами X/Y; температурные, специальные модули и модули связи — пока ошибка), + подписи адресов и заголовки сетей; сразу читает обратно. Существующий файл — только с `overwrite: true`. |
 | `hawell_info` | читает `.gpc`: версия формата, проект, блоки и в каждом — сети списком инструкций, подписи, заголовки сетей. |

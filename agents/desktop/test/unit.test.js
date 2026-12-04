@@ -2433,7 +2433,7 @@ test('a failure of the environment plan is shown, not swallowed', () => {
   // Блоки, что читают план, обязаны проверить plan.error раньше, чем превращать его в пустое окружение:
   // иначе дерево рисует все строки как «не выбран», а карточка компиляции врёт, что файла проекта нет.
   // Guard обязан стоять до вызова decisions()/compileCard(): ниже — он уже ничего не защищает.
-  for (const [block, use] of [['_decisions(info, planned)', 'decisions('], ['_compile(info, planned)', 'compileCard(']]) {
+  for (const [block, use] of [['_decisions(info, planned)', 'decisions('], ['_compile(info, planned)', 'compileCards(']]) {
     const at = js.indexOf(block);
     assert.ok(at >= 0, block);
     const body = js.slice(at, js.indexOf('return box;', at));
@@ -3653,4 +3653,64 @@ test('swarm panel never appends null (no «null» under the counters)', () => {
   const src = fs.readFileSync(path.join(__dirname, '../renderer/js/swarm.js'), 'utf8');
   assert.match(src, /this\.box\.append\(\.\.\.\[[\s\S]*this\.drawCell\(\),[\s\S]*\]\.filter\(Boolean\)\);/);
   assert.ok(!/this\.box\.append\(\n\s+h\('div', \{ class: 'swarm-q-said'/.test(src));
+});
+
+// 04.12: два шкафа — карточка «Компиляция» на каждый, со своей средой и своим файлом; ответ называет шкаф. Прежде
+// карточка была одна на проект, «Скомпилировать здесь» вела агента в общую _work/st, а «Скомпилировалось» отмечало
+// этап без unit — plc_stage_update при двух шкафах такое отклоняет, и агент гадал, какой шкаф скомпилирован.
+test('two cabinets get a compile card each, with their own program, file and answer', async () => {
+  const { compileCards } = await import('../renderer/js/decisions.mjs');
+  const root = tmp();
+  try {
+    const dir = path.join(root, 'p');
+    fs.mkdirSync(path.join(dir, 'plc'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'hawell', 'PLC2'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'hawell', 'PLC20'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'plc', 'Line-PLC1.project'), 'x');
+    fs.writeFileSync(path.join(dir, 'plc', 'Line-PLC10.project'), 'x');
+    fs.writeFileSync(path.join(dir, 'hawell', 'PLC20', 'Other.gpc'), 'x');
+    fs.writeFileSync(path.join(dir, 'hawell', 'PLC2', 'Line.gpc'), 'x');
+    const units = [
+      { id: 'PLC1', title: 'Протравливание', controller: 'TM241CE40R', program: 'machine_expert' },
+      { id: 'PLC2', title: 'Очистка', controller: 'T60S0T', program: 'haiwell_happy' }];
+    fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({
+      stages: { materials: { state: 'done' }, decisions: { state: 'done' } },
+      facts: { scope: 'plc', order: 'parallel', units },
+      units: { PLC1: { plc: { state: 'done' }, build: { state: 'problem' } }, PLC2: { plc: { state: 'done' } } } }));
+    const pl = projectPipeline(dir);
+    const seen = apps.unitsEnvironment(pl.facts.units, apps.unitFiles(dir), dir);
+    assert.deepEqual(seen.map((u) => [u.unit, u.id, path.relative(dir, u.file).split(path.sep).join('/')]),
+      [['PLC1', 'me', 'plc/Line-PLC1.project'], ['PLC2', 'hawell', 'hawell/PLC2/Line.gpc']],
+      'файл шкафа — по его id отдельным словом и по его среде: PLC1 не берёт PLC10, PLC2 не берёт PLC20');
+    assert.deepEqual(apps.unitsEnvironment([units[0]], apps.unitFiles(dir), dir), [], 'один шкаф — прежняя одна карточка');
+    const cards = compileCards(pl, { units: seen });
+    assert.deepEqual(cards.map((c) => [c.unit, c.title, c.state, c.id, c.program, Boolean(c.open)]),
+      [['PLC1', 'ПЛК 1', 'problem', 'me', 'EcoStruxure Machine Expert', true], ['PLC2', 'ПЛК 2', 'todo', 'hawell', 'Haiwell Happy', true]]);
+    assert.match(cards[1].name, /Очистка · T60S0T/);
+    // скомпилированный шкаф карточку теряет, другой — остаётся
+    fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({
+      stages: { materials: { state: 'done' }, decisions: { state: 'done' } }, facts: { scope: 'plc', units },
+      units: { PLC1: { plc: { state: 'done' }, build: { state: 'done' } }, PLC2: { plc: { state: 'work' } } } }));
+    const later = projectPipeline(dir);
+    assert.deepEqual(compileCards(later, { units: seen }).map((c) => c.unit), [], 'PLC2 ещё пишет программу — рано');
+    // ответы — свои у каждого шкафа: его папка, его файл и unit в plc_stage_update
+    const pr = projectPrompts({ name: 'p', path: dir, pipeline: pl, sources: [] });
+    assert.deepEqual(Object.keys(pr.units), ['PLC1', 'PLC2']);
+    assert.match(pr.units.PLC1.compileHere, /me_build \{file: plc\/<имя>-PLC1\.project, src_dir: _work\/st\/PLC1\}/);
+    assert.match(pr.units.PLC1.compiled, /plc_stage_update \{stage: build, unit: "PLC1"\}/);
+    assert.equal(pr.units.PLC2.compileHere, '', 'Haiwell Happy скриптом не компилируется — кнопки нет');
+    assert.match(pr.units.PLC2.compileErrors, /unit: "PLC2"/);
+    assert.match(pr.units.PLC2.compiled, /hawell\/PLC2\//);
+    assert.doesNotMatch(pr.units.PLC2.compiled, /PLC1/, 'ответ одного шкафа другого не трогает');
+    // окно и чат рисуют карточки по шкафам и шлют их ответы
+    const js = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'projects.js'), 'utf8');
+    assert.match(js, /info\.prompts\.units\[card\.unit\]/);
+    assert.match(js, /img\/format-\$\{card\.id\}\.svg/, 'лого среды шкафа');
+    const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'app.js'), 'utf8');
+    assert.match(app, /compileCards\(pl, env\)/);
+    const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+    assert.match(main, /apps\.unitsEnvironment\(facts\.units, apps\.unitFiles\(root\), root\)/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
