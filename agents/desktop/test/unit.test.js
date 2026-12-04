@@ -3566,3 +3566,54 @@ test('ожидание автопродолжения не пишет в гет�
   assert.ok(!/\.waiting\s*=[^=]/.test(app + comp), 'никаких присваиваний conv.waiting');
   assert.match(app, /conv\.autoWait = \{ text: why/);
 });
+
+// Owner 04.12: «что бы он не ходил кругами по 1000 раз». The same tool answering the same error is a loop: after
+// SAME_FAIL calls the turn is stopped and one correction goes to the agent; after it, STOP_FAIL more — a full stop.
+test('loop guard: the same error again and again steers once, then stops; a good call or a new error breaks it', async () => {
+  const { LoopGuard, SAME_FAIL, STOP_FAIL, AUTO_LIMIT, failSig, normError, steerText } = await import('../renderer/js/loopguard.mjs');
+  const err = (ch) => ({ status: 'completed', title: 'mcp__plc_kit__plc_project_build: /p', rawInput: {},
+    content: [{ type: 'content', content: { type: 'text', text: `ОШИБКА (plc-kit/plc_project_build): канал DI.I${ch} привязан к двум сигналам\n[SYSAI: сервер работает]` } }] });
+  const ok = { status: 'completed', title: 'read_file: a.json', rawInput: {}, content: [] };
+  assert.equal(failSig(ok), '');
+  assert.equal(failSig(err(7)), failSig(err(9)), 'номер канала не делает ошибку новой');
+  assert.equal(normError('C:\\Users\\x\\a.project не найден, строка 12'), '<путь> не найден, строка #');
+  const g = new LoopGuard();
+  for (let i = 1; i < SAME_FAIL; i++) assert.equal(g.onTool(err(i)).action, 'none');
+  const r = g.onTool(err(5));
+  assert.equal(r.action, 'steer');
+  assert.match(steerText(r.sig, r.count), /plc_project_build .*одной и той же ошибкой/);
+  for (let i = 1; i < STOP_FAIL; i++) assert.equal(g.onTool(err(i)).action, 'none');
+  assert.equal(g.onTool(err(1)).action, 'stop');
+  assert.equal(g.autoAllowed(), false, 'после остановки окно само агенту не пишет');
+  g.reset();   // the person wrote
+  assert.equal(g.autoAllowed(), true);
+  g.onTool(err(1)); g.onTool(err(2)); g.onTool(ok);
+  assert.equal(g.onTool(err(3)).action, 'none', 'удачный вызов между ошибками рвёт цепочку');
+  g.onTool({ ...err(1), content: [{ type: 'content', content: { type: 'text', text: 'ОШИБКА (plc-kit/plc_project_build): нет файла' } }] });
+  assert.equal(g.onTool(err(1)).action, 'none', 'другая ошибка — новая цепочка');
+  assert.equal(g.onTool({ status: 'in_progress', title: 'x' }).action, 'none');
+  // the window writes to the agent by itself at most AUTO_LIMIT times; a stage marked done is real progress
+  const a = new LoopGuard();
+  for (let i = 0; i < AUTO_LIMIT; i++) { assert.ok(a.autoAllowed()); a.noteAuto(); }
+  assert.equal(a.autoAllowed(), false);
+  a.onTool({ status: 'completed', title: 'mcp__plc_kit__plc_stage_update: /p', rawInput: { stage: 'plc', state: 'done' }, content: [] });
+  assert.equal(a.autoAllowed(), true, 'закрытый этап — шаг вперёд, счёт заново');
+});
+
+test('loop guard is wired into the window: every finished call is judged once, nudges and retries go through it', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../renderer/js/app.js'), 'utf8');
+  const chat = fs.readFileSync(path.join(__dirname, '../renderer/js/chat.js'), 'utf8');
+  assert.match(chat, /if \(t\.judged \|\| \(st !== 'completed' && st !== 'failed'\)\) return;/);
+  assert.match(app, /onToolDone: \(c, data\) => onToolDone\(c, data\)/);
+  assert.match(app, /function autoSend\(conv, text, delay = 600, why = ''\) \{\n  if \(!autoAllowed\(conv\)\) return;/);
+  assert.match(app, /if \(conv\.guard\) conv\.guard\.reset\(\);/, 'человек написал — предохранитель заново');
+  assert.match(app, /if \(conv\.guard && conv\.guard\.stopped\) return true;/);
+});
+
+// Owner 04.12, the swarm window: while the cells worked and none was picked it printed «null» under the counters —
+// a native append() writes null as text. Only real nodes go into the panel.
+test('swarm panel never appends null (no «null» under the counters)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../renderer/js/swarm.js'), 'utf8');
+  assert.match(src, /this\.box\.append\(\.\.\.\[[\s\S]*this\.drawCell\(\),[\s\S]*\]\.filter\(Boolean\)\);/);
+  assert.ok(!/this\.box\.append\(\n\s+h\('div', \{ class: 'swarm-q-said'/.test(src));
+});

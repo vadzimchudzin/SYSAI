@@ -16,6 +16,7 @@ import { reserveSend, releaseSend } from './send-lock.mjs';
 import { split as splitChips, wrap } from './chips.mjs';
 import { enqueue, dequeue, next as nextQueued, release as releaseQueue, hold, restore, heldReport, forget, messagesWaiting } from './queue.mjs';
 import { applyAllowed, liveLine } from './combs.mjs';
+import { LoopGuard, steerText, stopNotice, autoLimitNotice } from './loopguard.mjs';
 import { failedTurn, shouldNudge, nudgesAfterTurn, projectInWork, shouldRetry, sessionLost, MAX_NUDGES, MAX_RETRIES, RETRY_DELAYS_MS, NUDGE_TEXT, RETRY_TEXT, CUT_TEXT } from './keepgoing.mjs';
 import { shouldResume, briefOf, resumeText } from './resume.mjs';
 import { planFromStages } from './livebar.mjs';
@@ -117,7 +118,9 @@ function makeConv(id) {
     copy: (text) => api.clipboard.write(text).then(() => toast('Скопировано', 'ok', 1500)),
     onRecord: () => saveConv(conv),
     compileCard: (kind) => compileInChat(conv, kind),
+    onToolDone: (c, data) => onToolDone(c, data),
   });
+  conv.guard = new LoopGuard();
   // очередь, застигнутая падением агента: вернулась в тот же разговор и ждёт человека, а не уходит сама
   const held = restore(id);
   if (held && held.length) {
@@ -521,6 +524,9 @@ async function send({ text, files }, target = null, { auto = false } = {}) {
     conv.retries = 0;
     conv.autoGen = (conv.autoGen || 0) + 1;
     conv.autoWait = null;
+    conv.loopSteer = '';
+    conv.loopNoticed = false;
+    if (conv.guard) conv.guard.reset();
   }
   // Хозяин пишет своему агенту: если агент сейчас помогает команде — сразу назад к хозяину. Сессия помощника
   // останавливается, сервер передаёт его часть другим агентам отдела; затем сообщение уходит как обычно.
@@ -632,7 +638,16 @@ async function sendOwned({ text, files }, conv) {
     // ход прошёл (или успел поработать) — счёт повторов после ошибок заново
     if (acted || (stopReason !== 'error' && !failedTurn(lastAgentText(conv)))) conv.retries = 0;
     if (stopReason === 'end_turn' || acted) conv.sessionRetried = false;
+    if (conv.loopSteer) {
+      // круг одинаковых ошибок: вместо «продолжай» — одна поправка (очередь человека важнее — она уходит первой)
+      const steer = conv.loopSteer;
+      conv.loopSteer = '';
+      if ((conv.queue || []).length) drainQueue(conv, 'end_turn');
+      else autoSend(conv, steer, 800);
+      return true;
+    }
     drainQueue(conv, stopReason);
+    if (conv.guard && conv.guard.stopped) return true;
     if (!wakeAfterSwarm(conv, stopReason)) keepGoing(conv, stopReason);
     return true;
   } catch (err) {
@@ -650,6 +665,7 @@ function lastAgentText(conv) {
 
 // Окно само продолжает разговор. Пока ждёт, строка над полем говорит, что и когда (livebar.mjs: wait) — не тишина.
 function autoSend(conv, text, delay = 600, why = '') {
+  if (!autoAllowed(conv)) return;
   const gen = conv.autoGen || 0;
   if (why) {
     conv.autoWait = { text: why, at: Date.now() + delay };
@@ -661,8 +677,46 @@ function autoSend(conv, text, delay = 600, why = '') {
     conv.autoWait = null;
     if (conv.id === S.current && composer) composer.drawLive();
     if (conv.running || S.convs.get(conv.id) !== conv || (conv.queue || []).length) return;
+    if (!autoAllowed(conv)) return;
+    if (conv.guard) conv.guard.noteAuto();
     send({ text, files: [] }, conv, { auto: true });
   }, delay);
+}
+
+// Предохранитель от кругов (loopguard.mjs): окно само пишет агенту не бесконечно, и не после остановки за круг.
+function autoAllowed(conv) {
+  if (!conv.guard || conv.guard.autoAllowed()) return true;
+  if (!conv.loopNoticed) {
+    conv.loopNoticed = true;
+    conv.notice(conv.guard.stopped ? 'Агент ждёт вас: остановлен за круг одинаковых ошибок.' : autoLimitNotice(), 'warn');
+  }
+  return false;
+}
+
+// Инструмент кончил работу: та же ошибка подряд — ход останавливается, агенту уходит поправка; не помогла — стоп.
+function onToolDone(conv, data) {
+  if (!conv.running || !conv.guard) return;
+  const r = conv.guard.onTool(data);
+  if (r.action === 'none') return;
+  if (r.action === 'steer') {
+    conv.loopSteer = steerText(r.sig, r.count);
+    conv.notice(`Агент ${r.count} раза подряд получил одну ошибку — останавливаю ход и говорю сменить подход.`, 'warn');
+  } else {
+    conv.loopSteer = '';
+    conv.loopNoticed = true;
+    conv.notice(stopNotice(r.sig), 'warn');
+  }
+  cancelTurn(conv);
+}
+
+function cancelTurn(conv) {
+  for (const reqId of [...conv.asks.keys()]) {
+    const kind = S.askKind.get(reqId);
+    S.askKind.delete(reqId);
+    api.acp.respond(reqId, kind === 'elicitation/create' ? { action: 'cancel' } : { outcome: { outcome: 'cancelled' } }).catch(() => {});
+    conv.dropAsk(reqId, 'Остановлено');
+  }
+  api.acp.notify('session/cancel', { sessionId: conv.key }).catch(() => {});
 }
 
 async function keepGoing(conv, stopReason) {
@@ -751,7 +805,9 @@ function wakeAfterSwarm(conv, stopReason) {
     if (!conv.swarmWake || conv.running || S.convs.get(conv.id) !== conv) return;
     const text = conv.swarmWake;
     conv.swarmWake = '';
+    if (!autoAllowed(conv)) return;
     conv.nudges = 0; // новое знание от роя: счёт толчков «продолжай» заново
+    if (conv.guard) conv.guard.noteAuto();
     send({ text, files: [] }, conv, { auto: true });
   }, 600);
   return true;

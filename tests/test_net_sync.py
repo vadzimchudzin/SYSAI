@@ -1090,7 +1090,8 @@ def test_the_shared_memory_goes_to_hermes_through_sysai_and_leaves_with_it(pc, m
     cfg = yaml.safe_load((profile / "config.yaml").read_text(encoding="utf-8"))
     assert cfg["memory"] == {"memory_enabled": True, "user_profile_enabled": True, "provider": "hindsight"}
     plugin = json.loads((profile / hermes.MEMORY_CONFIG).read_text(encoding="utf-8"))
-    assert plugin == {"sysai": True, "mode": "local_external", "bank_id": "sysai", "timeout": 30}
+    assert plugin == {"sysai": True, "mode": "local_external", "bank_id": "sysai", "timeout": 30,
+                      "memory_mode": "hybrid", "auto_recall": True, "auto_retain": True, "retain_async": True}
     env = (profile / ".env").read_text(encoding="utf-8")
     assert "HINDSIGHT_API_URL=http://testserver/v1/memory" in env and f"HINDSIGHT_API_KEY={pc['token']}" in env
     assert "hs-secret" not in env  # the key of Hindsight stays on the server

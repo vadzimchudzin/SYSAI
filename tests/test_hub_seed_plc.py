@@ -394,7 +394,7 @@ def test_server_reads_checks_and_builds(tmp_path):
         ("plc_build", {"src_dir": str(out / "st"), "out_file": str(out / "plc.xml")}), ("plc_info", {"path": str(out / "st")}),
         ("plc_info", {"path": str(tmp_path / "x.project")}), ("plc_pou", {"path": exp, "name": "Nope"}),
     ])
-    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.15.0"}
+    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.15.1"}
     assert [t["name"] for t in replies[1]["result"]["tools"]] == TOOLS
     r = [x["result"] for x in replies[2:]]
     assert json.loads(r[0]["content"][0]["text"])["pous"] == 3
@@ -788,6 +788,41 @@ def test_first_pass_writes_the_menu_and_the_pipeline_keeps_it(tmp_path):
     assert units[0]["choices"] == me["choices"] and units[1]["choices"]["languages"] == ["ld"]
     assert units[2]["choices"] == {"languages": ["st"]}, "чужое из меню отброшено"
     assert plcstage.read(d)["facts"]["units"][1]["choices"] == at["choices"]
+
+
+def test_the_style_pick_and_the_style_cards_survive_a_stage_update(tmp_path):
+    """Owner 04.12: «отдаёт карточки, то сбрасывает их». plc_stage_update read the whole pipeline back without `style`
+    of a controller and without the style cards (choices.styles) — the next stage mark erased the pick of the window."""
+    d = str(tmp_path)
+    styles = [{"id": "630-01-LD", "language": "LD", "examples": 12}, {"id": "612-01-ST", "language": "ST", "examples": 4},
+              {"id": "../../etc", "language": "LD"}, "мусор"]
+    plcstage.update(d, facts={"units": [{"id": "PLC1", "controller": "TM241CE40R", "language": "ld", "program": "machine_expert",
+                                         "choices": {"languages": ["st", "ld"], "styles": styles,
+                                                     "style_recommended": "630-01-LD"}}]})
+    # the window picks the style (lib/projects.js choose) and writes it into facts.units[0].style
+    import json as _json
+    import pathlib
+    f = pathlib.Path(d) / "pipeline.json"
+    data = _json.loads(f.read_text(encoding="utf-8"))
+    data["facts"]["units"][0]["style"] = "630-01-LD"
+    f.write_text(_json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    got = plcstage.update(d, stage="materials", state="work", note="читаю ТЗ")
+    u = got["facts"]["units"][0]
+    assert u["style"] == "630-01-LD", "выбор стиля в окне не стирается отметкой этапа"
+    assert u["choices"]["styles"] == [{"id": "630-01-LD", "language": "LD", "examples": 12},
+                                      {"id": "612-01-ST", "language": "ST", "examples": 4}], "карточки стилей на месте, мусор отброшен"
+    assert u["choices"]["style_recommended"] == "630-01-LD"
+    assert plcstage.read(d)["facts"]["units"][0]["style"] == "630-01-LD"
+    # the agent writes the controllers again from a fresh plc_units: the picks of the person stay where still offered
+    again = plcstage.update(d, facts={"units": [
+        {"id": "PLC1", "controller": "TM241CE40R", "choices": {"languages": ["st", "ld"], "styles": styles[:2]}},
+        {"id": "PLC2", "controller": "AT16S0T", "choices": {"languages": ["ld"]}}]})["facts"]["units"]
+    assert (again[0]["language"], again[0]["style"]) == ("ld", "630-01-LD")
+    gone = plcstage.update(d, facts={"units": [
+        {"id": "PLC1", "controller": "TM241CE40R", "choices": {"languages": ["st"], "styles": styles[1:2]}}]})["facts"]["units"]
+    assert "language" not in gone[0] and "style" not in gone[0], "меню больше не предлагает LD — выбор снова за человеком"
+    other = plcstage.update(d, facts={"units": [{"id": "PLC1", "controller": "AT16S0T"}]})["facts"]["units"]
+    assert "style" not in other[0] and "language" not in other[0]
 
 
 def test_first_pass_text_survives_a_link_outside_the_catalog():

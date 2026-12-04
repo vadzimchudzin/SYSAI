@@ -8,6 +8,7 @@ import contextlib
 import datetime
 import json
 import os
+import re
 import time
 
 FILE = 'pipeline.json'
@@ -29,7 +30,9 @@ FACTS = ('scope', 'controller', 'panel', 'resolution', 'link', 'language', 'styl
 # sequential — one controller to the end, then the next (the strip gets a step per controller: ПЛК 1, ПЛК 2…).
 UNIT_STAGES = ('plc', 'build', 'hmi')
 ORDERS = ('parallel', 'sequential')
-UNIT_FIELDS = ('id', 'title', 'controller', 'panel', 'language', 'link', 'cabinet', 'src', 'program')
+# `style` — the reference project the program of this controller is written like: picked in the window's menu or by
+# plc_units; without it here every plc_stage_update dropped the pick and the style cards «reset» (просьба владельца 04.12).
+UNIT_FIELDS = ('id', 'title', 'controller', 'panel', 'language', 'link', 'style', 'cabinet', 'src', 'program')
 # The scope of a project, chosen when it is created: the whole of it, only the PLC program, only the panel screens.
 # The stages a scope leaves out are skipped: they are not work to do, and a later stage closes without them.
 # No scope written down — the whole project (projects made before the scope existed).
@@ -39,6 +42,8 @@ SKIP = {'full': (), 'plc': ('hmi',), 'hmi': ('plc', 'build')}
 LANGUAGES = ('st', 'ld')
 # The links of a panel and a controller (the same as plclink: OPCUA, MODBUS_TCP, MODBUS_RTU).
 LINKS = ('opcua', 'modbus_tcp', 'modbus_rtu')
+# the number of a reference project as the window accepts it (lib/projects.js menuOf): «630-01-LD»
+STYLE_ID = re.compile(r'[\w.-]{1,40}', re.ASCII)
 
 
 def skipped(facts: dict) -> tuple:
@@ -120,6 +125,30 @@ def _units(value) -> list:
     return out
 
 
+PICKS = ('language', 'link', 'style')
+
+
+def _keep_picks(units: list, before: list) -> list:
+    """The agent writes the list of controllers again (plc_units once more): what the person picked in the window's
+    menu (language, link, style) stays on the same controller when the new list names none and the new menu still
+    offers it — before, the cards «reset» to nothing picked (просьба владельца 04.12)."""
+    old = {u['id'].lower(): u for u in before if isinstance(u, dict) and u.get('id')}
+    for x in units:
+        was = old.get(x['id'].lower())
+        if not was or str(was.get('controller') or '').lower() != str(x.get('controller') or '').lower():
+            continue
+        ch = x.get('choices') or {}
+        offer = {'language': ch.get('languages'), 'link': ch.get('links'),
+                 'style': [s['id'] for s in ch.get('styles') or []] or None}
+        for k in PICKS:
+            if x.get(k) or not was.get(k):
+                continue
+            if offer[k] is not None and was[k] not in offer[k]:
+                continue   # the new menu does not offer it (another program, another panel): the person picks again
+            x[k] = was[k]
+    return units
+
+
 def _choices(value) -> dict:
     """The menu of a controller as plc_units wrote it (languages, links, the recommended ones); anything else is dropped."""
     if not isinstance(value, dict):
@@ -135,6 +164,21 @@ def _choices(value) -> dict:
         out['links'] = links
         if value.get('link_recommended') in links:
             out['link_recommended'] = value['link_recommended']
+    # the style cards (plc_units → plcrefs): the number and the language of each reference project, nothing else
+    styles = []
+    for x in value.get('styles') if isinstance(value.get('styles'), list) else []:
+        if not isinstance(x, dict) or not isinstance(x.get('id'), str) or not STYLE_ID.fullmatch(x['id']):
+            continue
+        row = {'id': x['id']}
+        if str(x.get('language') or '').upper() in ('ST', 'LD'):
+            row['language'] = str(x['language']).upper()
+        if isinstance(x.get('examples'), int) and not isinstance(x.get('examples'), bool):
+            row['examples'] = x['examples']
+        styles.append(row)
+    if styles:
+        out['styles'] = styles[:24]
+        if value.get('style_recommended') in {x['id'] for x in styles}:
+            out['style_recommended'] = value['style_recommended']
     return out
 
 
@@ -205,7 +249,7 @@ def _update(project_dir: str, stage: str = '', state: str = '', note=None, facts
     if isinstance(facts, dict) and ('units' in facts or 'order' in facts):
         # the controllers first: a stage of the same call is marked against the new list
         if 'units' in facts:
-            units = _units(facts['units'])
+            units = _keep_picks(_units(facts['units']), data['facts'].get('units') or [])
             data['facts']['units'] = units
             if not units:
                 data['facts'].pop('units', None)

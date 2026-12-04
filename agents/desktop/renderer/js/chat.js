@@ -333,7 +333,16 @@ export class Conversation {
     (group.names = group.names || []).push(String(u.title || u.kind || 'инструмент'));
     group.el.append(el);
     this._drawTool(t);
+    this._judge(t);
     this._grow();
+  }
+
+  // a call that finished goes once to the loop guard of the window (loopguard.mjs: the same error again and again)
+  _judge(t) {
+    const st = t.data.status;
+    if (t.judged || (st !== 'completed' && st !== 'failed')) return;
+    t.judged = true;
+    if (this.hooks.onToolDone) this.hooks.onToolDone(this, t.data);
   }
 
   toolUpdate(u) {
@@ -345,6 +354,7 @@ export class Conversation {
       if (t.data.title) t.rec.title = String(t.data.title);
     }
     this._drawTool(t);
+    this._judge(t);
     if (t.open) this._drawToolBody(t);
     // проект собран: под вызовом — плашка компиляции в среде (лого, «Открыть в …», «Скомпилировалось», «Есть ошибки»)
     const built = !t.compileCard && this.hooks.compileCard && builtProject(t.data);

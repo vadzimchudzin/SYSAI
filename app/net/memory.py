@@ -30,6 +30,8 @@ TIMEOUT = httpx.Timeout(60.0, connect=5.0)
 FALLBACK_LIMIT = 12
 HEALTH_EVERY = 60.0
 TEXT_MAX = 20_000
+REDELIVER_BATCH = 50      # rows sent again per minute once Hindsight is back
+REDELIVER_AFTER = 120.0   # seconds: a row younger than this may still be on its way (the agent's own request)
 _state = {"ok": None, "at": 0.0, "why": ""}
 _lock = threading.Lock()
 
@@ -169,18 +171,70 @@ def status(probe: bool = True) -> dict:
     return status(probe=False)
 
 
+def redeliver(limit: int = REDELIVER_BATCH, older_than: float = REDELIVER_AFTER) -> int:
+    """What Hindsight missed while it was away goes to it now: the journal rows not delivered yet, oldest first, each
+    with its document and context. The agent's own resend is not needed — what SYSAI wrote down reaches the shared
+    memory by itself (просьба владельца 04.12: «записывать всё в общую»). Stops at the first failure. -> rows delivered."""
+    if not configured():
+        return 0
+    edge = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=older_than)
+    with SessionLocal() as s:
+        rows = (s.query(NetMemory).filter(NetMemory.delivered.is_(False), NetMemory.at <= edge)
+                .order_by(NetMemory.id).limit(limit).all())
+        todo = [(r.id, r.bank, r.text, r.document_id, r.context) for r in rows]
+    sent = 0
+    for row_id, bank, text, document_id, context in todo:
+        if not BANK_RE.fullmatch(bank or ""):
+            continue
+        if document_id and _superseded(row_id, bank, document_id):
+            # Hindsight keeps one version of a document: a newer one already reached it — the old text must not
+            # overwrite it
+            delivered([row_id])
+            continue
+        item = {"content": text}
+        if document_id:
+            item["document_id"] = document_id
+        if context:
+            item["context"] = context
+        body = json.dumps({"items": [item]}).encode()
+        try:
+            r = _send("POST", f"{url()}/v1/default/banks/{bank}/memories", b"", body, "application/json")
+        except httpx.HTTPError as exc:
+            _mark(False, f"{type(exc).__name__}: {exc}")
+            break
+        if r.status_code >= 500:
+            _mark(False, f"HTTP {r.status_code}")
+            break
+        if 200 <= r.status_code < 300:
+            delivered([row_id])
+            sent += 1
+        else:  # Hindsight refused the item itself (4xx): it will not take it later either — logged, not retried forever
+            log.warning("memory: journal row %s refused by Hindsight (HTTP %s)", row_id, r.status_code)
+            delivered([row_id])
+    if sent:
+        log.info("memory: %s journal rows sent to Hindsight after it came back", sent)
+    return sent
+
+
+def _superseded(row_id: int, bank: str, document_id: str) -> bool:
+    with SessionLocal() as s:
+        return s.query(NetMemory.id).filter(NetMemory.bank == bank, NetMemory.document_id == document_id,
+                                             NetMemory.id > row_id, NetMemory.delivered.is_(True)).first() is not None
+
+
 _watch_stop = threading.Event()
 
 
 def start_watch() -> None:
-    """Asks Hindsight once a minute, so /health and the panel show a fact, not the last agent's request."""
+    """Asks Hindsight once a minute, so /health and the panel show a fact, not the last agent's request; when it
+    answers, sends on what it missed (redeliver)."""
     _watch_stop.clear()
 
     def loop():
         while not _watch_stop.is_set():
             try:
-                if configured():
-                    status(probe=True)
+                if configured() and status(probe=True).get("ok"):
+                    redeliver()
             except Exception:  # noqa: BLE001 — the watch must outlive any single failure
                 log.exception("memory watch")
             _watch_stop.wait(HEALTH_EVERY)
