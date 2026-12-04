@@ -3319,6 +3319,8 @@ test('«Продолжить» в начатом проекте — продол
     assert.doesNotMatch(pr.create, /быстрый первый прогон|Начни с материалов/);
     assert.match(pr.create, /продолжай с этапа «Программа ПЛК»/);
     assert.match(pr.create, /Готово и не переделывается: «Материалы»/);
+    // 04.12 «по новой начинает, всё пересчитывает»: начатая спецификация не создаётся заново
+    assert.match(pr.create, /plc_spec_new заново не вызывай и overwrite не ставь/);
     // ещё не начатый проект — по-прежнему с нуля
     fs.writeFileSync(path.join(root, 'pipeline.json'), JSON.stringify({ version: 1, stages: {}, facts: {} }));
     const fresh = projectPrompts({ name: 'Линия 1', path: root, sources: [], pipeline: projectPipeline(root) });

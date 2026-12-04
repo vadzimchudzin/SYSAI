@@ -135,8 +135,19 @@ def _keep_picks(units: list, before: list) -> list:
     old = {u['id'].lower(): u for u in before if isinstance(u, dict) and u.get('id')}
     for x in units:
         was = old.get(x['id'].lower())
+        if was and not x.get('controller') and was.get('controller'):
+            # a list without the models (only ids and links) does not unchoose the hardware: the tree showed
+            # «ПЛК 1 — не выбран» in the middle of the program stage (owner 04.12)
+            x['controller'] = was['controller']
+            for k in ('panel', 'program', 'title', 'cabinet', 'src'):
+                if not x.get(k) and was.get(k):
+                    x[k] = was[k]
+            if not x.get('choices') and was.get('choices'):
+                x['choices'] = was['choices']
         if not was or str(was.get('controller') or '').lower() != str(x.get('controller') or '').lower():
             continue
+        if not x.get('panel') and was.get('panel'):
+            x['panel'] = was['panel']
         ch = x.get('choices') or {}
         offer = {'language': ch.get('languages'), 'link': ch.get('links'),
                  'style': [s['id'] for s in ch.get('styles') or []] or None}

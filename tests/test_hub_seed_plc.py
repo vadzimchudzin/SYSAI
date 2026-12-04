@@ -394,7 +394,7 @@ def test_server_reads_checks_and_builds(tmp_path):
         ("plc_build", {"src_dir": str(out / "st"), "out_file": str(out / "plc.xml")}), ("plc_info", {"path": str(out / "st")}),
         ("plc_info", {"path": str(tmp_path / "x.project")}), ("plc_pou", {"path": exp, "name": "Nope"}),
     ])
-    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.15.1"}
+    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.15.2"}
     assert [t["name"] for t in replies[1]["result"]["tools"]] == TOOLS
     r = [x["result"] for x in replies[2:]]
     assert json.loads(r[0]["content"][0]["text"])["pous"] == 3
@@ -896,3 +896,39 @@ def test_the_project_skill_says_continue_not_redo_and_work_to_the_end_of_a_stage
     assert "Продолжай, не начинай заново" in body and "не генерируй их снова" in body
     assert "Работай до конца этапа сам" in body and "сообщу результат" in body
     assert "swarm_status" in body
+
+
+def test_a_started_specification_is_not_wiped_by_a_new_one(tmp_path):
+    """Owner 04.12: «сбрасывает каждый раз, по новой начинает, всё пересчитывает». On «Продолжить» the agent called
+    plc_spec_new again, got «файл уже есть (overwrite — заменить)» and did exactly that: the filled specification went
+    and the mechanisms and signals were written out from the schemes again. Now the answer says what is already in it
+    and to go on with it; an overwrite still asked for keeps the old one in _work/spec/old."""
+    proj = tmp_path / "золотой початок"
+    plcstage.update(str(proj.mkdir() or proj), facts={"units": [{"id": "PLC1", "controller": "TM241CE40R"},
+                                                                {"id": "PLC2", "controller": "TM241CE40R"}]})
+    _server([("plc_spec_new", {"project_dir": str(proj), "unit": "PLC2"})])
+    file = proj / "_work" / "spec" / "PLC2.spec.json"
+    filled = _spec()
+    file.write_text(json.dumps(filled, ensure_ascii=False), encoding="utf-8")
+    again = _server([("plc_spec_new", {"project_dir": str(proj), "unit": "PLC2"})])[2]["result"]
+    text = again["content"][0]["text"]
+    assert "overwrite — заменить" not in text, "ответ не зовёт затереть начатую спецификацию"
+    assert "2 механизм" in text and "1 сигнал" in text and "plc_spec_check" in text, text
+    assert json.loads(file.read_text(encoding="utf-8"))["mechanisms"] == filled["mechanisms"]
+    over = _server([("plc_spec_new", {"project_dir": str(proj), "unit": "PLC2", "overwrite": True})])[2]["result"]
+    kept = list((proj / "_work" / "spec" / "old").glob("PLC2.spec.*.json"))
+    assert len(kept) == 1 and json.loads(kept[0].read_text(encoding="utf-8"))["mechanisms"] == filled["mechanisms"]
+    assert "_work/spec/old" in over["content"][0]["text"]
+
+
+def test_the_controller_and_the_panel_survive_a_list_without_them(tmp_path):
+    """Owner 04.12: the tree showed «ПЛК 1 — не выбран» in the middle of the program stage. The agent wrote the list of
+    controllers again without the models (only ids and links): the controller and the panel of each went with it."""
+    d = str(tmp_path)
+    plcstage.update(d, facts={"units": [{"id": "PLC1", "controller": "TM241CE40R", "panel": "cMT3072XH", "link": "opcua"},
+                                        {"id": "PLC2", "controller": "AT16S0T", "panel": "cMT2108X2", "link": "modbus_rtu"}]})
+    got = plcstage.update(d, facts={"units": [{"id": "PLC1", "link": "opcua"}, {"id": "PLC2", "link": "modbus_rtu"}]})
+    units = got["facts"]["units"]
+    assert [(u.get("controller"), u.get("panel")) for u in units] == [("TM241CE40R", "cMT3072XH"), ("AT16S0T", "cMT2108X2")]
+    changed = plcstage.update(d, facts={"units": [{"id": "PLC1", "controller": "TM251MESE"}, {"id": "PLC2"}]})["facts"]["units"]
+    assert changed[0]["controller"] == "TM251MESE" and changed[1]["controller"] == "AT16S0T"

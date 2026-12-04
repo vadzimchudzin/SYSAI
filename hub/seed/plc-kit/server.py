@@ -31,7 +31,7 @@ import plctpl  # noqa: E402
 import mekit  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.15.1"
+VERSION = "2.15.2"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
@@ -737,9 +737,12 @@ def _call(name, args):
                 if unit:
                     name_of = f"{name_of} · {decided.pop('title', '') or unit}".strip(" ·")
                 decided.pop("title", None)
-                plcspec.new(file, name_of, bool(args.get("overwrite")), decided)
+                made = plcspec.new(file, name_of, bool(args.get("overwrite")), decided)
                 head = [f"Спецификация → {file}" + (f" (контроллер {decided['controller']})" if decided.get("controller") else "")
                         + ". Заполните project, expected (счёт по схеме), types, mechanisms, signals и проверьте plc_spec_check."]
+                if made.get("kept"):
+                    head.append("Прежняя спецификация сохранена в _work/spec/old: "
+                                + os.path.basename(made["kept"]) + " — если замена была ошибкой, верните её оттуда.")
                 if decided.get("controller"):
                     try:
                         got = plcchan.channels(decided["controller"])
