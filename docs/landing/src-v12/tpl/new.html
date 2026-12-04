@@ -1,0 +1,95 @@
+{% set lean_fonts = true %}{% from "_wordmark.html" import wordmark %}<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SYSAI — агенты, которые доводят объект до пуска</title>
+<meta name="description" content="SYSAI: ИИ-агенты для инженерной компании. Совещания в протокол и задачи, программа ПЛК на ST и LD, экраны и документы.">
+<style>{{ css_all }}</style>
+<style>{{ css_new }}</style>
+<script>document.documentElement.classList.add('js')</script>
+</head>
+<body class="l-body">
+{% include "_landing_sprite.html" %}
+<div class="landing">
+  <div class="l-bg" id="l-bg" aria-hidden="true"><i class="l-bg-d"></i><i class="l-bg-i"></i></div>
+
+  <header class="l-top n-top">
+    <a class="l-logo" href="#" aria-label="SYSAI">{{ wordmark("lw") }}</a>
+    <nav class="n-nav"><a href="#plc" class="l-link hide-m">Программа ПЛК</a><a href="#meet" class="l-link hide-m">Совещания</a><a href="#top" class="l-link hide-m">Агенты</a>
+      <a class="l-btn sm" href="/login">Войти</a></nav>
+  </header>
+
+  <!-- ================= 1. HERO: the logo over a boiling surface ================= -->
+  <main class="n-hero" id="top">
+    <div class="n-stage" id="n-stage">
+      <canvas class="n-sphere" id="n-sphere" aria-hidden="true"></canvas>
+      <div class="n-hud" aria-hidden="true">
+        <i class="n-crn tl"></i><i class="n-crn tr"></i><i class="n-crn bl"></i><i class="n-crn br"></i>
+        <span class="n-hud-t l">SYSAI · CORE <b>01</b> · натяжение <b id="n-tens">—</b></span>
+        <span class="n-hud-t r"><i class="n-live"></i>онлайн · <b id="n-clock">00:00:00</b></span>
+        <span class="n-hud-b l">память компании · <b id="n-mem">12 480</b> фактов</span>
+        <span class="n-hud-b r">A2A · <b id="n-msg">0</b> сообщений</span>
+        <div class="n-ruler l"></div><div class="n-ruler r"></div>
+      </div>
+      <div class="n-word" id="n-word">{{ wordmark("hw", "n-wm") }}</div>
+      <div class="n-agents" id="n-agents" aria-hidden="true"></div>
+    </div>
+
+    <a class="l-news n-news" href="#plc"><span class="l-news-tag">Новое</span><span>Агент пишет программу ПЛК на&nbsp;ST и&nbsp;LD<span class="hide-s"> и&nbsp;компилирует её в&nbsp;среде</span></span><svg class="lx-i" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+    <h1 class="l-h1 n-h1">Агенты, которые доводят<br>объект до&nbsp;<em>пуска</em></h1>
+    <p class="l-lead">Слушают совещания и&nbsp;ставят задачи. Пишут программу контроллера, экраны и&nbsp;документы. Работают вокруг одной памяти компании, а&nbsp;инженеры принимают решения.</p>
+    <div class="l-cta">
+      <a class="l-btn lg pri" href="/register">Обсудить объект<svg class="lx-i" aria-hidden="true"><use href="#i-arrow"/></svg></a><a class="l-btn lg" href="#plc">Как это работает</a>
+    </div>
+    <dl class="n-stats" aria-label="SYSAI в цифрах">
+      <div><dt>агентов</dt><dd>6</dd></div><div><dt>шагов в протоколе</dt><dd>18</dd></div><div><dt>языков МЭК 61131-3</dt><dd>ST · LD</dd></div><div><dt>моделей</dt><dd>5</dd></div><div><dt>от ТЗ до сборки</dt><dd>~40 мин</dd></div>
+    </dl>
+  </main>
+
+  <!-- ================= 2. PATH OF AN OBJECT: stages, each assembled from particles ================= -->
+  <section class="n-path" id="plc">
+    <div class="l-sh lx-rv n-sh"><p class="l-kick">ТЗ · теги · ST · LD · экраны · сборка</p><h2>От технического задания<br>до программы в контроллере</h2>
+      <p class="n-sub">Инженер ПЛК — один из агентов SYSAI. Он читает ТЗ и схемы, подбирает модули, пишет код на языках МЭК 61131-3 и собирает проект в настоящей среде.</p></div>
+    <div class="n-pin" id="n-pin">
+      <div class="n-sticky">
+        <ol class="n-steps" id="n-steps">
+          <li data-i="0"><span class="n-n">01</span><div><b>Читает документы</b><p>Открывает папку объекта: ТЗ, схемы, спецификации. Находит сигналы, режимы и аварии, даёт каждому номер.</p><small>6 PDF · 92 стр. · 26 требований</small></div><i class="n-bar"><i></i></i></li>
+          <li data-i="1"><span class="n-n">02</span><div><b>Карта сигналов</b><p>Подбирает модули и разводит каждый датчик и привод на свой вход или выход.</p><small>M241 · TM3DI16 · TM3DQ16 · TM3AI4</small></div><i class="n-bar"><i></i></i></li>
+          <li data-i="2"><span class="n-n">03</span><div><b>Код на ST</b><p>Пишет логику линии очистки зерна: пуск против потока, подпор нории, обрыв ленты, аварийный стоп.</p><small>main.st · 212 строк · МЭК 61131-3</small></div><i class="n-bar"><i></i></i></li>
+          <li data-i="3"><span class="n-n">04</span><div><b>Та же логика в LD</b><p>Контакты, катушки и таймеры. Наладчик откроет её в привычном виде.</p><small>main.ld · 6 цепей · TON, TP, S/R</small></div><i class="n-bar"><i></i></i></li>
+          <li data-i="4"><span class="n-n">05</span><div><b>Экран и сборка</b><p>Рисует мнемосхему линии и собирает проект. Ошибки правит сам.</p><small>Weintek · Machine Expert · 0 ошибок</small></div><i class="n-bar"><i></i></i></li>
+        </ol>
+        <div class="n-ide" id="n-ide">
+          <div class="n-ide-top"><i></i><i></i><i></i><span class="n-path-t" id="n-file">ЛОЗ-1 / Документы</span><span class="n-env" id="n-env">Machine Expert 2.2</span></div>
+          <div class="n-tabs" id="n-tabs"><span class="on">Документы</span><span>io_map</span><span>main.st</span><span>main.ld</span><span>hmi_main.emtp</span></div>
+          <div class="n-ide-body">
+            <div class="n-tree" aria-hidden="true">
+              <p>ПРОЕКТ</p>
+              <ul><li class="f">ЛОЗ-1 · очистка зерна</li><li class="f i1 s0">Документы</li><li class="i2 s0">ТЗ_ЛОЗ-1.pdf</li><li class="i2">Схема_Э3.pdf</li><li class="i2">Спецификация.pdf</li><li class="f i1">Контроллер · M241</li><li class="i2 s1">io_map</li><li class="f i2">Application</li><li class="i3 s2">main.st</li><li class="i3 s3">main.ld</li><li class="i3">GVL</li><li class="f i1">Панель · MT8071iE</li><li class="i2 s4">hmi_main.emtp</li></ul>
+              <p>АГЕНТ</p>
+              <div class="n-agent-card"><i class="lx-sq"></i><b>Инженер ПЛК</b><small id="n-agent-st">читает задание</small></div>
+            </div>
+            <div class="n-canvas-wrap"><canvas id="n-code" aria-label="Программа собирается из частиц"></canvas></div>
+          </div>
+          <div class="n-status"><span><i class="n-live"></i><b id="n-st1">агент читает</b></span><span id="n-st2">UTF-8 · МЭК 61131-3</span><span id="n-st3">0 ошибок · 0 предупреждений</span><span class="n-pct" id="n-pct">0%</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="n-marq" aria-label="Среды и сервисы, с которыми работает SYSAI">{{ marquee }}</div>
+  </section>
+
+  <!-- ================= 3. MEETINGS: the live landing scheme, unchanged ================= -->
+  <div class="n-meet-h" id="meet"></div>
+  {{ how_section }}
+
+  <section class="n-final">
+    <div class="n-final-in lx-rv">
+            <h2>Пришлите ТЗ одного объекта</h2>
+      <p>Агент сделает таблицу тегов, программу на ST и LD и первый экран. Вы проверите результат в своей среде.</p>
+      <div class="l-cta"><a class="l-btn lg pri" href="/register">Обсудить объект<svg class="lx-i" aria-hidden="true"><use href="#i-arrow"/></svg></a><a class="l-btn lg" href="/login">Войти в кабинет</a></div>
+    </div>
+  </section>
+  {{ footer }}
+</div>
+<script>{{ js_live }}</script>
+<script>{{ icons_js }}</script>
+<script>{{ js_new }}</script>
+</body></html>
