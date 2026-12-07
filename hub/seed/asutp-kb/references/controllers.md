@@ -220,6 +220,15 @@
 | TM241CEC24R | 14 | 10 | relay | да | да | 7 (с TM3XTRA1+TM3XREC1 — 14) |
 | TM241CEC24T | 14 | 10 | transistor source | да | да | 7 (с TM3XTRA1+TM3XREC1 — 14) |
 | TM241CEC24U | 14 | 10 | transistor sink | да | да | 7 (с TM3XTRA1+TM3XREC1 — 14) |
+| TM251MESC | 0 | 0 | none | да | да | 7 (с TM3XTRA1+TM3XREC1 — 14) |
+| TM251MESE | 0 | 0 | none | да |  | 7 (с TM3XTRA1+TM3XREC1 — 14) |
+| TM262L01MESE8T | 4 | 4 | transistor | да |  | 7 (с TM3XTRA1+TM3XREC1 — 14) |
+| TM262L10MESE8T | 4 | 4 | transistor | да |  | 7 (с TM3XTRA1+TM3XREC1 — 14) |
+| TM262L20MESE8T | 4 | 4 | transistor | да |  | 7 (с TM3XTRA1+TM3XREC1 — 14) |
+| TM262M05MESS8T | 4 | 4 | transistor | да |  | 7 (с TM3XTRA1+TM3XREC1 — 14) |
+| TM262M15MESS8T | 4 | 4 | transistor | да |  | 7 (с TM3XTRA1+TM3XREC1 — 14) |
+| TM262M25MESS8T | 4 | 4 | transistor | да |  | 7 (с TM3XTRA1+TM3XREC1 — 14) |
+| TM262M35MESS8T | 4 | 4 | transistor | да |  | 7 (с TM3XTRA1+TM3XREC1 — 14) |
 
 | Модуль TM3 | Вид | DI | DO | AI | AO |
 |---|---|---|---|---|---|
