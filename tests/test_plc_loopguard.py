@@ -4,8 +4,10 @@
 carried the same «ОШИБКА: не поставлены на каналы: …» (the project had no modules, a rebuild does not add them). A call
 that goes through reset the guard's count of same errors, so only the limit of ten automatic messages stopped it.
 
-Here the answers are not written by hand: the real server builds a cabinet whose template has no modules, and its
-answers go to the guard as finished tool calls. The cabinet is artificial (the engine fixture, as in
+Here the answers are not written by hand: the real server builds a cabinet, and its answers go to the guard as
+finished tool calls. A cabinet whose project has no modules at all is no longer written (the build refuses it before the
+file, tests/test_plc_modules_reach_build.py), so the circle is made of what a build still goes through with: the modules
+are in the project, but they do not have the channels the io map names (the device kit may hold a part of them). The cabinet is artificial (the engine fixture, as in
 test_hub_seed_plc_templates). The shape of the event (status, title, rawInput, content) is the one the window's unit
 tests use; what Hermes really sends was not observed here — no Hermes on the test machine.
 
@@ -60,12 +62,13 @@ ROWS = [{"device": f"Module_{m}", "channel": f"I{c}", "variable": f"IO.x_Module_
 
 
 def _cabinet(tmp_path: Path):
-    """A program folder with four channels on Module_1 and Module_2, and a library template without any module."""
+    """A program folder with four channels on Module_1 and Module_2, and a library template that holds both modules
+    without their channels (the engine fixture gives a device no channels)."""
     lib = tmp_path / "lib"
-    _template(lib / "TM241CE40T.project", "TM241CE40T/U", [])
+    _template(lib / "TM241CE40T_TM3DI32K_TM3DI32K.project", "TM241CE40T/U", ["TM3DI32K", "TM3DI32K"])
     st = tmp_path / "proj" / "_work" / "st"
     st.mkdir(parents=True)
-    (st / "project.json").write_text(json.dumps({"name": "Line", "controller": "TM241CE40T",
+    (st / "project.json").write_text(json.dumps({"name": "Line", "controller": "TM241CE40T + 2×TM3DI32K",
                                                  "tasks": [{"name": "MAST", "interval": "20ms", "pous": ["Main"]}]}))
     (st / "Main.st").write_text("PROGRAM Main\nVAR\n\tx: BOOL;\nEND_VAR\n\nx := NOT x;\n", encoding="utf-8")
     (st / "io_map.json").write_text(json.dumps(ROWS))
@@ -96,7 +99,7 @@ def test_three_real_builds_with_the_same_unbound_channels_stop_the_agent(tmp_pat
     built = _server([call, call, call], env)
     for r in built:
         text = r["content"][0]["text"]
-        assert "поставлены на каналы: 0 из 4" in text and "в проекте нет устройства Module_1" in text
+        assert "поставлены на каналы: 0 из 4" in text and "у устройства Module_1 нет канала I0" in text
     assert built[0]["content"][0]["text"].startswith("Новый проект") and built[1]["content"][0]["text"].startswith("Проект обновлён")
     first, second, third = _guard([_event(args, r) for r in built])
     assert first["action"] == "none"
@@ -104,7 +107,7 @@ def test_three_real_builds_with_the_same_unbound_channels_stop_the_agent(tmp_pat
     assert "Не вызывай plc_project_build снова с теми же данными" in second["text"]
     assert (third["action"], third["kind"], third["count"], third["stopped"]) == ("stop", "result", 3, True)
     assert third["text"].startswith("Агент остановлен: plc_project_build")
-    assert "не поставлены на каналы: Module_1.I0" in third["text"] and "в проекте нет устройства Module_1" in third["text"]
+    assert "не поставлены на каналы: Module_1.I0" in third["text"] and "у устройства Module_1 нет канала I0" in third["text"]
     assert third["text"].endswith("Напишите агенту, что делать дальше.")
 
 

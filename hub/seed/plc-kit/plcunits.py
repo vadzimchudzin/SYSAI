@@ -14,6 +14,7 @@ import os
 import re
 
 import hwcat
+import plcchan
 import plclink
 
 # The program a controller is made in and the languages of its program the agent can write.
@@ -153,6 +154,166 @@ def keep_ids(units, before) -> list:
 _CABINET = re.compile(r'\b(Ш[УКС]|Щ[УС]|ШАУ|ШУН)[\s\-№]*\d{1,2}(?:\.\d)?\b')
 
 
+# the findings key of the modules of one cabinet as the engineer said them: «modules:<src of the unit>»
+MODULES_KEY = 'modules:'
+_LABEL = re.compile(r'([IQ])(\d{1,2})$')            # a channel label of a discrete module as a sheet writes it
+_NO_MODULES = ('0', 'нет', 'без модулей', 'no', 'none', '-', '—')
+
+
+def config_of(cpu: str, modules) -> str:
+    """«TM241CE40T + 2×TM3DI32K + TM3DQ32TK»: the processor and its modules in the order of the bus — the string
+    project.controller, plc_channels and the build read. The same model in a row is written once with its count."""
+    parts, n, last = [str(cpu)], 0, None
+    for m in list(modules) + [None]:
+        if m == last:
+            n += 1
+            continue
+        if last is not None:
+            parts.append(last if n == 1 else f'{n}×{last}')
+        last, n = m, 1
+    return ' + '.join(parts)
+
+
+def fuller(have: str, said: str) -> str:
+    """The controller string to keep of two: `said` when `have` is empty, or when `have` is the processor alone and
+    `said` is the same processor with its modules. A string that names modules is never replaced."""
+    have, said = str(have or '').strip(), str(said or '').strip()
+    if not have or not said:
+        return have or said
+    a, b = hwcat.find_controller(have), hwcat.find_controller(said)
+    if a['cpu'] and b['cpu'] and a['cpu']['model'] == b['cpu']['model'] and not a['modules'] and not a['unknown'] \
+            and b['modules'] and not b['unknown']:
+        return said
+    return have
+
+
+def _module_row(name: str, cache: dict):
+    """The catalog row of a module named on a sheet, or None (a processor, a panel, a word the catalog does not know)."""
+    key = hwcat.norm(name)
+    if key not in cache:
+        r = hwcat.find_controller(name) if key else {'modules': [], 'unknown': [], 'cpu': None}
+        cache[key] = r['modules'][0] if r['modules'] and not r['unknown'] and not r['cpu'] else None
+    return cache[key]
+
+
+def bus_of(f: dict, cpu: dict, mods: list) -> dict:
+    """The modules of one cabinet in the order of its bus, read from the sheets of its scheme — only where the sheets
+    say it one way. A module is drawn with its channel labels on a sheet of its own or on a few in a row, and the
+    sheets go in the order of the bus: a label that comes again (I0 after I0…I15) begins the next module of the same
+    model, a sheet that goes on (I16… after I0…I15) is the same module, and a module counts only when all its
+    channels are drawn (a half-read module could be one or two). What the sheets do not say is not guessed —
+    it goes to `doubts`, and the engineer is asked (owner 07.12: the modules never reached project.controller, the
+    build put 4 variables of 12 on the channels and the agent built the project again and again).
+    -> {'modules': [{'model', 'pages'}], 'doubts': [str]}"""
+    cache, pages = {}, {}
+    for c in f.get('channels') or []:
+        row = _module_row(c.get('module') or '', cache) if isinstance(c, dict) else None
+        if row is not None:
+            pages.setdefault(c.get('page') or 0, {}).setdefault(row['model'], (row, set()))[1].add(
+                str(c.get('channel') or '').upper())
+    found, doubts = [], []
+    for page in sorted(pages):
+        if len(pages[page]) > 1:
+            doubts.append(f'на листе {page} каналы двух модулей ({", ".join(sorted(pages[page]))}) — какой на шине раньше')
+            continue
+        (model, (row, labels)), = pages[page].items()
+        odd = sorted(x for x in labels if not _LABEL.match(x)
+                     or int(_LABEL.match(x).group(2)) >= int(row.get('di' if x[0] == 'I' else 'do') or 0))
+        if odd:
+            doubts.append(f'на листе {page} у {model} подписаны каналы {", ".join(odd[:6])}, которых у этой модели нет')
+            continue
+        last = found[-1] if found and found[-1]['model'] == model else None
+        if last and not last['labels'] & labels:
+            last['labels'] |= labels
+            last['pages'].append(page)
+        else:
+            found.append({'model': model, 'pages': [page], 'labels': set(labels)})
+    for m in found:
+        row = _module_row(m['model'], cache)
+        total = int(row.get('di') or 0) + int(row.get('do') or 0)
+        if len(m['labels']) != total:
+            doubts.append(f'у {m["model"]} на листах {", ".join(map(str, m["pages"][:6]))} подписано каналов '
+                          f'{len(m["labels"])} из {total} — один это модуль или несколько, по листам не видно')
+    drawn = {m['model'] for m in found}
+    for m in mods:
+        if m['model'] not in drawn and not any(m['model'] in d for d in doubts):
+            doubts.append(f'{m["model"]} назван (листы {", ".join(map(str, m["pages"][:6]))}), а его каналов на листах нет')
+    limit = (cpu or {}).get('max_modules')
+    if limit is not None and len(found) > limit:
+        doubts.append(f'по листам модулей {len(found)}, а на {cpu["model"]} их не больше {limit} без модулей расширения шины')
+    return {'modules': [{'model': m['model'], 'pages': m['pages']} for m in found], 'doubts': doubts}
+
+
+def bus_names(cpu: str, modules: list, origin: str) -> list:
+    """The modules of a cabinet under the names their channels are written with — Module_1 … in Machine Expert, M1 …
+    in Haiwell Happy: the names are those of plcchan, the one place that knows them, so what plc_units says of the bus
+    is what plc_channels and the check of the specification read. A module with no place of its own in the names
+    (the ends of a bus expansion) is left out. -> [{device, model, from, pages?}]"""
+    try:
+        devices = plcchan.channels(config_of(cpu, [m['model'] for m in modules]))['devices']
+    except plcchan.ChannelError:
+        return []                           # a processor the channel catalog does not make (M221): no names to give
+    rows = []
+    for d in devices:
+        slot = d.get('slot') or 0
+        if slot < 1 or slot > len(modules):
+            continue                        # the processor itself
+        row = {'device': d['device'], 'model': d['model'], 'from': origin}
+        if modules[slot - 1].get('pages'):
+            row['pages'] = modules[slot - 1]['pages']
+        rows.append(row)
+    return rows
+
+
+def _said_modules(cpu: str, said) -> tuple:
+    """The modules of a cabinet as the engineer answered: «2×TM3DI32K + TM3DQ32TK», a list, «нет».
+    -> (the models in the order of the bus | None when the answer does not read, what is wrong with it)"""
+    text = ' + '.join(map(str, said)) if isinstance(said, list) else str(said if said is not None else '').strip()
+    if text.lower() in _NO_MODULES or said == 0:
+        return [], ''
+    r = hwcat.find_controller(text)
+    if r['unknown']:
+        return None, f'моделей {", ".join(map(str, r["unknown"]))} в каталоге нет (hw_plc)'
+    if r['cpu'] and hwcat.norm(r['cpu']['model']) != hwcat.norm(cpu):
+        return None, f'назван другой процессор — {r["cpu"]["model"]}, а у шкафа {cpu}'
+    if not r['modules']:
+        return None, 'модули не названы'
+    return [m['model'] for m in r['modules']], ''
+
+
+def _modules_of(src: str, cpu: str, mods: list, known: dict, out: dict, drawn=None) -> str:
+    """The controller of one cabinet with its modules: as the engineer said them (findings `modules:<src>`), else as
+    the sheets say them one way (`drawn` — bus_of), else the processor alone and one question, asked once."""
+    key = MODULES_KEY + src
+    if key in known:
+        said, wrong = _said_modules(cpu, known[key])
+        if said is not None:
+            if said:
+                out['bus'][src] = bus_names(cpu, [{'model': m} for m in said], 'ответ инженера')
+            return config_of(cpu, said)
+        out['ask'].append(f'{src}: ответ о модулях «{known[key]}» не прочитан — {wrong}. Запишите его снова: plc_findings '
+                          f'{{project_dir, answer: [{{key: "{key}", answer: "2×TM3DI32K + TM3DQ32TK"}}]}} — модели по '
+                          'порядку на шине, или «нет»')
+        return cpu
+    if drawn and drawn['modules'] and not drawn['doubts']:
+        out['bus'][src] = bus_names(cpu, drawn['modules'], 'листы схемы')
+        out['read'].append(f'{src}: модули по листам схемы — ' + ', '.join(
+            f'{m["device"]} — {m["model"]} (лист{"ы" if len(m["pages"]) > 1 else ""} {", ".join(map(str, m["pages"][:6]))})'
+            for m in out['bus'][src])
+            + f' — записаны в controller. Сверьте со схемой; не так — plc_findings {{project_dir, answer: [{{key: "{key}", '
+              'answer: "модели по порядку на шине"}]} и plc_units снова')
+        return config_of(cpu, [m['model'] for m in drawn['modules']])
+    if mods:
+        why = ('; '.join(drawn['doubts']) + ' — ') if drawn and drawn['doubts'] else ''
+        out['questions'].append({'key': key, 'question': f'{src}: модули на листах — ' + ', '.join(
+            f'{m["model"]} (листы {", ".join(map(str, m["pages"][:6]))})' for m in mods)
+            + f' — {why}сколько каждого у этого шкафа и в каком порядке на шине? Ответ — модели по порядку: «'
+            + ' + '.join(m['model'] for m in mods) + f'», одинаковые подряд — «2×{mods[0]["model"]}» (или «нет»). '
+              f'Запишите его: plc_findings {{project_dir, answer: [{{key: "{key}", answer: "…"}}]}} — он сам встанет в '
+              f'controller ({cpu} + …) при следующем plc_units; без него каналы модулей в проект не лягут'})
+    return cpu
+
+
 def from_digest(dig: dict, known=None) -> dict:
     """The controllers of the object from the one pass over its schemes (drawing-kit project_digest): every processor
     the catalog knows, named on the sheets of a file, is a cabinet — with the modules and the panel named in the same
@@ -161,10 +322,14 @@ def from_digest(dig: dict, known=None) -> dict:
     their names, said by the engineer. One scheme often holds two cabinets on one model of processor (owner 04.12,
     «Золотой початок»): the sheet titles name them (ШУ-1, ШУ-2) — a unit each; nothing names them but the processor
     is drawn on several sheets — the question «сколько шкафов на этой схеме» goes to `questions`, asked once.
+    The modules of a cabinet go into its `controller` («TM241CE40T + 2×TM3DI32K + TM3DQ32TK») by themselves — from
+    the sheets when they say the bus one way (bus_of), from the engineer's answer `modules:<src>` otherwise: the
+    specification, plc_channels and the build all read that one string.
     -> {'units': [{title, controller, panel, cabinet, src}], 'modules': {src: [{model, count, pages}]}, 'ask': [...],
-        'questions': [{key, question}]}"""
+        'questions': [{key, question}], 'bus': {src: [{device, model, pages, from}]}, 'read': [what the sheets said]}"""
     known = known or {}
     units, modules, ask, questions = [], {}, [], []
+    out = {'ask': ask, 'questions': questions, 'bus': {}, 'read': []}
     seen_cpu = {}
     for f in dig.get('files') or []:
         parts = f.get('parts') or {}
@@ -202,14 +367,13 @@ def from_digest(dig: dict, known=None) -> dict:
         if names and len(cpus) == 1:
             title = f.get('title') or os.path.splitext(os.path.basename(f['file']))[0]
             for name in names:
-                units.append({'title': f'{title} · {name}', 'controller': cpus[0][0], 'src': f'{f["file"]} · {name}',
-                              'cabinet': name})
+                src = f'{f["file"]} · {name}'
+                # which sheets are whose cabinet the pass does not say: the modules of each are asked, not guessed
+                units.append({'title': f'{title} · {name}', 'controller': _modules_of(src, cpus[0][0], mods, known, out),
+                              'src': src, 'cabinet': name})
             seen_cpu.setdefault(cpus[0][0], []).append(f['file'])
             if len(panels) == 1:
                 ask.append(f'{f["file"]}: панель {panels[0][0]} на схеме одна, шкафов {len(names)} — она у какого?')
-            if mods:
-                ask.append(f'{f["file"]}: модули на листах — ' + ', '.join(m['model'] for m in mods)
-                           + ' — сколько каждого у какого шкафа: допишите в controller шкафа')
             continue
         cpu_pages = cpus[0][1].get('pages') or [] if len(cpus) == 1 else []
         if len(cpus) == 1 and not cab and f'cabinets:{f["file"]}' not in known and cpus[0][1].get('count', 0) > 1 and len(cpu_pages) > 1:
@@ -220,7 +384,9 @@ def from_digest(dig: dict, known=None) -> dict:
         for n, (cpu, where) in enumerate(sorted(cpus, key=lambda c: min(c[1]['pages'] or [0])), 1):
             title = f.get('title') or os.path.splitext(os.path.basename(f['file']))[0]
             src = f['file'] if len(cpus) == 1 else f'{f["file"]} лист {min(where["pages"] or [0])}'
-            unit = {'title': title if len(cpus) == 1 else f'{title} · {cpu}', 'controller': cpu, 'src': src}
+            drawn = bus_of(f, hwcat.find_controller(cpu)['cpu'], mods) if len(cpus) == 1 else None
+            unit = {'title': title if len(cpus) == 1 else f'{title} · {cpu}', 'src': src,
+                    'controller': _modules_of(src, cpu, mods, known, out, drawn)}
             if panel and len(cpus) == 1:
                 unit['panel'] = panel
             if len(cab) == 1 and len(cpus) == 1:
@@ -230,17 +396,13 @@ def from_digest(dig: dict, known=None) -> dict:
         if len(cpus) > 1:
             ask.append(f'{f["file"]}: на одной схеме {len(cpus)} процессора ({", ".join(c[0] for c in cpus)}) — '
                        'это разные шкафы? чья панель какая?')
-        if mods:
-            ask.append(f'{f["file"]}: модули на листах — ' + ', '.join(f'{m["model"]} (листы {", ".join(map(str, m["pages"][:6]))})' for m in mods)
-                       + ' — сколько каждого и в каком порядке на шине: допишите в controller («' + cpus[0][0]
-                       + ' + 2×…»), иначе имена каналов модулей не подсказать')
     for cpu, files in seen_cpu.items():
         if len(files) > 1:
             ask.append(f'{cpu} назван в {len(files)} файлах ({", ".join(files)}) — один шкаф в двух документах или два шкафа?')
     if not units:
         ask.append('ни на одной схеме не найден процессор из каталога — назовите контроллеры по ТЗ (units)')
     ask += [q['question'] for q in questions]
-    return {'units': units, 'modules': modules, 'ask': ask, 'questions': questions}
+    return {'units': units, 'modules': modules, 'ask': ask, 'questions': questions, 'bus': out['bus'], 'read': out['read']}
 
 
 def _cabinets(f: dict) -> list:

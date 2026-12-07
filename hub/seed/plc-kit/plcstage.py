@@ -203,6 +203,11 @@ def _merge_units(new: list, before: list, drop=()) -> list:
 PICKS = ('language', 'link', 'style')
 
 
+def _cpu(controller) -> str:
+    """The processor of a controller string («TM241CE40T + 2×TM3DI32K» -> «tm241ce40t»), for comparing."""
+    return str(controller or '').split('+')[0].strip().lower()
+
+
 def _keep_picks(units: list, before: list) -> list:
     """The agent writes the list of controllers again (plc_units once more): what the person picked in the window's
     menu (language, link, style) stays on the same controller when the new list names none and the new menu still
@@ -219,7 +224,9 @@ def _keep_picks(units: list, before: list) -> list:
                     x[k] = was[k]
             if not x.get('choices') and was.get('choices'):
                 x['choices'] = was['choices']
-        if not was or str(was.get('controller') or '').lower() != str(x.get('controller') or '').lower():
+        # the same processor is the same hardware choice: its modules, found by the schemes on a later pass
+        # («TM241CE40T» → «TM241CE40T + 2×TM3DI32K»), do not unpick the language, the link and the style
+        if not was or _cpu(was.get('controller')) != _cpu(x.get('controller')):
             continue
         if not x.get('panel') and was.get('panel'):
             x['panel'] = was['panel']
