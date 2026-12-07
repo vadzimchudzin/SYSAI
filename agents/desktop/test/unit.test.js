@@ -3902,3 +3902,157 @@ test('two cabinets get a compile card each, with their own program, file and ans
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// 07.12, владелец: агент ПЛК берёт модель по этапу и сложности проекта. plc_stage_update пишет уровень и причину в
+// pipeline.json (hub/seed/plc-kit/plcmodel.py), окно ставит модель разговора — только ту, что Hermes сам называет.
+// Списки моделей ниже написаны руками: что называет настоящий Hermes, здесь не наблюдалось.
+const SM_STRONG = { tier: 'strong', stage: 'plc', stage_title: 'Программа ПЛК', pinned: false, wanted: '',
+  reason: 'программа: шкафов на объекте 2' };
+const smConfig = (current, values) => [{ id: 'reasoning_effort', currentValue: 'medium', options: [{ value: 'medium' }] },
+  { id: 'model', currentValue: current, options: values }];
+
+test('stage model: the level of pipeline.json becomes a model only when Hermes lists exactly one for it', async () => {
+  const { modelPlan } = await import('../renderer/js/stagemodel.mjs');
+  const flat = smConfig('sysai/mid', [{ value: 'sysai/mid' }, { value: 'sysai/strong' }]);
+
+  let plan = modelPlan({ config: flat, model: SM_STRONG });
+  assert.deepEqual([plan.action, plan.value, plan.name, plan.key], ['set', 'sysai/strong', 'sysai/strong', 'strong|']);
+  assert.equal(plan.notice, 'Модель разговора — sysai/strong для этапа «Программа ПЛК»: программа: шкафов на объекте 2.');
+
+  // the options come in groups, and a provider puts its name in front: the only one that ends with the level
+  const grouped = smConfig('hub:sysai/mid', [{ name: 'SYSAI', options: [{ value: 'hub:sysai/mid' }, { value: 'hub:sysai/strong' }] },
+    { name: 'Другие', options: [{ value: 'other/model' }] }]);
+  plan = modelPlan({ config: grouped, model: SM_STRONG });
+  assert.deepEqual([plan.action, plan.value], ['set', 'hub:sysai/strong']);
+
+  // two options end with the level, or a longer name merely ends with the same letters: nothing is picked
+  for (const values of [[{ value: 'a:sysai/strong' }, { value: 'b:sysai/strong' }], [{ value: 'notsysai/strong' }], []]) {
+    plan = modelPlan({ config: smConfig('sysai/main', values), model: SM_STRONG });
+    assert.deepEqual([plan.action, plan.value], ['missing', ''], JSON.stringify(values));
+    assert.match(plan.notice, /в списке моделей Hermes его нет: разговор остаётся на sysai\/main\. Модель можно выбрать вручную/);
+  }
+  // Hermes offers no choice of model at all
+  plan = modelPlan({ config: [{ id: 'reasoning_effort', currentValue: 'low', options: [] }], model: SM_STRONG });
+  assert.equal(plan.action, 'missing');
+  assert.match(plan.notice, /Hermes не даёт выбрать модель разговора: она остаётся прежней/);
+  assert.equal(modelPlan({ config: undefined, model: SM_STRONG }).action, 'missing');
+
+  // already on it: nothing to set and nothing to say
+  plan = modelPlan({ config: smConfig('sysai/strong', [{ value: 'sysai/mid' }, { value: 'sysai/strong' }]), model: SM_STRONG });
+  assert.deepEqual([plan.action, plan.notice], ['keep', '']);
+
+  // no level written yet, or a project without the PLC stages
+  for (const model of [null, undefined, {}, { reason: 'x' }, { tier: 7, wanted: null }]) {
+    assert.equal(modelPlan({ config: flat, model }).action, 'none');
+  }
+});
+
+test('stage model: a level is acted on once, and a level the agent may not take is explained, not set', async () => {
+  const { modelPlan } = await import('../renderer/js/stagemodel.mjs');
+  const config = smConfig('sysai/mid', [{ value: 'sysai/mid' }, { value: 'sysai/strong' }]);
+  const first = modelPlan({ config, model: SM_STRONG });
+  // the engineer picked another model by hand after that: the same level does not take it back
+  const back = smConfig('sysai/mid', [{ value: 'sysai/mid' }, { value: 'sysai/strong' }]);
+  assert.equal(modelPlan({ config: back, model: SM_STRONG, applied: first.key }).action, 'none');
+  // the level changed: it is acted on again
+  const usual = { ...SM_STRONG, tier: 'mid', stage: 'build', stage_title: 'Компиляция', reason: 'этап «Компиляция» — не написание программы: обычный уровень' };
+  const next = modelPlan({ config: smConfig('sysai/strong', [{ value: 'sysai/mid' }, { value: 'sysai/strong' }]), model: usual, applied: first.key });
+  assert.deepEqual([next.action, next.value, next.key], ['set', 'sysai/mid', 'mid|']);
+
+  // the profile does not allow the strong level: the conversation stays on its level, and the engineer reads why
+  const denied = { ...SM_STRONG, tier: 'mid', wanted: 'strong', reason: 'программа: шкафов на объекте 2 — сильный уровень профилю не разрешён' };
+  let plan = modelPlan({ config, model: denied });
+  assert.deepEqual([plan.action, plan.key], ['keep', 'mid|strong']);
+  assert.equal(plan.notice, 'Модель разговора остаётся sysai/mid для этапа «Программа ПЛК»: программа: шкафов на объекте 2 — сильный уровень профилю не разрешён.');
+  // the rules of the agent were not read: no level is known, nothing is set
+  const unread = { ...SM_STRONG, tier: '', wanted: 'strong', reason: 'программа: шкафов на объекте 2 — правила доступа агента не прочитаны, модель разговора не меняется' };
+  plan = modelPlan({ config, model: unread });
+  assert.deepEqual([plan.action, plan.value, plan.key], ['keep', '', '|strong']);
+  assert.match(plan.notice, /^Модель разговора не меняется для этапа «Программа ПЛК»: .*правила доступа агента не прочитаны/);
+  assert.equal(modelPlan({ config, model: unread, applied: plan.key }).action, 'none', 'сказано один раз');
+});
+
+test('stage model: the turn is ended only after a finished plc_stage_update, for a stage still to do and a model that can be set', async () => {
+  const { modelPlan, stageUpdated, handsOver, handoffNotice, handoffText } = await import('../renderer/js/stagemodel.mjs');
+  const call = (status, tool = 'plc_stage_update') => ({ status, title: `mcp__plc_kit__${tool}: D:\\P`, rawInput: { project_dir: 'D:\\P' } });
+  assert.equal(stageUpdated(call('completed')), true);
+  assert.equal(stageUpdated(call('failed')), false);
+  assert.equal(stageUpdated(call('in_progress')), false);
+  assert.equal(stageUpdated(call('completed', 'plc_project_build')), false);
+  assert.equal(stageUpdated(null), false);
+
+  const config = smConfig('sysai/mid', [{ value: 'sysai/mid' }, { value: 'sysai/strong' }]);
+  const set = modelPlan({ config, model: SM_STRONG });
+  assert.equal(handsOver(set, SM_STRONG), true);
+  // the last stage is closed: the agent writes its summary, the turn is left alone
+  assert.equal(handsOver(set, { ...SM_STRONG, stage: '', stage_title: '' }), false);
+  // nothing to set — nothing to stop the turn for
+  const missing = modelPlan({ config: smConfig('sysai/main', [{ value: 'sysai/main' }, { value: 'sysai/fast' }]), model: SM_STRONG });
+  assert.equal(handsOver(missing, SM_STRONG), false);
+  assert.equal(handsOver(modelPlan({ config, model: SM_STRONG, applied: set.key }), SM_STRONG), false);
+  assert.equal(handsOver(null, SM_STRONG), false);
+
+  assert.equal(handoffNotice(set, SM_STRONG), 'Следующий этап «Программа ПЛК» идёт на sysai/strong: программа: шкафов на объекте 2. '
+    + 'Модель меняется только между сообщениями — останавливаю ход, ставлю модель и продолжаю.');
+  const text = handoffText(set, SM_STRONG);
+  assert.match(text, /^Окно остановило ход, чтобы сменить модель разговора: теперь sysai\/strong для этапа «Программа ПЛК»\./);
+  assert.match(text, /Это не ошибка и не просьба инженера\. Продолжай с этого этапа: сначала plc_stage_update с одной project_dir/);
+});
+
+test('stage model: the window reads the level from pipeline.json, shows it with its reason and redraws when it changes', async () => {
+  const { decisions, pipelineViewStamp } = await import('../renderer/js/decisions.mjs');
+  const root = tmp();
+  try {
+    const dir = path.join(root, 'p');
+    fs.mkdirSync(dir);
+    const write = (model) => fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({
+      stages: { materials: { state: 'done' }, decisions: { state: 'done' } }, facts: { scope: 'full', controller: 'TM241CE40T' }, model }));
+    const flat = (r) => [r, ...r.children.flatMap(flat)];
+    const rowOf = (pl) => flat(decisions(pl, {})).find((x) => x.key === 'model');
+
+    write(undefined);
+    const bare = projectPipeline(dir);
+    assert.equal('model' in bare, false);
+    assert.equal(rowOf(bare), undefined, 'уровень не выбран — строки нет');
+
+    write({ tier: 'strong', stage: 'plc', pinned: false, reason: '  программа: нет образца для: Конвейер  ', updated: '2026-12-07T10:00:00' });
+    const pl = projectPipeline(dir);
+    assert.deepEqual(pl.model, { tier: 'strong', stage: 'plc', stage_title: 'Программа ПЛК', pinned: false,
+      reason: 'программа: нет образца для: Конвейер', wanted: '', updated: '2026-12-07T10:00:00' });
+    assert.deepEqual([rowOf(pl).label, rowOf(pl).value, rowOf(pl).why], ['Модель', 'sysai/strong', 'программа: нет образца для: Конвейер']);
+    assert.notEqual(pipelineViewStamp(bare), pipelineViewStamp(pl), 'новый уровень обновляет вид проекта');
+
+    write({ tier: 'cheap', stage: 'plc', pinned: true, reason: 'уровень закреплён администратором' });
+    assert.equal(rowOf(projectPipeline(dir)).value, 'sysai/cheap · закреплена');
+    write({ tier: '', wanted: 'strong', stage: 'plc', reason: 'правила доступа агента не прочитаны' });
+    assert.equal(rowOf(projectPipeline(dir)).value, 'не меняется');
+
+    // the file is written by a tool the agent calls: what is not a level, a stage or a reason is not shown
+    write({ tier: 'sysai/strong; rm', wanted: 'STRONG', stage: 'nope', pinned: 'yes', reason: 'x'.repeat(900) });
+    const odd = projectPipeline(dir).model;
+    assert.deepEqual([odd.tier, odd.wanted, odd.stage, odd.stage_title, odd.pinned, odd.reason.length], ['', '', '', '', false, 500]);
+    for (const bad of [{ tier: 'strong' }, { tier: 'strong', reason: '   ' }, 'strong', ['strong'], null]) {
+      write(bad);
+      assert.equal('model' in projectPipeline(dir), false, JSON.stringify(bad));
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('stage model is wired into the window: set before a message, the turn handed over after plc_stage_update', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../renderer/js/app.js'), 'utf8');
+  // before every message of a conversation, after a lost session got a new one
+  assert.match(app, /conv\.modelApplied = '';[^\n]*\n    \}\n    await applyStageModel\(conv\);/);
+  assert.match(app, /conv\.modelApplied = plan\.key;[^\n]*\n  if \(plan\.action === 'set'\) \{\n    try \{\n      await requestConfig\(conv, MODEL_OPTION, plan\.value\);/);
+  assert.match(app, /conv\.notice\(`Модель разговора не сменилась на \$\{plan\.name\}: \$\{err\.message\}\. Разговор идёт на прежней модели\.`\);/);
+  // a finished plc_stage_update is looked at whether the loop guard is there or not
+  assert.match(app, /if \(!conv\.running\) return;\n  if \(stageUpdated\(data\)\) handOverModel\(conv\)\.catch\(/);
+  // the turn is cancelled only when the window can go on by itself afterwards
+  assert.match(app, /if \(conv\.guard && !conv\.guard\.autoAllowed\(\)\) return;\n  conv\.modelHandoff = handoffText\(got\.plan, got\.model\);\n  conv\.notice\(handoffNotice\(got\.plan, got\.model\)\);\n  cancelTurn\(conv\);/);
+  assert.match(app, /if \(\(conv\.queue \|\| \[\]\)\.length\) drainQueue\(conv, 'end_turn'\);\n      else autoSend\(conv, handoff, 800\);/);
+  // the engineer pressed «Остановить»: the window does not go on after that turn
+  assert.match(app, /if \(!conv \|\| !conv\.running\) return;\n  conv\.modelHandoff = '';/);
+  // the list under the message field and the stage level change the model the same way
+  assert.match(app, /await requestConfig\(conv, configId, value\);/);
+});

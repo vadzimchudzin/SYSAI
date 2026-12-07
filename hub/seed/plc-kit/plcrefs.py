@@ -384,7 +384,8 @@ def load(library: str = '') -> dict:
     return data
 
 
-def _program(p: dict) -> str:
+def program_of(p: dict) -> str:
+    """The program a reference project is made in: machine_expert or haiwell_happy."""
     return p.get('program') or ('haiwell_happy' if str(p.get('file', '')).lower().endswith(EXT_HW) else 'machine_expert')
 
 
@@ -405,7 +406,7 @@ def styles(program: str = '', controller: str = '', language: str = '', library:
     fam, lang = _family(controller), str(language or '').upper()
     rows = []
     for p in data['projects']:
-        if program and _program(p) != program:
+        if program and program_of(p) != program:
             continue
         rows.append({'id': p['id'], 'name': p['name'], 'controller': p.get('controller') or '',
                      'language': p.get('language') or '', 'examples': len(p['examples']),

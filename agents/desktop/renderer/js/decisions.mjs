@@ -12,7 +12,7 @@ const DOCS = { todo: 'не начаты', work: 'идут', done: 'готовы'
 export function pipelineViewStamp(pl) {
   pl = pl || {};
   return JSON.stringify({ stages: pl.stages, steps: pl.steps, facts: pl.facts, scope: pl.scope, order: pl.order,
-    units: pl.units, menus: pl.menus, next: pl.next, next_unit: pl.next_unit });
+    units: pl.units, menus: pl.menus, next: pl.next, next_unit: pl.next_unit, model: pl.model });
 }
 const SCOPE_WHY = {
   full: 'ПЛК → компиляция → экраны → документы',
@@ -27,6 +27,13 @@ function row(key, label, value, why = '', ask = '', children = []) {
 
 // pl — pipeline as the window has it (stages with `skipped`, facts with *_title, scope); env — apps.environment;
 // pictures — paths of the picture libraries the person named among the materials.
+// the level of the model for the next stage and why (plc_stage_update wrote it): [] — nothing chosen yet
+function modelRows(pl) {
+  const m = pl && pl.model;
+  if (!m) return [];
+  return [row('model', 'Модель', m.tier ? `sysai/${m.tier}${m.pinned ? ' · закреплена' : ''}` : 'не меняется', m.reason)];
+}
+
 export function decisions(pl, env = {}, pictures = []) {
   const facts = (pl && pl.facts) || {};
   const stages = (pl && pl.stages) || [];
@@ -80,14 +87,14 @@ export function decisions(pl, env = {}, pictures = []) {
     if (withPlc && !stage('build').skipped) {
       children.push(row('build', 'Компиляция', STATE[stage('build').state], 'для каждого контроллера в его среде'));
     }
-    children.push(row('docs', 'Документы', DOCS[stage('docs').state], 'руководство и паспорт со снимками экранов'));
+    children.push(row('docs', 'Документы', DOCS[stage('docs').state], 'руководство и паспорт со снимками экранов'), ...modelRows(pl));
     return row('scope', 'Объём', facts.scope_title, SCOPE_WHY[scope] || '', 'scope', children);
   }
   const children = [controller, panel, link];
   if (withPlc && !stage('build').skipped) {
     children.push(row('build', 'Компиляция', STATE[stage('build').state], plc.program ? `в ${plc.program}` : 'в среде контроллера'));
   }
-  children.push(row('docs', 'Документы', DOCS[stage('docs').state], 'руководство и паспорт со снимками экранов'));
+  children.push(row('docs', 'Документы', DOCS[stage('docs').state], 'руководство и паспорт со снимками экранов'), ...modelRows(pl));
   return row('scope', 'Объём', facts.scope_title, SCOPE_WHY[scope] || '', 'scope', children);
 }
 

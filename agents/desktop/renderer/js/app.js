@@ -22,6 +22,7 @@ import { LoopGuard, steerText, stopNotice, autoLimitNotice, resultSteerText, res
 import { failedTurn, shouldNudge, nudgesAfterTurn, projectInWork, shouldRetry, sessionLost, MAX_NUDGES, MAX_RETRIES, RETRY_DELAYS_MS, NUDGE_TEXT, RETRY_TEXT, CUT_TEXT } from './keepgoing.mjs';
 import { shouldResume, briefOf, resumeText } from './resume.mjs';
 import { planFromStages } from './livebar.mjs';
+import { MODEL_OPTION, modelPlan, stageUpdated, handsOver, handoffNotice, handoffText } from './stagemodel.mjs';
 import { swarmBusy, swarmEnded, swarmLine, swarmWakeText } from './swarmwatch.mjs';
 
 const api = window.sysai;
@@ -601,7 +602,9 @@ async function sendOwned({ text, files }, conv) {
       if (res && Array.isArray(res.configOptions)) conv.config = res.configOptions;
       conv.archived = false;
       conv.loaded = true;
+      conv.modelApplied = ''; // новая сессия Hermes стоит на модели по умолчанию: уровень этапа ставится заново
     }
+    await applyStageModel(conv);
     const wasDraft = conv.draft;
     // a big text file is named by its path, not linked: linked, its whole text would go into every next request
     const attached = files.length ? await api.fs.attachments(files) : { items: [], text: '' };
@@ -663,12 +666,21 @@ async function sendOwned({ text, files }, conv) {
     // ход прошёл (или успел поработать) — счёт повторов после ошибок заново
     if (acted || (stopReason !== 'error' && !failedTurn(lastAgentText(conv)))) conv.retries = 0;
     if (stopReason === 'end_turn' || acted) conv.sessionRetried = false;
+    const handoff = conv.modelHandoff || '';
+    conv.modelHandoff = '';
     if (conv.loopSteer) {
       // круг одинаковых ошибок: вместо «продолжай» — одна поправка (очередь человека важнее — она уходит первой)
       const steer = conv.loopSteer;
       conv.loopSteer = '';
       if ((conv.queue || []).length) drainQueue(conv, 'end_turn');
       else autoSend(conv, steer, 800);
+      return true;
+    }
+    if (handoff && !(conv.guard && conv.guard.stopped)) {
+      // ход остановлен окном ради модели следующего этапа: она ставится перед сообщением (applyStageModel), и работа
+      // идёт дальше сама; сообщение человека из очереди важнее и уходит первым
+      if ((conv.queue || []).length) drainQueue(conv, 'end_turn');
+      else autoSend(conv, handoff, 800);
       return true;
     }
     drainQueue(conv, stopReason);
@@ -721,7 +733,9 @@ function autoAllowed(conv) {
 // Инструмент кончил работу: та же ошибка подряд или тот же плохой итог удачного вызова (kind: result) — ход
 // останавливается, агенту уходит поправка; не помогла — стоп, и инженер читает, что не выходит.
 function onToolDone(conv, data) {
-  if (!conv.running || !conv.guard) return;
+  if (!conv.running) return;
+  if (stageUpdated(data)) handOverModel(conv).catch((err) => toast(`Модель этапа не прочитана: ${err.message}`, 'err'));
+  if (!conv.guard) return;
   const r = conv.guard.onTool(data);
   if (r.action === 'none') return;
   const sameResult = r.kind === 'result';
@@ -734,6 +748,44 @@ function onToolDone(conv, data) {
     conv.loopNoticed = true;
     conv.notice(sameResult ? resultStopNotice(r) : stopNotice(r.sig), 'warn');
   }
+  cancelTurn(conv);
+}
+
+// Уровень модели под этап проекта (stagemodel.mjs): plc_stage_update пишет его в pipeline.json с причиной, окно
+// ставит модель разговора. Hermes меняет модель только между сообщениями, поэтому — перед отправкой сообщения.
+async function stageModel(conv) {
+  const project = projectOf(conv && conv.cwd);
+  if (!project) return null;
+  const info = await api.projects.info(project.name).catch(() => null);
+  const model = info && info.pipeline && info.pipeline.model;
+  return model ? { model, plan: modelPlan({ config: conv.config, model, applied: conv.modelApplied || '' }) } : null;
+}
+
+async function applyStageModel(conv) {
+  const got = await stageModel(conv);
+  if (!got || got.plan.action === 'none') return;
+  const { plan } = got;
+  conv.modelApplied = plan.key; // один раз на уровень: не вышло — не повторяем перед каждым сообщением
+  if (plan.action === 'set') {
+    try {
+      await requestConfig(conv, MODEL_OPTION, plan.value);
+    } catch (err) {
+      conv.notice(`Модель разговора не сменилась на ${plan.name}: ${err.message}. Разговор идёт на прежней модели.`);
+      return;
+    }
+  }
+  if (plan.notice) conv.notice(plan.notice);
+}
+
+// Этап закрыт посреди хода, а следующий идёт на другом уровне: ход останавливается здесь, после него окно ставит
+// модель и само пишет агенту продолжать (sendOwned). Нет такой модели в списке Hermes — ход не трогаем.
+async function handOverModel(conv) {
+  const got = await stageModel(conv);
+  if (!got || !handsOver(got.plan, got.model) || !conv.running || conv.modelHandoff) return;
+  // предохранитель остановил агента или автосообщения кончились: окно не продолжит само — ход не трогаем
+  if (conv.guard && !conv.guard.autoAllowed()) return;
+  conv.modelHandoff = handoffText(got.plan, got.model);
+  conv.notice(handoffNotice(got.plan, got.model));
   cancelTurn(conv);
 }
 
@@ -866,6 +918,7 @@ function queueHooks() {
 function stop() {
   const conv = current();
   if (!conv || !conv.running) return;
+  conv.modelHandoff = ''; // человек остановил сам: окно после этого хода не продолжает
   for (const reqId of [...conv.asks.keys()]) {
     const kind = S.askKind.get(reqId);
     S.askKind.delete(reqId);
@@ -875,15 +928,19 @@ function stop() {
   api.acp.notify('session/cancel', { sessionId: conv.key }).catch((err) => toast(err.message, 'err'));
 }
 
+async function requestConfig(conv, configId, value) {
+  const res = await api.acp.request('session/set_config_option', { sessionId: conv.key, configId, value });
+  if (res && Array.isArray(res.configOptions)) conv.config = res.configOptions;
+  else {
+    const opt = conv.config.find((o) => o.id === configId);
+    if (opt) opt.currentValue = value;
+  }
+  if (conv.id === S.current) { composer.update(); drawStatus(); }
+}
+
 async function setConfig(conv, configId, value) {
   try {
-    const res = await api.acp.request('session/set_config_option', { sessionId: conv.key, configId, value });
-    if (res && Array.isArray(res.configOptions)) conv.config = res.configOptions;
-    else {
-      const opt = conv.config.find((o) => o.id === configId);
-      if (opt) opt.currentValue = value;
-    }
-    if (conv.id === S.current) { composer.update(); drawStatus(); }
+    await requestConfig(conv, configId, value);
   } catch (err) {
     toast(`Не переключилось: ${err.message}`, 'err');
   }

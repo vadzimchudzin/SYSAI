@@ -20,6 +20,7 @@ import plciolist  # noqa: E402
 import plcrefs  # noqa: E402
 import plclink  # noqa: E402
 import plcme  # noqa: E402
+import plcmodel  # noqa: E402
 import plcformats  # noqa: E402
 import plcgen  # noqa: E402
 import plcpackage  # noqa: E402
@@ -32,7 +33,7 @@ import plctpl  # noqa: E402
 import mekit  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.17.0"
+VERSION = "2.18.0"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
@@ -174,7 +175,11 @@ TOOLS = [
         "(PLC1, PLC2), а в ответе next_unit — чей этап следующий. facts.units меняет только названные контроллеры, "
         "остальные остаются как были: решение одного (связь PLC2) пишите списком из одного его; убрать контроллер с "
         "объекта — facts.drop_units: [\"PLC2\"]. В ответе extra — лишние "
-        "файлы в plc/, hmi/, docs/ (там только результат: .project, проект панели, .docx): перенесите их в _work/.",
+        "файлы в plc/, hmi/, docs/ (там только результат: .project, проект панели, .docx): перенесите их в _work/. "
+        "В ответе model — уровень модели для следующего этапа и причина (написание программы на несколько шкафов, без "
+        "образца, лестницей Machine Expert или на 20 и больше механизмов — сильный уровень, остальное — уровень "
+        "профиля; администратор может закрепить уровень); model_note — уровень сменился: модель разговора между "
+        "сообщениями ставит окно «Агент SYSAI», сами ход не заканчивайте.",
         {"project_dir": {"type": "string", "description": r"Папка проекта, например C:\Users\me\Documents\SYSAI Проекты\Линия 1"},
          "stage": {"type": "string", "enum": [k for k, _, _ in plcstage.STAGES]},
          "state": {"type": "string", "enum": list(plcstage.STATES)},
@@ -456,6 +461,18 @@ def _page(rows, args):
         meta["more"] = (f"показаны строки {offset + 1}–{offset + len(part)} из {len(rows)}: сузьте filter или возьмите "
                         f"следующую страницу offset={offset + len(part)}; целиком таблицу в разговор не выгружайте")
     return part, meta
+
+
+def _stage_model(project_dir: str, view: dict) -> dict:
+    """The level of the model for the next stage, written into pipeline.json for the window and the engineer:
+    {model} and, when it is another level than before, {model_note} — what the agent does about it."""
+    models = plcmodel.models_now()
+    choice = plcmodel.choose(project_dir, view, models)
+    out = {"model": plcstage.note_model(project_dir, choice)}
+    note = plcmodel.switch_note(view.get("model") or {}, choice, models)
+    if note:
+        out["model_note"] = note
+    return out
 
 
 def _text(s, is_error=False, data=None):
@@ -932,6 +949,7 @@ def _call(name, args):
                                     "выпишите в неё механизмы и сигналы — по ней делаются программа, каналы и экраны"
                                     + (f"; контроллеров несколько — по одной на каждый: plc_spec_new {{project_dir, unit: "
                                        f"{unit_ids[0]}}}" if len(unit_ids) > 1 else "") + ".")
+            got.update(_stage_model(args["project_dir"], got))
             stray = plcstage.extra(args["project_dir"])
             if stray:  # the folders of results hold only results: the engineer opens plc/ and sees the file to take
                 got["extra"] = stray[:30]

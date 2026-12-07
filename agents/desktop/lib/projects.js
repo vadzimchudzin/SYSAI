@@ -210,6 +210,18 @@ function styleLanguage(x) {
   return m ? m[1].toLowerCase() : '';
 }
 
+// The level of the model plc_stage_update chose for the next stage and why (the fields of plcstage._model); null —
+// nothing chosen. The window sets the model of the conversation by it (renderer/js/stagemodel.mjs).
+function modelOf(value) {
+  const v = value && typeof value === 'object' ? value : {};
+  const reason = String(v.reason || '').trim().slice(0, 500);
+  if (!reason) return null;
+  const tier = (key) => (typeof v[key] === 'string' && /^[a-z]{1,16}$/.test(v[key]) ? v[key] : '');
+  const [stage = '', stageTitle = ''] = STAGES.find(([k]) => k === v.stage) || [];
+  return { tier: tier('tier'), stage, stage_title: stageTitle, pinned: v.pinned === true, reason, wanted: tier('wanted'),
+    updated: String(v.updated || '') };
+}
+
 // pipeline.json of a project as the window shows it: every stage with its title, state and note; the facts the
 // agent wrote down (controller, panel, link…); the stage to do next. A missing or broken file — nothing started.
 function pipeline(dir) {
@@ -294,7 +306,8 @@ function pipeline(dir) {
     name: [u.title, u.controller].filter(Boolean).join(' · '), program_title: u.program_title,
     controller: String(u.controller || ''), program: String(u.program || ''), place: String(u.title || ''), ...u.menu }))
     .filter((m) => m.language.length || m.link.length || m.style.length);
-  return { stages, steps, facts, scope, order, units: multi, menus, next, next_unit: nextUnit,
+  const model = modelOf(data && data.model);
+  return { stages, steps, facts, scope, order, units: multi, menus, next, next_unit: nextUnit, ...(model ? { model } : {}),
     done: stages.filter((s) => s.state === 'done').length,
     started: stages.some((s) => s.state !== 'todo') || Object.values(per).some((r) => Object.values(r).some((x) => x.state !== 'todo')) };
 }
