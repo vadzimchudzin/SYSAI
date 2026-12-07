@@ -8,6 +8,7 @@ The folder is what the agent writes and the engineer reads:
     Noria_class.st        FUNCTION_BLOCK Noria_class VAR_INPUT ... END_VAR <body>
     Main.st               PROGRAM Main VAR ... END_VAR <body>
     Motor.st              TYPE Motor : STRUCT ... END_STRUCT END_TYPE     (a data type)
+    Mechanisms/Noria.st   a subfolder is a folder of the project: the object is shown in «Mechanisms» (see st_files)
 
 A file is told by how it starts; in a POU the body is everything after the declaration (the header and the VAR blocks
 that follow it). `to_plcopen` writes the PLCopen XML (TC6 2.01) that Machine Expert imports with «Проект → Импорт
@@ -59,8 +60,24 @@ def split_source(text: str) -> dict:
     return {'what': 'pou', 'name': d['name'], 'kind': d['kind'], 'declaration': decl, 'body': body}
 
 
+def st_files(src_dir: str) -> list:
+    """The .st files of the folder and of its subfolders: [(the file from the folder, with «/»; the folder of the
+    project its object is shown in — «» at the top, «A/B» for a subfolder)], the top first.
+
+    Not read: subfolders that start with «.» or «_» (kept by tools, not the program) and subfolders with a
+    project.json of their own (another program)."""
+    out = []
+    for root, dirs, names in os.walk(src_dir):
+        dirs[:] = [d for d in dirs if not d.startswith(('.', '_'))
+                   and not os.path.isfile(os.path.join(root, d, 'project.json'))]
+        rel = os.path.relpath(root, src_dir).replace(os.sep, '/')
+        folder = '' if rel == '.' else rel
+        out += [(f'{folder}/{fn}' if folder else fn, folder) for fn in names if fn.lower().endswith('.st')]
+    return sorted(out, key=lambda row: (row[1], row[0]))
+
+
 def load_dir(src_dir: str) -> plcme.Project:
-    """The folder of ST files as a project."""
+    """The folder of ST files as a project. An object of a subfolder carries it as its `folder`."""
     if not os.path.isdir(src_dir):
         raise plcme.PlcError(f'нет папки {src_dir}')
     meta = {}
@@ -81,18 +98,18 @@ def load_dir(src_dir: str) -> plcme.Project:
     if isinstance(link, dict) and link.get('kind'):
         p.link = {'kind': str(link['kind']).strip().lower(), 'lists': [str(n) for n in link.get('lists') or []]}
     p.panel = str(meta.get('panel') or '')
-    files = sorted(f for f in os.listdir(src_dir) if f.lower().endswith('.st'))
+    files = st_files(src_dir)
     if not files:
         raise plcme.PlcError(f'в папке {src_dir} нет файлов .st')
     seen = {}
-    for fn in files:
+    for fn, folder in files:
         with open(os.path.join(src_dir, fn), encoding='utf-8-sig') as f:
             text = f.read()
         try:
             part = split_source(text)
         except plcme.PlcError as exc:
             raise plcme.PlcError(f'{fn}: {exc}') from None
-        stem = os.path.splitext(fn)[0]
+        stem = os.path.splitext(os.path.basename(fn))[0]
         name = stem if not part['name'] or part['name'].lower() == stem.lower() else part['name']   # IEC names: no case
         if not _NAME.fullmatch(name):
             raise plcme.PlcError(f'{fn}: имя «{name}» не годится для объекта ПЛК (латиница, цифры, _)')
@@ -107,16 +124,16 @@ def load_dir(src_dir: str) -> plcme.Project:
             entry = {'name': name, 'kind': part['kind'], 'declaration': part['declaration'],
                      'body': '' if (drawn or block) else part['body'],
                      'language': 'ld' if block else ('graphic' if drawn else 'st'),
-                     'folder': '', 'children': [], 'returns': d['returns'], 'extends': d['extends']}
+                     'folder': folder, 'children': [], 'returns': d['returns'], 'extends': d['extends']}
             if block is not None:
                 entry['ladder'] = block[0]
                 if block[1].strip():
                     raise plcme.PlcError(f'{fn}: лестница {{LD}} — и ещё код после неё; в блоке либо лестница, либо ST')
             p.pous.append(entry)
         elif part['what'] == 'gvl':
-            p.gvls.append({'name': name, 'declaration': part['declaration'], 'folder': ''})
+            p.gvls.append({'name': name, 'declaration': part['declaration'], 'folder': folder})
         else:
-            p.types.append({'name': name, 'declaration': part['declaration'], 'folder': ''})
+            p.types.append({'name': name, 'declaration': part['declaration'], 'folder': folder})
     for t in meta.get('tasks') or []:
         if not isinstance(t, dict) or not t.get('name'):
             raise plcme.PlcError('project.json: у задачи нужно имя: {"name": "MAST", "interval": "20ms", "pous": ["Main"]}')
@@ -153,7 +170,8 @@ def _ladder_text(ladder):
 
 def write_dir(p: plcme.Project, out_dir: str) -> list:
     """The project as a folder of ST files (see the module text); the files written. Drawn POUs (LD / FBD / CFC) get
-    their declaration and a note: their code is not text."""
+    their declaration and a note: their code is not text. The files are written flat, whatever folders the project
+    shows its objects in: tools find a file by the name of its object."""
     os.makedirs(out_dir, exist_ok=True)
     written = []
 

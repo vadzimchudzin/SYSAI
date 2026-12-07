@@ -200,6 +200,13 @@ def _verify(out_file: str, source) -> list:
             got = have.get(x['name'].lower())
             if got is None or meproject.MEProject._norm(x['declaration']) != got['declaration']:
                 bad.append(f"нет или отличается текст {kind} {x['name']}")
+    # a file of a subfolder names the folder of its object; a file at the top names none
+    shown = {x['name'].lower(): x.get('folder') or '' for x in back.pous + back.gvls + back.types}
+    for x in source.pous + source.gvls + source.types:
+        want, got = x.get('folder') or '', shown.get(x['name'].lower())
+        if want and got is not None and got.lower() != want.lower():
+            bad.append(f"{x['name']}: в проекте в папке «{got}», а файл лежит в «{want}»" if got else
+                       f"{x['name']}: в проекте вне папок, а файл лежит в «{want}»")
     return bad
 
 

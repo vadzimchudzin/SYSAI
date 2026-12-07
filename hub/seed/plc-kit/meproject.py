@@ -54,7 +54,10 @@ T_TIME = '68e48988-4399-454b-ae43-e500b779c242'
 T_WATCHDOG = '97c20fcf-2c50-4dbb-8faa-06ff4f1e4275'
 T_POUCALL = 'f194d1ef-7376-42ce-a729-4a5485a97a46'
 T_FOLDER_PROP = '829a18f2-c514-4f6e-9634-1df173429203'
-VIEW_POUS = '21af5390-2942-461a-bf89-951aaf6999f1'   # the structured view folders live in
+# A folder belongs to a structured view. Machine Expert keeps the folders of the project level in the «POUs» view and
+# the folders of an application in the «Devices» view (seen in the projects it saved).
+VIEW_POUS = '21af5390-2942-461a-bf89-951aaf6999f1'
+VIEW_DEVICES = 'd9b2b2cc-ea99-4c3b-aa42-1e5c49e65b84'
 
 # construction types (as the program writes them)
 C_GUID = 'System.Guid'
@@ -224,14 +227,37 @@ class MEProject:
             n = self.nodes.get(n.parent)
         return '/'.join(reversed(parts))
 
-    def folder_of(self, ref):
-        """The folder an object is shown in (folders are a view: the object keeps its real parent)."""
+    def _link(self, ref):
+        """(view, guid) of an object's folder link: the structured view and what the object is shown in there.
+        (None, None) without a link."""
         props = self.node(ref).meta['Properties']
         fp = props.get(T_FOLDER_PROP) if len(props) else None
-        if fp is None:
-            return None
-        g = _guid(fp['ParentObjects'].get(VIEW_POUS))
-        return self.nodes.get(g)
+        if fp is None or not len(fp['ParentObjects']):
+            return None, None
+        view, target = fp['ParentObjects'].items[0]
+        return _guid(view), _guid(target)
+
+    def folder_of(self, ref):
+        """The folder an object is shown in (folders are a view: the object keeps its real parent). A top folder of
+        an application is linked to the application itself — that is not a folder."""
+        n = self.nodes.get(self._link(ref)[1])
+        return n if n is not None and n.kind == 'folder' else None
+
+    def _shown_in(self, folder):
+        """Everything shown in a folder and in the folders inside it."""
+        out, queue, seen = [], [self.node(folder)], set()
+        while queue:
+            f = queue.pop()
+            if f.guid in seen:
+                continue
+            seen.add(f.guid)
+            for x in list(self.nodes.values()):
+                inside = self.folder_of(x)
+                if inside is not None and inside.guid == f.guid:
+                    out.append(x)
+                    if x.kind == 'folder':
+                        queue.append(x)
+        return out
 
     def applications(self):
         return [n for n in self.nodes.values() if n.kind == 'application']
@@ -325,14 +351,44 @@ class MEProject:
         self._stamp += 10000
         return self._stamp
 
-    def _folder_props(self, folder):
-        f = self.node(folder)
+    def _folder(self, ref) -> Node:
+        f = self.node(ref)
         if f.kind != 'folder':
             raise ProjectError(f'{f.name} — не папка')
+        return f
+
+    def _view_of(self, folder) -> str:
+        """The structured view a folder belongs to: the link of what is shown in it is keyed by this view."""
+        return _guid(self.object(folder)['StructuredViewGuid'])
+
+    @staticmethod
+    def _folder_link(view, target):
+        """The property that shows an object in `target` (a folder, or the application for its top folders)."""
         parents = M.Dict(M.F_HH_DICT, C_FOLDER_PARENTS, (M.F_TYPECONVERTER, C_GUID), (M.F_TYPECONVERTER, C_GUID),
-                         [[VIEW_POUS, f.guid]])
-        prop = M.Obj(T_FOLDER_PROP, [('ParentObjects', parents.fmt, parents.ctype, parents)])
-        return M.Dict(M.F_HH_DICT, C_PROPS, (M.F_TYPECONVERTER, C_GUID), (M.F_ARCHIVABLE, None), [[T_FOLDER_PROP, prop]])
+                         [[view, target]])
+        return M.Obj(T_FOLDER_PROP, [('ParentObjects', parents.fmt, parents.ctype, parents)])
+
+    def _shown_props(self, view, target):
+        return M.Dict(M.F_HH_DICT, C_PROPS, (M.F_TYPECONVERTER, C_GUID), (M.F_ARCHIVABLE, None),
+                      [[T_FOLDER_PROP, self._folder_link(view, target)]])
+
+    def _folder_props(self, folder):
+        f = self._folder(folder)
+        return self._shown_props(self._view_of(f), f.guid)
+
+    def set_folder(self, ref, folder) -> None:
+        """Show an object in `folder` (None — in no folder). Its other properties stay as they are."""
+        n = self.node(ref)
+        props = n.meta['Properties']
+        props.items = [kv for kv in props.items
+                       if _guid(kv[0].value if isinstance(kv[0], M.Prim) else kv[0]) != T_FOLDER_PROP]
+        if folder is not None:
+            f = self._folder(folder)
+            props.items.append([_g(T_FOLDER_PROP), self._folder_link(self._view_of(f), f.guid)])
+        n.meta['Properties'] = M.retag(props)
+        n.meta['Timestamp'] = self._next_stamp()
+        self.a.store(n.guid + '.meta', n.meta)
+        self._touch()
 
     def _put(self, meta, obj):
         n = Node(meta)
@@ -379,14 +435,25 @@ class MEProject:
 
     # ---- writing: objects -----------------------------------------------------------------------------------
     def add_folder(self, name, parent=None, folder=None) -> Node:
-        """A folder. `parent` — where it lives (None: the project level, an application, a device); `folder` — the
-        folder it is shown in."""
+        """A folder. `parent` — whose it is (None: the project level, an application, a device); `folder` — the
+        folder it is shown in.
+
+        A folder of an application is written the way Machine Expert keeps it: in the «Devices» view, at the project
+        level, linked to the application or to the folder it is shown in. The other folders are of the «POUs» view
+        and live under `parent`."""
         if not str(name or '').strip():
             raise ProjectError('у папки нужно имя')
-        pg = NULL if parent is None else self.node(parent).guid
+        where = None if parent is None else self.node(parent)
+        inside = None if folder is None else self._folder(folder)
+        of_app = where is not None and where.kind == 'application'
+        view = self._view_of(inside) if inside is not None else (VIEW_DEVICES if of_app else VIEW_POUS)
         guid = str(uuid.uuid4())
-        meta = self._meta(guid, pg, name, T_FOLDER, None, folder)
-        obj = M.Obj(T_FOLDER, [('StructuredViewGuid', M.F_TYPECONVERTER, C_GUID, VIEW_POUS)])
+        if view == VIEW_DEVICES:
+            meta = self._meta(guid, NULL, name, T_FOLDER, None)
+            meta['Properties'] = self._shown_props(view, (inside or where).guid)
+        else:
+            meta = self._meta(guid, NULL if where is None else where.guid, name, T_FOLDER, None, inside)
+        obj = M.Obj(T_FOLDER, [('StructuredViewGuid', M.F_TYPECONVERTER, C_GUID, view)])
         return self._put(meta, obj)
 
     def add_pou(self, name, declaration, implementation='', parent=None, folder=None) -> Node:
@@ -623,10 +690,8 @@ class MEProject:
         n = self.node(ref)
         doomed = [n] + self.descendants(n)
         if n.kind == 'folder':
-            for x in list(self.nodes.values()):
-                f = self.folder_of(x)
-                if f is not None and f.guid == n.guid and x not in doomed:
-                    doomed += [x] + self.descendants(x)
+            for x in self._shown_in(n):
+                doomed += [d for d in [x] + self.descendants(x) if d not in doomed]
         for x in doomed:
             for ext in ('.meta', '.object'):
                 try:
@@ -856,14 +921,19 @@ class MEProject:
         with what is inside them (drawn blocks the new program uses but cannot carry as text). -> names removed."""
         keep = {str(k).lower() for k in keep or ()}
         held = set()
+
+        def hold_folders(n):
+            f = self.folder_of(n)          # the folders it is shown in stay too (a folder is a view)
+            while f is not None and f.guid not in held:
+                held.add(f.guid)
+                f = self.folder_of(f)
         for n in self.nodes.values():
             if n.kind == 'pou' and n.name.lower() in keep:
                 held.add(n.guid)
                 held.update(c.guid for c in self.descendants(n))
-                f = self.folder_of(n)          # the folders it is shown in stay too (a folder is a view)
-                while f is not None and f.guid not in held:
-                    held.add(f.guid)
-                    f = self.folder_of(f)
+                hold_folders(n)
+            elif n.kind not in self.PROGRAM_KINDS:
+                hold_folders(n)            # what is not the program stays, with the folder the engineer shows it in
         gone = []
         for n in list(self.nodes.values()):
             if n.guid in self.nodes and n.kind in self.PROGRAM_KINDS and n.guid not in held:
@@ -882,28 +952,38 @@ class MEProject:
         apps = self.applications()
         return apps[0] if apps else None
 
-    def _folder_path(self, path, parent):
-        """The folder `A/B` under `parent`, made when missing. -> its node (None for an empty path)."""
+    def _subfolder(self, name, home, inside):
+        """The folder `name` shown in the folder `inside`; without `inside` — at the top of the program that lives in
+        `home` (an application, or None for the project level)."""
+        where = NULL if home is None else self.node(home).guid
+        for n in self.nodes.values():
+            if n.kind != 'folder' or n.name.lower() != name.lower():
+                continue
+            shown = self.folder_of(n)
+            if inside is not None:
+                if shown is not None and shown.guid == inside.guid:
+                    return n
+            elif shown is None and (self._link(n)[1] or n.parent) == where:
+                return n
+        return None
+
+    def _folder_path(self, path, home):
+        """The folder `A/B` of the program that lives in `home`, made when missing. -> its node (None for an empty
+        path)."""
         cur = None
-        for part in [x for x in (path or '').split('/') if x.strip()]:
-            pg = NULL if parent is None else self.node(parent).guid
-            found = None
-            for n in self.nodes.values():
-                if n.kind == 'folder' and n.parent == pg and n.name.lower() == part.lower():
-                    f = self.folder_of(n)
-                    if (f.guid if f else None) == (cur.guid if cur else None):
-                        found = n
-                        break
-            cur = found or self.add_folder(part, parent, cur)
+        for part in [x.strip() for x in (path or '').split('/') if x.strip()]:
+            cur = self._subfolder(part, home, cur) or self.add_folder(part, home, cur)
         return cur
 
     def apply(self, source, clean=False):
         """Write a program into the project. `source` — the model plc-kit reads from a folder of ST files (`types`,
         `gvls`, `pous`, `tasks`, `link`). With `clean` what the project held before is taken out first (the project
         was a template or a donor); otherwise objects are matched by name: found ones get the new text, new ones
-        are added, the rest stay. -> {'created', 'updated', 'removed', 'kept', 'skipped', 'warnings', 'tasks'}."""
+        are added, the rest stay. An object goes to the folder its file is in (`folder`: «A/B»).
+        -> {'created', 'updated', 'removed', 'kept', 'moved', 'skipped', 'warnings', 'tasks'}."""
         import meld
-        rep = {'created': [], 'updated': [], 'removed': [], 'kept': [], 'skipped': [], 'warnings': [], 'tasks': []}
+        rep = {'created': [], 'updated': [], 'removed': [], 'kept': [], 'moved': [], 'skipped': [], 'warnings': [],
+               'tasks': []}
         drawn = [x['name'] for x in source.pous if x.get('language', 'st') != 'st']
         if clean:
             rep['removed'] = self.strip_program(keep=drawn)
@@ -912,6 +992,15 @@ class MEProject:
         by_name = {n.name.lower(): n for n in self.nodes.values()
                    if n.parent == where and n.kind in ('pou', 'gvl', 'type', 'persistent')}
         wanted = set()
+
+        def place(node, item):
+            """An object the project already holds goes to the folder its file is in. A file at the top of the
+            folder of ST names no folder: the object stays where the engineer keeps it."""
+            folder = self._folder_path(item.get('folder') or '', home)
+            now = self.folder_of(node)
+            if folder is not None and (now is None or now.guid != folder.guid):
+                self.set_folder(node, folder)
+                rep['moved'].append(item['name'])
 
         def put(kind, item, body=None):
             name = item['name']
@@ -930,6 +1019,7 @@ class MEProject:
                     rep['updated'].append(name)
                 else:
                     rep['kept'].append(name)
+                place(old, item)
                 return old
             folder = self._folder_path(item.get('folder') or '', home)
             if kind == 'type':
@@ -969,6 +1059,7 @@ class MEProject:
                     self.set_ld(old, ladder)
                     if name not in rep['updated']:
                         rep['updated'].append(name)
+                    place(old, x)
                 else:
                     folder_ = self._folder_path(x.get('folder') or '', home)
                     self.add_ld_pou(name, decl, ladder, home, folder_)
@@ -976,8 +1067,11 @@ class MEProject:
                 continue
             if x.get('language', 'st') != 'st':
                 # a drawn block keeps its picture from the project / template; text cannot replace it
-                if any(n.kind == 'pou' and n.name.lower() == x['name'].lower() for n in self.nodes.values()):
+                held = next((n for n in self.nodes.values() if n.kind == 'pou' and n.name.lower() == x['name'].lower()),
+                            None)
+                if held is not None:
                     rep['kept'].append(x['name'])
+                    place(held, x)
                 else:
                     rep['skipped'].append(x['name'])
                     rep['warnings'].append(f"{x['name']}: графический блок (LD / FBD / CFC), в шаблоне его нет — "
