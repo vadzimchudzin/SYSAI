@@ -95,6 +95,28 @@ def read(project_dir: str) -> dict:
             out['units'][u['id']] = row
         for key in UNIT_STAGES:
             out['stages'][key] = _together([out['units'][u['id']][key] for u in units])
+    model = _model(data.get('model'))
+    if model:
+        out['model'] = dict(model, updated=str(data['model'].get('updated') or ''))
+    return out
+
+
+MODEL_TIER = re.compile(r'[a-z]{1,16}')
+
+
+def _model(value) -> dict:
+    """The level of the model chosen for the next stage and why (plcmodel.pick): {tier, stage, pinned, reason} and
+    `wanted` — the level the project asks for when the profile does not allow it. Anything else is dropped."""
+    if not isinstance(value, dict) or not str(value.get('reason') or '').strip():
+        return {}
+
+    def tier(key):
+        return value[key] if isinstance(value.get(key), str) and MODEL_TIER.fullmatch(value[key]) else ''
+    stage = value.get('stage') if value.get('stage') in [k for k, _, _ in STAGES] else ''
+    out = {'tier': tier('tier'), 'stage': stage, 'pinned': value.get('pinned') is True,
+           'reason': str(value['reason']).strip()[:500]}
+    if tier('wanted'):
+        out['wanted'] = tier('wanted')
     return out
 
 
@@ -389,6 +411,11 @@ def _update(project_dir: str, stage: str = '', state: str = '', note=None, facts
                 data['facts'].pop(k, None)
             else:
                 data['facts'][k] = v if isinstance(v, (str, int, float, list)) else str(v)
+    _save(project_dir, data)
+    return view(data)
+
+
+def _save(project_dir: str, data: dict) -> None:
     data.setdefault('units', {})
     if not data['units']:
         data.pop('units')
@@ -398,7 +425,19 @@ def _update(project_dir: str, stage: str = '', state: str = '', note=None, facts
         json.dump(data, f, ensure_ascii=False, indent=2)
         f.write('\n')
     os.replace(tmp, os.path.join(project_dir, FILE))
-    return view(data)
+
+
+def note_model(project_dir: str, choice: dict) -> dict:
+    """Write down the level of the model chosen for the next stage and why; what is written comes back. The window
+    sets the model of the conversation by it, and the engineer reads there why. `updated` moves only with the choice."""
+    with locked(project_dir):
+        data = read(project_dir)
+        new = _model(choice)
+        old = {k: v for k, v in (data.get('model') or {}).items() if k != 'updated'}
+        if new and new != old:
+            data['model'] = dict(new, updated=datetime.datetime.now().replace(microsecond=0).isoformat())
+            _save(project_dir, data)
+        return data.get('model') or {}
 
 
 # What a folder of results holds; everything else belongs to _work/ (drafts the window shows folded).
@@ -529,4 +568,5 @@ def view(data: dict) -> dict:
                           **agg, 'skipped': False, 'parts': parts})
         steps += [r for r in rows if r['stage'] == 'docs']
     return {'stages': rows, 'steps': steps, 'facts': data['facts'], 'next': nxt, 'next_unit': nxt_unit,
-            'scope': data['facts'].get('scope') or 'full', 'order': data['facts'].get('order') or 'parallel'}
+            'scope': data['facts'].get('scope') or 'full', 'order': data['facts'].get('order') or 'parallel',
+            **({'model': data['model']} if data.get('model') else {})}

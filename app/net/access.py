@@ -258,6 +258,10 @@ def normalize(rules) -> dict:
                      "auto_cost": mo.get("auto_cost") if mo.get("auto_cost") in COST_TIERS else "low",
                      "budget_day_usd": _money(mo.get("budget_day_usd"), 1.0),
                      "budget_project_usd": _money(mo.get("budget_project_usd"), 0.0)}
+    # the level pinned for the PLC agent (hub/seed/plc-kit/plcmodel.py); not pinned — the key is absent and the
+    # agent takes the level by the stage and the project
+    if mo.get("plc_tier") in TEXT_TIERS and mo.get("plc_tier") in tiers:
+        out["models"]["plc_tier"] = mo["plc_tier"]
     sched = []
     for item in (rules.get("schedule") or [])[:30] if isinstance(rules.get("schedule"), list) else []:
         if isinstance(item, dict) and str(item.get("task") or "").strip():
@@ -929,6 +933,7 @@ def rules_from_form(form) -> dict:
                  "questions": bool(get("data_questions")), "people": bool(get("data_people"))},
         "internet": {"mode": get("internet_mode"), "sites": lines("internet_sites")},
         "models": {"tiers": tiers, "main": get("model_main"), "workers": get("model_workers"), "auto_cost": get("auto_cost"),
+                   "plc_tier": get("model_plc"),
                    "budget_day_usd": get("budget_day_usd"), "budget_project_usd": get("budget_project_usd")},
         "schedule": schedule,
         "chat": {"owner": bool(get("chat_owner")), "others": lines("chat_others")},
