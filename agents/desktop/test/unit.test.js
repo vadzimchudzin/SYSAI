@@ -3647,6 +3647,194 @@ test('loop guard is wired into the window: every finished call is judged once, n
   assert.match(app, /if \(conv\.guard && conv\.guard\.stopped\) return true;/);
 });
 
+// 07.12, агент ПЛК: сборка шкафа «проходит» и каждый раз пишет те же «ОШИБКА: не поставлены на каналы» — модулей в
+// проекте нет, пересборка этого не меняет. Вызов удачный, счёт одинаковых ошибок обнулялся, и агент пересобирал до
+// общего предела в десять автопродолжений. Тексты ответов — как у настоящего plc_project_build (искусственный шкаф).
+const LG_ARGS = { src_dir: 'D:\\P\\_work\\st', out_file: 'D:\\P\\plc\\Line.project' };
+function lgBuild({ bound, total = 12, failed = [], fresh = false, args = LG_ARGS, undeclared = '' }) {
+  const lines = [
+    fresh ? `Новый проект → ${args.out_file} (контроллер и модули собраны с нуля по набору устройств plc-kit, контроллер MyController)`
+      : `Проект обновлён → ${args.out_file}`,
+    fresh ? 'создано 9, обновлено 0, без изменений 0; задачи: MAST' : 'создано 0, обновлено 0, без изменений 9; задачи: MAST',
+    'Сверка с папкой после записи: сходится.',
+    `Переменные программы поставлены на каналы: ${bound} из ${total}.`,
+    failed.length ? `ОШИБКА: не поставлены на каналы: ${failed.map((c) => `${c} ← IO.x_${c.replace('.', '_')}: в проекте нет устройства ${c.split('.')[0]}`).join('; ')}` : '',
+    `Каналы ввода-вывода: с переменной ${bound}, свободных ${40 - bound}.`,
+    undeclared,
+    'Дальше: откройте файл в Machine Expert и скомпилируйте (machine-expert: me_build) — ошибки компилятора исправьте в .st и повторите plc_project_build.',
+  ].filter(Boolean);
+  return { status: 'completed', title: `mcp__plc_kit__plc_project_build: ${args.src_dir}`, rawInput: args,
+    content: [{ type: 'content', content: { type: 'text', text: lines.join('\n') } }] };
+}
+const LG_MODULES = ['Module_1.I0', 'Module_1.I1', 'Module_2.I0', 'Module_2.I1', 'Module_3.Q0', 'Module_3.Q1', 'Module_4.I0', 'Module_4.I1'];
+
+test('loop guard: three «successful» builds with the same unbound channels steer once, then stop and say what does not come out', async () => {
+  const { LoopGuard, SAME_BAD, STOP_BAD, badResult, resultSteerText, resultSteerNotice, resultStopNotice } = await import('../renderer/js/loopguard.mjs');
+  assert.deepEqual([SAME_BAD, STOP_BAD], [2, 3]);
+  const same = (fresh) => lgBuild({ bound: 4, failed: LG_MODULES, fresh });
+  assert.equal(badResult(lgBuild({ bound: 12 })), null, 'сборка без «ОШИБКА» в ответе — хороший итог');
+  assert.equal(badResult(same(true)).sig, badResult(same(false)).sig, '«Новый проект» и «Проект обновлён» — тот же итог: меняется только шапка отчёта');
+  const g = new LoopGuard();
+  assert.equal(g.onTool(same(true)).action, 'none', 'первый плохой итог — ещё не круг');
+  const steer = g.onTool(same(false));
+  assert.equal(steer.action, 'steer');
+  assert.equal(steer.kind, 'result');
+  assert.equal(g.stopped, false);
+  const said = resultSteerText(steer);
+  assert.match(said, /plc_project_build 2 раза с теми же данными дал один и тот же итог/);
+  assert.match(said, /не поставлены на каналы: Module_1\.I0 ← IO\.x_Module_1_I0: в проекте нет устройства Module_1/);
+  assert.match(said, /Между этими вызовами ты ничего не менял/);
+  assert.match(said, /Не вызывай plc_project_build снова с теми же данными/);
+  assert.match(said, /что именно не выходит и что ты уже пробовал/);
+  assert.match(resultSteerNotice(steer), /один и тот же итог \(«собирает проект»\)/);
+  const stop = g.onTool(same(false));
+  assert.equal(stop.action, 'stop');
+  assert.equal(stop.kind, 'result');
+  assert.equal(stop.count, 3);
+  assert.equal(g.stopped, true);
+  assert.equal(g.autoAllowed(), false, 'после остановки окно само агенту не пишет');
+  const notice = resultStopNotice(stop);
+  assert.match(notice, /^Агент остановлен: plc_project_build \(«собирает проект»\) 3 раза с теми же данными дал один и тот же итог/);
+  assert.match(notice, /Не выходит: «ОШИБКА: не поставлены на каналы: Module_1\.I0 .*в проекте нет устройства Module_1/);
+  assert.match(notice, /Между этими вызовами агент ничего не пробовал/);
+  assert.match(notice, /Напишите агенту, что делать дальше\.$/);
+  assert.ok(notice.length < 900, 'сообщение инженеру читается с одного взгляда');
+  g.reset();   // the person wrote
+  assert.equal(g.autoAllowed(), true);
+  assert.equal(g.onTool(same(false)).action, 'none', 'человек написал — счёт заново');
+});
+
+test('loop guard: what the agent did between the same results does not break the circle and is told to the engineer', async () => {
+  const { LoopGuard, resultSteerText, resultStopNotice } = await import('../renderer/js/loopguard.mjs');
+  const bad = () => lgBuild({ bound: 4, failed: LG_MODULES });
+  const generate = { status: 'completed', title: 'mcp__plc_kit__plc_generate: D:\\P', rawInput: { project_dir: 'D:\\P' },
+    content: [{ type: 'content', content: { type: 'text', text: 'Программа записана: 10 файлов, каналов 12.' } }] };
+  const patch = { status: 'completed', title: 'patch: D:\\P\\_work\\st\\BIND.st', kind: 'edit', rawInput: { path: 'D:\\P\\_work\\st\\BIND.st' }, content: [] };
+  const g = new LoopGuard();
+  assert.equal(g.onTool(bad()).action, 'none');
+  assert.equal(g.onTool(generate).action, 'none');
+  assert.equal(g.onTool(patch).action, 'none');
+  const steer = g.onTool(bad());
+  assert.equal(steer.action, 'steer', 'правка и генерация между сборками итог не изменили — это и есть круг');
+  assert.deepEqual(steer.tried, [['пишет программу', 1], ['правит', 1]]);
+  assert.match(resultSteerText(steer), /Твои действия между этими вызовами \(«пишет программу», «правит»\) на итог не повлияли/);
+  assert.equal(g.onTool(generate).action, 'none');
+  const stop = g.onTool(bad());
+  assert.equal(stop.action, 'stop');
+  assert.match(resultStopNotice(stop), /Что агент пробовал между этими вызовами: «пишет программу» ×2, «правит»\./);
+});
+
+test('loop guard: builds whose result gets better, or just changes after a fix, are never stopped', async () => {
+  const { LoopGuard, badResult } = await import('../renderer/js/loopguard.mjs');
+  const g = new LoopGuard();
+  // модули добавляются по одному: 4 → 6 → 8 → 10 → 12 из 12
+  for (let left = LG_MODULES.length; left >= 0; left -= 2) {
+    const r = g.onTool(lgBuild({ bound: 12 - left, failed: LG_MODULES.slice(LG_MODULES.length - left) }));
+    assert.equal(r.action, 'none', `осталось ${left} каналов — итог улучшается`);
+  }
+  assert.equal(g.stopped, false);
+  // длинный список каналов сборка обрезает: строка «ОШИБКА» та же, а счёт «N из M» растёт — это тоже улучшение
+  const many = (bound) => lgBuild({ bound, total: 54, failed: LG_MODULES });
+  assert.notEqual(badResult(many(4)).sig, badResult(many(8)).sig);
+  const cut = new LoopGuard();
+  for (const bound of [4, 8, 12, 16, 20]) assert.equal(cut.onTool(many(bound)).action, 'none');
+  // после правки итог другой, хотя и не лучше (другие каналы): правка подействовала — счёт заново
+  const moved = new LoopGuard();
+  assert.equal(moved.onTool(lgBuild({ bound: 10, failed: ['Module_1.I0', 'Module_1.I1'] })).action, 'none');
+  assert.equal(moved.onTool(lgBuild({ bound: 10, failed: ['Module_2.I0', 'Module_2.I1'] })).action, 'none');
+  assert.equal(moved.onTool(lgBuild({ bound: 10, failed: ['Module_1.I0', 'Module_1.I1'] })).action, 'none');
+  assert.equal(moved.stopped, false);
+  // хорошая сборка между двумя плохими: вызов был исправен — прежний плохой итог не копится
+  const fixed = new LoopGuard();
+  assert.equal(fixed.onTool(lgBuild({ bound: 4, failed: LG_MODULES })).action, 'none');
+  assert.equal(fixed.onTool(lgBuild({ bound: 12 })).action, 'none');
+  assert.equal(fixed.onTool(lgBuild({ bound: 4, failed: LG_MODULES })).action, 'none');
+});
+
+test('loop guard: the same call is told by the meaning of its arguments, and only an answer of a hub tool is judged', async () => {
+  const { LoopGuard, callKey, badResult } = await import('../renderer/js/loopguard.mjs');
+  const bad = (args) => lgBuild({ bound: 4, failed: LG_MODULES, args });
+  // порядок полей, пустые поля, косая черта и регистр пути Windows — тот же вызов
+  const again = { out_file: 'd:/p/plc/Line.project', src_dir: 'D:/P/_work/st/', template_file: '', overwrite: null };
+  assert.equal(callKey(bad(LG_ARGS)), callKey(bad(again)));
+  // через Tool Search аргументы лежат в «arguments» — вызов тот же
+  const viaSearch = { ...bad(LG_ARGS), title: 'tool_call: mcp__plc_kit__plc_project_build',
+    rawInput: { name: 'mcp__plc_kit__plc_project_build', arguments: LG_ARGS } };
+  assert.equal(callKey(viaSearch), callKey(bad(LG_ARGS)));
+  const g = new LoopGuard();
+  assert.equal(g.onTool(bad(LG_ARGS)).action, 'none');
+  assert.equal(g.onTool(bad(again)).action, 'steer');
+  assert.equal(g.onTool(viaSearch).action, 'stop');
+  // второй шкаф — другой вызов: у каждого свой счёт
+  const other = { src_dir: 'D:\\P\\_work\\st\\PLC2', out_file: 'D:\\P\\plc\\Line-PLC2.project' };
+  assert.notEqual(callKey(bad(LG_ARGS)), callKey(bad(other)));
+  const two = new LoopGuard();
+  assert.equal(two.onTool(bad(LG_ARGS)).action, 'none');
+  assert.equal(two.onTool(bad(other)).action, 'none');
+  assert.equal(two.onTool(lgBuild({ bound: 12, args: other })).action, 'none', 'второй шкаф собрался');
+  assert.equal(two.onTool(bad(LG_ARGS)).action, 'steer', 'первый — всё тот же итог');
+  // аргументов в событии нет — вызовы различает подпись из заголовка
+  const bare = (dir) => ({ ...bad(LG_ARGS), title: `mcp__plc_kit__plc_project_build: ${dir}`, rawInput: {} });
+  assert.notEqual(callKey(bare('D:\\A')), callKey(bare('D:\\B')));
+  assert.equal(callKey(bare('D:\\A')), callKey(bare('D:\\A')));
+  // ответ пришёл строкой JSON {"result": "…"} — строки «ОШИБКА» читаются и там
+  const text = bad(LG_ARGS).content[0].content.text;
+  const asJson = { ...bad(LG_ARGS), content: [], rawOutput: JSON.stringify({ result: text }) };
+  assert.equal(badResult(asJson).sig, badResult(bad(LG_ARGS)).sig);
+  // слово «ОШИБКА» в прочитанном файле или в выводе команды — не итог инструмента хаба
+  const file = { status: 'completed', title: 'read_file: D:\\P\\log.txt', rawInput: { path: 'D:\\P\\log.txt' },
+    content: [{ type: 'content', content: { type: 'text', text } }] };
+  const command = { ...file, title: 'terminal: type log.txt', rawInput: { command: 'type log.txt' } };
+  assert.equal(badResult(file), null);
+  const plain = new LoopGuard();
+  for (let i = 0; i < 5; i++) {
+    assert.equal(plain.onTool(file).action, 'none');
+    assert.equal(plain.onTool(command).action, 'none');
+  }
+  // ответ-ошибка «ОШИБКА (сервер/функция)» — прежний счёт одинаковых ошибок, а не плохой итог
+  const refused = { ...bad(LG_ARGS), content: [{ type: 'content', content: { type: 'text', text: 'ОШИБКА (plc-kit/plc_project_build): нет файла' } }] };
+  assert.equal(badResult(refused), null);
+  assert.equal(badResult({ ...bad(LG_ARGS), status: 'in_progress' }), null);
+});
+
+test('loop guard: a compile that leaves the same errors is the same result, whatever round the tool counts', async () => {
+  const { LoopGuard, badResult, resultStopNotice } = await import('../renderer/js/loopguard.mjs');
+  // the answer as machine-expert/server.py puts it together (_build_text + mefix.advice); written here by its code —
+  // the real me_build needs Machine Expert
+  const compiled = (tail, shown = 'x := 1;') => ({ status: 'completed', title: 'mcp__machine_expert__me_build: D:\\P\\plc\\Line.project',
+    rawInput: { file: 'D:\\P\\plc\\Line.project', src_dir: 'D:\\P\\_work\\st' },
+    content: [{ type: 'content', content: { type: 'text', text: [
+      'Компиляция: ошибок 1, предупреждений 0.',
+      'ОШИБКА Main.st:14 — C0032: Cannot convert type (Main, строка 14)',
+      `    > 14 | ${shown}`,
+      tail].join('\n') } }] });
+  const first = compiled('Круг 1 из 6: ошибок 1. Исправь файлы .st по списку и вызови me_update.');
+  const second = compiled('Круг 2 из 6: ошибок 1, было 1. Исправь файлы .st по списку и вызови me_update.', 'x := 2;');
+  const same = compiled('Те же ошибки, что и в прошлый раз: последняя правка ничего не изменила. Не повторяй её — покажи инженеру файл и строку (me_open) и спроси, как он хочет.');
+  assert.equal(badResult(first).sig, badResult(second).sig, 'номер круга — счёт попыток, а не итог');
+  assert.equal(badResult(first).sig, badResult(same).sig);
+  const g = new LoopGuard();
+  assert.equal(g.onTool(first).action, 'none');
+  assert.equal(g.onTool(second).action, 'steer');
+  const stop = g.onTool(same);
+  assert.equal(stop.action, 'stop');
+  assert.match(resultStopNotice(stop), /me_build \(«компилирует»\) 3 раза .*Не выходит: «ОШИБКА Main\.st:14 — C0032: Cannot convert type/);
+  // другая ошибка после правки — компиляция идёт дальше
+  const moved = new LoopGuard();
+  const other = compiled('Круг 2 из 6: ошибок 1, было 1.');
+  other.content[0].content.text = other.content[0].content.text.replace('Main.st:14 — C0032: Cannot convert type', 'Main.st:20 — C0077: Unknown type');
+  assert.equal(moved.onTool(first).action, 'none');
+  assert.equal(moved.onTool(other).action, 'none');
+  assert.equal(moved.onTool(first).action, 'none');
+});
+
+test('loop guard for a repeated bad result is wired into the window: its own correction and its own notice to the engineer', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../renderer/js/app.js'), 'utf8');
+  assert.match(app, /conv\.loopSteer = sameResult \? resultSteerText\(r\) : steerText\(r\.sig, r\.count\);/);
+  assert.match(app, /conv\.notice\(sameResult \? resultStopNotice\(r\) : stopNotice\(r\.sig\), 'warn'\);/);
+  assert.match(app, /остановлен за хождение по кругу/);
+});
+
 // Owner 04.12, the swarm window: while the cells worked and none was picked it printed «null» under the counters —
 // a native append() writes null as text. Only real nodes go into the panel.
 test('swarm panel never appends null (no «null» under the counters)', () => {
