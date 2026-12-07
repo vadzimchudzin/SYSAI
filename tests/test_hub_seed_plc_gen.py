@@ -18,7 +18,8 @@ import plcspec  # noqa: E402
 
 def _spec(link="opcua"):
     return {
-        "project": {"name": "Line", "controller": "TM241CE40T", "panel": "cMT3072X", "link": link},
+        # N1.ready stands on Module_5: the controller names its modules, or the check stops the program (07.12)
+        "project": {"name": "Line", "controller": "TM241CE40T + 5×TM3DI32K", "panel": "cMT3072X", "link": link},
         "expected": {"mechanisms": 3, "signals": 11},
         "types": {"noria": {"title": "Нория", "in": ["speed", "belt", "local_stop"], "out": ["run"], "optional": ["ready"],
                             "faults": ["belt", "local_stop", "!ready"], "pulse": ["speed"]},

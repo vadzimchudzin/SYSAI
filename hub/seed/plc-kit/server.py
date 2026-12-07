@@ -32,7 +32,7 @@ import plctpl  # noqa: E402
 import mekit  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.17.0"
+VERSION = "2.18.0"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
@@ -202,6 +202,8 @@ TOOLS = [
         "канал — один сигнал, вход не на выходе), блокировки называют существующие механизмы. template_file — шаблон "
         "или собранный .project: тогда каждый канал ищется в контроллере (есть ли, вход или выход) и считается, сколько "
         "каналов свободно; без шаблона — в контроллере и модулях project.controller по каталогу (plc_channels). "
+        "Каналы на Module_N, которого project.controller не называет, — одна ошибка: какой модуль, какие каналы, что "
+        "записать (summary.absent_modules); программа с ней не генерируется. "
         f"Шаблон для этого не нужен. В ответе summary и замечания, сначала ошибки, по {PAGE} на страницу. io_map: true — "
         "добавить готовые changes для plc_io_map (переменная «<id>_<сигнал>»). Этап materials закрывают при "
         "summary.complete.",
@@ -306,7 +308,10 @@ TOOLS = [
         "среде делается каждый (Schneider M241/M251/M262 — Machine Expert, языки ST и LD; Haiwell — Haiwell Happy, "
         "только LD), какие связи умеют контроллер и панель вместе и какую рекомендую (OPC UA, Modbus TCP, Modbus RTU), "
         "разрешение панели, стиль — проекты-образцы компании той же среды (библиотека plc_refs_build), «рекомендую» "
-        "на том же контроллере; что не сходится (problems) и что спросить (ask). Ответ facts — записать в pipeline "
+        "на том же контроллере; что не сходится (problems) и что спросить (ask). С project_dir модули шкафа встают в "
+        "controller сами, где листы схемы называют их одним способом (bus — что встало); чего листы не говорят — один "
+        "вопрос в ask_scheme с ключом modules:<src>, ответ инженера — plc_findings {answer} и plc_units снова. "
+        "Ответ facts — записать в pipeline "
         "(plc_stage_update facts) после того, как человек выбрал язык и связь в карточках. units — по одному на "
         "контроллер: {id, title, controller, panel, language, link, style, cabinet, src}; order — parallel или sequential.",
         {"units": {"type": "array", "items": {"type": "object"},
@@ -358,7 +363,10 @@ TOOLS = [
         "plc_check: с ошибками файл не пишется — исправьте .st. После записи файл читается обратно и сверяется с "
         "папкой, а каналы ввода-вывода — с программой: шаблон хранит на каналах переменные своей прежней программы, "
         "и канал с переменной, которой в новой программе нет, Machine Expert не скомпилирует (io: drop_undeclared "
-        "снимает такие, clear — все). Компилирует Machine Expert: откройте файл в нём (machine-expert: me_build).",
+        "снимает такие, clear — все). io_map.json называет устройство, которого в проекте нет (модуль не назван в "
+        "project.controller, его нет в шаблоне или в готовом файле), — файл не пишется, ответ одна ошибка: какие "
+        "модули, какие каналы, что исправить (written: false, absent_devices). "
+        "Компилирует Machine Expert: откройте файл в нём (machine-expert: me_build).",
         {"src_dir": {"type": "string", "description": r"Папка с файлами .st и project.json"},
          "out_file": {"type": "string", "description": r"Файл .project: куда записать новый или какой обновить"},
          "template_file": {"type": "string", "description": "Шаблон: .project с контроллером и модулями (для нового проекта)"},
@@ -509,8 +517,58 @@ def _decided(project_dir: str, unit: str = "") -> dict:
             raise plcspec.SpecError(f"контроллера {unit} в facts.units нет (есть: {ids})")
         src = row
     else:
-        src = facts
+        src = dict(facts)
+        units = facts.get("units") or []
+        if len(units) == 1:
+            # one cabinet: plc_units and the window keep its controller, panel and link on the row of the unit, and
+            # the common specification is its specification. Before, plc_spec_new read only the top of the facts and
+            # wrote a specification without a controller (owner 07.12)
+            for k in ("panel", "link"):
+                if not src.get(k) and units[0].get(k):
+                    src[k] = units[0][k]
+            src["controller"] = plcunits.fuller(src.get("controller"), units[0].get("controller"))
     return {k: str(src.get(k) or "") for k in ("title", "controller", "panel", "link") if src.get(k)}
+
+
+def _follow_facts(project_dir: str, unit: str, spec_file: str) -> str:
+    """The modules of a cabinet, found after its specification was begun, reach it by themselves: a specification
+    that names no controller, or the processor alone, takes the controller of the facts when that is the same
+    processor with its modules. A controller string that names modules is never touched. -> what was written, or ''."""
+    said = _decided(project_dir, unit).get("controller", "")
+    have = str((plcspec.load(spec_file).get("project") or {}).get("controller") or "").strip()
+    want = plcunits.fuller(have, said)
+    if not want or want == have:
+        return ""
+    plcspec.set_controller(spec_file, want)
+    return want
+
+
+def _absent_said(exc, args) -> str:
+    """The build stopped before the file was written: which devices, which channels, what to change."""
+    out = str(args.get("out_file") or "")
+    ctl = ""
+    try:
+        with open(os.path.join(str(args.get("src_dir") or ""), "project.json"), encoding="utf-8") as f:
+            ctl = str((json.load(f) or {}).get("controller") or "").strip()
+    except (OSError, ValueError):
+        pass
+    lines = [f"Файл проекта не записан: {exc}."]
+    if args.get("template_file"):
+        lines.append(f"Устройства проекта — те, что в шаблоне {os.path.basename(str(args['template_file']))}: возьмите "
+                     "шаблон с этими модулями (plc_templates) или соберите без template_file — тогда устройства "
+                     "берутся по project.controller.")
+    elif out and os.path.isfile(out):
+        lines.append(f"Файл {out} уже есть, этих устройств в нём нет, и сборка в готовый файл их не добавляет; он не "
+                     "изменён. Проверьте, что модули названы в project.controller спецификации (plc_spec_check), "
+                     "сделайте plc_generate и соберите в новый файл — другой out_file: прежний останется как был. "
+                     "Есть ли в прежнем правки инженера и какой файл оставить, спросите у него.")
+    else:
+        lines.append("Устройства проекта берутся по project.controller спецификации"
+                     + (f" (сейчас «{ctl}»)" if ctl else " (в project.json папки он не назван)")
+                     + ": запишите в него все модули шкафа по порядку на шине (состав по схеме называет plc_units "
+                       "{project_dir}), затем plc_spec_check, plc_generate и снова plc_project_build.")
+    lines.append("Повтор сборки с теми же данными даст тот же отказ.")
+    return "\n".join(lines)
 
 
 def _controller_of(args) -> tuple:
@@ -738,9 +796,12 @@ def _call(name, args):
             if found:
                 got["ask_scheme"] = found["ask"]
                 got["modules_seen"] = found["modules"]
+                got["bus"] = found["bus"]            # {src: [{device: Module_1, model, from}]} — what stands in controller
+                got["read"] = found["read"]
             lines = [plcunits.text(got)]
             if found:
                 lines.insert(0, "Контроллеры — по схемам проекта (_work/drawing, один прогон): проверьте по ТЗ.")
+                lines += found["read"]
                 lines += [f"? {a}" for a in found["ask"]]
             lines.append("Запишите facts этого ответа: plc_stage_update {project_dir, facts} — окно покажет карточки "
                          "выбора. id контроллеров не меняйте: PLC1 — всегда тот же шкаф.")
@@ -915,6 +976,10 @@ def _call(name, args):
             for unit, spec_file in specs:  # the specification is what the stages after «materials» are made from
                 key = "spec" if not unit else f"spec_{unit}"
                 try:
+                    if args.get("facts"):
+                        now = _follow_facts(args["project_dir"], unit, spec_file)
+                        if now:
+                            got.setdefault("spec_controller", {})[unit or "project"] = now
                     summary = plcspec.check(plcspec.load(spec_file))["summary"]
                     got[key] = {k: summary[k] for k in ("mechanisms", "signals", "errors", "warnings", "complete")}
                     if not summary["complete"]:
@@ -1336,6 +1401,9 @@ def _call(name, args):
             files = plcbuild.write_dir(p, args["out_dir"])
             return _text(f"Записано файлов: {len(files)} → {args['out_dir']}", data={"files": files})
         return _text(f"нет инструмента {name}", True)
+    except plcproj.AbsentDevices as exc:
+        return _text(_absent_said(exc, args), True, {"written": False, "absent_devices": exc.absent,
+                                                     "next": ["plc_units", "plc_spec_check", "plc_generate"]})
     except (plcunits.UnitError, plcme.PlcError, plcproj.ProjectFileError, plcstage.StageError, plcspec.SpecError, plcgen.GenError,
             plcpackage.PackageError, plcrefs.RefsError) as exc:
         return _text(str(exc), True)

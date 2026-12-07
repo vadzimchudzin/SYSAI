@@ -17,6 +17,7 @@ finished project of the same controller is a template: `template()` takes the pr
 """
 import io as _io
 import os
+import re
 import zipfile
 
 import mearchive
@@ -261,8 +262,49 @@ def _clean_io(p: meproject.MEProject, source, mode: str) -> list:
     return [f"{r['device']}.{r['channel']} ← {r['variable']}" for r in rows]
 
 
+class AbsentDevices(ProjectFileError):
+    """The io map puts variables on devices the project does not hold. `absent` — {device: [channels]}."""
+
+    def __init__(self, absent: dict):
+        self.absent = absent
+        super().__init__(absent_text(absent))
+
+
+def _natural(name: str) -> list:
+    """Module_2 before Module_10."""
+    return [int(x) if x.isdigit() else x.lower() for x in re.split(r'(\d+)', name)]
+
+
+def absent_text(absent: dict, limit: int = 12) -> str:
+    """Which devices are not in the project and which channels wait for them — one line for all of them."""
+    parts = [f"{dev}: {', '.join(chs[:limit])}" + (f' … ещё {len(chs) - limit}' if len(chs) > limit else '')
+             for dev, chs in absent.items()]
+    return (f"в проекте нет устройств, на каналы которых карта каналов (io_map.json) ставит переменные: "
+            f"{'; '.join(parts)} — каналов {sum(len(c) for c in absent.values())}")
+
+
+def absent_devices(p: meproject.MEProject, io_map) -> dict:
+    """{device: [channels]} of the io map whose device the project does not hold, in the order of the bus. A project
+    written without them keeps part of the signals off the channels, and building it again changes nothing (owner
+    07.12: 4 variables of 12, the agent rebuilt the cabinet in a circle) — so it is not written at all."""
+    have = set()
+    for n in p.nodes.values():
+        if n.kind == 'device':
+            have.update((n.name.lower(), n.guid))
+    out = {}
+    for c in io_map or []:
+        if str(c['device']).lower() not in have:
+            out.setdefault(str(c['device']), []).append(str(c['channel']))
+    return {dev: sorted(out[dev], key=_natural) for dev in sorted(out, key=_natural)}
+
+
 def _bind(p: meproject.MEProject, io_map) -> dict:
-    """Put the generated variables on the channels. -> {'bound': [...], 'failed': [...]}."""
+    """Put the generated variables on the channels. -> {'bound': [...], 'failed': [...]}. A device the project does
+    not hold stops the build before anything is written (AbsentDevices); a channel a device of the project does not
+    have is reported in `failed` — the device kit may hold a part of the channels of a model."""
+    absent = absent_devices(p, io_map)
+    if absent:
+        raise AbsentDevices(absent)
     bound, failed = [], []
     for c in io_map or []:
         try:

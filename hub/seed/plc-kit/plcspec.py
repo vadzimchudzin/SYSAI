@@ -111,6 +111,22 @@ def new(out_file: str, name: str = '', overwrite: bool = False, project=None) ->
     return data
 
 
+def set_controller(file: str, controller: str) -> str:
+    """Write `controller` into project.controller of a specification, nothing else in it changes. -> what it was."""
+    data = load(file)
+    project = data.get('project') if isinstance(data.get('project'), dict) else None
+    if project is None:
+        raise SpecError('в спецификации нет раздела project')
+    was = str(project.get('controller') or '')
+    project['controller'] = str(controller).strip()[:200]
+    tmp = file + '.tmp'
+    with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+        f.write('\n')
+    os.replace(tmp, file)
+    return was
+
+
 def _filled(file: str) -> tuple:
     """(mechanisms, signals) already written in a specification; (0, 0) when it does not read."""
     try:
@@ -228,6 +244,31 @@ def _against_drawing(mechanisms: list, drawn: list, add) -> None:
             add('warning', 'схема', f"{', '.join(ids)}: номера {n} на схеме нет — проверьте drawing")
         elif len(ids) > 1:
             add('warning', 'схема', f"номер {n} на схеме у нескольких механизмов: {', '.join(ids)}")
+
+
+# the name Machine Expert gives a module on the bus; any other name of a device is one the engineer gave it himself
+MODULE = re.compile(r'Module_\d+$', re.I)
+
+
+def _bus_order(item) -> tuple:
+    """Module_2 before Module_10: the devices of a message go in the order of the bus."""
+    m = re.search(r'(\d+)$', item[0])
+    return (re.sub(r'\d+$', '', item[0]).lower(), int(m.group(1)) if m else -1)
+
+
+def absent_modules_text(controller: str, absent: dict, limit: int = 12) -> str:
+    """One error for all the channels that stand on modules the controller does not name: which module, which
+    channels, what to write. Before, this was a remark, the program and io_map.json were made all the same, and the
+    build wrote a project with the processor alone — 4 variables of 12 on the channels (owner 07.12)."""
+    parts = []
+    for dev, rows in sorted(absent.items(), key=_bus_order):
+        shown = ', '.join(f'{ch} — {where}' for ch, where in rows[:limit])
+        parts.append(f"{dev}: {shown}" + (f' … ещё {len(rows) - limit}' if len(rows) > limit else ''))
+    total = sum(len(rows) for rows in absent.values())
+    return (f"каналов на модулях, которых в project.controller («{controller}») нет: {total} — " + '; '.join(parts)
+            + '. Запишите в project.controller все модули шкафа по порядку на шине («TM241CE40T + 2×TM3DI32K + '
+              'TM3DQ16T», Module_1 — первый на шине): состав шкафа по схеме называет plc_units {project_dir}, имена '
+              'каналов — plc_channels. Пока модули не названы, программа и файл проекта не делаются')
 
 
 def check(data: dict, channels=None, drawn=None) -> dict:
@@ -369,8 +410,12 @@ def check(data: dict, channels=None, drawn=None) -> dict:
             known = {r['spec'].lower(): r for r in catalog['rows']}
             source = 'catalog'
     haiwell = bool(catalog and catalog['program'] == 'haiwell_happy')
+    # Machine Expert names a channel by its device: Module_N the controller string does not name is not in the project.
+    # A device under a name of the engineer's own (IN1, OUT2) is known only to a finished project: with the processor
+    # alone it stays a remark, as before
+    devices = {d['device'].lower() for d in catalog['devices']} if catalog and not haiwell else None
     strict = {'di', 'dq'} if catalog and not haiwell and not catalog['modules'] else None
-    unchecked = set()
+    absent, unchecked = {}, set()
     no_channel = 0
     for r in rows:
         where = f"{r['owner']}.{r['role']}" if r['owner'] else r['role']
@@ -399,9 +444,11 @@ def check(data: dict, channels=None, drawn=None) -> dict:
         if way and r['dir'] in ('in', 'out') and way != r['dir']:
             add('error', where, f"{'вход' if r['dir'] == 'in' else 'выход'} стоит на канале {ch} — это "
                                 f"{'выход' if way == 'out' else 'вход'} контроллера")
-        if known is not None and source == 'catalog' and strict is not None \
-                and ch.split('.')[0].lower() not in strict:
-            unchecked.add(ch.split('.')[0])   # a module the controller does not name: its channels are not known yet
+        dev = ch.split('.')[0]
+        if source == 'catalog' and devices is not None and MODULE.match(dev) and dev.lower() not in devices:
+            absent.setdefault(dev, []).append((ch.split('.', 1)[1], where))
+        elif source == 'catalog' and strict is not None and dev.lower() not in strict:
+            unchecked.add(dev)
         elif known is not None:
             row = known.get(ch.lower())
             if row is None and source == 'catalog':
@@ -423,10 +470,13 @@ def check(data: dict, channels=None, drawn=None) -> dict:
                                        'уберите повтор из signals, у механизма канал уже есть')
             else:
                 add('error', 'каналы', f'на канале {ch} два сигнала: {names}')
+    if absent:
+        add('error', 'каналы', absent_modules_text(str(project.get('controller') or ''), absent))
     if unchecked:
-        add('warning', 'каналы', f"модули {', '.join(sorted(unchecked))} в project.controller не названы — их каналы не "
-                                 "проверены: допишите модули по порядку на шине («TM241CE40T + 2×TM3DI32K + TM3DQ16T», "
-                                 "Module_1 — первый), plc_channels покажет их каналы")
+        add('warning', 'каналы', f"устройств {', '.join(sorted(unchecked))} в project.controller нет — их каналы не "
+                                 'проверены: модуль, переименованный в Machine Expert, виден только в готовом проекте '
+                                 '(plc_spec_check {template_file}). Сборка не запишет файл, если такого устройства в '
+                                 'проекте не окажется')
     if no_channel:
         add('warning', 'каналы', f'сигналов без канала: {no_channel} — они придут по сети или ещё не разведены; проверьте по схеме')
 
@@ -458,6 +508,8 @@ def check(data: dict, channels=None, drawn=None) -> dict:
         summary['template_channels'] = len(known)
         summary['template_channels_free'] = free
     summary['channels_checked_by'] = source or 'none'
+    if absent:
+        summary['absent_modules'] = {dev: [c for c, _ in rows_] for dev, rows_ in sorted(absent.items(), key=_bus_order)}
     if source == 'catalog':
         summary['controller_channels'] = len(known)
         summary['controller_channels_free'] = free
