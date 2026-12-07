@@ -337,7 +337,8 @@ export class Conversation {
     this._grow();
   }
 
-  // a call that finished goes once to the loop guard of the window (loopguard.mjs: the same error again and again)
+  // a call that finished goes once to the loop guard of the window (loopguard.mjs: the same error, or the same bad
+  // result of a call that went through, again and again)
   _judge(t) {
     const st = t.data.status;
     if (t.judged || (st !== 'completed' && st !== 'failed')) return;

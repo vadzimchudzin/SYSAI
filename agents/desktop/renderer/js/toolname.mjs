@@ -116,6 +116,14 @@ export function describeTool(data) {
     tool: mcp ? mcp.tool : '' };
 }
 
+// the call in a word or two, without its arguments: «пишет программу», «правит», «команда» (loopguard.mjs: what the
+// agent tried between two same results)
+export function toolWords(data) {
+  const d = describeTool(data || {});
+  if (d.server && d.server !== 'window') return TOOL_WORDS[d.tool] || d.tool;
+  return d.label.toLowerCase();
+}
+
 function textOf(content) {
   if (!content) return '';
   if (typeof content === 'string') return content;

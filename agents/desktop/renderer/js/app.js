@@ -18,7 +18,7 @@ import { reserveSend, releaseSend } from './send-lock.mjs';
 import { split as splitChips, wrap } from './chips.mjs';
 import { enqueue, dequeue, next as nextQueued, release as releaseQueue, hold, restore, heldReport, forget, messagesWaiting } from './queue.mjs';
 import { applyAllowed, liveLine } from './combs.mjs';
-import { LoopGuard, steerText, stopNotice, autoLimitNotice } from './loopguard.mjs';
+import { LoopGuard, steerText, stopNotice, autoLimitNotice, resultSteerText, resultSteerNotice, resultStopNotice } from './loopguard.mjs';
 import { failedTurn, shouldNudge, nudgesAfterTurn, projectInWork, shouldRetry, sessionLost, MAX_NUDGES, MAX_RETRIES, RETRY_DELAYS_MS, NUDGE_TEXT, RETRY_TEXT, CUT_TEXT } from './keepgoing.mjs';
 import { shouldResume, briefOf, resumeText } from './resume.mjs';
 import { planFromStages } from './livebar.mjs';
@@ -713,23 +713,26 @@ function autoAllowed(conv) {
   if (!conv.guard || conv.guard.autoAllowed()) return true;
   if (!conv.loopNoticed) {
     conv.loopNoticed = true;
-    conv.notice(conv.guard.stopped ? 'Агент ждёт вас: остановлен за круг одинаковых ошибок.' : autoLimitNotice(), 'warn');
+    conv.notice(conv.guard.stopped ? 'Агент ждёт вас: остановлен за хождение по кругу.' : autoLimitNotice(), 'warn');
   }
   return false;
 }
 
-// Инструмент кончил работу: та же ошибка подряд — ход останавливается, агенту уходит поправка; не помогла — стоп.
+// Инструмент кончил работу: та же ошибка подряд или тот же плохой итог удачного вызова (kind: result) — ход
+// останавливается, агенту уходит поправка; не помогла — стоп, и инженер читает, что не выходит.
 function onToolDone(conv, data) {
   if (!conv.running || !conv.guard) return;
   const r = conv.guard.onTool(data);
   if (r.action === 'none') return;
+  const sameResult = r.kind === 'result';
   if (r.action === 'steer') {
-    conv.loopSteer = steerText(r.sig, r.count);
-    conv.notice(`Агент ${r.count} раза подряд получил одну ошибку — останавливаю ход и говорю сменить подход.`, 'warn');
+    conv.loopSteer = sameResult ? resultSteerText(r) : steerText(r.sig, r.count);
+    conv.notice(sameResult ? resultSteerNotice(r)
+      : `Агент ${r.count} раза подряд получил одну ошибку — останавливаю ход и говорю сменить подход.`, 'warn');
   } else {
     conv.loopSteer = '';
     conv.loopNoticed = true;
-    conv.notice(stopNotice(r.sig), 'warn');
+    conv.notice(sameResult ? resultStopNotice(r) : stopNotice(r.sig), 'warn');
   }
   cancelTurn(conv);
 }
