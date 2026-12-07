@@ -216,8 +216,13 @@ def test_the_server_answers_a_refusal_as_an_error_and_writes_nothing(tmp_path):
 
 
 # ------------------------------------------------------------------ процессор, записанный по секции другого
+def _list_at(s1: bytes) -> int:
+    """Где в секции стоит число модулей: первое место, с которого чтение инструмента видит список записей."""
+    return next(p for p in range(20, min(len(s1), 120)) if gpchw._records(s1, p))
+
+
 def _but_the_code(s1: bytes) -> bytes:
-    p = gpchw._list_at(s1)
+    p = _list_at(s1)
     return s1[:p + 1] + s1[p + 2:]
 
 
@@ -266,11 +271,11 @@ def test_a_processor_block_with_no_inner_pointer_keeps_it_zero_when_modules_foll
     """У C, AC и A8 слово по смещению 2 блока процессора — ноль (ссылаться не на что). С модулями блок переезжает;
     ноль должен остаться нулём, а не стать адресом."""
     own = gpchw.cpu_s1("AC16S0R")
-    p = gpchw._list_at(own)
+    p = _list_at(own)
     old = struct.unpack_from("<H", own, p + 4)[0]
     block = own[old:old + own[old] + 1]
     assert struct.unpack_from("<H", block, 2)[0] == 0
     s1 = gpchw.build_s1(gpchw.plan(gpchw.find_models("AC16S0R + A16DI + A16XDT")))
-    at = struct.unpack_from("<H", s1, gpchw._list_at(s1) + 4)[0]
+    at = struct.unpack_from("<H", s1, _list_at(s1) + 4)[0]
     assert s1[at:at + s1[at] + 1] == block
     assert [m["name"] for m in gpchw.modules(s1)] == ["AC16S0R", "A16DI", "A16XDT"]
