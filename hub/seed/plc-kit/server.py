@@ -80,7 +80,8 @@ TOOLS = [
         "доступно панели по Modbus. У файла .project — ещё дерево объектов, устройства, сколько каналов ввода-вывода "
         "занято переменными и сколько переменных опубликовано в OPC UA. С этого начинают разбор.", {"path": PATH}),
     _ro("plc_pous", "Программы и блоки",
-        "Список POU: имя, вид (program / function_block / function), язык, сколько строк, сколько входов и выходов.",
+        "Список POU: имя, вид (program / function_block / function), язык, папка проекта (folder: «A/B», пусто — вне "
+        "папок), сколько строк, сколько входов и выходов.",
         {"path": PATH}),
     _ro("plc_pou", "Текст программы или блока",
         "Объявление и код ST одного POU, списка глобальных переменных или типа данных — как в Machine Expert.",
@@ -366,7 +367,10 @@ TOOLS = [
         "plc_project_template) + программа из папки: типы, списки переменных, функции, блоки, программы, задачи из "
         "project.json, при связи OPC UA — список публикуемых переменных; программа самого шаблона вынимается "
         "(keep_program — оставить и сопоставить по именам). Без template_file — обновление: out_file уже есть, "
-        "изменённые .st получают новый текст, новые объекты добавляются, остальное в проекте не трогается. Сначала "
+        "изменённые .st получают новый текст, новые объекты добавляются, остальное в проекте не трогается. "
+        "Подпапка папки ST — папка проекта: файл Mechanisms/Noria.st встаёт в папку Mechanisms (вложенные — «A/B»); "
+        "объект, который в проекте уже есть, переносится в папку своего файла и назван в ответе, файл с верхнего "
+        "уровня объект не двигает; подпапки на «.» и «_» и подпапки со своим project.json не читаются. Сначала "
         "plc_check: с ошибками файл не пишется — исправьте .st. После записи файл читается обратно и сверяется с "
         "папкой, а каналы ввода-вывода — с программой: шаблон хранит на каналах переменные своей прежней программы, "
         "и канал с переменной, которой в новой программе нет, Machine Expert не скомпилирует (io: drop_undeclared "
@@ -625,6 +629,19 @@ def _project_of(path: str) -> str:
             return d
         d = os.path.dirname(d)
     return ""
+
+
+def _folder_lines(rep: dict, source) -> list:
+    """What the answer of a build says about folders: the objects moved to the folder of their file and the folders
+    the written project shows its program in. Nothing to say — no lines."""
+    lines = []
+    if rep["moved"]:
+        where = {x["name"]: x["folder"] for x in source.pous + source.gvls + source.types}
+        lines.append("Перенесено в папку своего файла: " + ", ".join(f"{n} → {where[n]}" for n in rep["moved"][:30])
+                     + ("…" if len(rep["moved"]) > 30 else "."))
+    if rep["folders"]:
+        lines.append("Папки проекта: " + ", ".join(f"{f} — {len(names)}" for f, names in rep["folders"].items()) + ".")
+    return lines
 
 
 def _tpl_diff(t: dict) -> str:
@@ -1097,6 +1114,7 @@ def _call(name, args):
                         f"{'…' if len(rep['removed']) > 30 else ''})" if rep["removed"] else "")
                      + (f"; задачи: {', '.join(rep['tasks'])}" if rep["tasks"] else "")
                      + (f"; в OPC UA опубликовано переменных: {rep['opcua']}" if "opcua" in rep else "")]
+            lines += _folder_lines(rep, p)
             if rep.get("left"):
                 lines.append("В проекте остались объекты, которых нет в папке: " + ", ".join(rep["left"][:40]))
             if rep["skipped"]:
@@ -1331,7 +1349,7 @@ def _call(name, args):
             rows = []
             for x in p.pous:
                 d = plcst.parse_declaration(x["declaration"])
-                rows.append({"name": x["name"], "kind": x["kind"], "language": x["language"],
+                rows.append({"name": x["name"], "kind": x["kind"], "language": x["language"], "folder": x["folder"],
                              "lines": len(x["body"].splitlines()),
                              "inputs": sum(1 for v in d["vars"] if v["section"] == "VAR_INPUT"),
                              "outputs": sum(1 for v in d["vars"] if v["section"] == "VAR_OUTPUT"),
