@@ -10,7 +10,8 @@ stands behind a level is set on the server, not here. The administrator pins a l
 then nothing is chosen.
 
 `pick` is the rule; `project_of` and `models_now` read what it needs; `choose` puts them together for
-`plc_stage_update`, which writes the choice and its reason into pipeline.json (`model`). The model of a conversation
+`plc_stage_update`, which writes the choice and its reason into pipeline.json (`model`). `plc_spec_check` chooses
+again by the specification it has just read and says when the written level no longer holds (`stale_note`). The model of a conversation
 changes only between two messages, and only the window «Агент SYSAI» can set it (ACP session/set_config_option):
 this tool names the level, it does not switch anything.
 """
@@ -129,14 +130,35 @@ def strong_reasons(project: dict) -> list:
     return out
 
 
+def _levels(before: dict, choice: dict, models: dict) -> tuple:
+    """(was, now) — the level for the next stage is another one than the level before it; () — the level stays."""
+    was = (before or {}).get('tier') or (models or {}).get('main') or ''
+    now = choice.get('tier') or ''
+    return (was, now) if now and was and now != was and choice.get('stage') else ()
+
+
+def stale_note(written: dict, choice: dict, models: dict) -> str:
+    """What plc_spec_check tells the agent when the specification as it is now asks for another level than
+    pipeline.json holds: the specification is often written after «Решения» is closed, so the level for the program
+    was chosen without it. The check writes nothing — plc_stage_update writes the level, and the window sets the
+    model after that call. '' — the written level holds."""
+    levels = _levels(written, choice, models)
+    if not levels:
+        return ''
+    was, now = levels
+    return (f'По этой спецификации уровень модели для этапа «{_stage_title(choice["stage"])}» — sysai/{now}, а записан '
+            f'sysai/{was}: {choice["reason"]}. Вызовите plc_stage_update с одной project_dir: он запишет уровень, и '
+            'окно «Агент SYSAI» сменит модель разговора. Сами ход не заканчивайте и модель не меняйте.')
+
+
 def switch_note(before: dict, choice: dict, models: dict) -> str:
     """What the agent is told when the level for the next stage is another one than the level before it. The agent
     switches nothing and stops nothing: a turn ended on its own would leave a run without the window standing.
     '' — the level stays."""
-    was = (before or {}).get('tier') or (models or {}).get('main') or ''
-    now = choice.get('tier') or ''
-    if not now or not was or now == was or not choice.get('stage'):
+    levels = _levels(before, choice, models)
+    if not levels:
         return ''
+    was, now = levels
     return (f'Уровень модели для этапа «{_stage_title(choice["stage"])}» — sysai/{now} (до этого sysai/{was}): '
             f'{choice["reason"]}. Модель разговора меняется только между сообщениями, и ставит её окно «Агент SYSAI»: '
             'оно само остановит ход на этом месте, поставит модель и напишет «продолжай». Сами ход не заканчивайте и '

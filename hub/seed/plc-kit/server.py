@@ -209,7 +209,9 @@ TOOLS = [
         "каналов свободно; без шаблона — в контроллере и модулях project.controller по каталогу (plc_channels). "
         f"Шаблон для этого не нужен. В ответе summary и замечания, сначала ошибки, по {PAGE} на страницу. io_map: true — "
         "добавить готовые changes для plc_io_map (переменная «<id>_<сигнал>»). Этап materials закрывают при "
-        "summary.complete.",
+        "summary.complete. model_note в ответе — по этой спецификации следующий этап идёт на другом уровне модели, чем "
+        "записан в pipeline.json (спецификацию написали после того, как уровень выбран): вызовите plc_stage_update с "
+        "одной project_dir.",
         {"project_dir": {"type": "string", "description": "Папка проекта (спецификация — _work/spec/project.spec.json)"},
          "unit": UNIT,
          "file": {"type": "string", "description": "Или путь к файлу спецификации"},
@@ -473,6 +475,14 @@ def _stage_model(project_dir: str, view: dict) -> dict:
     if note:
         out["model_note"] = note
     return out
+
+
+def _model_stale(project_dir: str) -> str:
+    """The specification as it is now asks for another level of the model than pipeline.json holds: what the agent
+    does about it; '' — the written level holds. Nothing is written here: plc_spec_check only reads."""
+    view = plcstage.view(plcstage.read(project_dir))
+    models = plcmodel.models_now()
+    return plcmodel.stale_note(view.get("model") or {}, plcmodel.choose(project_dir, view, models), models)
 
 
 def _text(s, is_error=False, data=None):
@@ -920,6 +930,9 @@ def _call(name, args):
             if args.get("io_map"):
                 changes = plcspec.io_changes(data)
                 out["io_map"] = {"count": len(changes), "changes": changes[:PAGE_MAX]}
+            stale = _model_stale(args["project_dir"]) if args.get("project_dir") else ""
+            if stale:
+                out["model_note"] = stale
             return _text(_json(out))  # an incomplete specification is the answer the call asked for, not a failure
         if name == "plc_package":
             got = plcpackage.build(args["project_dir"], args.get("name") or "")

@@ -139,6 +139,21 @@ def test_a_level_the_profile_does_not_allow_is_not_taken_and_the_reason_says_so(
     assert plcmodel.pick("materials", {}, {"tiers": "strong", "plc_tier": "strong", "main": "strong"})["pinned"] is False
 
 
+def test_a_written_level_the_specification_no_longer_agrees_with_is_named_stale():
+    written = {"tier": "mid", "stage": "plc", "pinned": False, "reason": "программа простого проекта"}
+    strong = plcmodel.pick("plc", dict(SIMPLE, uncovered=["Конвейер"]), PROFILE)
+    note = plcmodel.stale_note(written, strong, PROFILE)
+    assert "этапа «Программа ПЛК» — sysai/strong, а записан sysai/mid: программа: нет образца для: Конвейер" in note
+    assert "plc_stage_update с одной project_dir" in note and "Сами ход не заканчивайте" in note
+    # nothing written yet: the conversation is on the main level of the profile
+    assert "а записан sysai/mid" in plcmodel.stale_note({}, strong, PROFILE)
+    # the same level, a level that cannot be named, the stages closed: nothing to say
+    assert plcmodel.stale_note(dict(written, tier="strong"), strong, PROFILE) == ""
+    assert plcmodel.stale_note(written, plcmodel.pick("plc", SIMPLE, PROFILE), PROFILE) == ""
+    assert plcmodel.stale_note(written, plcmodel.pick("plc", dict(SIMPLE, cabinets=2), {}), {}) == ""
+    assert plcmodel.stale_note(dict(written, tier="strong"), plcmodel.pick("", SIMPLE, PROFILE), PROFILE) == ""
+
+
 def test_the_levels_are_the_text_levels_of_the_access_rules():
     from app.net import access
     assert plcmodel.TEXT_TIERS == access.TEXT_TIERS and plcmodel.STRONG in access.TEXT_TIERS
@@ -288,6 +303,45 @@ def test_the_answer_of_a_stage_and_pipeline_json_carry_the_level_and_the_reason(
     # reading the progress again changes nothing: the same choice, the same time of the choice, no note
     again = json.loads(_server([("plc_stage_update", {"project_dir": str(proj)})], _env(tmp_path, PROFILE, src))[0]["content"][0]["text"])
     assert again["model"] == program["model"] and "model_note" not in again
+
+
+def test_a_specification_written_after_the_decisions_makes_the_check_say_the_level_is_stale(tmp_path, library):
+    """The skill writes the specification after «Решения» is closed: the level for the program was chosen without it."""
+    src, _lib = library
+    proj = tmp_path / "Объект"
+    proj.mkdir()
+    env = _env(tmp_path, PROFILE, src)
+    d = str(proj)
+
+    def call(tool, **args):
+        r = _server([(tool, {"project_dir": d, **args})], env)[0]
+        assert not r.get("isError"), r["content"][0]["text"]
+        return json.loads(r["content"][0]["text"])
+
+    decisions = _stages(proj, env, {"controller": ME, "language": "st"}, last="decisions")[2]
+    assert (decisions["next"], decisions["model"]["tier"]) == ("plc", "mid")
+    assert decisions["model"]["reason"] == "программа простого проекта: шкаф один, спецификации ещё нет, виды механизмов не известны"
+
+    _spec(proj, {"noria": "Нория", "conveyor": "Конвейер"}, count=2)
+    before = (proj / "pipeline.json").read_bytes()
+    note = call("plc_spec_check")["model_note"]
+    assert "sysai/strong, а записан sysai/mid: программа: нет образца для: Конвейер" in note
+    assert "plc_stage_update с одной project_dir" in note
+    assert (proj / "pipeline.json").read_bytes() == before        # the check reads, it writes nothing
+
+    again = call("plc_stage_update")                              # what the note asks for: the level is written
+    assert (again["model"]["tier"], again["model"]["reason"]) == ("strong", "программа: нет образца для: Конвейер")
+    assert "sysai/strong (до этого sysai/mid)" in again["model_note"]
+    assert _written(proj) == again["model"]
+    assert "model_note" not in call("plc_spec_check")             # the written level holds now
+
+    # a specification that changes nothing about the level says nothing; a file checked by its path — nothing either
+    plain = tmp_path / "Простой"
+    plain.mkdir()
+    _stages(plain, env, {"controller": ME, "language": "st"}, last="decisions")
+    file = _spec(plain, {"noria": "Нория"}, count=3)
+    assert "model_note" not in json.loads(_server([("plc_spec_check", {"project_dir": str(plain)})], env)[0]["content"][0]["text"])
+    assert "model_note" not in json.loads(_server([("plc_spec_check", {"file": str(file)})], env)[0]["content"][0]["text"])
 
 
 def test_a_simple_project_writes_its_program_on_the_usual_level(tmp_path, library):
