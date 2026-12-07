@@ -415,6 +415,33 @@ def _cabinets(f: dict) -> list:
     return found
 
 
+def saved_styles(program: str, controller: str, taken=()) -> list:
+    """Styles saved with plc_style_save (~/.sysai/styles or SYSAI_STYLES): a card each next to the reference projects.
+    A saved style is the profile of a Machine Expert project, so only for Machine Expert; its language is the language
+    of most of its programs. These are the styles plc_generate applies itself (plcstyle.apply_to_spec)."""
+    if program != 'machine_expert':
+        return []
+    import collections
+    import plcrefs
+    import plcstyle
+    fam = plcrefs._family(controller)
+    out = []
+    for r in plcstyle.listing():
+        if r['name'] in taken:
+            continue
+        try:
+            st = plcstyle.load(r['name'])
+        except plcstyle.StyleError:
+            continue
+        langs = collections.Counter(str(p.get('language') or '').upper() for p in (st.get('programs') or [])
+                                    + (st.get('classes') or []) if p.get('language'))
+        out.append({'id': r['name'], 'name': r['name'], 'controller': r['controller'],
+                    'language': langs.most_common(1)[0][0] if langs else '', 'examples': r['classes'],
+                    'mechanisms': [], 'same_controller': bool(fam) and plcrefs._family(r['controller']) == fam,
+                    'numbered': False, 'saved': True})
+    return out
+
+
 def plan(units, order: str = 'parallel', library: str = '', before=None) -> dict:
     """The first pass over the controllers of the object.
 
@@ -469,6 +496,7 @@ def plan(units, order: str = 'parallel', library: str = '', before=None) -> dict
         # a style is the manner of one language: an LD style is not for an ST program and the other way round
         want = u['language']
         sty = plcrefs.styles(prog['program'], u['controller'], want, library) if pr else []
+        sty += saved_styles(prog['program'], u['controller'], [x['id'] for x in sty])
         if want:
             for x in sty:
                 x['available'] = x['language'].lower() == want

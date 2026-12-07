@@ -236,7 +236,7 @@ TOOLS = [
          "unit": UNIT,
          "spec_file": {"type": "string", "description": "Или путь к файлу спецификации"},
          "out_dir": {"type": "string", "description": r"Или своя папка для файлов .st"},
-         "style": {"type": "string", "description": "Имя сохранённого стиля (plc_style_list): писать в той же манере — "
+         "style": {"type": "string", "description": "Без него берётся стиль, выбранный в «Выборе» для этого шкафа. Имя сохранённого стиля (plc_style_list): писать в той же манере — "
                                                    "регистр имён, суффикс классов, группы"},
          "style_folder": {"type": "string", "description": r"Папка стилей, если она не ~/.sysai/styles"}}, ()),
     _rw("plc_export_st", "Проект в папку ST",
@@ -720,6 +720,19 @@ def _drawn(path: str, project_dir: str = "") -> list:
     return dk.mechanisms(dk.load(path, _draw_cache()))
 
 
+def _picked_style(base: str, unit: str) -> tuple:
+    """The style the owner picked in «Выбор» for this cabinet (units[].style, else facts.style). Before, the pick was
+    written into the project and plc_generate never read it: the program came out without the house manner (owner 05.12)."""
+    try:
+        facts = plcstage.read(base)["facts"]
+    except Exception:  # noqa: BLE001 — no stage file: nothing was picked
+        return "", ""
+    units = facts.get("units") or []
+    u = next((x for x in units if x.get("id") == unit), None) if unit else (units[0] if len(units) == 1 else None)
+    name = str((u or {}).get("style") or facts.get("style") or "").strip()
+    return (name, "choice") if name else ("", "")
+
+
 def _need_unit(base: str, unit: str, what: str) -> str:
     """Two cabinets — two programs: with several controllers in facts.units nothing is made for «the project» as a
     whole. Before, plc_spec_new, plc_spec_check and plc_generate without unit wrote one common specification and one
@@ -905,7 +918,16 @@ def _call(name, args):
             if not spec_file or not out_dir:
                 return _text("Назовите папку проекта (project_dir) или файл спецификации и папку (spec_file, out_dir).", True)
             style_name = str(args.get("style") or "").strip()
+            style_from = "args" if style_name else ""
+            if not style_name and base:
+                style_name, style_from = _picked_style(base, unit)
             style_changes, style_issues = [], []
+            if style_name and not args.get("style_folder") and style_name not in {r["name"] for r in plcstyle.listing()}:
+                # The pick is a reference project from «Выбор» (plc_refs_find), not a saved style: its manner comes
+                # through plc_refs_show (lead, FB, naming); plc_generate has nothing to rename by.
+                ref_style, style_name = style_name, ""
+            else:
+                ref_style = ""
             if style_name:
                 st = plcstyle.load(style_name, args.get("style_folder") or "")
                 spec, style_changes = plcstyle.apply_to_spec(plcspec.load(spec_file), st)
@@ -931,7 +953,13 @@ def _call(name, args):
             rep["io_map"] = {"count": len(changes), "changes": changes[:PAGE_MAX]}
             lines = [f"Программа по спецификации → {out_dir}: механизмов {rep['mechanisms']}, маршрутов {rep['routes']}, каналов "
                      f"{rep['channels']}; файлов {len(rep['written'])}. Проверка: ошибок {len(errors)}."]
+            if ref_style:
+                lines.append(f"Стиль «{ref_style}» — проект-образец из «Выбора»: пишите логику по нему — plc_refs_show "
+                             f"{{id: {ref_style}}} (lead, функциональные блоки, имена), берите его FB, а не новые.")
+                rep["style"] = {"name": ref_style, "kind": "reference", "from": style_from}
             if style_name:
+                if style_from == "choice":
+                    lines.append(f"Стиль «{style_name}» взят из «Выбора» сам.")
                 lines.append(f"Стиль «{style_name}»: переименовано имён — {len(style_changes)}." if style_changes
                              else f"Стиль «{style_name}»: имена уже в его манере.")
                 lines += [f"Стиль: {i['text']}" for i in style_issues[:10]]
