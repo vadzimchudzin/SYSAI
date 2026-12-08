@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mehost  # noqa: E402
 import mesrc  # noqa: E402
 import mefix  # noqa: E402
+import merecord  # noqa: E402
 
 PROTOCOL = "2025-06-18"
 VERSION = "0.4.0"
@@ -24,7 +25,9 @@ TIMEOUT = {"type": "integer", "minimum": 30, "maximum": 3600,
 INSTRUCTIONS = (
     "EcoStruxure Machine Expert на этом ПК. Проект с нуля: папка ST (plc-kit: plc_check без ошибок) → me_create "
     "(шаблон проекта компании template_file или модель контроллера) → в ответе ошибки компилятора с файлом и строкой → "
-    "исправить файлы .st → me_update → повторять до нуля ошибок. me_build — только компиляция. me_export — достать "
+    "исправить файлы .st → me_update → повторять до нуля ошибок. me_build — только компиляция. Чистая сборка "
+    "оставляет рядом с проектом запись <файл>.build.json: по ней plc-kit закрывает этап «Компиляция»; сборка с "
+    "ошибками или неподтверждённая прежнюю запись удаляет. Сам этот файл не пиши и не правь. me_export — достать "
     "программу из любого .project (и закрытого) в папку ST или PLCopen XML. me_scan — контроллеры в сети; me_online — "
     "вход в контроллер или симуляцию: загрузка, пуск, чтение и запись переменных. Загрузка, пуск, стоп и запись в "
     "настоящий контроллер — только с confirm и только после слов инженера «загружай»: это работающее оборудование. "
@@ -76,9 +79,12 @@ TOOLS = [
         "остальное в проекте — модули, настройки — не трогается), обновить задачи и скомпилировать. Круг исправления "
         "ошибок: поправил .st → me_update → смотри ошибки. Папка с блоком лестницы {LD} — отказ с именем файла.",
         {"file": FILE, "src_dir": SRC, "timeout_s": TIMEOUT}, ("file", "src_dir")),
-    _ro("me_build", "Компиляция",
+    # not read-only: it keeps the round count in the ST folder and writes or removes the record of a clean build
+    _rw("me_build", "Компиляция",
         "Скомпилировать проект в Machine Expert и вернуть сообщения компилятора: ошибки и предупреждения с объектом и "
-        "строкой. src_dir — папка ST этого проекта: тогда у сообщений будет файл .st и строка в нём.",
+        "строкой. src_dir — папка ST этого проекта: тогда у сообщений будет файл .st и строка в нём. Пишет файлы: при "
+        "чистой сборке — запись <файл проекта>.build.json рядом с проектом (по ней закрывается этап «Компиляция»), "
+        "при ошибках и при неподтверждённой сборке прежнюю запись удаляет; в папке ST ведёт счёт кругов.",
         {"file": FILE, "src_dir": SRC, "timeout_s": TIMEOUT}, ("file",)),
     _rw("me_export", "Достать программу из .project",
         "Открыть .project в Machine Expert (в том числе закрытый, который не читается как файл) и записать программу: "
@@ -175,6 +181,36 @@ def _build_text(build: dict, source=None, src_dir=None) -> tuple:
     if loop is not None:                                  # an unconfirmed build is not a round of the loop
         out["loop"] = loop
     return lines, out
+
+
+def _record(project_file: str, build: dict) -> tuple:
+    """(lines for the agent, what became of the record of a clean build of `project_file`).
+
+    A clean build writes the record; any other one removes the record that was there: it would speak of a file that
+    does not build now. Called after the job has ended, so the hash is of the file as the job left it on the disk.
+    A record that was not written or not removed is said in the answer and is not raised: the build itself was read
+    to the end, and plc-kit does not close the stage «Компиляция» without a record that matches the file."""
+    path = merecord.path_of(project_file)
+    said = {"path": path, "written": False}
+    if build.get("verdict") == "clean":
+        try:
+            rec = merecord.write(project_file, build)
+        except OSError as exc:
+            said["error"] = str(exc)
+            return [f"Сборка чистая, запись не сделана: {exc}. Без записи этап «Компиляция» не закрывается: нужен "
+                    "доступ на запись в папку проекта, потом повтори me_build."], said
+        said.update(written=True, sha256=rec["sha256"], at=rec["at"])
+        return [f"Запись о чистой сборке сделана: {path}. По ней plc_stage_update закрывает этап «Компиляция» этого "
+                "шкафа."], said
+    try:
+        if merecord.drop(project_file):
+            said["dropped"] = True
+            return [f"Прежняя запись о чистой сборке удалена: {path}."], said
+    except OSError as exc:
+        said.update(dropped=False, error=str(exc))
+        return [f"Прежняя запись о чистой сборке не удалилась: {path} ({exc}). Она говорит о сборке, которой больше "
+                "нет: этап «Компиляция» по ней не закрывай и удали этот файл."], said
+    return [], said
 
 
 def _run(job: dict, args: dict) -> dict:
@@ -339,6 +375,7 @@ def _call(name, args):
             res = out["result"]
             lines, build = _build_text(res["build"], src, args["src_dir"])
             res["build"] = build
+            rec_lines, res["record"] = _record(res["file"], build)
             o = res["objects"]
             head = (f"{'Создан' if name == 'me_create' else 'Обновлён'} {res['file']}"
                     + (f" ({res['from']})" if res.get("from") else "") + f": объектов создано {len(o['created'])}, "
@@ -354,15 +391,18 @@ def _call(name, args):
                 tail = mefix.advice(build["loop"])        # src_dir is required here, so a build with errors has a round
             else:
                 tail = UNCONFIRMED_NEXT
-            return _text("\n".join([head] + extra + lines + _notes(out) + [tail]), build["verdict"] == "unconfirmed", res)
+            return _text("\n".join([head] + extra + lines + _notes(out) + rec_lines + [tail]),
+                         build["verdict"] == "unconfirmed", res)
         if name == "me_build":
             src = mesrc.load_dir(args["src_dir"]) if args.get("src_dir") else None
             out = _run({"action": "build", "file": os.path.abspath(str(args["file"]))}, args)
             lines, build = _build_text(out["result"]["build"], src, args.get("src_dir"))
             out["result"]["build"] = build
+            rec_lines, out["result"]["record"] = _record(out["result"]["file"], build)
             tail = ([UNCONFIRMED_NEXT] if build["verdict"] == "unconfirmed" else
                     [mefix.advice(build["loop"])] if build.get("loop") and build["verdict"] == "errors" else [])
-            return _text("\n".join(lines + _notes(out) + tail), build["verdict"] == "unconfirmed", out["result"])
+            return _text("\n".join(lines + _notes(out) + rec_lines + tail), build["verdict"] == "unconfirmed",
+                         out["result"])
         if name == "me_export":
             if bool(args.get("out_dir")) == bool(args.get("out_file")):
                 return _text("Назови одно: out_dir (папка файлов .st) или out_file (PLCopen .xml).", True)
@@ -408,8 +448,9 @@ def _call(name, args):
             lines = [f"Контроллер {res['controller']}: {res['target']}."]
             if res.get("build"):                          # built before a download or a simulation: in only on `clean`
                 blines, res["build"] = _build_text(res["build"])
-                if res["build"]["verdict"] != "clean":
-                    return _text("\n".join(lines + [res.get("note") or ""] + blines + _notes(out)), True, res)
+                if res["build"]["verdict"] != "clean":    # the record of a clean build of this file goes as well
+                    rec_lines, res["record"] = _record(job["file"], res["build"])
+                    return _text("\n".join(lines + [res.get("note") or ""] + blines + _notes(out) + rec_lines), True, res)
             lines.append(("Вход выполнен" + (", проект загружен" if res.get("downloaded") else ", без загрузки")
                           + (f", состояние: {res['state']}" if res.get("state") else "") + ".") if res.get("logged_in")
                          else "Вход не выполнен.")
