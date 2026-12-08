@@ -193,11 +193,16 @@ def test_a_wrong_channel_says_what_the_controller_has(tmp_path):
 
 def test_machine_expert_puts_the_modules_on_the_bus_by_the_catalog():
     me = _load("me_server_chain", ROOT / "hub" / "seed" / "machine-expert" / "server.py")
-    model, modules = me._me_tree(ME)
-    assert model == "TM241CE40T" and [m["model"] for m in modules] == ["TM3DI32K", "TM3DI32K", "TM3DQ16T"]
+    model, modules, note = me._me_tree(ME)
+    assert model == "TM241CE40T" and [m["model"] for m in modules] == ["TM3DI32K", "TM3DI32K", "TM3DQ16T"] and note == ""
     assert all(m["type"] and m["id"] and m["version"] for m in modules)
-    assert me._me_tree("TM241CE40R") == ("TM241CE40R", [])
-    assert me._me_tree("Неизвестный ПЛК + что-то") == ("Неизвестный ПЛК", [])
+    assert me._me_tree("TM241CE40R") == ("TM241CE40R", [], "")
+    # the hardware goes in whole or the call fails (tests/test_me_create_strict.py): a name outside the catalog with
+    # something next to it used to come back as the name alone, the rest dropped without a word
+    with pytest.raises(me.HardwareError, match="Неизвестный ПЛК, что-то"):
+        me._me_tree("Неизвестный ПЛК + что-то")
+    model, modules, note = me._me_tree("Неизвестный ПЛК")
+    assert (model, modules) == ("Неизвестный ПЛК", []) and note.startswith("состав с каталогом не сверен")
     job = (ROOT / "hub" / "seed" / "machine-expert" / "me_job.py").read_text(encoding="utf-8")
     assert "def add_modules" in job and "u'Module_%d'" in job
 
