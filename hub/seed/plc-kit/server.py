@@ -4,6 +4,7 @@
 Запускается синхронизатором на ПК (sysai-agent mcp plc-kit) и говорит по stdio построчным JSON-RPC 2.0. Доступы
 (папки на чтение/запись) проверяет сам SYSAI по подписанным правилам до вызова — здесь только работа с файлами.
 """
+import collections
 import csv
 import io
 import json
@@ -119,7 +120,13 @@ TOOLS = [
         "Что видно по тексту до компиляции: незакрытые IF/CASE/FOR, скобки, присваивание без «;», имена, которых нет ни в "
         "POU, ни в GVL, повторные объявления, неизвестные типы, пересечения адресов, задачи, вызывающие несуществующие "
         f"программы. Пустой список — не гарантия компиляции: собирает Machine Expert. Сначала ошибки, по {PAGE} "
-        "замечаний на страницу; summary — сколько всего.", {"path": PATH, **PAGING}),
+        "замечаний на страницу; summary — сколько всего. Что проверять: path — файл или папка, ответ как всегда; либо "
+        "project_dir (и unit, когда шкафов несколько) — программа шкафа из _work/st: тогда она ещё и сверяется с "
+        "выбором этого шкафа в pipeline.json (язык, связь): расхождения — предупреждения с where «выбор», а в ответе "
+        "path (какая папка прочитана) и choice (что выбрано и откуда взято).",
+        {"path": PATH, "project_dir": {"type": "string", "description": "Папка проекта — вместо path: проверяется "
+                                       "программа шкафа из _work/st и сверяется с его выбором"}, "unit": UNIT, **PAGING},
+        required=()),
     _ro("plc_style", "Стиль проекта",
         "Как проект построен: программы и их роли, классы механизмов (функциональные блоки: входы, выходы, таймеры), их "
         "экземпляры, правила имён, группы переменных, диапазоны адресов. По этому пишут следующий проект в том же стиле. "
@@ -569,17 +576,200 @@ def _decided(project_dir: str, unit: str = "") -> dict:
     return {k: str(src.get(k) or "") for k in ("title", "controller", "panel", "link") if src.get(k)}
 
 
-def _follow_facts(project_dir: str, unit: str, spec_file: str) -> str:
-    """The modules of a cabinet, found after its specification was begun, reach it by themselves: a specification
-    that names no controller, or the processor alone, takes the controller of the facts when that is the same
-    processor with its modules. A controller string that names modules is never touched. -> what was written, or ''."""
+def _follow_facts(project_dir: str, unit: str, spec_file: str) -> dict:
+    """What the facts decided after a specification was begun reaches it by itself. The modules of the cabinet: a
+    specification that names no controller, or the processor alone, takes the controller of the facts when that is
+    the same processor with its modules; a controller string that names modules is never touched. The link: see
+    _follow_link. -> what was written: {'controller', 'link'}, only the fields that changed."""
+    out = {}
     said = _decided(project_dir, unit).get("controller", "")
     have = str((plcspec.load(spec_file).get("project") or {}).get("controller") or "").strip()
     want = plcunits.fuller(have, said)
-    if not want or want == have:
+    if want and want != have:
+        plcspec.set_controller(spec_file, want)
+        out["controller"] = want
+    link, _was = _follow_link(project_dir, unit, spec_file)
+    if link:
+        out["link"] = link
+    return out
+
+
+def _picked(base: str, unit: str) -> dict:
+    """What pipeline.json holds for one cabinet: {'id', 'language', 'link', 'style', 'panel'} — the row of the cabinet
+    (facts.units), else the fact of the project. The cabinet is found without regard to case, as _decided and the
+    window find it: «plc1» and «PLC1» are one cabinet; without `unit` it is the only cabinet of the project. No
+    pipeline.json — nothing was picked; a pipeline.json that does not read is an error with its name
+    (plcstage.checked), not «nothing was picked»."""
+    facts = plcstage.checked(base)["facts"]
+    units = facts.get("units") or []
+    want = unit.lower()
+    u = (next((x for x in units if str(x.get("id") or "").lower() == want), None) if unit
+         else (units[0] if len(units) == 1 else None)) or {}
+    out = {"id": str(u.get("id") or unit or "")}
+    for k in ("language", "link", "style", "panel"):
+        out[k] = str(u.get(k) or facts.get(k) or "").strip()
+    return out
+
+
+def _follow_link(project_dir: str, unit: str, spec_file: str) -> tuple:
+    """The link picked in «Выбор» is stronger than the one the specification was begun with: a specification on
+    another link takes the picked one. Before, a link changed in the window stayed old in the specification, and the
+    program was written for the old one. -> (the link written, what the specification said), or ('', '')."""
+    want = _picked(project_dir, unit)["link"].lower() if project_dir else ""
+    if want not in plcspec.LINKS:
+        return "", ""
+    have = str((plcspec.load(spec_file).get("project") or {}).get("link") or "").strip().lower()
+    if have == want:
+        return "", ""
+    plcspec.set_link(spec_file, want)
+    return want, have
+
+
+LINK_TITLE = {"opcua": "OPC UA", "modbus_tcp": "Modbus TCP", "modbus_rtu": "Modbus RTU"}
+
+
+def _choice(base: str, unit: str, spec_file: str = "") -> dict:
+    """What the program of a cabinet is written by and where each value comes from. `from`: choice — pipeline.json
+    (picked in «Выбор» of the window or written by plc_stage_update); spec — the specification, nothing was picked;
+    default — nobody named it, the value is the generator's own; facts — the panel the materials or the engineer
+    named (its model is not a tile of «Выбор»); '' — there is none. Reads, never writes."""
+    picked = _picked(base, unit) if base else {}
+    lang = picked.get("language", "").lower()
+    language = {"value": lang, "from": "choice"} if lang in plcstage.LANGUAGES else {"value": "st", "from": "default"}
+    link = picked.get("link", "").lower()
+    if link in plcspec.LINKS:
+        link = {"value": link, "from": "choice"}
+    else:
+        said = ""
+        if spec_file and os.path.isfile(spec_file):
+            try:
+                said = str((plcspec.load(spec_file).get("project") or {}).get("link") or "").strip().lower()
+            except plcspec.SpecError:   # the specification does not read: its own tools say why, the link is not known
+                said = ""
+        link = {"value": said, "from": "spec"} if said in plcspec.LINKS else {"value": "opcua", "from": "default"}
+    style = picked.get("style", "")
+    model = picked.get("panel", "")
+    panel = {"value": "", "from": ""}
+    if model:
+        found = hwcat.find_panel(model)
+        panel = {"value": model, "from": "facts",
+                 "program": str((found["panel"] or {}).get("program") or "") if found["found"] else ""}
+    return {"unit": picked.get("id", ""), "language": language, "link": link,
+            "style": {"value": style, "from": "choice" if style else ""}, "panel": panel}
+
+
+def _choice_said(choice: dict) -> str:
+    """One line of the answer: what was taken for the cabinet and where from."""
+    lang, link, style, panel = (choice[k] for k in ("language", "link", "style", "panel"))
+    title = plcunits.LANGUAGE_TITLE[lang["value"]]
+    if lang["from"] == "choice":
+        said = [f"язык {title} — из «Выбора»"]
+        written = lang.get("written") or lang["value"]
+        if written != lang["value"]:
+            said[0] += (f", но генератор пишет {plcunits.LANGUAGE_TITLE[written]}: программу по спецификации на {title} он "
+                        "не делает")
+    else:
+        said = [f"язык {title} — в «Выборе» не выбран, генератор пишет {title}"]
+    name = LINK_TITLE[link["value"]]
+    if link["from"] == "choice":
+        was = link.get("spec_was")
+        said.append(f"связь {name} — из «Выбора»" + (
+            "" if was is None else f" (в спецификации была {LINK_TITLE.get(was, was)}, исправлено)" if was
+            else " (в спецификации связи не было, записана)"))
+    elif link["from"] == "spec":
+        said.append(f"связь {name} — из спецификации (в «Выборе» не выбрана)")
+    else:
+        said.append(f"связь {name} — не названа ни в «Выборе», ни в спецификации: генератор берёт {name}")
+    if style["value"]:
+        said.append(f"стиль «{style['value']}» — " + ("из «Выбора»" if style["from"] == "choice" else "назван в вызове (style)"))
+    else:
+        said.append("стиль не выбран")
+    if panel["value"]:
+        said.append(f"панель {panel['value']}" + (f" ({panel['program']})" if panel.get("program") else "")
+                    + " — из фактов проекта" + ("" if panel.get("program") else " (в каталоге панелей её нет)"))
+    else:
+        said.append("панель не названа")
+    return (f"Выбор шкафа {choice['unit']}: " if choice.get("unit") else "Выбор проекта: ") + "; ".join(said) + "."
+
+
+def _language_split(p, picked: str) -> dict:
+    """The language picked for a cabinet against the languages its blocks are written in: {'picked', 'st', 'ld',
+    'differs'}. LD was picked and no block is a ladder, or ST was picked and some block is a ladder — it differs; a
+    ladder program with ST blocks beside it does not (the generator leaves on ST what a ladder text cannot say)."""
+    count = collections.Counter(x["language"] for x in p.pous)
+    st, ld = count["st"], count["ld"]
+    return {"picked": picked, "st": st, "ld": ld, "differs": (picked == "ld" and st > 0 and not ld) or (picked == "st" and ld > 0)}
+
+
+def _language_said(p, split: dict) -> str:
+    """The sentence for a language that differs, or ''."""
+    if not split["differs"]:
         return ""
-    plcspec.set_controller(spec_file, want)
-    return want
+    if split["picked"] == "ld":
+        return f"в «Выборе» язык LD, а все блоки программы на ST ({split['st']}): лестницы в ней нет"
+    names = [x["name"] for x in p.pous if x["language"] == "ld"]
+    return (f"в «Выборе» язык ST, а блоков на LD — {split['ld']}: {', '.join(names[:20])}"
+            + ("…" if len(names) > 20 else ""))
+
+
+def _off_choice(p, choice: dict) -> list:
+    """What a program differs from the choice of its cabinet in: issues of plc_check, where — «выбор». Only what was
+    picked is compared: a value nobody named is not a requirement."""
+    out = []
+    if choice["language"]["from"] == "choice":
+        said = _language_said(p, _language_split(p, choice["language"]["value"]))
+        if said:
+            out.append({"level": "warning", "where": "выбор", "line": None, "text": said})
+    kind = str((getattr(p, "link", None) or {}).get("kind") or "").lower()
+    want = choice["link"]["value"]
+    if choice["link"]["from"] == "choice" and kind and kind != want:
+        out.append({"level": "warning", "where": "выбор", "line": None,
+                    "text": f"в «Выборе» связь {LINK_TITLE[want]}, а программа написана под {LINK_TITLE.get(kind, kind)}: "
+                            "plc_generate перепишет её под выбранную связь"})
+    return out
+
+
+def _program_of(base: str, unit: str) -> str:
+    """The folder plc_generate wrote the program of a cabinet into (_work/st, with several cabinets _work/st/<id>).
+    It is not there, or the cabinet was not named among several — an error that says what to call."""
+    ids = [str(u.get("id") or "") for u in plcstage.checked(base)["facts"].get("units") or []]
+    if not unit and len(ids) > 1:
+        raise plcme.PlcError(f"Контроллеров на объекте {len(ids)} ({', '.join(ids)}): у каждого шкафа своя программа. "
+                             f"Назовите unit: plc_check {{project_dir, unit: {ids[0]}}}.")
+    root = os.path.join(base, "_work", "st")
+    known = next((i for i in ids if i.lower() == unit.lower()), unit) if unit else ""
+    tries = [os.path.join(root, known)] if unit else [root]
+    if len(ids) == 1:   # one cabinet: its program is in _work/st when it was generated without unit, else in _work/st/<id>
+        tries.append(root if unit else os.path.join(root, ids[0]))
+    for is_program in (lambda d: os.path.isfile(os.path.join(d, "project.json")), os.path.isdir):
+        hit = next((d for d in tries if is_program(d)), "")
+        if hit:
+            return hit
+    raise plcme.PlcError(f"Папки программы " + (f"шкафа {known} " if unit else "") + f"нет ({tries[0]}): сначала "
+                         "plc_generate {project_dir" + (f", unit: {known}" if unit else "") + "}.")
+
+
+def _checked_program(args) -> tuple:
+    """What plc_check reads -> (path, the choice of the cabinet | None). A path alone is checked as it always was.
+    With project_dir the program is the one plc_generate wrote for the cabinet (a path, when named too, is the
+    program), and it is compared with what was picked for that cabinet."""
+    path, base = str(args.get("path") or ""), str(args.get("project_dir") or "")
+    if not base:
+        return path, None
+    unit = str(args.get("unit") or "").strip()
+    return path or _program_of(base, unit), _choice(base, unit, plcspec.path_of(base, unit))
+
+
+def _picked_of_folder(src_dir: str) -> dict:
+    """The choice of the cabinet a program folder belongs to: _work/st/<id> of a project is the program of the
+    cabinet <id>, any other folder of a project — of its only cabinet, else of the project. A folder outside a
+    project — {}: nobody picked anything for it."""
+    base = _project_of(src_dir)
+    if not base:
+        return {}
+    rel = os.path.relpath(os.path.abspath(src_dir), os.path.join(base, "_work", "st"))
+    unit = "" if rel == os.curdir or rel.startswith(os.pardir) or os.sep in rel else rel
+    return _picked(base, unit)
 
 
 def _absent_said(exc, args) -> str:
@@ -734,12 +924,7 @@ def _picked_style(base: str, unit: str) -> tuple:
     The cabinet is found without regard to case, as _decided and the window find it: «plc1» and «PLC1» are one
     cabinet. No pipeline.json — nothing was picked; a pipeline.json that does not read is an error with its name
     (plcstage.checked), not «nothing was picked»."""
-    facts = plcstage.checked(base)["facts"]
-    units = facts.get("units") or []
-    want = unit.lower()
-    u = (next((x for x in units if str(x.get("id") or "").lower() == want), None) if unit
-         else (units[0] if len(units) == 1 else None))
-    name = str((u or {}).get("style") or facts.get("style") or "").strip()
+    name = _picked(base, unit)["style"]
     return (name, "choice") if name else ("", "")
 
 
@@ -973,6 +1158,9 @@ def _call(name, args):
                     # saved style: its manner comes through its blocks (plc_refs_show); there is no profile to
                     # rename by.
                     ref_style, style_name = style_name, ""
+            # the link picked for this cabinet is stronger than the one its specification was begun with: it is written
+            # into the specification before the program is made from it
+            link_now, link_was = _follow_link(base, unit, spec_file) if base else ("", "")
             if style_name:
                 st = plcstyle.load(style_name, args.get("style_folder") or "")
                 spec, style_changes = plcstyle.apply_to_spec(plcspec.load(spec_file), st)
@@ -998,6 +1186,15 @@ def _call(name, args):
             rep["io_map"] = {"count": len(changes), "changes": changes[:PAGE_MAX]}
             lines = [f"Программа по спецификации → {out_dir}: механизмов {rep['mechanisms']}, маршрутов {rep['routes']}, каналов "
                      f"{rep['channels']}; файлов {len(rep['written'])}. Проверка: ошибок {len(errors)}."]
+            choice = _choice(base, unit, spec_file)
+            if link_now:
+                choice["link"]["spec_was"] = link_was
+            if ref_style or style_name:
+                choice["style"] = {"value": ref_style or style_name, "from": style_from}
+            if choice["language"]["value"] != "st":  # the generator writes ST whatever was picked, and says so
+                choice["language"]["written"] = "st"
+            rep["choice"] = choice
+            lines.append(_choice_said(choice))
             if ref_style:
                 shows = ("покажет карточку стиля: его блоки по видам механизмов" if style_kind == "card" else
                          "перечислит его образцы (карточки стиля у этого проекта нет)")
@@ -1099,10 +1296,14 @@ def _call(name, args):
             for unit, spec_file in specs:  # the specification is what the stages after «materials» are made from
                 key = "spec" if not unit else f"spec_{unit}"
                 try:
-                    if args.get("facts"):
-                        now = _follow_facts(args["project_dir"], unit, spec_file)
-                        if now:
-                            got.setdefault("spec_controller", {})[unit or "project"] = now
+                    # the modules of the cabinet follow the facts the agent has just written; the link follows on
+                    # every call: the window writes a pick into pipeline.json itself, without facts in the call
+                    now = (_follow_facts(args["project_dir"], unit, spec_file) if args.get("facts")
+                           else {"link": _follow_link(args["project_dir"], unit, spec_file)[0]})
+                    if now.get("controller"):
+                        got.setdefault("spec_controller", {})[unit or "project"] = now["controller"]
+                    if now.get("link"):
+                        got.setdefault("spec_link", {})[unit or "project"] = now["link"]
                     summary = plcspec.check(plcspec.load(spec_file))["summary"]
                     got[key] = {k: summary[k] for k in ("mechanisms", "signals", "errors", "warnings", "complete")}
                     if not summary["complete"]:
@@ -1145,6 +1346,7 @@ def _call(name, args):
         if name == "plc_project_build":
             p = plcbuild.load_dir(args["src_dir"])
             io_map = plcgen.load_io_map(args["src_dir"])
+            picked_language = _picked_of_folder(args["src_dir"]).get("language", "").lower()  # read before anything is written
             issues = p.check()
             errors = [i for i in issues if i["level"] == "error"]
             if errors:  # a project that will not compile is not written: the .st is fixed first
@@ -1191,6 +1393,11 @@ def _call(name, args):
                      + (f"; задачи: {', '.join(rep['tasks'])}" if rep["tasks"] else "")
                      + (f"; в OPC UA опубликовано переменных: {rep['opcua']}" if "opcua" in rep else "")]
             lines += _folder_lines(rep, p)
+            if picked_language in plcstage.LANGUAGES:
+                rep["language"] = _language_split(p, picked_language)
+                said = _language_said(p, rep["language"])
+                if said:
+                    lines.append(f"Язык: {said}.")
             if rep.get("left"):
                 lines.append("В проекте остались объекты, которых нет в папке: " + ", ".join(rep["left"][:40]))
             if rep["skipped"]:
@@ -1438,6 +1645,14 @@ def _call(name, args):
                                            "max_modules_with_bus_expansion", "limit_source")} for x in rows]
             part, meta = _page(rows, args)
             return _text(_json({"rows": part, **meta}), data={"rows": part, **meta})
+        choice = None
+        if name == "plc_check":
+            if not args.get("path") and not args.get("project_dir"):
+                return _text("инструменту plc_check нужны параметры: path — проект ПЛК (файл или папка с файлами .st); либо "
+                             "project_dir — папка проекта (и unit, когда шкафов несколько): тогда проверяется программа "
+                             "шкафа из _work/st и сверяется с его выбором", True)
+            path, choice = _checked_program(args)
+            args = {**args, "path": path}
         p = _open(args["path"])
         if name == "plc_info":
             if str(args["path"]).lower().endswith((".project", ".projectarchive")):
@@ -1525,12 +1740,14 @@ def _call(name, args):
                             f"не тот номер node: {len(r['node'])}; не простой тип: {len(r['not_plain'])}")
             return _text(_json(r))
         if name == "plc_check":
-            issues = p.check()
+            issues = p.check() + (_off_choice(p, choice) if choice else [])
             levels = {k: sum(1 for i in issues if i["level"] == k) for k in ("error", "warning", "info")}
             order = {"error": 0, "warning": 1, "info": 2}
             issues = sorted(issues, key=lambda i: order.get(i["level"], 3))  # the errors first: they are what stops the build
             part, meta = _page(issues, args)
-            return _text(_json({"summary": levels, **meta, "issues": part}))
+            # named by the project: the answer says which folder was read and what the cabinet was picked to be
+            named = {"path": args["path"], "choice": choice} if choice else {}
+            return _text(_json({"summary": levels, **meta, **named, "issues": part}))
         if name == "plc_style":
             st = p.style()
             md = plcme.style_markdown(st)

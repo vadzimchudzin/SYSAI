@@ -111,20 +111,33 @@ def new(out_file: str, name: str = '', overwrite: bool = False, project=None) ->
     return data
 
 
-def set_controller(file: str, controller: str) -> str:
-    """Write `controller` into project.controller of a specification, nothing else in it changes. -> what it was."""
+def _set_project(file: str, key: str, value: str) -> str:
+    """Write one field of the project section of a specification, nothing else in it changes. -> what it was."""
     data = load(file)
     project = data.get('project') if isinstance(data.get('project'), dict) else None
     if project is None:
         raise SpecError('в спецификации нет раздела project')
-    was = str(project.get('controller') or '')
-    project['controller'] = str(controller).strip()[:200]
+    was = str(project.get(key) or '')
+    project[key] = value
     tmp = file + '.tmp'
     with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
         f.write('\n')
     os.replace(tmp, file)
     return was
+
+
+def set_controller(file: str, controller: str) -> str:
+    """Write `controller` into project.controller of a specification, nothing else in it changes. -> what it was."""
+    return _set_project(file, 'controller', str(controller).strip()[:200])
+
+
+def set_link(file: str, link: str) -> str:
+    """Write `link` into project.link of a specification, nothing else in it changes. -> what it was."""
+    link = str(link or '').strip().lower()
+    if link not in LINKS:
+        raise SpecError(f'link: {link} — нужно одно из {", ".join(LINKS)}')
+    return _set_project(file, 'link', link)
 
 
 def _filled(file: str) -> tuple:
