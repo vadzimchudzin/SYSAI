@@ -56,20 +56,25 @@ TOOLS = [
         "Новый файл .project из папки ST: объекты (типы, списки переменных, блоки, программы), задачи из project.json, "
         "при связи OPC UA — «Конфигурация символов»; затем компиляция. Основа — template_file (шаблон проекта компании: "
         "контроллер, модули, библиотеки уже настроены — так надёжнее) или controller (модель из репозитория, например "
-        "TM241CE40R или «TM241CE40T + 2×TM3DI32K» — модули TM3 встанут на шину Module_1, Module_2…; без неё берётся controller из project.json). В ответе: что создано и ошибки компилятора с файлом "
-        ".st и строкой.",
+        "TM241CE40R или «TM241CE40T + 2×TM3DI32K» — модули TM3 встанут на шину Module_1, Module_2…; без неё берётся "
+        "controller из project.json). Состав встаёт в проект целиком, иначе ошибка с названием модели и проекта нет: "
+        "модель без устройства в репозитории Machine Expert, модель вне каталога, не Schneider, шина не приняла "
+        "модуль. Файл, который уже лежал в out_file, при ошибке остаётся прежним. Папка с блоком лестницы {LD} — "
+        "отказ: такой шкаф собирает plc_project_build. В ответе: что создано и ошибки компилятора с файлом .st и "
+        "строкой.",
         {"src_dir": SRC, "out_file": {"type": "string", "description": r"Куда записать .project (в разрешённой на запись папке)"},
          "template_file": {"type": "string", "description": "Шаблон: готовый .project с контроллером и модулями"},
          "controller": {"type": "string", "description": "Модель контроллера с модулями по порядку на шине, если шаблона "
                                                           "нет: «TM241CE40T + 2×TM3DI32K + TM3DQ16T» — модули встанут "
-                                                          "Module_1, Module_2…, как их пишет plc_channels"},
+                                                          "Module_1, Module_2…, как их пишет plc_channels. Не встал "
+                                                          "хотя бы один — ошибка, проекта нет"},
          "device_name": {"type": "string", "description": "Имя контроллера в дереве (по умолчанию MyController)"},
          "overwrite": {"type": "boolean", "description": "Заменить файл, если он уже есть"}, "timeout_s": TIMEOUT},
         ("src_dir", "out_file")),
     _rw("me_update", "Обновить проект из папки ST",
         "Записать в существующий .project текущие файлы .st (новые объекты создаются, изменённые получают новый текст; "
         "остальное в проекте — модули, настройки — не трогается), обновить задачи и скомпилировать. Круг исправления "
-        "ошибок: поправил .st → me_update → смотри ошибки.",
+        "ошибок: поправил .st → me_update → смотри ошибки. Папка с блоком лестницы {LD} — отказ с именем файла.",
         {"file": FILE, "src_dir": SRC, "timeout_s": TIMEOUT}, ("file", "src_dir")),
     _ro("me_build", "Компиляция",
         "Скомпилировать проект в Machine Expert и вернуть сообщения компилятора: ошибки и предупреждения с объектом и "
@@ -184,22 +189,82 @@ def _notes(out: dict) -> list:
     return [f"Замечание: {w}" for w in out.get("warnings") or []]
 
 
-def _me_tree(controller: str):
-    """«TM241CE40T + 2×TM3DI32K + TM3DQ16T» -> ("TM241CE40T", [{model, type, id, version}] of the TM3 modules by the
-    catalog of plc-kit (ME 2.2 device repository)). Without the catalog or with an unknown module — the controller alone:
-    Machine Expert finds it in its own repository, the modules are added by the engineer."""
+class HardwareError(ValueError):
+    """The hardware named for a new project cannot go into it whole."""
+
+
+NOT_MADE = "Проект не создан"
+NOT_COMPARED = "состав с каталогом не сверен"
+
+
+def _catalog():
+    """The hardware catalog of plc-kit (the folder next to this tool); None on a computer that has no plc-kit."""
     kit = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plc-kit")
     if kit not in sys.path:
         sys.path.append(kit)
     try:
         import hwcat
-        found = hwcat.find_controller(controller)
-        if not found.get("cpu") or found["cpu"].get("vendor") != "Schneider Electric":
-            return controller.split("+")[0].strip(), []
-        tree = hwcat.me_device_tree(found["cpu"]["model"], [m["model"] for m in found["modules"]])
-        return found["cpu"]["model"], tree["io_bus"]
-    except Exception:  # noqa: BLE001 — the controller alone is still a project
-        return controller.split("+")[0].strip(), []
+    except ImportError:
+        return None
+    return hwcat
+
+
+def _me_tree(controller: str):
+    """«TM241CE40T + 2×TM3DI32K + TM3DQ16T» -> ("TM241CE40T", [{model, type, id, version}] of the TM3 modules in the
+    order of the bus, a note for the answer or "") — by the catalog of plc-kit (the ME 2.2 device repository).
+
+    The hardware goes in whole or the call fails with the models named: a model the repository has no device for, a
+    model outside the catalog, not Schneider. A project with a part of what was named reads as a finished one.
+
+    One name outside the catalog with nothing next to it is passed on as it is: Machine Expert looks it up in its own
+    repository (without a template that is the only way to a processor the catalog does not have), and the note says
+    that nobody compared it. The same name with modules is an error: there is nothing to compare the modules with."""
+    name = controller.strip()
+    hwcat = _catalog()
+    if hwcat is None:
+        if any(mark in name for mark in "+,;×"):
+            raise HardwareError(f"{name}: каталога оборудования (plc-kit) на этом ПК нет — состав с модулями не с чем "
+                                f"сверить. {NOT_MADE}: установите plc-kit или дайте шаблон проекта (template_file).")
+        return name, [], (f"{NOT_COMPARED}: каталога оборудования (plc-kit) на этом ПК нет, контроллер {name} поставлен "
+                          f"один, под именем, которое ему дали")
+    found = hwcat.find_controller(controller)
+    cpu, modules, unknown = found["cpu"], [m["model"] for m in found["modules"]], found["unknown"]
+    if cpu is None and not modules and len(unknown) == 1:
+        return unknown[0], [], (f"{NOT_COMPARED}: модели {unknown[0]} в каталоге оборудования нет, в проект она "
+                                f"поставлена одна, как её знает Machine Expert")
+    if cpu is None:
+        raise HardwareError(
+            "процессора из каталога оборудования среди названного нет"
+            + (f"; вне каталога: {', '.join(unknown)}" if unknown else "")
+            + (f"; модули: {', '.join(modules)}" if modules else "")
+            + f". Без процессора из каталога модули не сверить и на шину не поставить. {NOT_MADE}: назовите процессор "
+              f"первым и точно (hw_plc) или дайте шаблон проекта (template_file).")
+    if cpu["vendor"] != "Schneider Electric":
+        raise HardwareError(f"{cpu['model']} — контроллер {cpu['vendor']}, не Schneider Electric: проект Machine Expert "
+                            f"для него не делается. {NOT_MADE}.")
+    if unknown:
+        raise HardwareError(f"{', '.join(unknown)}: в каталоге оборудования такой модели нет. Состав встаёт в проект "
+                            f"целиком или не встаёт вовсе. {NOT_MADE}: назовите модель точно (hw_plc) или дайте шаблон "
+                            f"проекта (template_file), где этот модуль уже стоит.")
+    try:
+        tree = hwcat.me_device_tree(cpu["model"], modules)
+    except hwcat.MeDeviceError as exc:
+        raise HardwareError(f"{exc}. Состав встаёт в проект целиком или не встаёт вовсе. {NOT_MADE}: дайте шаблон "
+                            f"проекта (template_file), где это уже стоит.") from None
+    if found["problems"]:                 # two processors, one half of the bus expansion: the catalog's own objection
+        raise HardwareError(f"{'; '.join(found['problems'])}. {NOT_MADE}.")
+    return cpu["model"], tree["io_bus"], ""
+
+
+def _ladder_refused(src: dict, done: str):
+    """The refusal of a folder with a `{LD}` block, or None. The script creates a block with ST text only: a ladder
+    would lie in the project as the text of its rungs, and a build of that proves nothing about the ladder."""
+    ladder = mesrc.ladder_files(src)
+    if not ladder:
+        return None
+    return _text(f"В папке ST есть блоки на лестнице {{LD}}: {', '.join(ladder)}. Скрипт Machine Expert создаёт блоки "
+                 f"только с текстом ST: лестница легла бы в проект текстом, а не цепями. {done}. Такой шкаф собирает "
+                 f"plc_project_build (plc-kit) по шаблону или набору, а компилирует me_build.", True)
 
 
 def _missing(name, args):
@@ -247,8 +312,12 @@ def _call(name, args):
             return _text(_json(out["result"]), data=out["result"])
         if name in ("me_create", "me_update"):
             src = mesrc.load_dir(args["src_dir"])
+            refused = _ladder_refused(src, NOT_MADE if name == "me_create" else "Проект не изменён")
+            if refused:
+                return refused
             job = {"action": "create" if name == "me_create" else "update", "objects": src["objects"],
                    "tasks": src["tasks"], "link": src["link"]}
+            note = ""
             if name == "me_create":
                 out_file = str(args["out_file"])
                 if not out_file.lower().endswith(".project"):
@@ -260,7 +329,7 @@ def _call(name, args):
                                  "(его пишет plc_generate из project.controller спецификации).", True)
                 model, modules = controller, []
                 if not args.get("template_file"):
-                    model, modules = _me_tree(controller)
+                    model, modules, note = _me_tree(controller)
                 job.update(file=os.path.abspath(out_file), template_file=str(args.get("template_file") or ""),
                            controller=model, modules=modules, device_name=str(args.get("device_name") or ""),
                            overwrite=bool(args.get("overwrite")))
@@ -276,6 +345,9 @@ def _call(name, args):
                     f"изменено {len(o['updated'])}, без изменений {len(o['same'])}; задачи: {', '.join(res['tasks']) or 'не заданы'}"
                     + (f"; конфигурация символов OPC UA: {res['symbols']}" if res.get("symbols") else "") + ".")
             extra = [f"В проекте есть объекты, которых нет в папке ST: {', '.join(o['extra'][:30])}."] if o.get("extra") else []
+            if note:
+                res["hardware_note"] = note
+                extra.append(f"Замечание: {note}.")
             if build["verdict"] == "clean":
                 tail = "Ошибок нет: Machine Expert собрал приложение. Покажи файл инженеру (me_open)."
             elif build["verdict"] == "errors":
@@ -366,7 +438,7 @@ def _call(name, args):
             how = mehost.open_in_program(os.path.abspath(str(args["file"])))
             return _text(f"Открыто в Machine Expert: {args['file']} ({how}).")
         return _text(f"нет инструмента {name}", True)
-    except (mehost.HostError, mesrc.SourceError) as exc:
+    except (mehost.HostError, mesrc.SourceError, HardwareError) as exc:
         return _text(str(exc), True)
     except KeyError as exc:
         return _text(f"не хватает поля {exc}", True)

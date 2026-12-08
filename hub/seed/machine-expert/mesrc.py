@@ -148,3 +148,22 @@ def place(source: dict, message: dict) -> dict:
         out['file_line'] = (obj['body_line'] + line - 1) if (message.get('part') == 'body' and obj['body_line']) else \
             line if message.get('part') == 'declaration' else None
     return out
+
+
+# The ladder block of plc-kit: `{LD}` and `{/LD}`, each on a line of its own, the rungs between them
+# (`plcbuild.split_ladder` — the rule is repeated here for the reason the head of the file gives).
+_LD_OPEN = re.compile(r'^[ \t]*\{LD\}[ \t]*$', re.M | re.I)
+_LD_CLOSE = re.compile(r'^[ \t]*\{/LD\}[ \t]*$', re.M | re.I)
+
+
+def has_ladder(body: str) -> bool:
+    """Whether the code of a block is a ladder block of plc-kit and not ST."""
+    body = (body or '').replace('\r\n', '\n')
+    opened, closed = _LD_OPEN.search(body), _LD_CLOSE.search(body)
+    return bool(opened and closed and closed.start() >= opened.end())
+
+
+def ladder_files(source: dict) -> list:
+    """The files of the folder (`load_dir`) whose block is written as a ladder. Machine Expert gets the code of a
+    block from this tool as ST text, so such a folder is not for `me_create` and `me_update`."""
+    return [o['file'] for o in source['objects'] if o['what'] == 'pou' and has_ladder(o.get('body'))]

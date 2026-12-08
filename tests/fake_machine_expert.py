@@ -14,6 +14,16 @@ end looks like from a script; how Machine Expert itself behaves in these cases n
     no-categories    the list of the categories does not read;
     odd              the build leaves a message of a severity the documented enumeration does not have.
 
+A controller added to a project gets an `IO_Bus`, and the bus takes the devices its repository lists and names them
+as it is told. That is a guess too: what stands on the IO_Bus of Machine Expert after `add` nobody here has seen.
+FAKE_ME_BUS makes the bus go wrong, for the tests of me_create:
+
+    none             the controller has no IO_Bus;
+    refuse           the bus throws on `add`;
+    drop             the bus takes the first module and silently leaves the rest out.
+
+FAKE_ME_DEVICES adds rows to the repository: a JSON list of [name, version, type, id].
+
     python fake_machine_expert.py <script.py>
 """
 import json
@@ -28,6 +38,11 @@ KNOWN = {"address": "0301.A0C3", "node": "M241-Line1", "ip": "192.168.1.10"}
 def broken() -> str:
     """How the build of this run goes wrong: '' or a mode of FAKE_ME_BUILD (see the head of the file)."""
     return os.environ.get("FAKE_ME_BUILD", "")
+
+
+def bus_mode() -> str:
+    """How the IO bus of this run goes wrong: '' or a mode of FAKE_ME_BUS (see the head of the file)."""
+    return os.environ.get("FAKE_ME_BUS", "")
 
 
 class Enum:
@@ -132,6 +147,19 @@ class Obj:
     def create_symbol_config(self, export_comments_to_xml, support_opc_ua, client_side_layout_calculator):
         return self._new("symbolconfig", "Symbol Configuration", {"opcua": bool(support_opc_ua)})
 
+    # the IO bus of a controller
+    def add(self, name, type, id, version, module=None):
+        if self.kind != "bus":
+            raise Exception("A device cannot be added below '%s'" % self.name)
+        if bus_mode() == "refuse":
+            raise Exception("The device could not be inserted")
+        if not any((t, i) == (type, id) for _n, _v, t, i in device_repository.rows()):
+            raise Exception("The device %s %s is not in the device repository" % (type, id))
+        if bus_mode() == "drop" and self.kids:
+            return                      # says nothing and puts nothing in
+        self.project.dirty = True
+        Obj(self.project, "module", name, self, {"type": type, "id": id, "version": version})
+
     # the application
     def _compile(self):
         system.store[BUILD] = []
@@ -200,6 +228,8 @@ class Project:
         self.kids.append(dev)
         logic = Obj(self, "plclogic", "Plc Logic", dev)
         Obj(self, "application", "Application", logic)
+        if bus_mode() != "none":
+            Obj(self, "bus", "IO_Bus", dev)
         self.dirty = True
 
     @property
@@ -286,12 +316,19 @@ class Info:
 
 
 class Repository:
-    devices = [("TM241CE40R", "1.2.3.4"), ("TM241CE40R", "5.0.8.2"), ("TM241CE24T/U", "5.0.8.2"), ("TM251MESE", "5.0.4.1")]
+    # (name, version, type, id). A controller is a device of type 4096; the two TM3 modules carry the type and the id
+    # the catalog of plc-kit has for them, because that is what the job script asks the bus for.
+    devices = [("TM241CE40R", "1.2.3.4", 4096, "101a 0711"), ("TM241CE40R", "5.0.8.2", 4096, "101a 0711"),
+               ("TM241CE24T/U", "5.0.8.2", 4096, "101a 0711"), ("TM251MESE", "5.0.4.1", 4096, "101a 0711"),
+               ("TM3DI32K", "1.0.2.2", 51403, "101a 0403"), ("TM3DQ16T", "1.0.2.2", 51407, "101a 0407")]
+
+    def rows(self):
+        return self.devices + [tuple(r) for r in json.loads(os.environ.get("FAKE_ME_DEVICES") or "[]")]
 
     def get_all_devices(self, name=None, source=None):
         return [Info(device_info=Info(name=n, vendor="Schneider Electric", order_number=n),
-                     device_id=Info(type=4096, id="101a 0711", version=v))
-                for n, v in self.devices if not name or name.lower() in n.lower()]
+                     device_id=Info(type=t, id=i, version=v))
+                for n, v, t, i in self.rows() if not name or name.lower() in n.lower()]
 
 
 class Gateway:
