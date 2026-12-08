@@ -6,6 +6,14 @@ machine-expert uses it; a project is kept as a JSON file at the path of the `.pr
 rules: a line with `@@` is an error at that line, a line with `TODO` is a warning. It proves the logic of the job
 script, not Machine Expert itself.
 
+FAKE_ME_BUILD makes a build go wrong, for the tests of the verdict. The modes are a guess at what a build nobody saw
+end looks like from a script; how Machine Expert itself behaves in these cases nobody here has seen:
+
+    cancelled        the build throws before its first message;
+    unread           the messages of a category do not read;
+    no-categories    the list of the categories does not read;
+    odd              the build leaves a message of a severity the documented enumeration does not have.
+
     python fake_machine_expert.py <script.py>
 """
 import json
@@ -15,6 +23,11 @@ import sys
 
 BUILD = "{97F48D64-A2A3-4856-B640-75C046E37EA9}"
 KNOWN = {"address": "0301.A0C3", "node": "M241-Line1", "ip": "192.168.1.10"}
+
+
+def broken() -> str:
+    """How the build of this run goes wrong: '' or a mode of FAKE_ME_BUILD (see the head of the file)."""
+    return os.environ.get("FAKE_ME_BUILD", "")
 
 
 class Enum:
@@ -122,6 +135,10 @@ class Obj:
     # the application
     def _compile(self):
         system.store[BUILD] = []
+        if broken() == "cancelled":
+            raise Exception("The compile was cancelled")
+        if broken() == "odd":
+            system.store[BUILD].append(Message(64, "X0001", "A message of a kind the script has not met", self, ""))
         for o in self.get_children(True):
             for key, part in (("decl", "Decl"), ("impl", "Impl")):
                 for n, line in enumerate((o.data.get(key) or "").split("\n"), 1):
@@ -244,9 +261,13 @@ class System:
     prompt_handling = None
 
     def get_message_categories(self, bActive=True):
+        if broken() == "no-categories":
+            raise Exception("The message service does not answer")
         return list(self.store)
 
     def get_message_objects(self, category=None, severities=0xFFFFFFFF):
+        if broken() == "unread":
+            raise Exception("The messages cannot be read")
         return list(self.store.get(category, []))
 
     def clear_messages(self, category):

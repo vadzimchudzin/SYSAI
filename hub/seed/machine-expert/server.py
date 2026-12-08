@@ -127,9 +127,18 @@ def _json(obj):
     return json.dumps(obj, ensure_ascii=False)
 
 
+# the last line of an answer with an unconfirmed build: what the agent does with a build nobody saw end
+UNCONFIRMED_NEXT = ("Проект скомпилированным не считай. Повтори компиляцию (me_build); если причина та же — передай её "
+                    "инженеру как есть и покажи ему проект (me_open).")
+
+
 def _build_text(build: dict, source=None, src_dir=None) -> tuple:
     """(lines for the agent, the build with files and lines put in). With the folder: under every error its line of the
-    file and what it usually means (mefix), and the round of the loop «error → fix → compile again»."""
+    file and what it usually means (mefix), and the round of the loop «error → fix → compile again».
+
+    The first line says the verdict. A count of errors is told only for a build that was read to the end (`clean`,
+    `errors`); an `unconfirmed` one names its reason instead: «ошибок 0» there would read as a clean build. A result
+    without a verdict this tool knows is unconfirmed too — `ok` alone is the word of a script of the rules before."""
     rows = {"errors": [], "warnings": []}
     for key in rows:
         for m in build.get(key) or []:
@@ -139,8 +148,13 @@ def _build_text(build: dict, source=None, src_dir=None) -> tuple:
                 if said:
                     m["hint"] = said
             rows[key].append(m)
-    c = build.get("counts") or {}
-    lines = [f"Компиляция: ошибок {c.get('error', 0)}, предупреждений {c.get('warning', 0)}."]
+    out = dict(build, **rows)
+    if out.get("verdict") not in ("clean", "errors"):
+        out.update(verdict="unconfirmed", ok=False,
+                   reason=out.get("reason") or "скрипт Machine Expert не назвал вердикт сборки")
+    c = out.get("counts") or {}
+    lines = ([f"Компиляция не подтверждена: {out['reason']}."] if out["verdict"] == "unconfirmed" else
+             [f"Компиляция: ошибок {c.get('error', 0)}, предупреждений {c.get('warning', 0)}."])
     for key, word in (("errors", "ОШИБКА"), ("warnings", "предупреждение")):
         for i, m in enumerate(rows[key][:40 if key == "errors" else 15]):
             at = (f"{m['file']}:{m['file_line']}" if m.get("file_line") else m.get("file") or m.get("object") or "проект")
@@ -150,9 +164,11 @@ def _build_text(build: dict, source=None, src_dir=None) -> tuple:
                 lines += ["    " + x for x in mefix.excerpt(src_dir, m.get("file"), m.get("file_line"))]
                 if m.get("hint"):
                     lines.append(f"    ↳ {m['hint']}")
-    out = dict(build, **rows)
-    if src_dir:
-        out["loop"] = mefix.track(src_dir, out)
+    # what went wrong around a build that still has a verdict; the reason of an unconfirmed one is in the first line
+    lines += [f"Замечание: {n}" for n in out.get("notes") or [] if n not in (out.get("reason") or "")]
+    loop = mefix.track(src_dir, out) if src_dir else None
+    if loop is not None:                                  # an unconfirmed build is not a round of the loop
+        out["loop"] = loop
     return lines, out
 
 
@@ -260,16 +276,21 @@ def _call(name, args):
                     f"изменено {len(o['updated'])}, без изменений {len(o['same'])}; задачи: {', '.join(res['tasks']) or 'не заданы'}"
                     + (f"; конфигурация символов OPC UA: {res['symbols']}" if res.get("symbols") else "") + ".")
             extra = [f"В проекте есть объекты, которых нет в папке ST: {', '.join(o['extra'][:30])}."] if o.get("extra") else []
-            tail = (["Ошибок нет: проект компилируется. Отметь этап build (plc_stage_update) и покажи файл инженеру (me_open)."]
-                    if build["ok"] else [mefix.advice(build["loop"])])
-            return _text("\n".join([head] + extra + lines + _notes(out) + tail), data=res)
+            if build["verdict"] == "clean":
+                tail = "Ошибок нет: Machine Expert собрал приложение. Покажи файл инженеру (me_open)."
+            elif build["verdict"] == "errors":
+                tail = mefix.advice(build["loop"])        # src_dir is required here, so a build with errors has a round
+            else:
+                tail = UNCONFIRMED_NEXT
+            return _text("\n".join([head] + extra + lines + _notes(out) + [tail]), build["verdict"] == "unconfirmed", res)
         if name == "me_build":
             src = mesrc.load_dir(args["src_dir"]) if args.get("src_dir") else None
             out = _run({"action": "build", "file": os.path.abspath(str(args["file"]))}, args)
             lines, build = _build_text(out["result"]["build"], src, args.get("src_dir"))
             out["result"]["build"] = build
-            tail = [mefix.advice(build["loop"])] if build.get("loop") and not build["ok"] else []
-            return _text("\n".join(lines + _notes(out) + tail), data=out["result"])
+            tail = ([UNCONFIRMED_NEXT] if build["verdict"] == "unconfirmed" else
+                    [mefix.advice(build["loop"])] if build.get("loop") and build["verdict"] == "errors" else [])
+            return _text("\n".join(lines + _notes(out) + tail), build["verdict"] == "unconfirmed", out["result"])
         if name == "me_export":
             if bool(args.get("out_dir")) == bool(args.get("out_file")):
                 return _text("Назови одно: out_dir (папка файлов .st) или out_file (PLCopen .xml).", True)
@@ -313,9 +334,10 @@ def _call(name, args):
             out = _run(job, args)
             res = out["result"]
             lines = [f"Контроллер {res['controller']}: {res['target']}."]
-            if res.get("build") and not res["build"]["ok"]:
+            if res.get("build"):                          # built before a download or a simulation: in only on `clean`
                 blines, res["build"] = _build_text(res["build"])
-                return _text("\n".join(lines + [res.get("note") or ""] + blines + _notes(out)), True, res)
+                if res["build"]["verdict"] != "clean":
+                    return _text("\n".join(lines + [res.get("note") or ""] + blines + _notes(out)), True, res)
             lines.append(("Вход выполнен" + (", проект загружен" if res.get("downloaded") else ", без загрузки")
                           + (f", состояние: {res['state']}" if res.get("state") else "") + ".") if res.get("logged_in")
                          else "Вход не выполнен.")
