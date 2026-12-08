@@ -20,6 +20,53 @@ const SCOPE_WHY = {
   hmi: 'экраны по готовой программе ПЛК',
 };
 
+// 2026-12-08T14:20:11+03:00 -> «08.12.2026 14:20»: the time as the record has it (the clock of the computer that wrote
+// it), not moved to another zone
+export function recordTime(at) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(String(at || ''));
+  return m ? `${m[3]}.${m[2]}.${m[1]} ${m[4]}:${m[5]}` : '';
+}
+
+// What stands next to the state of «Компиляция» (row — the stage or the row of a cabinet, with `evidence` of
+// lib/projects.js pipeline): for a confirmed one — who confirmed it and when («подтвердил инженер · 08.12.2026 14:20»),
+// for one written as done and not confirmed — why («файл проекта изменён после компиляции»). '' — nothing to say.
+export function evidenceText(row) {
+  const ev = row && row.evidence;
+  if (!ev) return '';
+  if (ev.state === 'fresh') return [ev.source_title, recordTime(ev.at)].filter(Boolean).join(' · ');
+  return row.note || '';
+}
+
+// The note of a stage as a hint shows it: who confirmed the compilation goes before what the agent wrote down
+export function stageSaid(row) {
+  const note = (row && row.note) || '';
+  const ev = row && row.evidence;
+  return ev && ev.state === 'fresh' ? [evidenceText(row), note].filter(Boolean).join('. ') : note;
+}
+
+// «Скомпилировалось»: the record of the clean build is written first (confirm), the request goes to the agent after it
+// (send). The record did not get written — nothing is sent, the reason goes to the engineer (fail). -> was it sent
+export async function compiledAnswer(confirm, send, fail) {
+  try {
+    await confirm();
+  } catch (err) {
+    fail(err);
+    return false;
+  }
+  send();
+  return true;
+}
+
+// What the card does when the trace of a compilation appears next to the project: {text, send, label}.
+// The program of a controller (`.compileinfo`): a hint, not the engineer's word — the card says «похоже,
+// скомпилировано» and waits for the button, nothing goes to the agent (send ''). The screens of a panel have no record
+// of a build and answer as before: `send` is the request the card sends itself.
+export function traceSeen(hmi, program, at) {
+  const time = new Date(at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  if (hmi) return { text: `${program}: скомпилировано в ${time} — сообщаю агенту`, send: 'hmiCompiled', label: `скомпилировано в ${program}` };
+  return { text: `${program}: похоже, скомпилировано в ${time}. Если ошибок нет — нажмите «Скомпилировалось».`, send: '', label: '' };
+}
+
 function row(key, label, value, why = '', ask = '', children = []) {
   const missing = !value;
   return { key, label, value: missing ? (ask ? 'не выбран' : '') : String(value), missing, why, ask: missing ? ask : '', children };
@@ -85,14 +132,17 @@ export function decisions(pl, env = {}, pictures = []) {
     const order = pl.order === 'sequential' ? 'по очереди: ПЛК 1, потом ПЛК 2…' : 'все сразу, этап за этапом';
     const children = [row('units', 'Контроллеры', `${units.length}`, order, '', unitRows)];
     if (withPlc && !stage('build').skipped) {
-      children.push(row('build', 'Компиляция', STATE[stage('build').state], 'для каждого контроллера в его среде'));
+      // a row per cabinet: its state and, next to «готова», who confirmed it and when
+      children.push(row('build', 'Компиляция', STATE[stage('build').state], 'для каждого контроллера в его среде', '',
+        (stage('build').units || []).map((u) => row(`unit_${u.unit}_build`, u.title, STATE[u.state], evidenceText(u)))));
     }
     children.push(row('docs', 'Документы', DOCS[stage('docs').state], 'руководство и паспорт со снимками экранов'), ...modelRows(pl));
     return row('scope', 'Объём', facts.scope_title, SCOPE_WHY[scope] || '', 'scope', children);
   }
   const children = [controller, panel, link];
   if (withPlc && !stage('build').skipped) {
-    children.push(row('build', 'Компиляция', STATE[stage('build').state], plc.program ? `в ${plc.program}` : 'в среде контроллера'));
+    children.push(row('build', 'Компиляция', STATE[stage('build').state],
+      evidenceText(stage('build')) || (plc.program ? `в ${plc.program}` : 'в среде контроллера')));
   }
   children.push(row('docs', 'Документы', DOCS[stage('docs').state], 'руководство и паспорт со снимками экранов'), ...modelRows(pl));
   return row('scope', 'Объём', facts.scope_title, SCOPE_WHY[scope] || '', 'scope', children);
@@ -110,7 +160,14 @@ export function compileCard(pl, env = {}) {
     state: build.state,
     program: plc.program || 'среда контроллера',
     open: plc.ready && plc.id ? { id: plc.id, title: plc.program, file: plc.file } : null,
+    why: notConfirmed(build),
   };
+}
+
+// why a compilation written as done is back in the card: its record of a clean build does not stand ('' — it was
+// never marked done)
+function notConfirmed(row) {
+  return row && row.evidence && row.evidence.state !== 'fresh' ? row.note || '' : '';
 }
 
 // «Компиляция» по шкафам: у двух и более шкафов — карточка на каждый, со своей средой (лого Machine Expert или
@@ -142,7 +199,8 @@ export function compileCards(pl, env = {}) {
     const id = e.id || (u.program === 'haiwell_happy' ? 'hawell' : u.program === 'machine_expert' ? 'me' : '');
     const program = e.program || (id === 'hawell' ? 'Haiwell Happy' : id === 'me' ? 'EcoStruxure Machine Expert' : u.program_title || 'среда контроллера');
     out.push({ unit: u.id, title: u.title_short || u.id, name: [u.title, u.controller].filter(Boolean).join(' · '),
-      state: row.state, program, id, open: e.ready && e.file && id ? { id, title: program, file: e.file } : null });
+      state: row.state, program, id, open: e.ready && e.file && id ? { id, title: program, file: e.file } : null,
+      why: notConfirmed(row) });
   }
   return out;
 }
