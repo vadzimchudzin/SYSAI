@@ -12,6 +12,7 @@ that a project compiles: they prove what plc-kit accepts as the evidence of it.
 """
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -255,3 +256,102 @@ def test_the_file_of_a_cabinet_is_found_by_the_rule_of_the_window():
     assert plcrecord.program_of({"controller": "TM241CE40R + TM3DI32K"}) == "machine_expert"
     assert plcrecord.program_of({"controller": "T60S0T", "program": "machine_expert"}) == "machine_expert"
     assert plcrecord.program_of({"controller": "S7-1200"}) == ""
+
+
+# ------------------------------------------------------------------------------ the window and plc-kit read alike
+DESKTOP = SEED.parent.parent.parent / "agents" / "desktop"
+NODE = shutil.which("node")
+needs_node = pytest.mark.skipif(not NODE, reason="нет node: запись окна агента (lib/buildrecord.js) запустить нечем")
+
+
+def _window(call: str, project_dir: Path, facts: dict, unit: str = "") -> dict:
+    """lib/buildrecord.js of the window of the agent: `evidence` (what it shows) or `confirm` (the button)."""
+    script = ("const b = require('./lib/buildrecord'); const [call, dir, facts, unit] = JSON.parse(process.argv[1]);"
+              "let out; try { out = { ok: b[call](dir, facts, unit) }; }"
+              " catch (err) { out = { error: err.message, record: err instanceof b.RecordError }; }"
+              "process.stdout.write(JSON.stringify(out));")
+    run = subprocess.run([NODE, "-e", script, json.dumps([call, str(project_dir), facts, unit])], cwd=str(DESKTOP),
+                         capture_output=True, text=True, timeout=60, encoding="utf-8")
+    assert run.returncode == 0, run.stderr
+    return json.loads(run.stdout)
+
+
+@needs_node
+def test_the_button_of_the_engineer_writes_a_record_plc_kit_accepts(tmp_path):
+    """«Скомпилировалось» in the window (lib/buildrecord.js confirm) -> plc_stage_update build done is accepted."""
+    d = _upto_program(tmp_path)
+    project = _project(tmp_path)
+    with pytest.raises(plcstage.StageError, match="нет записи о чистой сборке"):
+        plcstage.update(d, "build", "done")
+    said = _window("confirm", tmp_path, {"controller": "TM241CE40R"})["ok"]
+    assert (said["project"], said["path"], said["source"]) == ("plc/Line.project", "plc/Line.project.build.json", "engineer")
+    stored = json.loads((tmp_path / "plc" / "Line.project.build.json").read_text(encoding="utf-8"))
+    assert stored["sha256"] == hashlib.sha256(project.read_bytes()).hexdigest()
+    assert plcrecord.check(str(project))["state"] == "fresh"
+    row = _build(plcstage.update(d, "build", "done"))
+    assert row["state"] == "done"
+    assert (row["evidence"]["source"], row["evidence"]["source_title"]) == ("engineer", "подтвердил инженер")
+    assert row["evidence"]["at"] == stored["at"]
+    project.write_bytes(b"PROJECT-BYTES-EDITED")                # the word of the engineer goes stale like any record
+    assert _build(plcstage.update(d))["evidence"]["state"] == "stale"
+
+
+@needs_node
+def test_the_window_and_plc_kit_say_the_same_about_one_folder(tmp_path):
+    """One folder, two readers (plcrecord.py and lib/buildrecord.js): the same file, state, short reason and source."""
+    units = [{"id": "PLC1", "controller": "TM241CE40R"}, {"id": "PLC2", "controller": "T60S0T"},
+             {"id": "PLC3", "controller": "S7-1200"}]
+    many = {"units": units}
+    one = {"controller": "TM241CE40R"}
+    cases = []
+
+    def case(name, facts, unit=""):
+        root = tmp_path / name
+        root.mkdir()
+        cases.append((name, root, facts, unit))
+        return root
+
+    case("no file", one)
+    compiled(_project(case("fresh", one)))
+    _project(case("missing", one))
+    compiled(_project(case("engineer", one)), source="engineer", warnings=None)
+    compiled(_project(case("stale", one))).parent.joinpath("Line.project").write_bytes(b"EDITED")
+    compiled(_project(case("not clean", one)), verdict="errors")
+    compiled(_project(case("other file", one)), file="Other.project")
+    compiled(_project(case("unknown source", one)), source="agent")
+    (_project(case("not json", one)).parent / "Line.project.build.json").write_text("{not json", encoding="utf-8")
+    root = case("two files", one)
+    _project(root)
+    _project(root, "plc/Old.project")
+    compiled(_project(case("named", {"controller": "TM241CE40R", "project_file": "plc/Old.project"}), "plc/Old.project"))
+    case("named and absent", {"controller": "TM241CE40R", "project_file": "plc/Gone.project"})
+    root = case("cabinet 1", many, "PLC1")
+    compiled(_project(root, "plc/Line-PLC1.project"))
+    _project(root, "plc/Line-PLC10.project")
+    _project(root, "hawell/PLC2/Line.gpc")
+    _project(case("cabinet 2 of another program", many, "plc2"), "plc/Line-PLC2.project")
+    compiled(_project(case("cabinet 2", many, "plc2"), "hawell/PLC2/Line.gpc"), source="engineer")
+    root = case("cabinet twice", many, "PLC1")
+    _project(root, "plc/Line-PLC1.project")
+    _project(root, "plc/old_PLC1.project")
+    case("no such cabinet", many, "PLC9")
+    _project(case("cabinet of an unknown program", many, "PLC3"), "plc/Line-PLC3.project")
+    # the folders both pass by, and the depth both stop at
+    _project(case("drafts only", one), "_work/Line.project")
+    _project(case("too deep", one), "a/b/c/d/Line.project")
+
+    states = set()
+    for name, root, facts, unit in cases:
+        mine = plcrecord.evidence(str(root), facts, unit)
+        theirs = _window("evidence", root, facts, unit)["ok"]
+        keys = ["unit", "file", "state", "fresh", "short"] + (["source", "source_title", "at"] if mine["fresh"] else [])
+        assert {k: theirs.get(k) for k in keys} == {k: mine[k] for k in keys}, name
+        if mine["state"] == "no_file":                          # the refusal names the same files in the same words
+            assert theirs["reason"] == mine["reason"], name
+        states.add(mine["state"])
+    assert states == {"no_file", "fresh", "missing", "stale", "not_clean", "other", "broken"}
+    js = (DESKTOP / "lib" / "buildrecord.js").read_text(encoding="utf-8")
+    for state, (_, short) in plcrecord.REASONS.items():
+        assert f"{state}: '{short}'" in js
+    for source, title in plcrecord.SOURCES.items():
+        assert f"{source}: '{title}'" in js
