@@ -418,7 +418,8 @@ def _cabinets(f: dict) -> list:
 def saved_styles(program: str, controller: str, taken=()) -> list:
     """Styles saved with plc_style_save (~/.sysai/styles or SYSAI_STYLES): a card each next to the reference projects.
     A saved style is the profile of a Machine Expert project, so only for Machine Expert; its language is the language
-    of most of its programs. These are the styles plc_generate applies itself (plcstyle.apply_to_spec)."""
+    of most of its programs. These are the styles plc_generate applies itself (plcstyle.apply_to_spec). A style whose
+    name the menu does not keep (plcstyle.in_menu) is no card: plc_style_list names it with that note."""
     if program != 'machine_expert':
         return []
     import collections
@@ -427,7 +428,7 @@ def saved_styles(program: str, controller: str, taken=()) -> list:
     fam = plcrefs._family(controller)
     out = []
     for r in plcstyle.listing():
-        if r['name'] in taken:
+        if r['name'] in taken or not r['in_menu']:
             continue
         try:
             st = plcstyle.load(r['name'])

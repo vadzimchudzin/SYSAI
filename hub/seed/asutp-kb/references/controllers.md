@@ -230,6 +230,10 @@
 | TM262M25MESS8T | 4 | 4 | transistor | да |  | 7 (с TM3XTRA1+TM3XREC1 — 14) |
 | TM262M35MESS8T | 4 | 4 | transistor | да |  | 7 (с TM3XTRA1+TM3XREC1 — 14) |
 
+**Откуда предел модулей.**
+- M251: каталог Modicon TM3 DIA3ED2140109EN (02.2023), «Local and remote I/O configuration»: 7 модулей локально, 14 с TM3XTRA1 + TM3XREC1 — названы M221, M241, M251 и M262; руководство на M251 не читалось.
+- M262: каталог Modicon TM3 DIA3ED2140109EN (02.2023), «Local and remote I/O configuration»: 7 модулей локально, 14 с TM3XTRA1 + TM3XREC1 — названы M221, M241, M251 и M262; M262 Hardware Guide, «Maximum Hardware Configuration» (справка Machine Expert V1.1): TM262• — 7 модулей TM3 локально, с TM3XREC1 — ещё 7.
+
 | Модуль TM3 | Вид | DI | DO | AI | AO |
 |---|---|---|---|---|---|
 | TM3AI2H | analog |  |  | 2 |  |

@@ -14,6 +14,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hwcat  # noqa: E402
 import plcbuild  # noqa: E402
+import plccard  # noqa: E402
 import plcfind  # noqa: E402
 import plcchan  # noqa: E402
 import plciolist  # noqa: E402
@@ -125,17 +126,19 @@ TOOLS = [
         "out_file — записать страницу Markdown.",
         {"path": PATH, "out_file": {"type": "string", "description": r"Куда записать .md (в разрешённой на запись папке)"}}),
     _rw("plc_style_save", "Сохранить стиль проекта",
-        "Разобрать готовый проект и записать его манеру как именованный стиль (Vendor, Достоево): регистр имён, "
+        "Разобрать готовый проект и записать его манеру как именованный стиль (Vendor, OPO_TM241_ST): регистр имён, "
         "суффикс классов, группы глобального списка, плотность и язык комментариев, роли программ. Потом "
-        "plc_generate(style=...) пишет следующий проект в этой же манере. name — как стиль будут выбирать; "
+        "plc_generate(style=...) пишет следующий проект в этой же манере. name — как стиль будут выбирать: под этим "
+        f"именем он встаёт в меню «Выбор», поэтому только {plcstyle.NAME_RULE}; другое имя — отказ. "
         "note — откуда он и чем примечателен. folder — своя папка стилей (по умолчанию ~/.sysai/styles).",
-        {"path": PATH, "name": {"type": "string", "description": "Имя стиля, например Vendor или Достоево"},
+        {"path": PATH, "name": {"type": "string", "description": "Имя стиля латиницей, например Vendor или OPO_TM241_ST"},
          "note": {"type": "string", "description": "Заметка: откуда снят, чем примечателен"},
          "folder": {"type": "string", "description": r"Папка стилей, например C:\Projects\_styles"}},
         ("path", "name")),
     _ro("plc_style_list", "Сохранённые стили",
         "Какие стили уже сняты: имя, заметка, из какого проекта, регистр имён, суффикс классов, сколько программ и "
-        "классов. Пусто — стилей ещё нет, снимите первый через plc_style_save.",
+        "классов. Стиль, сохранённый раньше под именем, которое меню «Выбор» не принимает, назван с пометкой «в меню "
+        "не попадёт». Пусто — стилей ещё нет, снимите первый через plc_style_save.",
         {"folder": {"type": "string", "description": r"Папка стилей, например C:\Projects\_styles"}}, ()),
     _ro("plc_style_show", "Стиль целиком",
         "Сохранённый стиль как Markdown: программы и их роли, классы механизмов, правила имён, группы, адреса. "
@@ -236,8 +239,11 @@ TOOLS = [
          "unit": UNIT,
          "spec_file": {"type": "string", "description": "Или путь к файлу спецификации"},
          "out_dir": {"type": "string", "description": r"Или своя папка для файлов .st"},
-         "style": {"type": "string", "description": "Без него берётся стиль, выбранный в «Выборе» для этого шкафа. Имя сохранённого стиля (plc_style_list): писать в той же манере — "
-                                                   "регистр имён, суффикс классов, группы"},
+         "style": {"type": "string", "description": "Без него берётся стиль, выбранный в «Выборе» для этого шкафа. Имя "
+                   "сохранённого стиля (plc_style_list): писать в той же манере — регистр имён, суффикс классов, "
+                   "группы; или номер проекта-образца («630-01-ST»): программа пишется по его блокам. Имя, которого "
+                   "нет ни среди сохранённых стилей, ни среди карточек стиля, ни среди проектов библиотеки "
+                   "образцов, — ошибка со списком доступных"},
          "style_folder": {"type": "string", "description": r"Папка стилей, если она не ~/.sysai/styles"}}, ()),
     _rw("plc_export_st", "Проект в папку ST",
         "Разложить проект в папку: по файлу .st на каждый POU, список переменных и тип + project.json (контроллер, задачи). "
@@ -430,10 +436,12 @@ TOOLS = [
          "style": {"type": "string", "description": "Стиль проекта — номер проекта-образца из «Выбора» («630-01-LD»): "
                                                    "его образцы первыми"},
          "library": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}}, ()),
-    _ro("plc_refs_show", "Текст образца",
+    _ro("plc_refs_show", "Текст образца или карточка стиля",
         "Объявление и текст образца по номеру («630-01-LD.05»). Пиши новый механизм в той же манере: те же входы, "
         "таймеры, режимы, сброс ошибок. Механизм, которого нет ни в одном образце, помечай в комментарии "
-        "«новое, проверь».",
+        "«новое, проверь». По номеру проекта («630-01-LD», стиль из «Выбора») — карточка стиля: блоки проекта по "
+        "видам механизмов и откуда взят вид; библиотека образцов для неё не нужна. Карточки у проекта нет — "
+        "перечень его образцов из библиотеки.",
         {"id": {"type": "string"}, "library": {"type": "string"}}, ("id",)),
     _rw("plc_io_map", "Переменные на каналы",
         "Поставить переменные программы на каналы устройств в файле .project: changes — [{device, channel, variable}] "
@@ -722,15 +730,49 @@ def _drawn(path: str, project_dir: str = "") -> list:
 
 def _picked_style(base: str, unit: str) -> tuple:
     """The style the owner picked in «Выбор» for this cabinet (units[].style, else facts.style). Before, the pick was
-    written into the project and plc_generate never read it: the program came out without the house manner (owner 05.12)."""
-    try:
-        facts = plcstage.read(base)["facts"]
-    except Exception:  # noqa: BLE001 — no stage file: nothing was picked
-        return "", ""
+    written into the project and plc_generate never read it: the program came out without the house manner (owner 05.12).
+    The cabinet is found without regard to case, as _decided and the window find it: «plc1» and «PLC1» are one
+    cabinet. No pipeline.json — nothing was picked; a pipeline.json that does not read is an error with its name
+    (plcstage.checked), not «nothing was picked»."""
+    facts = plcstage.checked(base)["facts"]
     units = facts.get("units") or []
-    u = next((x for x in units if x.get("id") == unit), None) if unit else (units[0] if len(units) == 1 else None)
+    want = unit.lower()
+    u = (next((x for x in units if str(x.get("id") or "").lower() == want), None) if unit
+         else (units[0] if len(units) == 1 else None))
     name = str((u or {}).get("style") or facts.get("style") or "").strip()
     return (name, "choice") if name else ("", "")
+
+
+def _style_kind(name: str, folder: str = "") -> tuple:
+    """What the name of a style stands for -> (kind, the name as it is kept): `saved` — a style of plc_style_save,
+    `card` — a style card of plc-kit (catalog/styles), `reference` — a project of the reference library of this PC
+    that has no card. A name that is none of the three is an error with what there is: before, a misspelt name
+    passed for a reference project, and the program came out without the style and without a word about it."""
+    low = name.lower()
+    saved = [r["name"] for r in plcstyle.listing(folder)]
+    hit = name if name in saved else next((s for s in saved if s.lower() == low), "")
+    if hit:
+        return "saved", hit
+    cards, refs = [], []
+    if not folder:      # a folder of saved styles was named: the style is looked for there and nowhere else
+        cards = plccard.ids()
+        hit = plccard.find(name)
+        if hit:
+            return "card", hit
+        try:
+            refs = [str(p.get("id") or "") for p in plcrefs.load()["projects"]]
+        except plcrefs.NoLibrary:   # never built on this PC: it holds no styles. A library that does not read is
+            refs = []               # an error of its own (RefsError) and goes up with the name of its file
+        hit = next((r for r in refs if r.lower() == low), "")
+        if hit:
+            return "reference", hit
+    have = [f"{title} — {', '.join(names)}" for title, names in (("сохранённые стили", saved), ("карточки стиля", cards),
+                                                                ("проекты библиотеки образцов", refs)) if names]
+    where = f"в папке {plcstyle.folder(folder)}" if folder else \
+        "ни среди сохранённых стилей, ни среди карточек стиля, ни среди проектов библиотеки образцов"
+    raise plcstyle.StyleError(
+        f"стиля «{name}» нет {where}. " + ("Доступны: " + "; ".join(have) + ". " if have else "Доступных стилей нет. ")
+        + "Проверьте имя или выберите стиль в «Выборе»; сохранить стиль готового проекта — plc_style_save.")
 
 
 def _need_unit(base: str, unit: str, what: str) -> str:
@@ -882,6 +924,8 @@ def _call(name, args):
                 f"{k.upper()} {got['io'][k]} (нужно {got['need'][k]}, запас +{got['spare'][k]})"
                 for k in ("di", "do", "ai", "ao") if got["need"][k] or got["io"][k])]
             lines += [f"✗ {p}" for p in got["problems"]]
+            if got.get("limit_source"):
+                lines.append(f"Предел модулей ({got['limit']}) — {got['limit_source']}")
             return _text("\n".join(lines), data=got)
         if name == "plc_link":
             d = plclink.decide(args.get("controller") or "", args.get("panel") or "", args.get("wish") or "", args.get("text") or "")
@@ -921,13 +965,14 @@ def _call(name, args):
             style_from = "args" if style_name else ""
             if not style_name and base:
                 style_name, style_from = _picked_style(base, unit)
-            style_changes, style_issues = [], []
-            if style_name and not args.get("style_folder") and style_name not in {r["name"] for r in plcstyle.listing()}:
-                # The pick is a reference project from «Выбор» (plc_refs_find), not a saved style: its manner comes
-                # through plc_refs_show (lead, FB, naming); plc_generate has nothing to rename by.
-                ref_style, style_name = style_name, ""
-            else:
-                ref_style = ""
+            style_changes, style_issues, ref_style, style_kind = [], [], "", ""
+            if style_name:
+                style_kind, style_name = _style_kind(style_name, args.get("style_folder") or "")
+                if style_kind != "saved":
+                    # The pick is a reference project (a style card of plc-kit or a project of the library), not a
+                    # saved style: its manner comes through its blocks (plc_refs_show); there is no profile to
+                    # rename by.
+                    ref_style, style_name = style_name, ""
             if style_name:
                 st = plcstyle.load(style_name, args.get("style_folder") or "")
                 spec, style_changes = plcstyle.apply_to_spec(plcspec.load(spec_file), st)
@@ -954,9 +999,12 @@ def _call(name, args):
             lines = [f"Программа по спецификации → {out_dir}: механизмов {rep['mechanisms']}, маршрутов {rep['routes']}, каналов "
                      f"{rep['channels']}; файлов {len(rep['written'])}. Проверка: ошибок {len(errors)}."]
             if ref_style:
-                lines.append(f"Стиль «{ref_style}» — проект-образец из «Выбора»: пишите логику по нему — plc_refs_show "
-                             f"{{id: {ref_style}}} (lead, функциональные блоки, имена), берите его FB, а не новые.")
-                rep["style"] = {"name": ref_style, "kind": "reference", "from": style_from}
+                shows = ("покажет карточку стиля: его блоки по видам механизмов" if style_kind == "card" else
+                         "перечислит его образцы (карточки стиля у этого проекта нет)")
+                lines.append(f"Стиль «{ref_style}» — проект-образец" + (" из «Выбора»" if style_from == "choice" else "")
+                             + f": пишите логику по нему — plc_refs_show {{id: {ref_style}}} {shows}; берите его "
+                               "блоки, а не новые.")
+                rep["style"] = {"name": ref_style, "kind": style_kind, "from": style_from}
             if style_name:
                 if style_from == "choice":
                     lines.append(f"Стиль «{style_name}» взят из «Выбора» сам.")
@@ -1288,7 +1336,29 @@ def _call(name, args):
                      f"({', '.join(r['tags']) or '—'}; {r['lines']} строк)" for r in rows]
             return _text("\n".join(lines), data={"examples": rows})
         if name == "plc_refs_show":
-            e = plcrefs.show(args["id"], args.get("library") or "")
+            ref, lib = str(args["id"]).strip(), args.get("library") or ""
+            card_id = plccard.find(ref)
+            if card_id:     # the number of a project: its style card, which needs no library on this PC
+                card = plccard.load(card_id)
+                return _text(plccard.markdown(card), data={
+                    "kind": "card", "id": card["id"], "language": card["language"], "controller": card["controller"],
+                    "blocks": [{k: b[k] for k in ("name", "kind", "kind_source")} for b in card["blocks"]],
+                    "undetermined": plccard.undetermined(card)})
+            proj = plcrefs.project(ref, lib)
+            if proj:        # a project of the library no card was made for: what it holds, by number
+                rows = proj.get("examples") or []
+                lines = [f"Проект-образец {proj['id']}: язык {proj.get('language') or '?'}, контроллер "
+                         f"{proj.get('controller') or '?'}, образцов {len(rows)}. Карточки стиля у него нет — его блоки "
+                         "по видам механизмов не размечены. Текст образца — plc_refs_show с номером образца:"]
+                lines += [f"- {e['id']} · {e['name']} · {e['kind']} · {e['language']} ({', '.join(e['tags']) or '—'}; "
+                          f"{e['lines']} строк)" for e in rows[:PAGE]]
+                if len(rows) > PAGE:
+                    lines.append(f"… и ещё {len(rows) - PAGE}: plc_refs_find {{style: \"{proj['id']}\"}}")
+                return _text("\n".join(lines), data={
+                    "kind": "reference", "id": proj["id"], "language": proj.get("language") or "",
+                    "controller": proj.get("controller") or "",
+                    "examples": [{k: e[k] for k in ("id", "name", "kind", "language", "tags", "lines")} for e in rows[:PAGE]]})
+            e = plcrefs.show(ref, lib)
             return _text(e["text"], data={k: e[k] for k in ("id", "name", "kind", "language", "tags", "project",
                                                              "project_name")})
         if name == "plc_io_map":
@@ -1304,7 +1374,9 @@ def _call(name, args):
             for r in rows:
                 lines.append(f"- {r['name']} — из {r['from'] or '—'}, программ {r['programs']}, классов {r['classes']}, "
                              f"имена {r['case'] or '—'}, суффикс классов {r['class_suffix'] or 'нет'}"
-                             + (f"; {r['note']}" if r["note"] else ""))
+                             + (f"; {r['note']}" if r["note"] else "")
+                             + ("" if r["in_menu"] else " · в меню «Выбор» не попадёт: в имени должны быть только "
+                                f"{plcstyle.NAME_RULE} — сохраните стиль заново под таким именем (plc_style_save)"))
             return _text("\n".join(lines), data={"styles": rows})
         if name == "plc_style_show":
             st = plcstyle.load(args["name"], args.get("folder") or "")
@@ -1357,12 +1429,13 @@ def _call(name, args):
                 head = (f"{cpu['vendor']} {cpu['model']}" if cpu else "процессор не найден") + \
                     f", модулей {len(r['modules'])}" + (f" из {r['limit']} возможных" if r["limit"] is not None else "") + \
                     f"; каналы DI {r['io']['di']}, DO {r['io']['do']}, AI {r['io']['ai']}, AO {r['io']['ao']}"
-                return _text(head + "".join(f"\n✗ {x}" for x in r["problems"]), is_error=not r["ok"] and not cpu,
-                             data=r)
+                said = f"\nПредел модулей — {cpu['limit_source']}" if cpu and cpu.get("limit_source") else ""
+                return _text(head + "".join(f"\n✗ {x}" for x in r["problems"]) + said,
+                             is_error=not r["ok"] and not cpu, data=r)
             v = (args.get("vendor") or "").lower()
             rows = [x for x in hwcat.controllers() if not v or v in (x["vendor"] or "").lower()]
             rows = [{k: x.get(k) for k in ("vendor", "role", "model", "kind", "di", "do", "ai", "ao", "max_modules",
-                                           "max_modules_with_bus_expansion")} for x in rows]
+                                           "max_modules_with_bus_expansion", "limit_source")} for x in rows]
             part, meta = _page(rows, args)
             return _text(_json({"rows": part, **meta}), data={"rows": part, **meta})
         p = _open(args["path"])
@@ -1482,7 +1555,7 @@ def _call(name, args):
         return _text(_absent_said(exc, args), True, {"written": False, "absent_devices": exc.absent,
                                                      "next": ["plc_units", "plc_spec_check", "plc_generate"]})
     except (plcunits.UnitError, plcme.PlcError, plcproj.ProjectFileError, plcstage.StageError, plcspec.SpecError, plcgen.GenError,
-            plcpackage.PackageError, plcrefs.RefsError) as exc:
+            plcpackage.PackageError, plcrefs.RefsError, plcstyle.StyleError, plccard.CardError) as exc:
         return _text(str(exc), True)
     except KeyError as exc:
         return _text(f"не хватает поля {exc}", True)

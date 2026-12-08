@@ -303,6 +303,7 @@
    "canopen": true,
    "max_modules": 7,
    "max_modules_with_bus_expansion": 14,
+   "limit_source": "каталог Modicon TM3 DIA3ED2140109EN (02.2023), «Local and remote I/O configuration»: 7 модулей локально, 14 с TM3XTRA1 + TM3XREC1 — названы M221, M241, M251 и M262; руководство на M251 не читалось",
    "source": "Machine Expert V2.2 device repository (Devices/*/device.xml), Google Drive «for Sonnet» 06.12.2026",
    "me_device": {
     "type": 4096,
@@ -320,6 +321,7 @@
    "canopen": false,
    "max_modules": 7,
    "max_modules_with_bus_expansion": 14,
+   "limit_source": "каталог Modicon TM3 DIA3ED2140109EN (02.2023), «Local and remote I/O configuration»: 7 модулей локально, 14 с TM3XTRA1 + TM3XREC1 — названы M221, M241, M251 и M262; руководство на M251 не читалось",
    "source": "Machine Expert V2.2 device repository (Devices/*/device.xml), Google Drive «for Sonnet» 06.12.2026",
    "me_device": {
     "type": 4096,
@@ -337,6 +339,7 @@
    "canopen": false,
    "max_modules": 7,
    "max_modules_with_bus_expansion": 14,
+   "limit_source": "каталог Modicon TM3 DIA3ED2140109EN (02.2023), «Local and remote I/O configuration»: 7 модулей локально, 14 с TM3XTRA1 + TM3XREC1 — названы M221, M241, M251 и M262; M262 Hardware Guide, «Maximum Hardware Configuration» (справка Machine Expert V1.1): TM262• — 7 модулей TM3 локально, с TM3XREC1 — ещё 7",
    "source": "Machine Expert V2.2 device repository (Devices/*/device.xml), Google Drive «for Sonnet» 06.12.2026; 8T — 4 быстрых DI + 4 быстрых DQ на борту",
    "me_device": {
     "type": 4096,
@@ -354,6 +357,7 @@
    "canopen": false,
    "max_modules": 7,
    "max_modules_with_bus_expansion": 14,
+   "limit_source": "каталог Modicon TM3 DIA3ED2140109EN (02.2023), «Local and remote I/O configuration»: 7 модулей локально, 14 с TM3XTRA1 + TM3XREC1 — названы M221, M241, M251 и M262; M262 Hardware Guide, «Maximum Hardware Configuration» (справка Machine Expert V1.1): TM262• — 7 модулей TM3 локально, с TM3XREC1 — ещё 7",
    "source": "Machine Expert V2.2 device repository (Devices/*/device.xml), Google Drive «for Sonnet» 06.12.2026; 8T — 4 быстрых DI + 4 быстрых DQ на борту",
    "me_device": {
     "type": 4096,
@@ -371,6 +375,7 @@
    "canopen": false,
    "max_modules": 7,
    "max_modules_with_bus_expansion": 14,
+   "limit_source": "каталог Modicon TM3 DIA3ED2140109EN (02.2023), «Local and remote I/O configuration»: 7 модулей локально, 14 с TM3XTRA1 + TM3XREC1 — названы M221, M241, M251 и M262; M262 Hardware Guide, «Maximum Hardware Configuration» (справка Machine Expert V1.1): TM262• — 7 модулей TM3 локально, с TM3XREC1 — ещё 7",
    "source": "Machine Expert V2.2 device repository (Devices/*/device.xml), Google Drive «for Sonnet» 06.12.2026; 8T — 4 быстрых DI + 4 быстрых DQ на борту",
    "me_device": {
     "type": 4096,
@@ -388,6 +393,7 @@
    "canopen": false,
    "max_modules": 7,
    "max_modules_with_bus_expansion": 14,
+   "limit_source": "каталог Modicon TM3 DIA3ED2140109EN (02.2023), «Local and remote I/O configuration»: 7 модулей локально, 14 с TM3XTRA1 + TM3XREC1 — названы M221, M241, M251 и M262; M262 Hardware Guide, «Maximum Hardware Configuration» (справка Machine Expert V1.1): TM262• — 7 модулей TM3 локально, с TM3XREC1 — ещё 7",
    "source": "Machine Expert V2.2 device repository (Devices/*/device.xml), Google Drive «for Sonnet» 06.12.2026; 8T — 4 быстрых DI + 4 быстрых DQ на борту",
    "me_device": {
     "type": 4096,
@@ -405,6 +411,7 @@
    "canopen": false,
    "max_modules": 7,
    "max_modules_with_bus_expansion": 14,
+   "limit_source": "каталог Modicon TM3 DIA3ED2140109EN (02.2023), «Local and remote I/O configuration»: 7 модулей локально, 14 с TM3XTRA1 + TM3XREC1 — названы M221, M241, M251 и M262; M262 Hardware Guide, «Maximum Hardware Configuration» (справка Machine Expert V1.1): TM262• — 7 модулей TM3 локально, с TM3XREC1 — ещё 7",
    "source": "Machine Expert V2.2 device repository (Devices/*/device.xml), Google Drive «for Sonnet» 06.12.2026; 8T — 4 быстрых DI + 4 быстрых DQ на борту",
    "me_device": {
     "type": 4096,
@@ -422,6 +429,7 @@
    "canopen": false,
    "max_modules": 7,
    "max_modules_with_bus_expansion": 14,
+   "limit_source": "каталог Modicon TM3 DIA3ED2140109EN (02.2023), «Local and remote I/O configuration»: 7 модулей локально, 14 с TM3XTRA1 + TM3XREC1 — названы M221, M241, M251 и M262; M262 Hardware Guide, «Maximum Hardware Configuration» (справка Machine Expert V1.1): TM262• — 7 модулей TM3 локально, с TM3XREC1 — ещё 7",
    "source": "Machine Expert V2.2 device repository (Devices/*/device.xml), Google Drive «for Sonnet» 06.12.2026; 8T — 4 быстрых DI + 4 быстрых DQ на борту",
    "me_device": {
     "type": 4096,
@@ -439,6 +447,7 @@
    "canopen": false,
    "max_modules": 7,
    "max_modules_with_bus_expansion": 14,
+   "limit_source": "каталог Modicon TM3 DIA3ED2140109EN (02.2023), «Local and remote I/O configuration»: 7 модулей локально, 14 с TM3XTRA1 + TM3XREC1 — названы M221, M241, M251 и M262; M262 Hardware Guide, «Maximum Hardware Configuration» (справка Machine Expert V1.1): TM262• — 7 модулей TM3 локально, с TM3XREC1 — ещё 7",
    "source": "Machine Expert V2.2 device repository (Devices/*/device.xml), Google Drive «for Sonnet» 06.12.2026; 8T — 4 быстрых DI + 4 быстрых DQ на борту",
    "me_device": {
     "type": 4096,

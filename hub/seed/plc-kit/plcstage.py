@@ -101,6 +101,27 @@ def read(project_dir: str) -> dict:
     return out
 
 
+def checked(project_dir: str) -> dict:
+    """read() for the places that take a choice of the engineer from the file (the style of a cabinet): no file is an
+    empty pipeline as before, but a file that is there and does not read is an error with its name. read() takes it
+    for an empty one so that the strip of stages still draws; there «broken» would pass for «nothing was picked»."""
+    path = os.path.join(project_dir, FILE)
+    try:
+        with open(path, encoding='utf-8-sig') as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return read(project_dir)
+    except OSError as exc:
+        raise StageError(f'{path} не читается: {exc}') from None
+    except ValueError:
+        raise StageError(f'{path} повреждён (это не JSON): выбор шкафа из него не прочитать. Исправьте файл или '
+                         f'верните его из копии, потом повторите') from None
+    if not isinstance(data, dict):
+        raise StageError(f'{path} повреждён (в нём не объект JSON): выбор шкафа из него не прочитать. Исправьте файл '
+                         f'или верните его из копии, потом повторите')
+    return read(project_dir)
+
+
 MODEL_TIER = re.compile(r'[a-z]{1,16}')
 
 

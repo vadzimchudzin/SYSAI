@@ -27,8 +27,6 @@ TEXT_TIERS = ('cheap', 'mid', 'strong')   # the same as TEXT_TIERS of app/net/ac
 STRONG = 'strong'
 PROGRAM_STAGE = 'plc'
 MANY_MECHANISMS = 20   # a judgement, not a measurement: from here on one pass over the program does not hold it all
-# what a block does around the mechanisms, not a kind of mechanism: no reference block is looked for by these
-NOT_A_MECHANISM = frozenset(('modes', 'route', 'alarm', 'motohours', 'io', 'hmi'))
 SHOWN = 5
 
 
@@ -72,7 +70,7 @@ def uncovered(kinds: dict, projects: list, program: str = '') -> list:
     examples = [e for p in projects if not program or plcrefs.program_of(p) == program for e in p.get('examples') or []]
     out = []
     for kind, title in kinds.items():
-        tags = set(plcrefs.tags_of(kind, title)) - NOT_A_MECHANISM
+        tags = set(plcrefs.tags_of(kind, title)) - plcrefs.NOT_A_MECHANISM
         if not tags or not _has_block(examples, tags, program):
             out.append(title)
     return out

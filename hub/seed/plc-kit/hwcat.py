@@ -301,7 +301,8 @@ def pick_modules(cpu_model: str, need: dict, reserve: float = 0.1, output: str =
     if limit == 0 and any(left.values()):
         return {'ok': False, 'cpu': cpu['model'], 'vendor': cpu['vendor'], 'need': need, 'reserve': reserve,
                 'with_reserve': want, 'cpu_io': own, 'modules': [], 'config': cpu['model'], 'io': own,
-                'spare': {k: own[k] - need[k] for k in own}, 'limit': 0, 'output': output,
+                'spare': {k: own[k] - need[k] for k in own}, 'limit': 0,
+                'limit_source': cpu.get('limit_source') or '', 'output': output,
                 'problems': [f'{cpu["model"]} без модулей расширения, а каналов процессора не хватает: '
                              + ', '.join(f'{k.upper()} {own[k]} из {want[k]}' for k in want if left[k])
                              + ' — нужна серия T/H/N или AT/AH']}
@@ -327,7 +328,8 @@ def pick_modules(cpu_model: str, need: dict, reserve: float = 0.1, output: str =
     config = ' + '.join([cpu['model']] + [f'{n}×{m}' if n > 1 else m for m, n in counts.items()])
     return {'ok': not problems, 'cpu': cpu['model'], 'vendor': cpu['vendor'], 'need': need, 'reserve': reserve,
             'with_reserve': want, 'cpu_io': own, 'modules': chosen, 'config': config, 'io': io,
-            'spare': {k: io[k] - need[k] for k in io}, 'limit': limit, 'output': output, 'problems': problems}
+            'spare': {k: io[k] - need[k] for k in io}, 'limit': limit,
+            'limit_source': cpu.get('limit_source') or '', 'output': output, 'problems': problems}
 
 
 def compare_config(config: str, need: dict, reserve: float = 0.1) -> dict:
