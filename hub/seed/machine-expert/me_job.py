@@ -27,6 +27,10 @@ except Exception:                       # noqa: BLE001
 
 WARNINGS = []
 BUILD_CATEGORY = '{97F48D64-A2A3-4856-B640-75C046E37EA9}'
+# The rules this script answers by. The tool reads the number from this file, the hidden Machine Expert tells the
+# number it was started with (listener.json): a program started by an older script is closed and started again, so a
+# build is never judged by the rules of yesterday. Raise it when the meaning of a result changes.
+JOB_API = 2
 
 
 class JobError(Exception):
@@ -358,11 +362,13 @@ def ensure_symbols(app):
 
 # ------------------------------------------------------------------------------------------------ build and messages
 def severity_name(sev):
+    """error | warning | info — or '' for a severity this script does not know. Such a message is not taken for
+    «not an error»: the build that holds it is not confirmed (see `build`)."""
     s = text_of(sev).lower()
     for key, name in (('fatal', 'error'), ('error', 'error'), ('warn', 'warning'), ('info', 'info'), ('text', 'info')):
         if key in s:
             return name
-    return {1: 'error', 2: 'error', 4: 'warning', 8: 'info', 16: 'info'}.get(sev if isinstance(sev, int) else -1, 'info')
+    return {1: 'error', 2: 'error', 4: 'warning', 8: 'info', 16: 'info'}.get(sev if isinstance(sev, int) else -1, '')
 
 
 def line_of(position_text):
@@ -376,26 +382,46 @@ def part_of(position_text):
 
 
 def clear_messages():
+    """-> '' or why the messages of the builds before were not cleared. Old messages can only add errors to the
+    build that follows, never hide one, so this is told and does not decide the verdict."""
     system = g('system')
     try:
         for cat in list(system.get_message_categories(True)):
             system.clear_messages(cat)
-    except Exception:                   # noqa: BLE001
-        pass
+    except Exception as exc:            # noqa: BLE001
+        return u'сообщения прошлых сборок не очищены (%s): в списке могут быть старые' % text_of(exc)
+    return u''
+
+
+def is_build_category(cat):
+    return text_of(cat).strip('{}').lower() == BUILD_CATEGORY.strip('{}').lower()
+
+
+def category_name(cat):
+    return u'Build' if is_build_category(cat) else text_of(cat)
 
 
 def collect_messages():
+    """(the messages, what was not read, how many categories were read). A list of categories or a category that
+    did not read is named and never passes for «no messages». The build category is read in any case: when the list
+    does not name it (or did not read), it is asked for by its own identifier — a build is called clean only by
+    someone who has read where its errors would be."""
     system = g('system')
-    out, seen = [], set()
+    out, seen, unread, read = [], set(), [], 0
     try:
         cats = list(system.get_message_categories(True))
-    except Exception:                   # noqa: BLE001
-        cats = [BUILD_CATEGORY]
+    except Exception as exc:            # noqa: BLE001
+        unread.append(u'список категорий сообщений не прочитан (%s)' % text_of(exc))
+        cats = []
+    if not any(is_build_category(c) for c in cats):
+        cats.append(BUILD_CATEGORY)
     for cat in cats:
         try:
             msgs = list(system.get_message_objects(cat))
-        except Exception:               # noqa: BLE001
+        except Exception as exc:        # noqa: BLE001
+            unread.append(u'сообщения категории «%s» не прочитаны (%s)' % (category_name(cat), text_of(exc)))
             continue
+        read += 1
         for m in msgs:
             level = severity_name(getattr(m, 'severity', ''))
             obj = getattr(m, 'object', None)
@@ -407,23 +433,42 @@ def collect_messages():
             if key not in seen:
                 seen.add(key)
                 out.append(row)
-    return out
+    return out, unread, read
 
 
 def build(app, code=False):
-    clear_messages()
+    """Compile and say one of three things, never two:
+
+        clean         the call of the build came back, the list of categories and every category were read, no
+                      message is an error and no message has a severity this script does not know;
+        errors        at least one error was read (whatever else went wrong: an error seen is an error);
+        unconfirmed   anything else — the build threw, messages were not read, a severity is unknown. `reason`
+                      says which. It is not «no errors»: nobody saw the build end.
+
+    `ok` is `verdict == 'clean'`, so every place that reads `ok` is as strict as the verdict."""
+    notes, why = [], []
+    stale = clear_messages()
+    if stale:
+        notes.append(stale)
     try:
         if code:
             app.generate_code()
         else:
             app.build()
     except Exception as exc:            # noqa: BLE001
-        warn(u'компиляция прервалась: %s' % text_of(exc))
-    msgs = collect_messages()
+        why.append(u'компиляция прервалась: %s' % text_of(exc))
+    msgs, unread, read = collect_messages()
+    why += unread
     errors = [m for m in msgs if m['level'] == 'error']
     warnings = [m for m in msgs if m['level'] == 'warning']
-    return {'ok': not errors, 'errors': errors[:300], 'warnings': warnings[:300],
-            'counts': {'error': len(errors), 'warning': len(warnings)}}
+    odd = [m for m in msgs if not m['level']]
+    if odd:
+        why.append(u'у сообщений (%d) важность, которой скрипт не знает: «%s»' % (len(odd), odd[0]['text'][:200]))
+    verdict = 'errors' if errors else 'unconfirmed' if why else 'clean'
+    return {'verdict': verdict, 'ok': verdict == 'clean', 'reason': u'; '.join(why) if verdict == 'unconfirmed' else u'',
+            'errors': errors[:300], 'warnings': warnings[:300], 'notes': notes + why,
+            'counts': {'error': len(errors), 'warning': len(warnings)},
+            'read': {'categories': read, 'messages': len(msgs)}}
 
 
 # ------------------------------------------------------------------------------------------------ jobs
@@ -648,9 +693,10 @@ def job_online(job):
     if download:
         b = build(app)
         result['build'] = b
-        if not b['ok']:
+        if b['verdict'] != 'clean':     # errors — and a build nobody saw end: neither goes into a controller
             result['logged_in'] = False
-            result['note'] = u'проект не компилируется: в контроллер не загружен'
+            result['note'] = (u'проект не компилируется: в контроллер не загружен' if b['verdict'] == 'errors' else
+                              u'компиляция не подтверждена (%s): в контроллер не загружен' % b['reason'])
             return result
     online = g('online')
     if job.get('user'):
@@ -763,7 +809,7 @@ def listen(folder):
     stop = os.path.join(folder, 'stop')
     while True:
         _write_json(beat_file, {'pid': os.getpid(), 'started': started, 'beat': time.time(), 'jobs': done,
-                                'job': current})
+                                'job': current, 'api': JOB_API})
         if os.path.exists(stop):
             break
         tickets = sorted(n for n in os.listdir(inbox) if n.endswith('.ticket'))
@@ -782,7 +828,7 @@ def listen(folder):
             continue
         current = job_file
         _write_json(beat_file, {'pid': os.getpid(), 'started': started, 'beat': time.time(), 'jobs': done,
-                                'job': current})
+                                'job': current, 'api': JOB_API})
         del WARNINGS[:]
         if os.path.isfile(job_file):
             do_job(job_file)
@@ -826,6 +872,7 @@ def do_job(job_file):
     except Exception as exc:            # noqa: BLE001 — everything goes into the result: nobody watches the console
         out = {'ok': False, 'error': u'%s: %s' % (type(exc).__name__, text_of(exc)), 'trace': traceback.format_exc()[-3000:]}
     out['warnings'] = list(WARNINGS)
+    out['api'] = JOB_API
     close_all()
     _write_json(result_file, out)
     return 0 if out.get('ok') else 1
