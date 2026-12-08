@@ -86,10 +86,27 @@ def split_source(text: str) -> dict:
             'declaration': decl, 'body': body, 'body_line': body_line}
 
 
+def st_files(src_dir: str) -> list:
+    """The .st files of the folder and of its subfolders: [(the file from the folder, with «/»; its subfolder — «» at
+    the top, «A/B» below)], the top first. The rules are those of plc-kit (`plcbuild.st_files`), so both tools read
+    the same program: subfolders that start with «.» or «_» (kept by tools) and subfolders with a project.json of
+    their own (another program) are not read."""
+    out = []
+    for root, dirs, names in os.walk(src_dir):
+        dirs[:] = [d for d in dirs if not d.startswith(('.', '_'))
+                   and not os.path.isfile(os.path.join(root, d, 'project.json'))]
+        rel = os.path.relpath(root, src_dir).replace(os.sep, '/')
+        folder = '' if rel == '.' else rel
+        out += [(f'{folder}/{fn}' if folder else fn, folder) for fn in names if fn.lower().endswith('.st')]
+    return sorted(out, key=lambda row: (row[1], row[0]))
+
+
 def load_dir(src_dir: str) -> dict:
-    """-> {'name', 'controller', 'panel', 'link', 'tasks': [...], 'objects': [{'name', 'file', 'what', 'kind',
-    'returns', 'declaration', 'body', 'body_line'}]} — data types first, then lists, blocks and functions, programs
-    last: an object is created after what it uses."""
+    """-> {'name', 'controller', 'panel', 'link', 'tasks': [...], 'objects': [{'name', 'file', 'folder', 'what',
+    'kind', 'returns', 'declaration', 'body', 'body_line'}]} — data types first, then lists, blocks and functions,
+    programs last: an object is created after what it uses. `file` is the path from the folder («Mechanisms/Noria.st»):
+    a compiler message is placed by it. `folder` says where the file lies; the job does not make folders in the
+    project — an object of a subfolder is created in the application like any other."""
     if not os.path.isdir(src_dir):
         raise SourceError(f'нет папки {src_dir}')
     meta = {}
@@ -102,25 +119,25 @@ def load_dir(src_dir: str) -> dict:
             raise SourceError(f'project.json: {exc}') from None
         if not isinstance(meta, dict):
             raise SourceError('project.json: нужен объект {"name", "tasks": [...]}')
-    files = sorted(f for f in os.listdir(src_dir) if f.lower().endswith('.st'))
+    files = st_files(src_dir)
     if not files:
         raise SourceError(f'в папке {src_dir} нет файлов .st')
     objects, seen = [], {}
-    for fn in files:
+    for fn, folder in files:
         with open(os.path.join(src_dir, fn), encoding='utf-8-sig') as f:
             text = f.read()
         try:
             part = split_source(text)
         except SourceError as exc:
             raise SourceError(f'{fn}: {exc}') from None
-        stem = os.path.splitext(fn)[0]
+        stem = os.path.splitext(os.path.basename(fn))[0]
         name = stem if not part['name'] or part['name'].lower() == stem.lower() else part['name']
         if not _NAME.fullmatch(name):
             raise SourceError(f'{fn}: имя «{name}» не годится для объекта ПЛК (латиница, цифры, _)')
         if name.lower() in seen:
             raise SourceError(f'{fn}: объект {name} уже есть в {seen[name.lower()]}')
         seen[name.lower()] = fn
-        objects.append(dict(part, name=name, file=fn))
+        objects.append(dict(part, name=name, file=fn, folder=folder))
     order = {'type': 0, 'gvl': 1, 'function': 2, 'function_block': 3, 'program': 4}
     objects.sort(key=lambda o: (order[o['kind']], o['name'].lower()))
     tasks = []

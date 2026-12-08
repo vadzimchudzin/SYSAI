@@ -21,7 +21,9 @@ written here was opened in Machine Expert.
 
 The file is test_plc_… for the reason test_plc_loopguard.py gives: it takes the helpers of test_hub_seed_plc_project,
 which puts the plc-kit seed folder on sys.path."""
+import importlib.util
 import json
+from pathlib import Path
 
 import pytest
 
@@ -30,12 +32,20 @@ from test_hub_seed_plc_project import FB, FIXTURE, _server, _src, _template
 import mearchive as M  # noqa: E402  (the plc-kit seed folder is on sys.path after the import above)
 import meproject as P  # noqa: E402
 import plcbuild  # noqa: E402
+import plcgen  # noqa: E402
 import plcme  # noqa: E402
 import plcproj  # noqa: E402
+
+import test_hub_seed_plc_gen as gen  # noqa: E402  (its specification of three mechanisms)
 
 LAYOUT = {"Main": "", "Noria": "Mechanisms", "Scale": "Mechanisms/Functions", "GVL": "Lists", "Motor": "Types"}
 PROGRAM = ("pou", "gvl", "type")
 LADDER = "PROGRAM Start\nVAR\n\tA : BOOL;\n\tX : BOOL;\nEND_VAR\n{LD}\nA -> X\n{/LD}\n"
+# a block of one's own for the fans of the generator's specification (made up here, the pins of test_hub_seed_plc_gen)
+FAN = ("FUNCTION_BLOCK Fan_class\nVAR_INPUT\n\tAZ: BOOL;\n\tusl: BOOL;\n\tpusk: BOOL;\n\tsbros: BOOL;\nEND_VAR\n"
+       "VAR_OUTPUT\n\tvkl: BOOL;\n\tavar: BOOL;\nEND_VAR\n\nIF sbros THEN\n\tavar := FALSE;\nEND_IF\n"
+       "IF NOT AZ THEN\n\tavar := TRUE;\nEND_IF\nvkl := pusk AND usl AND NOT avar;\n")
+FAN_PINS = {"AZ": "ok", "usl": "@permit", "vkl": "@on", "avar": "@alarm", "sbros": "@reset", "pusk": "={id}_want"}
 OTHER = "0b0c5f0a-1d1c-4c58-9f0e-6a3f1d2e4b77"        # a property made up here: what an object holds beside its folder
 
 
@@ -266,3 +276,62 @@ def test_the_server_builds_the_folders_and_says_what_it_moved(tmp_path):
     r = _server([("plc_project_build", {"src_dir": str(_src(flat)), "template_file": str(_template(flat)),
                                         "out_file": str(flat / "Line.project")})])
     assert "Папки проекта" not in r[0]["content"][0]["text"] and r[0]["structuredContent"]["folders"] == {}
+
+
+# ------------------------------------------------------------------ the generator and machine-expert read the same folder
+def test_machine_expert_reads_the_same_files_of_the_folder(tmp_path):
+    """OD-1, item 5. machine-expert is a folder of its own on the engineer's computer, so it repeats the rule of reading
+    the ST folder (mesrc.st_files) instead of importing it. The two must not drift apart: what plc_check passed is
+    what me_create and me_update write."""
+    spec = importlib.util.spec_from_file_location(
+        "mesrc_of_machine_expert", Path(__file__).resolve().parent.parent / "hub" / "seed" / "machine-expert" / "mesrc.py")
+    mesrc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mesrc)
+    src = _laid_out(tmp_path)
+    for folder, name in ((".git", "Hook"), ("_old", "Noria"), ("Mechanisms/_draft", "Draft"), ("PLC2", "Other")):
+        (src / folder).mkdir(parents=True)
+        (src / folder / f"{name}.st").write_text(f"PROGRAM {name}\nVAR\nEND_VAR\n", encoding="utf-8")
+    (src / "PLC2" / "project.json").write_text("{}", encoding="utf-8")
+    assert mesrc.st_files(str(src)) == plcbuild.st_files(str(src))
+    assert {o["name"]: o["folder"] for o in mesrc.load_dir(str(src))["objects"]} == _folders(plcbuild.load_dir(str(src))) == LAYOUT
+
+
+def _fan_spec(tmp_path):
+    """The specification of test_hub_seed_plc_gen with a block of one's own named for the fans."""
+    spec = gen._spec()
+    spec["types"]["fan"].update(fb="Fan_class", pins=FAN_PINS)
+    return gen._write(tmp_path, spec)
+
+
+def test_the_generator_finds_a_block_of_ones_own_in_a_subfolder(tmp_path):
+    """OD-1, item 5. `_own_fbs` listed the top of the ST folder only: a block laid out in `Mechanisms/` — the layout the
+    build already carries to the project — stopped plc_generate with «блок … не найден в папке»."""
+    file, out = _fan_spec(tmp_path)
+    (out / "Mechanisms").mkdir(parents=True)
+    (out / "Mechanisms" / "Fan_class.st").write_text(FAN, encoding="utf-8")
+    rep = plcgen.generate(str(file), str(out))
+    assert "F1: Fan_class;" in (out / "Mechs.st").read_text(encoding="utf-8")
+    assert "F1(AZ := F1_ok,\n\tusl := F1_permit,\n\tvkl => F1_on," in (out / "Mech.st").read_text(encoding="utf-8")
+    # the block stays where it was laid out: not copied to the top, not rewritten
+    assert (out / "Mechanisms" / "Fan_class.st").read_text(encoding="utf-8") == FAN and not (out / "Fan_class.st").exists()
+    assert "Mechanisms" not in " ".join(rep["written"])
+    model = plcbuild.load_dir(str(out))
+    assert _folders(model)["Fan_class"] == "Mechanisms" and _folders(model)["Mech"] == ""
+    assert [i for i in model.check() if i["level"] == "error"] == []
+    # a second run finds it again and leaves it alone
+    plcgen.generate(str(file), str(out))
+    assert (out / "Mechanisms" / "Fan_class.st").read_text(encoding="utf-8") == FAN
+
+
+@pytest.mark.parametrize("folder, other_program", [("_old", False), (".git", False), ("Mechanisms/_draft", False), ("PLC2", True)])
+def test_the_generator_takes_no_block_from_a_folder_that_is_not_the_program(tmp_path, folder, other_program):
+    """The rules are those of the build (plcbuild.st_files): a block in a folder kept by tools or in the ST folder of
+    another controller would be used by the generator and then missing from the project."""
+    file, out = _fan_spec(tmp_path)
+    (out / folder).mkdir(parents=True)
+    (out / folder / "Fan_class.st").write_text(FAN, encoding="utf-8")
+    if other_program:
+        (out / folder / "project.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(plcgen.GenError, match="блок Fan_class .* не найден"):
+        plcgen.generate(str(file), str(out))
+

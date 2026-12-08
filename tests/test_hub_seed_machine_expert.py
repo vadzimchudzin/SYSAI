@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from app.net import hub
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -101,6 +103,57 @@ def test_source_folder_is_read_and_messages_are_placed(tmp_path):
     assert (placed["file"], placed["file_line"]) == ("Main.st", 7)
     assert mesrc.place(src, {"object": "GVL", "line": 4, "part": "declaration", "text": "x"})["file_line"] == 4
     assert "file" not in mesrc.place(src, {"object": "Elsewhere", "line": 1, "part": "body", "text": "x"})
+
+
+def _laid_out(tmp_path, main=MAIN) -> Path:
+    """The folder of _src with its files in subfolders, the way a finished project is laid out; Motor stays at the top."""
+    src = _src(tmp_path, main)
+    for name, folder in (("Noria", "Mechanisms"), ("Scale", "Mechanisms/Functions"), ("GVL", "Lists"), ("Main", "Programs")):
+        (src / folder).mkdir(parents=True, exist_ok=True)
+        (src / f"{name}.st").rename(src / folder / f"{name}.st")
+    return src
+
+
+def test_the_source_folder_is_read_with_its_subfolders(tmp_path):
+    """OD-1, item 5. `load_dir` listed the top of the folder only: me_create, me_update and me_build passed over a block
+    laid out in a subfolder, though plc-kit carries the same subfolder to the project."""
+    src = _laid_out(tmp_path)
+    got = mesrc.load_dir(str(src))
+    assert [(o["name"], o["file"], o["folder"]) for o in got["objects"]] == [
+        ("Motor", "Motor.st", ""), ("GVL", "Lists/GVL.st", "Lists"),
+        ("Scale", "Mechanisms/Functions/Scale.st", "Mechanisms/Functions"), ("Noria", "Mechanisms/Noria.st", "Mechanisms"),
+        ("Main", "Programs/Main.st", "Programs")]
+    placed = mesrc.place(got, {"object": "main", "line": 2, "part": "body", "text": "x"})
+    assert (placed["file"], placed["file_line"]) == ("Programs/Main.st", 7)
+    # folders kept by tools and the ST folder of another controller are not the program (`_old/Noria.st` would be a
+    # second Noria: read, it stops the load)
+    for folder, name in ((".git", "Hook"), ("_old", "Noria"), ("Mechanisms/_draft", "Draft"), ("PLC2", "Other")):
+        (src / folder).mkdir(parents=True)
+        (src / folder / f"{name}.st").write_text(f"PROGRAM {name}\nVAR\nEND_VAR\n", encoding="utf-8")
+    (src / "PLC2" / "project.json").write_text("{}", encoding="utf-8")
+    assert [o["name"] for o in mesrc.load_dir(str(src))["objects"]] == ["Motor", "GVL", "Scale", "Noria", "Main"]
+    # one name in two subfolders is an error that names both files (IEC names have no case)
+    (src / "Drives").mkdir()
+    (src / "Drives" / "noria.st").write_text(FB + "\n", encoding="utf-8")
+    with pytest.raises(mesrc.SourceError, match=r"Mechanisms/Noria\.st: объект Noria уже есть в Drives/noria\.st"):
+        mesrc.load_dir(str(src))
+
+
+def test_a_program_laid_out_in_subfolders_reaches_the_job_and_its_messages_name_the_file(tmp_path):
+    """The same through the server, on the stand-in program (tests/fake_machine_expert.py): every object of a subfolder
+    goes to the job, and a compiler message is put on the file with its subfolder, with the lines around it. Folders
+    are not made in the project by this tool — that is plc_project_build of plc-kit."""
+    src = _laid_out(tmp_path, BAD_MAIN)
+    project = tmp_path / "out" / "Line.project"
+    r = _server(tmp_path, [("me_create", {"src_dir": str(src), "out_file": str(project)}),
+                           ("me_build", {"file": str(project), "src_dir": str(src)})])
+    made = r[0]["structuredContent"]
+    assert made["objects"]["created"] == ["Motor", "GVL", "Scale", "Noria", "Main"]
+    err = made["build"]["errors"][0]
+    assert (err["file"], err["file_line"], err["code"]) == ("Programs/Main.st", 7, "C0046")
+    text = r[0]["content"][0]["text"]
+    assert "ОШИБКА Programs/Main.st:7 — C0046" in text and "> 7 | step := @@nope;" in text
+    assert r[1]["structuredContent"]["build"]["errors"][0]["file"] == "Programs/Main.st"
 
 
 def test_create_fix_update_export(tmp_path):

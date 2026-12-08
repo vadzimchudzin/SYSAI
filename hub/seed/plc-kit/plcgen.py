@@ -25,6 +25,7 @@ import json
 import os
 import re
 
+import plcbuild
 import plcchan
 import plcspec
 import plcst
@@ -459,15 +460,16 @@ def render(data: dict, own_fbs=None) -> dict:
 
 def _own_fbs(out_dir: str) -> dict:
     """{name of a function block lying in the folder, lower case: {pin, lower case: 'in' | 'out'}} — blocks of your own
-    (taken from a sample project) the kinds of mechanisms may name."""
+    (taken from a sample project) the kinds of mechanisms may name.
+
+    The folder is read the way the build reads it (plcbuild.st_files): a block laid out in a subfolder
+    (`Mechanisms/Noria_class.st`) is found, a folder kept by tools or one of another program is not."""
     out = {}
     try:
-        names = sorted(os.listdir(out_dir))
+        names = [fn for fn, _ in plcbuild.st_files(out_dir)]
     except OSError:
         return out
     for fn in names:
-        if not fn.lower().endswith('.st'):
-            continue
         try:
             with open(os.path.join(out_dir, fn), encoding='utf-8-sig') as f:
                 text = f.read()
