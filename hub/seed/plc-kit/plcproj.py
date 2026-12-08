@@ -181,9 +181,8 @@ def _save(p: meproject.MEProject, out_file: str, overwrite: bool, sealed=True) -
     return len(data)
 
 
-def _verify(out_file: str, source) -> list:
-    """Read the written file back and compare it with what was asked: the list of differences (empty — all there)."""
-    back = load(out_file)
+def _verify(back, source) -> list:
+    """The written file read back (`back`) against what was asked: the list of differences (empty — all there)."""
     bad = []
     have = {x['name'].lower(): x for x in back.pous}
     for x in source.pous:
@@ -200,7 +199,29 @@ def _verify(out_file: str, source) -> list:
             got = have.get(x['name'].lower())
             if got is None or meproject.MEProject._norm(x['declaration']) != got['declaration']:
                 bad.append(f"нет или отличается текст {kind} {x['name']}")
+    # a file of a subfolder names the folder of its object; a file at the top names none
+    shown = {x['name'].lower(): x.get('folder') or '' for x in back.pous + back.gvls + back.types}
+    for x in source.pous + source.gvls + source.types:
+        want, got = x.get('folder') or '', shown.get(x['name'].lower())
+        if want and got is not None and got.lower() != want.lower():
+            bad.append(f"{x['name']}: в проекте в папке «{got}», а файл лежит в «{want}»" if got else
+                       f"{x['name']}: в проекте вне папок, а файл лежит в «{want}»")
     return bad
+
+
+def shown_in_folders(model) -> dict:
+    """{folder «A/B»: the objects of the program shown in it}. An object outside folders is in no row."""
+    out = {}
+    for x in model.pous + model.gvls + model.types:
+        if x.get('folder'):
+            out.setdefault(x['folder'], []).append(x['name'])
+    return {folder: sorted(out[folder], key=_natural) for folder in sorted(out, key=_natural)}
+
+
+def _read_back(out_file: str, source) -> dict:
+    """The written file as it reads: {'verify': how it differs from what was asked, 'folders': what it shows where}."""
+    back = load(out_file)
+    return {'verify': _verify(back, source), 'folders': shown_in_folders(back)}
 
 
 IO_MODES = ('keep', 'drop_undeclared', 'clear')
@@ -332,7 +353,7 @@ def create(source, template_file: str, out_file: str, overwrite=False, keep_prog
     rep['io'] = io_report(p, source)
     rep['bytes'] = _save(p, out_file, overwrite)
     rep['out_file'] = out_file
-    rep['verify'] = _verify(out_file, source)
+    rep.update(_read_back(out_file, source))
     c = p.controller()
     rep['controller'] = c.name if c else ''
     return rep
@@ -351,7 +372,7 @@ def update(file: str, source, out_file: str = '', io_map=None) -> dict:
     rep['io'] = io_report(p, source)
     rep['bytes'] = _save(p, out, True)
     rep['out_file'] = out
-    rep['verify'] = _verify(out, source)
+    rep.update(_read_back(out, source))
     return rep
 
 
