@@ -59,8 +59,11 @@ export function decisions(pl, env = {}, pictures = []) {
   const controller = row('controller', 'Контроллер', facts.controller, plc.serves && facts.controller ? plc.serves : '', 'controller',
     withPlc ? [program, language, style] : [program]);
 
-  // the panel: its program follows from the brand, the screens are drawn from the indexed picture pack
-  const screens = facts.panel && hmi.program
+  // the panel: its program follows from the brand — unless the engineer picked another one in «Выбор» (then the row
+  // names the pick, not the brand of the model in the materials); the screens are drawn from the indexed picture pack
+  const pickedEnv = one && (one.panel || []).find((o) => o.chosen && o.picked);
+  const screens = pickedEnv ? row('hmi_program', 'Экраны', pickedEnv.title, 'среда панели выбрана в «Выборе»')
+    : facts.panel && hmi.program
     ? row('hmi_program', 'Экраны', hmi.program, [hmi.vendor, hmi.serves].filter(Boolean).join(': '))
     : row('hmi_program', 'Экраны', '', 'определится по марке панели');
   const pics = row('pictures', 'Картинки', pictures.length ? pictures.join(', ') : 'Хранилище SYSAI · «ОПО»',
@@ -78,6 +81,7 @@ export function decisions(pl, env = {}, pictures = []) {
         row(`unit_${u.id}_program`, 'Программа', u.program_title, u.program_title ? '' : 'определится по марке контроллера'),
         row(`unit_${u.id}_language`, 'Язык', u.language_title, u.program === 'haiwell_happy' ? 'Haiwell Happy — только LD' : '', 'language'),
         row(`unit_${u.id}_panel`, 'Панель', u.panel, '', withHmi ? 'panel' : ''),
+        ...(u.panel_program_title ? [row(`unit_${u.id}_panel_program`, 'Среда панели', u.panel_program_title, 'выбрана в «Выборе»')] : []),
         row(`unit_${u.id}_link`, 'Связь', u.link_title, '', 'link'),
         ...(((u.menu && u.menu.style) || []).length || u.style ? [row(`unit_${u.id}_style`, 'Стиль',
           u.style || '', 'программа пишется в этом стиле', 'style')] : []),

@@ -334,7 +334,11 @@ TOOLS = [
         "вопрос в ask_scheme с ключом modules:<src>, ответ инженера — plc_findings {answer} и plc_units снова. "
         "Ответ facts — записать в pipeline "
         "(plc_stage_update facts) после того, как человек выбрал язык и связь в карточках. units — по одному на "
-        "контроллер: {id, title, controller, panel, language, link, style, cabinet, src}; order — parallel или sequential.",
+        "контроллер: {id, title, controller, panel, language, link, style, cabinet, src, panel_program}; order — parallel "
+        "или sequential. Среда панели (panel_programs, в facts — choices.panels): EasyBuilder Pro и ONI Visual Studio; "
+        "у каждой — связи, которые её панели умеют с этим контроллером, и отдельно те, о которых каталог молчит "
+        "(links_unknown — это «неизвестно», не «не умеет»); недоступна только та, ни одна панель которой связи не умеет. "
+        "panel_program — среда, выбранная в «Выборе»: список связей считается по ней, модель панели под неё — в ask.",
         {"units": {"type": "array", "items": {"type": "object"},
                    "description": "[{\"title\": \"Шкаф 1 · приёмка\", \"controller\": \"TM241CE40R\", \"panel\": "
                                   "\"cMT3072XH\", \"src\": \"Э3 лист 2\"}, {\"controller\": \"T60S0T\", …}]"},
@@ -595,18 +599,19 @@ def _follow_facts(project_dir: str, unit: str, spec_file: str) -> dict:
 
 
 def _picked(base: str, unit: str) -> dict:
-    """What pipeline.json holds for one cabinet: {'id', 'language', 'link', 'style', 'panel'} — the row of the cabinet
-    (facts.units), else the fact of the project. The cabinet is found without regard to case, as _decided and the
-    window find it: «plc1» and «PLC1» are one cabinet; without `unit` it is the only cabinet of the project. No
-    pipeline.json — nothing was picked; a pipeline.json that does not read is an error with its name
-    (plcstage.checked), not «nothing was picked»."""
+    """What pipeline.json holds for one cabinet: {'id', 'language', 'link', 'style', 'panel', 'panel_program'} — the row
+    of the cabinet (facts.units), else the fact of the project. `panel` is the model the materials or the engineer
+    named, `panel_program` — the program of the panel picked in «Выбор» (kept on the row of the cabinet only). The
+    cabinet is found without regard to case, as _decided and the window find it: «plc1» and «PLC1» are one cabinet;
+    without `unit` it is the only cabinet of the project. No pipeline.json — nothing was picked; a pipeline.json that
+    does not read is an error with its name (plcstage.checked), not «nothing was picked»."""
     facts = plcstage.checked(base)["facts"]
     units = facts.get("units") or []
     want = unit.lower()
     u = (next((x for x in units if str(x.get("id") or "").lower() == want), None) if unit
          else (units[0] if len(units) == 1 else None)) or {}
     out = {"id": str(u.get("id") or unit or "")}
-    for k in ("language", "link", "style", "panel"):
+    for k in ("language", "link", "style", "panel", "panel_program"):
         out[k] = str(u.get(k) or facts.get(k) or "").strip()
     return out
 
@@ -632,7 +637,8 @@ def _choice(base: str, unit: str, spec_file: str = "") -> dict:
     """What the program of a cabinet is written by and where each value comes from. `from`: choice — pipeline.json
     (picked in «Выбор» of the window or written by plc_stage_update); spec — the specification, nothing was picked;
     default — nobody named it, the value is the generator's own; facts — the panel the materials or the engineer
-    named (its model is not a tile of «Выбор»); '' — there is none. Reads, never writes."""
+    named (its model is not a tile of «Выбор»); '' — there is none. `panel_program` is the program the panel is made
+    in: choice — the tile picked in «Выбор», facts — the program of the panel the facts name. Reads, never writes."""
     picked = _picked(base, unit) if base else {}
     lang = picked.get("language", "").lower()
     language = {"value": lang, "from": "choice"} if lang in plcstage.LANGUAGES else {"value": "st", "from": "default"}
@@ -650,12 +656,21 @@ def _choice(base: str, unit: str, spec_file: str = "") -> dict:
     style = picked.get("style", "")
     model = picked.get("panel", "")
     panel = {"value": "", "from": ""}
+    named = ""                                   # the program the panel of the facts is made in, as the catalog says
     if model:
         found = hwcat.find_panel(model)
-        panel = {"value": model, "from": "facts",
-                 "program": str((found["panel"] or {}).get("program") or "") if found["found"] else ""}
+        named = str((found["panel"] or {}).get("program") or "") if found["found"] else ""
+        panel = {"value": model, "from": "facts", "program": named}
+    env = picked.get("panel_program", "").lower()
+    by_title = {title: pid for pid, title in plcunits.PANEL_PROGRAMS.items()}
+    if env in plcunits.PANEL_PROGRAMS:
+        program = {"value": env, "from": "choice"}
+    elif named in by_title:
+        program = {"value": by_title[named], "from": "facts"}
+    else:
+        program = {"value": "", "from": ""}
     return {"unit": picked.get("id", ""), "language": language, "link": link,
-            "style": {"value": style, "from": "choice" if style else ""}, "panel": panel}
+            "style": {"value": style, "from": "choice" if style else ""}, "panel": panel, "panel_program": program}
 
 
 def _choice_said(choice: dict) -> str:
@@ -689,6 +704,15 @@ def _choice_said(choice: dict) -> str:
                     + " — из фактов проекта" + ("" if panel.get("program") else " (в каталоге панелей её нет)"))
     else:
         said.append("панель не названа")
+    env = choice.get("panel_program") or {}
+    if env.get("from") == "choice":
+        # the program picked in the window is said beside the panel of the facts: they may be two different programs
+        env_title = plcunits.PANEL_PROGRAMS[env["value"]]
+        if panel.get("program") and panel["program"] != env_title:
+            note = f" (панель из фактов {panel['value']} — {panel['program']}: модель панели {env_title} не названа)"
+        else:
+            note = "" if panel.get("program") else f" (модель панели {env_title} не названа)"
+        said.append(f"среда панели {env_title} — из «Выбора»{note}")
     return (f"Выбор шкафа {choice['unit']}: " if choice.get("unit") else "Выбор проекта: ") + "; ".join(said) + "."
 
 

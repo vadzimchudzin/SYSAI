@@ -26,8 +26,13 @@ PROGRAMS = {
                       'why': 'Haiwell Happy — только LD (лестница): ST у этой среды нет'},
 }
 LANGUAGE_TITLE = {'st': 'ST', 'ld': 'LD'}
+# The programs a panel is made in — the fourth group of «Выбор»: the id the window and pipeline.json keep (the same
+# as PANEL_PROGRAMS of lib/projects.js and plcstage.py: tests compare) and the name the catalog of panels gives.
+PANEL_PROGRAMS = {'easybuilder': 'EasyBuilder Pro', 'oni': 'ONI Visual Studio'}
+LINK_KINDS = (plclink.OPCUA, plclink.MODBUS_TCP, plclink.MODBUS_RTU)
 ORDERS = ('parallel', 'sequential')   # all units stage by stage, or one unit to the end, then the next
-FIELDS = ('id', 'title', 'controller', 'panel', 'language', 'link', 'style', 'cabinet', 'src')
+# `panel` is the model the materials or the engineer named; `panel_program` — the program picked in «Выбор»
+FIELDS = ('id', 'title', 'controller', 'panel', 'language', 'link', 'style', 'cabinet', 'src', 'panel_program')
 ID = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,15}$')
 MAX_UNITS = 8
 
@@ -78,8 +83,26 @@ def _clean(units) -> list:
         seen.add(x['id'].lower())
         x['language'] = x['language'].lower()
         x['link'] = x['link'].lower()
+        x['panel_program'] = x['panel_program'].lower()
+        if x['panel_program'] and x['panel_program'] not in PANEL_PROGRAMS:
+            raise UnitError(f'контроллер {n}: panel_program (среда панели) — ' + ' или '.join(PANEL_PROGRAMS))
         out.append(x)
     return out
+
+
+def _both(a, b):
+    """Two devices and one ability: both have it (True), one does not (False), the catalog does not say (None)."""
+    if a is False or b is False:
+        return False
+    return True if a and b else None
+
+
+def _can(c: dict, p: dict) -> dict:
+    """The links a controller and a panel can do together, one by one: True, False, or None — the catalog does not say
+    (whether an ONI panel is an OPC UA client). Modbus RTU goes by the serial line of the controller."""
+    return {plclink.OPCUA: _both(c.get('opcua'), p.get('opcua')),
+            plclink.MODBUS_TCP: _both(c.get('ethernet'), p.get('ethernet')),
+            plclink.MODBUS_RTU: c.get('serial') is not False}
 
 
 def _links(controller: str, panel: str, wish: str) -> dict:
@@ -88,16 +111,65 @@ def _links(controller: str, panel: str, wish: str) -> dict:
     c, p = d['controller'], d['panel']
     opts = []
     if c.get('known') and p.get('known'):
-        ok = {plclink.OPCUA: bool(c.get('opcua') and p.get('opcua')),
-              plclink.MODBUS_TCP: bool(c.get('ethernet') and p.get('ethernet')),
-              plclink.MODBUS_RTU: c.get('serial') is not False}
-        for kind in (plclink.OPCUA, plclink.MODBUS_TCP, plclink.MODBUS_RTU):
-            if ok[kind]:
+        ok = _can(c, p)
+        for kind in LINK_KINDS:
+            if ok[kind] is True:
                 opts.append({'link': kind, 'title': plclink.LINK_RU[kind].split(' (')[0]})
     rec = d['link'] or (opts[0]['link'] if opts else '')
     for o in opts:
         o['recommended'] = o['link'] == rec and len(opts) > 1
     return {'options': opts, 'recommended': rec, 'why': d['why'], 'ask': d['ask']}
+
+
+def panel_programs(controller: str, panel: str = '') -> list:
+    """The programs the panel of a cabinet can be made in — the fourth group of «Выбор» (spec OD-1, item 7).
+
+    One row per program of PANEL_PROGRAMS: {'program', 'title', 'available', 'why', 'links', 'links_unknown',
+    'recommended', 'materials', 'model'}. The program of the panel the materials name carries `materials` and the
+    model, and its links are the links of that model. Any other program stands for all its panels of the catalog: a
+    link is in `links` when some panel of the program can do it with the controller, in `links_unknown` when the
+    catalog does not say for any of them — that is not «cannot». A program is unavailable only when every link is
+    known to be impossible with every panel of it, and `why` says so. A controller that is not in the table of plclink
+    gives no rows: nothing is made up, the agent asks."""
+    c = plclink.controller(controller)
+    if not c.get('known'):
+        return []
+    named = hwcat.find_panel(panel) if panel else {'found': False}
+    mine = named['panel'] if named['found'] else {}
+    rows = []
+    for pid, title in PANEL_PROGRAMS.items():
+        materials = mine.get('program') == title
+        models = [panel] if materials else [r['model'] for r in hwcat.panels() if r.get('program') == title]
+        # a series plclink has no facts about says nothing either way
+        facts = [p for p in (plclink.panel(m) for m in models) if p.get('known')]
+        can = dict.fromkeys(LINK_KINDS, False if facts else None)
+        for p in facts:
+            for kind, yes in _can(c, p).items():
+                if yes is True or (yes is None and can[kind] is False):
+                    can[kind] = yes
+        links = [k for k in LINK_KINDS if can[k] is True]
+        unknown = [k for k in LINK_KINDS if can[k] is None]
+        available = bool(links or unknown)
+        rows.append({'program': pid, 'title': title, 'available': available,
+                     'why': '' if available else f'ни одна панель {title} из каталога не умеет связь с {c["model"]}',
+                     'links': links, 'links_unknown': unknown, 'recommended': links[0] if len(links) > 1 else '',
+                     'materials': materials, 'model': mine['model'] if materials else ''})
+    return rows
+
+
+def _panel_choice(e: dict) -> dict:
+    """A row of panel_programs as pipeline.json keeps it (plcstage._choices passes exactly these fields)."""
+    out = {'id': e['program'], 'available': e['available'], 'links': list(e['links'])}
+    if not e['available']:
+        out['why'] = e['why']
+    if e['links_unknown']:
+        out['links_unknown'] = list(e['links_unknown'])
+    if e['recommended']:
+        out['link_recommended'] = e['recommended']
+    if e['materials']:
+        out['materials'] = True
+        out['model'] = e['model']
+    return out
 
 
 def _key(text) -> str:
@@ -482,13 +554,31 @@ def plan(units, order: str = 'parallel', library: str = '', before=None) -> dict
                 ask.append(f'панели {u["panel"]} нет в каталоге (hw_panel) — какая на самом деле?')
         lk = _links(u['controller'], u['panel'], u['link']) if u['controller'] and u['panel'] else \
             {'options': [], 'recommended': '', 'why': [], 'ask': []}
-        if u['link'] and u['link'] not in {o['link'] for o in lk['options']} and lk['options']:
+        # the program of the panel: the one the panel of the materials is made in, or the one picked in «Выбор»
+        envs = panel_programs(u['controller'], u['panel'])
+        named = next((e for e in envs if e['materials']), None)
+        if named and lk['recommended'] in named['links'] and len(named['links']) > 1:
+            named['recommended'] = lk['recommended']
+        env = next((e for e in envs if e['program'] == u['panel_program']), None)
+        offered, link_rec = lk['options'], lk['recommended']
+        if env and not env['available']:
+            bad.append(f'среда панели {env["title"]} недоступна: {env["why"]}')
+        elif env and not env['materials']:
+            # another program than the panel of the materials is made in, or the materials name no panel: the links
+            # are those the panels of the picked program are known to do, and the model of the panel is asked
+            offered = [{'link': k, 'title': plclink.LINK_RU[k].split(' (')[0], 'recommended': k == env['recommended']}
+                       for k in env['links']]
+            link_rec = env['recommended']
+            ask.append(f'выбрана среда панели {env["title"]}'
+                       + (f', а панель из материалов {named["model"]} — {named["title"]}' if named else '')
+                       + f': какая модель панели {env["title"]} у этого шкафа?')
+        if u['link'] and u['link'] not in {o['link'] for o in offered} and offered:
             bad.append(f'связь {u["link"]} не умеют оба устройства; можно: '
-                       + ', '.join(o['title'] for o in lk['options']))
-        if not u['link'] and len(lk['options']) == 1:
-            u['link'] = lk['options'][0]['link']
+                       + ', '.join(o['title'] for o in offered))
+        if not u['link'] and len(offered) == 1:
+            u['link'] = offered[0]['link']
         ask += [a for a in lk['ask'] if a not in ask]
-        if not u['panel']:
+        if not u['panel'] and not (env and env['available']):
             ask.append('панель этого шкафа не названа — есть ли у него своя панель?')
         if prog['cpu'] is None and prog['program']:
             ask.append(f'{u["controller"]}: модулей и каналов в каталоге нет — проверить по hw_plc')
@@ -514,8 +604,8 @@ def plan(units, order: str = 'parallel', library: str = '', before=None) -> dict
             elif not got['available']:
                 bad.append(f'стиль {u["style"]} на {got["language"]} — для {u["language"].upper()} недоступен')
         rows.append({**u, 'styles': sty, 'program': prog['program'], 'program_title': pr['title'] if pr else '', 'vendor': prog['vendor'],
-                     'languages': langs, 'links': lk['options'], 'link_recommended': lk['recommended'],
-                     'link_why': lk['why'], 'panel_info': panel, 'problems': bad, 'ask': ask})
+                     'languages': langs, 'links': offered, 'link_recommended': link_rec,
+                     'link_why': lk['why'], 'panel_info': panel, 'panel_programs': envs, 'problems': bad, 'ask': ask})
         problems += [f'{u["id"]}: {b}' for b in bad]
     panels = [r['panel'] for r in rows if r['panel']]
     facts_units = [{k: r[k] for k in FIELDS if r.get(k)} | ({'program': r['program']} if r['program'] else {})
@@ -540,6 +630,8 @@ def choices_of(row: dict) -> dict:
         out['links'] = [o['link'] for o in row['links']]
         if row.get('link_recommended') and len(row['links']) > 1:
             out['link_recommended'] = row['link_recommended']
+    if row.get('panel_programs'):
+        out['panels'] = [_panel_choice(e) for e in row['panel_programs']]
     if row.get('styles'):
         out['styles'] = [{k: x[k] for k in ('id', 'language', 'examples')} for x in row['styles']]   # no object names
         rec = next((x['id'] for x in row['styles'] if x.get('recommended')), '')
@@ -565,6 +657,11 @@ def text(p: dict) -> str:
         if u['panel']:
             lines.append(f'   панель: {pi.get("model") or u["panel"]}'
                          + (f', {pi["resolution"]}' if pi.get('resolution') else ''))
+        if u.get('panel_programs'):
+            lines.append('   среда панели: ' + ', '.join(
+                e['title'] + (' (из материалов)' if e['materials'] else '')
+                + ('' if e['available'] else f' (недоступна: {e["why"]})') for e in u['panel_programs'])
+                + (f'; выбрана {PANEL_PROGRAMS[u["panel_program"]]}' if u.get('panel_program') else ''))
         if u['links']:
             lines.append('   связь: ' + ', '.join(o['title'] + (' (рекомендую)' if o['recommended'] else '')
                                               for o in u['links'])

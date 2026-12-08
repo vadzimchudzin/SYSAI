@@ -79,6 +79,9 @@ const PROGRAM_TITLE = { machine_expert: 'Machine Expert', haiwell_happy: 'Haiwel
 // The languages a program accepts when plc_units wrote no menu (the same as PROGRAMS of plcunits.py: a test compares).
 const PROGRAM_LANGUAGES = { machine_expert: ['st', 'ld'], haiwell_happy: ['ld'] };
 const PROGRAM_RECOMMEND = { machine_expert: 'st', haiwell_happy: 'ld' };
+// The programs a panel is made in — the fourth group of «Выбор» (the same as PANEL_PROGRAMS of plcunits.py: a test
+// compares). The pick is kept in `panel_program` of the controller: `panel` stays the model the materials name.
+const PANEL_PROGRAMS = { easybuilder: 'EasyBuilder Pro', oni: 'ONI Visual Studio' };
 // One writer of pipeline.json at a time across processes: the agent's plc_stage_update (plcstage.locked) and the
 // window hold pipeline.json.lock from the read to the rename. A lock older than 30 s was left by a crash.
 async function withPipelineLock(dir, fn, wait = 10000) {
@@ -106,8 +109,9 @@ async function withPipelineLock(dir, fn, wait = 10000) {
   }
 }
 
-// What a changed choice sends back to work: the language — the program and its compilation; the link — the screens too.
-const REOPEN = { language: ['plc', 'build'], link: ['plc', 'build', 'hmi'], style: ['plc', 'build'] };
+// What a changed choice sends back to work: the language — the program and its compilation; the link — the screens too;
+// the program of the panel — the screens (and, when the link was taken off with it, what a changed link sends back).
+const REOPEN = { language: ['plc', 'build'], link: ['plc', 'build', 'hmi'], style: ['plc', 'build'], panel: ['hmi'] };
 // The scope of a project, chosen when it is created (the same as SCOPES and SKIP of plcstage.py: a test compares).
 // The stages a scope leaves out are skipped: not work to do. No scope written down — the whole project.
 const SCOPES = [
@@ -166,6 +170,9 @@ function template(name) {
 // language and link with `available`, the recommended one marked, and `why` on what cannot be picked. The window draws
 // it and the person picks; a choice outside it is refused (choose). Haiwell Happy has no ST, so ST is shown greyed out
 // with the reason — never offered. Links come only from the catalog (plc_units): no list — no link menu, the agent asks.
+// The fourth group is the program of the panel (choices.panels): EasyBuilder Pro and ONI Visual Studio. Nothing picked —
+// the program of the panel the materials name stands, marked «из материалов». The links are those of the program that
+// stands; a link the catalog says nothing about for it is greyed out as unknown, never as «cannot».
 function menuOf(u) {
   const ch = u && typeof u.choices === 'object' && u.choices ? u.choices : {};
   const program = u && u.program;
@@ -179,11 +186,31 @@ function menuOf(u) {
     chosen: u.language === value,
     why: langs.includes(value) ? '' : `${prog} — только ${langs.map((x) => LANGUAGES[x]).join(', ')}`,
   }));
-  const links = Array.isArray(ch.links) ? ch.links.filter((x) => LINKS[x]) : [];
-  const linkRec = links.includes(ch.link_recommended) ? ch.link_recommended : '';
+  const envs = (Array.isArray(ch.panels) ? ch.panels : []).filter((x) => x && typeof x === 'object' && PANEL_PROGRAMS[x.id]);
+  const named = envs.find((x) => x.materials === true);
+  const standing = envs.some((x) => x.id === u.panel_program) ? u.panel_program : named ? named.id : '';
+  const panel = envs.map((x) => {
+    const ok = x.available !== false;
+    return {
+      // `chosen` — the program that stands; `picked` — the engineer picked it (it may stand by the materials alone)
+      value: x.id, title: PANEL_PROGRAMS[x.id], available: ok, recommended: false, chosen: standing === x.id,
+      picked: u.panel_program === x.id,
+      materials: x.materials === true, model: x.materials === true ? String(x.model || '') : '',
+      why: ok ? '' : String(x.why || `ни одна панель ${PANEL_PROGRAMS[x.id]} не умеет связь с этим контроллером`),
+    };
+  });
+  const env = envs.find((x) => x.id === standing && x.available !== false);
+  const listed = (list) => (Array.isArray(list) ? list.filter((x) => LINKS[x]) : []);
+  const links = env ? listed(env.links) : listed(ch.links);
+  const unknown = env ? listed(env.links_unknown) : [];
+  const wanted = env ? env.link_recommended : ch.link_recommended;
+  const linkRec = links.includes(wanted) ? wanted : '';
   const link = !links.length ? [] : Object.keys(LINKS).map((value) => ({
     value, title: LINKS[value], available: links.includes(value), recommended: value === linkRec,
-    chosen: u.link === value, why: links.includes(value) ? '' : 'не умеют контроллер и панель вместе',
+    chosen: u.link === value,
+    why: links.includes(value) ? '' : unknown.includes(value)
+      ? `в каталоге не сказано, умеют ли панели ${PANEL_PROGRAMS[env.id]} ${LINKS[value]}`
+      : 'не умеют контроллер и панель вместе',
   }));
   // the style: a card per reference project of the company (plc_units → choices.styles from the library plc_refs_build):
   // only its number and the language it is written in, no object names (просьба владельца 03.12). A style is the
@@ -199,7 +226,7 @@ function menuOf(u) {
       chosen: u.style === x.id, why: ok ? '' : `стиль на ${sl.toUpperCase()} — для ${lang.toUpperCase()} недоступен`,
     };
   });
-  return { language, link, style };
+  return { language, link, style, panel };
 }
 
 // the language of a style: what the library says, else the end of its number («630-01-LD» → ld)
@@ -248,7 +275,8 @@ function pipeline(dir) {
   const units = (Array.isArray(facts.units) ? facts.units : [])
     .filter((u) => u && typeof u === 'object' && typeof u.id === 'string' && /^[A-Za-z0-9_]{1,16}$/.test(u.id))
     .map((u, i) => ({ ...u, n: i + 1, title_short: `ПЛК ${i + 1}`, program_title: PROGRAM_TITLE[u.program] || '',
-      link_title: LINKS[u.link] || u.link || '', language_title: LANGUAGES[u.language] || u.language || '' }))
+      link_title: LINKS[u.link] || u.link || '', language_title: LANGUAGES[u.language] || u.language || '',
+      panel_program_title: PANEL_PROGRAMS[u.panel_program] || '' }))
     .map((u) => ({ ...u, menu: menuOf(u) }));
   if (units.length) facts.units = units; else delete facts.units;
   const order = ORDERS.includes(facts.order) ? facts.order : 'parallel';
@@ -305,7 +333,7 @@ function pipeline(dir) {
   const menus = units.map((u) => ({ id: u.id, title: units.length > 1 ? u.title_short : 'Контроллер',
     name: [u.title, u.controller].filter(Boolean).join(' · '), program_title: u.program_title,
     controller: String(u.controller || ''), program: String(u.program || ''), place: String(u.title || ''), ...u.menu }))
-    .filter((m) => m.language.length || m.link.length || m.style.length);
+    .filter((m) => m.language.length || m.link.length || m.style.length || m.panel.length);
   const model = modelOf(data && data.model);
   return { stages, steps, facts, scope, order, units: multi, menus, next, next_unit: nextUnit, ...(model ? { model } : {}),
     done: stages.filter((s) => s.state === 'done').length,
@@ -454,7 +482,7 @@ class Projects {
   }
 
   async _choose(dir, unit, key, value, attempt = 0) {
-    if (!['language', 'link', 'style'].includes(key)) throw new ProjectsError('выбрать можно язык, связь или стиль');
+    if (!['language', 'link', 'style', 'panel'].includes(key)) throw new ProjectsError('выбрать можно язык, связь, стиль или среду панели');
     const file = path.join(dir, 'pipeline.json');
     let data;
     let raw = '';
@@ -468,15 +496,19 @@ class Projects {
     const units = facts && Array.isArray(facts.units) ? facts.units : [];
     const i = units.findIndex((u) => u && typeof u === 'object' && String(u.id).toLowerCase() === String(unit || '').toLowerCase());
     if (i < 0) throw new ProjectsError(`нет контроллера ${unit} в решениях проекта`);
-    const item = menuOf(units[i])[key].find((o) => o.value === value);
+    const menu = menuOf(units[i]);
+    const item = menu[key].find((o) => o.value === value);
     if (!item) {
       throw new ProjectsError({ language: 'для этого контроллера меню языков ещё нет', link: 'такой связи в меню нет',
-        style: 'такого проекта-образца в меню нет' }[key]);
+        style: 'такого проекта-образца в меню нет', panel: 'такой среды панели в меню нет' }[key]);
     }
     if (!item.available) throw new ProjectsError(`${item.title} нельзя: ${item.why}`);
-    const was = units[i][key];
-    units[i] = { ...units[i], [key]: value };
-    if (units.length === 1) facts[key] = value;
+    // the program of the panel is kept in `panel_program` of the controller only: `panel` (and the fact `panel`) is the
+    // model the materials name. Nothing picked yet — the program of that model stands, and leaving it is a change too.
+    const isPanel = key === 'panel';
+    const was = isPanel ? (menu.panel.find((o) => o.chosen) || {}).value : units[i][key];
+    units[i] = { ...units[i], [isPanel ? 'panel_program' : key]: value };
+    if (units.length === 1 && !isPanel) facts[key] = value;
     // a new language: a style written in the other one does not fit any more — it is taken off, the engineer picks again
     let styleDropped = '';
     if (key === 'language' && units[i].style) {
@@ -487,25 +519,37 @@ class Projects {
         if (units.length === 1) delete facts.style;
       }
     }
+    // another program of the panel: the links are counted again by it. A link its panels are not known to do is taken
+    // off — the engineer picks again — and what was made under that link goes back to work as after a changed link.
+    let linkDropped = '';
+    if (isPanel && units[i].link) {
+      const lk = menuOf(units[i]).link.find((o) => o.value === units[i].link);
+      if (!lk || !lk.available) {
+        linkDropped = units[i].link;
+        units[i] = { ...units[i], link: '' };
+        if (units.length === 1) delete facts.link;
+      }
+    }
     const reopened = [];
-    if (was && was !== value) {
+    if ((was && was !== value) || linkDropped) {
       const now = new Date().toISOString().slice(0, 19);
-      const what = { language: 'язык', link: 'связь', style: 'стиль' }[key];
-      const titles = key === 'style' ? {} : key === 'language' ? LANGUAGES : LINKS;
-      const note = `выбор изменён: ${what} ${titles[was] || was} → ${item.title} — переделать`;
+      const what = { language: 'язык', link: 'связь', style: 'стиль', panel: 'среда панели' }[key];
+      const titles = { language: LANGUAGES, link: LINKS, panel: PANEL_PROGRAMS }[key] || {};
+      const note = `выбор изменён: ${what} ${was ? `${titles[was] || was} → ` : ''}${item.title}`
+        + `${linkDropped ? `, связь ${LINKS[linkDropped] || linkDropped} снята` : ''} — переделать`;
       // several controllers keep the stages per unit, one controller — in stages
       const multi = units.length > 1;
       if (multi) data.units = data.units && typeof data.units === 'object' ? data.units : {};
       const rows = multi ? (data.units[units[i].id] = data.units[units[i].id] && typeof data.units[units[i].id] === 'object' ? data.units[units[i].id] : {})
         : (data.stages = data.stages && typeof data.stages === 'object' ? data.stages : {});
-      for (const stage of REOPEN[key]) {
+      for (const stage of linkDropped ? REOPEN.link : REOPEN[key]) {
         const row = rows[stage];
         if (row && typeof row === 'object' && row.state && row.state !== 'todo') {
           rows[stage] = { ...row, state: 'todo', note, updated: now };
           reopened.push(STAGES.find(([k]) => k === stage)[1]);
         }
       }
-      if (key === 'link' && !multi) delete facts.hmi_compiled;
+      if ((key === 'link' || isPanel) && !multi) delete facts.hmi_compiled;
     }
     // the agent (plc_stage_update) writes the same file from another process: if it saved while we worked, start
     // again from its version instead of writing over its progress
@@ -529,7 +573,7 @@ class Projects {
         archived.push(path.relative(dir, to).split(path.sep).join('/'));
       }
     }
-    return { unit: units[i].id, key, value, title: item.title, reopened, archived, styleDropped };
+    return { unit: units[i].id, key, value, title: item.title, reopened, archived, styleDropped, linkDropped };
   }
 
   // «Убрать в _work»: what lies in plc/, hmi/, docs/ and is not a result is moved (never deleted) to
@@ -1018,5 +1062,5 @@ function prompts(info) {
   };
 }
 
-module.exports = { Projects, ProjectsError, prompts, pipeline, menuOf, PROGRAM_LANGUAGES, PROGRAM_RECOMMEND, groupOf, cleanName, storageFiles, isResult, isService, workPlace, guessRole, PARTS, STAGES, RESULTS, SERVICE, WORK,
+module.exports = { Projects, ProjectsError, prompts, pipeline, menuOf, PROGRAM_LANGUAGES, PROGRAM_RECOMMEND, PANEL_PROGRAMS, groupOf, cleanName, storageFiles, isResult, isService, workPlace, guessRole, PARTS, STAGES, RESULTS, SERVICE, WORK,
   ROLES, SOURCES, DIALOGS, SCOPES, SKIP, UNIT_STAGES, ORDERS };

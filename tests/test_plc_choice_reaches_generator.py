@@ -9,14 +9,24 @@
   его записало само окно (pipeline.json) — тогда её переносит следующий plc_generate;
 * plc_check принимает project_dir и unit, сам находит папку программы шкафа и называет, чем программа расходится с
   выбором; вызов с одним path отвечает как раньше;
-* plc_project_build называет расхождение выбранного языка и языка блоков.
+* plc_project_build называет расхождение выбранного языка и языка блоков;
+* четвёртая группа «Выбора» — среда панели: plc_units называет две среды со связями каждой, plc_stage_update
+  хранит их и выбор инженера, plc_generate называет выбранную среду и откуда она.
 """
 import json
+import re
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.append(str(Path(__file__).resolve().parent))
 from test_plc_modules_reach_build import ROWS, _env, _server, _spec, _st, _text  # noqa: E402
+
+import hwcat  # noqa: E402  (the plc-kit seed folder is on sys.path after the import above)
+import plclink  # noqa: E402
+import plcstage  # noqa: E402
+import plcunits  # noqa: E402
 
 CPU = "TM241CE40T"
 PAIRS = [("DI.I0", "DQ.Q0"), ("DI.I1", "DQ.Q1")]
@@ -168,3 +178,110 @@ def test_the_build_names_a_picked_language_the_blocks_are_not_written_in(tmp_pat
     (r,) = _server([("plc_project_build", {"src_dir": str(st), "out_file": str(proj / "plc" / "Line-PLC1b.project")})], env)
     assert r["structuredContent"]["language"] == {"picked": "st", "st": 1, "ld": 0, "differs": False}
     assert "язык LD" not in _text(r)
+
+
+# --- the fourth group of «Выбор»: the program the panel is made in (spec OD-1, item 7) --------------------------------
+
+EASY = {"id": "easybuilder", "available": True, "links": ["opcua", "modbus_tcp", "modbus_rtu"],
+        "link_recommended": "opcua", "materials": True, "model": "cMT3072X"}
+# the catalog does not say whether an ONI panel is an OPC UA client: «unknown», not «cannot»
+ONI = {"id": "oni", "available": True, "links": ["modbus_tcp", "modbus_rtu"], "links_unknown": ["opcua"],
+       "link_recommended": "modbus_tcp"}
+
+
+def test_the_programs_of_the_panel_are_one_list_for_the_tool_and_the_window():
+    js = (Path(__file__).resolve().parents[1] / "agents" / "desktop" / "lib" / "projects.js").read_text(encoding="utf-8")
+    block = re.search(r"const PANEL_PROGRAMS = \{([^}]+)\};", js).group(1)
+    assert dict(re.findall(r"(\w+): '([^']+)'", block)) == plcunits.PANEL_PROGRAMS
+    assert tuple(plcunits.PANEL_PROGRAMS) == plcstage.PANEL_PROGRAMS
+    # a program is found by the name the catalog of panels gives it: the two lists name the same programs
+    assert set(plcunits.PANEL_PROGRAMS.values()) == {p["program"] for p in hwcat.panels()}
+
+
+def test_plc_units_offers_two_programs_of_the_panel_and_the_pipeline_keeps_them(tmp_path):
+    plan = plcunits.plan([{"id": "PLC1", "controller": CPU, "panel": "cMT3072X"}])
+    panels = plan["facts"]["units"][0]["choices"]["panels"]
+    assert panels == [EASY, ONI]
+    assert "среда панели: EasyBuilder Pro (из материалов), ONI Visual Studio" in plcunits.text(plan)
+    # the materials name no panel: both programs are offered, neither is «из материалов»
+    bare = plcunits.plan([{"id": "PLC1", "controller": CPU}])["facts"]["units"][0]["choices"]["panels"]
+    assert bare == [{k: v for k, v in EASY.items() if k not in ("materials", "model")}, ONI]
+    # a controller plclink has no facts about: nothing is made up, the group is not offered
+    assert plcunits.panel_programs("NoSuchCPU") == []
+
+    # plc_stage_update keeps the group as plc_units wrote it …
+    plcstage.update(str(tmp_path), facts={"units": plan["facts"]["units"]})
+    assert plcstage.read(str(tmp_path))["facts"]["units"][0]["choices"]["panels"] == panels
+    # … and drops what it does not know: a program outside the list, a second row of the same program, a link outside
+    # the list, a model that is not from the materials
+    kept = plcstage._choices({"panels": [
+        {"id": "winstudio", "available": True, "links": ["opcua"]},
+        {"id": "oni", "available": False, "why": "  причина  ", "links": ["opcua", "profinet"],
+         "links_unknown": ["opcua", "modbus_rtu"], "model": "ETG-CP-070"},
+        {"id": "oni", "available": True, "links": ["modbus_tcp"]}]})
+    assert kept == {"panels": [{"id": "oni", "available": False, "links": ["opcua"], "why": "причина",
+                                "links_unknown": ["modbus_rtu"]}]}
+
+
+def test_a_program_no_panel_of_which_can_link_with_the_controller_is_unavailable(monkeypatch):
+    """With the tables of today every controller has a serial line, so Modbus RTU is always left and neither program
+    is grey. The rule is checked on a controller made up for the test: no Ethernet, no OPC UA, no serial line."""
+    real = plclink.controller
+    monkeypatch.setattr(plclink, "controller",
+                        lambda model: dict(real(model), ethernet=False, opcua=False, serial=False))
+    rows = plcunits.panel_programs(CPU)
+    assert [(r["program"], r["available"], r["links"], r["links_unknown"]) for r in rows] == [
+        ("easybuilder", False, [], []), ("oni", False, [], [])]
+    why = f"ни одна панель ONI Visual Studio из каталога не умеет связь с {CPU}"
+    assert rows[1]["why"] == why
+    plan = plcunits.plan([{"id": "PLC1", "controller": CPU, "panel_program": "oni"}])
+    assert f"PLC1: среда панели ONI Visual Studio недоступна: {why}" in plan["problems"]
+    assert plan["facts"]["units"][0]["choices"]["panels"][1] == {"id": "oni", "available": False, "links": [], "why": why}
+
+
+def test_a_picked_program_of_the_panel_counts_the_links_and_asks_for_the_model(tmp_path):
+    row = plcunits.plan([{"id": "PLC1", "controller": CPU, "panel": "cMT3072X", "panel_program": "oni",
+                          "link": "opcua"}])["units"][0]
+    assert [(o["link"], o["recommended"]) for o in row["links"]] == [("modbus_tcp", True), ("modbus_rtu", False)]
+    assert any("связь opcua не умеют оба устройства; можно: Modbus TCP, Modbus RTU" in p for p in row["problems"])
+    assert ("выбрана среда панели ONI Visual Studio, а панель из материалов cMT3072X — EasyBuilder Pro: "
+            "какая модель панели ONI Visual Studio у этого шкафа?") in row["ask"]
+    # the program of the panel of the materials picked: the links are those of that model, nothing is asked
+    same = plcunits.plan([{"id": "PLC1", "controller": CPU, "panel": "cMT3072X", "panel_program": "easybuilder"}])
+    assert [o["link"] for o in same["units"][0]["links"]] == ["opcua", "modbus_tcp", "modbus_rtu"]
+    assert not any("какая модель панели" in a for a in same["units"][0]["ask"])
+    assert same["facts"]["units"][0]["panel_program"] == "easybuilder"
+    # a program outside the list is refused by both writers of the facts
+    with pytest.raises(plcunits.UnitError, match="panel_program"):
+        plcunits.plan([{"id": "PLC1", "controller": CPU, "panel_program": "winstudio"}])
+    with pytest.raises(plcstage.StageError, match="panel_program"):
+        plcstage.update(str(tmp_path), facts={"units": [{"id": "PLC1", "controller": CPU, "panel_program": "winstudio"}]})
+
+
+def test_the_program_picked_in_the_window_survives_the_next_plc_units(tmp_path):
+    plan = plcunits.plan([{"id": "PLC1", "controller": CPU, "panel": "cMT3072X"}])
+    plcstage.update(str(tmp_path), facts={"units": plan["facts"]["units"]})
+    _pick(tmp_path / "pipeline.json", "PLC1", panel_program="oni", link="modbus_tcp")
+    plcstage.update(str(tmp_path), facts={"units": plan["facts"]["units"]})   # the plan again, without the pick
+    unit = plcstage.read(str(tmp_path))["facts"]["units"][0]
+    assert (unit["panel_program"], unit["link"], unit["panel"]) == ("oni", "modbus_tcp", "cMT3072X")
+
+
+def test_generate_names_the_program_of_the_panel_and_where_it_is_from(tmp_path):
+    proj = tmp_path / "proj"
+    file = _pipeline(proj, _unit("PLC1", language="st", link="modbus_tcp"))
+    _spec(proj, CPU, PAIRS)
+    d, env = str(proj), _env(tmp_path)
+    (got,) = _server([("plc_generate", {"project_dir": d})], env)
+    assert not got.get("isError"), _text(got)
+    # nothing picked: the program is the one the panel of the facts is made in, and the answer does not repeat it
+    assert got["structuredContent"]["choice"]["panel_program"] == {"value": "easybuilder", "from": "facts"}
+    assert "среда панели" not in _text(got)
+
+    _pick(file, "PLC1", panel_program="oni")
+    (got,) = _server([("plc_generate", {"project_dir": d})], env)
+    assert got["structuredContent"]["choice"]["panel_program"] == {"value": "oni", "from": "choice"}
+    assert ("среда панели ONI Visual Studio — из «Выбора» (панель из фактов cMT3072X — EasyBuilder Pro: "
+            "модель панели ONI Visual Studio не названа)") in _text(got), _text(got)
+    # the model of the panel is still the one the facts name: the pick of a program does not make up a model
+    assert got["structuredContent"]["choice"]["panel"] == {"value": "cMT3072X", "from": "facts", "program": "EasyBuilder Pro"}

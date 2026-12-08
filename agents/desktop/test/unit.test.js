@@ -2594,7 +2594,7 @@ test('the window builds the menu from the first pass, refuses what the menu does
     await assert.rejects(projects.choose('Линия', 'PLC2', 'language', 'st'), /ST нельзя: Haiwell Happy/);
     await assert.rejects(projects.choose('Линия', 'PLC2', 'link', 'opcua'), /нельзя/);
     await assert.rejects(projects.choose('Линия', 'PLC9', 'link', 'opcua'), /нет контроллера/);
-    await assert.rejects(projects.choose('Линия', 'PLC1', 'color', 'x'), /язык, связь или стиль/);
+    await assert.rejects(projects.choose('Линия', 'PLC1', 'color', 'x'), /язык, связь, стиль или среду панели/);
     await assert.rejects(projects.choose('Линия', 'PLC1', 'style', 'x'), /проекта-образца в меню нет/);
     assert.equal((await projects.choose('Линия', 'PLC2', 'link', 'modbus_rtu')).title, 'Modbus RTU');
     await projects.choose('Линия', 'plc1', 'language', 'ld');
@@ -3593,6 +3593,124 @@ test('«Далее» в «Выборе» шлёт выбор в чат прое�
   const pj = fs.readFileSync(path.join(__dirname, '../renderer/js/projects.js'), 'utf8');
   assert.match(pj, /this\.hooks\.tell\(choiceText\(info\.name, menus\)/);
   assert.match(fs.readFileSync(path.join(__dirname, '../renderer/style.css'), 'utf8'), /width: 92px; padding: 5px/, 'плитки меньше (было 118px)');
+});
+
+// OD-1, п. 7: четвёртая группа «Выбора» — среда панели. Модель панели в меню не выбирается (в каталоге их 180):
+// выбирается среда; недоступная — серая с причиной; смена среды пересчитывает связи и возвращает экраны в работу.
+test('«Выбор»: среда панели — четвёртая группа, недоступная серая с причиной, смена возвращает экраны', async () => {
+  const { PANEL_PROGRAMS } = require('../lib/projects');
+  const { choiceText } = await import('../renderer/js/autotext.mjs');
+  // the same as PANEL_PROGRAMS of plcunits.py (tests/test_plc_choice_reaches_generator.py compares the two files)
+  assert.deepEqual(PANEL_PROGRAMS, { easybuilder: 'EasyBuilder Pro', oni: 'ONI Visual Studio' });
+  const root = tmp();
+  try {
+    const projects = new Projects(root);
+    await projects.create('Панель', 'full');
+    const dir = path.join(root, 'Панель');
+    const write = (data) => fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify(data));
+    const read = () => JSON.parse(fs.readFileSync(path.join(dir, 'pipeline.json'), 'utf8'));
+    const done = () => ({ plc: { state: 'done' }, build: { state: 'done' }, hmi: { state: 'done' } });
+    const easy = { id: 'easybuilder', available: true, links: ['opcua', 'modbus_tcp', 'modbus_rtu'], link_recommended: 'opcua', materials: true, model: 'cMT3072X' };
+    const oni = { id: 'oni', available: true, links: ['modbus_tcp', 'modbus_rtu'], links_unknown: ['opcua'], link_recommended: 'modbus_tcp' };
+    const base = { id: 'PLC1', controller: 'TM241CE40T', program: 'machine_expert' };
+    const ch = { languages: ['st', 'ld'], links: ['opcua', 'modbus_tcp', 'modbus_rtu'], link_recommended: 'opcua' };
+    write({ stages: done(), facts: { panel: 'cMT3072X', link: 'opcua', hmi_compiled: 'да',
+      units: [{ ...base, panel: 'cMT3072X', link: 'opcua', choices: { ...ch, panels: [easy, oni, { id: 'winstudio', available: true, links: ['opcua'] }] } }] } });
+
+    // nothing picked: the program of the panel the materials name stands and says so; a program the window does not
+    // know is not a tile
+    let m = projectPipeline(dir).menus[0];
+    assert.deepEqual(m.panel.map((o) => [o.value, o.title, o.available, o.chosen, o.picked, o.materials, o.model]), [
+      ['easybuilder', 'EasyBuilder Pro', true, true, false, true, 'cMT3072X'],
+      ['oni', 'ONI Visual Studio', true, false, false, false, '']]);
+    assert.deepEqual(m.link.filter((o) => o.available).map((o) => o.value), ['opcua', 'modbus_tcp', 'modbus_rtu']);
+    assert.match(choiceText('Панель', [m]), /связь OPC UA, среда панели EasyBuilder Pro \(из материалов\)/);
+    assert.ok(!/спроси её у инженера/.test(choiceText('Панель', [m])));
+    await assert.rejects(projects.choose('Панель', 'PLC1', 'panel', 'winstudio'), /такой среды панели в меню нет/);
+    // the decisions card: the row «Экраны» follows the brand of the panel until a program is picked
+    const { decisions } = await import('../renderer/js/decisions.mjs');
+    const flat = (r) => [r, ...r.children.flatMap(flat)];
+    const screens = () => flat(decisions(projectPipeline(dir), { hmi: { program: 'EasyBuilder Pro', vendor: 'Weintek' } }))
+      .find((r) => r.key === 'hmi_program');
+    assert.deepEqual([screens().value, screens().why], ['EasyBuilder Pro', 'Weintek']);
+
+    // ONI picked: the links are counted by it. The catalog does not say whether ONI panels do OPC UA — the link is
+    // taken off and greyed as «unknown», and what was made under it goes back to work as after a changed link
+    const picked = await projects.choose('Панель', 'plc1', 'panel', 'oni');
+    assert.deepEqual([picked.title, picked.linkDropped, picked.reopened], ['ONI Visual Studio', 'opcua', ['Программа ПЛК', 'Компиляция', 'Экраны']]);
+    let saved = read();
+    assert.equal(saved.facts.units[0].panel_program, 'oni');
+    assert.equal(saved.facts.units[0].panel, 'cMT3072X', 'модель панели из материалов выбор среды не трогает');
+    assert.equal(saved.facts.panel, 'cMT3072X');
+    assert.equal(saved.facts.panel_program, undefined, 'среда панели — только в строке контроллера');
+    assert.equal(saved.facts.units[0].link, '');
+    assert.equal(saved.facts.link, undefined);
+    assert.equal(saved.facts.hmi_compiled, undefined, 'экраны под прежнюю среду — не скомпилированы');
+    assert.deepEqual(['plc', 'build', 'hmi'].map((k) => saved.stages[k].state), ['todo', 'todo', 'todo']);
+    assert.match(saved.stages.hmi.note, /среда панели EasyBuilder Pro → ONI Visual Studio, связь OPC UA снята — переделать/);
+    assert.deepEqual([screens().value, screens().why], ['ONI Visual Studio', 'среда панели выбрана в «Выборе»'],
+      'карточка решений не спорит с выбором: называет выбранную среду, а не марку панели из материалов');
+    m = projectPipeline(dir).menus[0];
+    assert.deepEqual(m.panel.map((o) => [o.value, o.chosen, o.picked]), [['easybuilder', false, false], ['oni', true, true]]);
+    assert.deepEqual(m.link.map((o) => [o.value, o.available, o.recommended]), [
+      ['opcua', false, false], ['modbus_tcp', true, true], ['modbus_rtu', true, false]]);
+    assert.equal(m.link[0].why, 'в каталоге не сказано, умеют ли панели ONI Visual Studio OPC UA');
+    await assert.rejects(projects.choose('Панель', 'PLC1', 'link', 'opcua'), /OPC UA нельзя: в каталоге не сказано/);
+    const text = choiceText('Панель', [m]);
+    assert.match(text, /связь не выбрано, среда панели ONI Visual Studio/);
+    assert.match(text, /модели панели под неё в материалах нет — спроси её у инженера карточкой/);
+
+    // back to EasyBuilder Pro with a link both programs do: the link stays, only the screens go back to work
+    await projects.choose('Панель', 'PLC1', 'link', 'modbus_tcp');
+    saved = read();
+    saved.stages = done();
+    write(saved);
+    const back = await projects.choose('Панель', 'PLC1', 'panel', 'easybuilder');
+    assert.deepEqual([back.linkDropped, back.reopened], ['', ['Экраны']]);
+    saved = read();
+    assert.deepEqual(['plc', 'build', 'hmi'].map((k) => saved.stages[k].state), ['done', 'done', 'todo']);
+    assert.equal(saved.facts.units[0].link, 'modbus_tcp');
+    assert.match(saved.stages.hmi.note, /среда панели ONI Visual Studio → EasyBuilder Pro — переделать/);
+    m = projectPipeline(dir).menus[0];
+    assert.deepEqual(m.panel.map((o) => [o.value, o.chosen, o.picked]), [['easybuilder', true, true], ['oni', false, false]]);
+    assert.ok(!/спроси её у инженера/.test(choiceText('Панель', [m])), 'панель этой среды в материалах названа');
+
+    // a program none of whose panels can link with the controller: grey, the reason in the caption, the pick refused
+    const why = 'ни одна панель ONI Visual Studio из каталога не умеет связь с TM241C24R';
+    write({ stages: {}, facts: { units: [{ ...base, panel: 'cMT3072X',
+      choices: { languages: ['st', 'ld'], panels: [easy, { id: 'oni', available: false, links: [], why }] } }] } });
+    m = projectPipeline(dir).menus[0];
+    assert.deepEqual(m.panel.map((o) => [o.value, o.available, o.why]), [['easybuilder', true, ''], ['oni', false, why]]);
+    await assert.rejects(projects.choose('Панель', 'PLC1', 'panel', 'oni'), /ONI Visual Studio нельзя: ни одна панель ONI Visual Studio из каталога не умеет связь/);
+    assert.equal(read().facts.units[0].panel_program, undefined);
+
+    // the materials name no panel: no program stands, and the first pick sends nothing back
+    const bare = ({ materials, model, ...x }) => x;
+    write({ stages: done(), facts: { units: [{ ...base, choices: { languages: ['st', 'ld'], panels: [bare(easy), oni] } }] } });
+    m = projectPipeline(dir).menus[0];
+    assert.deepEqual(m.panel.map((o) => o.chosen), [false, false]);
+    assert.deepEqual(m.link, [], 'среда не выбрана, списка связей нет — нет и меню связи');
+    assert.deepEqual((await projects.choose('Панель', 'PLC1', 'panel', 'oni')).reopened, []);
+    m = projectPipeline(dir).menus[0];
+    assert.deepEqual(m.link.filter((o) => o.available).map((o) => o.value), ['modbus_tcp', 'modbus_rtu']);
+    assert.match(choiceText('Панель', [m]), /спроси её у инженера карточкой/);
+
+    // the first pass wrote no programs of the panel: the group is not drawn, the other three work as before
+    write({ facts: { units: [{ ...base, choices: { languages: ['st', 'ld'] } }] } });
+    assert.deepEqual(projectPipeline(dir).menus[0].panel, []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+
+  // the window draws the group after the style, with the logo of the program
+  const pj = fs.readFileSync(path.join(__dirname, '../renderer/js/projects.js'), 'utf8');
+  assert.match(pj, /line\(m, 'language', 'Язык'\), line\(m, 'link', 'Связь'\), styleLine\(m\), line\(m, 'panel', 'Панель'\)/);
+  assert.match(pj, /key === 'panel' \? `img\/format-\$\{o\.value\}\.svg`/);
+  for (const id of Object.keys(PANEL_PROGRAMS)) assert.ok(fs.existsSync(path.join(__dirname, `../renderer/img/format-${id}.svg`)), id);
+  // «Далее»: the text no longer argues with the mark «переделать» the window has just put on the stages
+  const t = choiceText('Панель', []);
+  assert.ok(!t.includes('Готовое не переделывай'));
+  assert.match(t, /Этапы, которые окно вернуло в „не начато“, переделай; остальное не трогай\.$/);
 });
 
 // Регрессия 02.12: «пишу привет — не отвечает». send() писал conv.waiting = null, а у Conversation waiting — только

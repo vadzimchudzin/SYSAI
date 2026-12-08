@@ -18,11 +18,16 @@ const KINDS = [
 export function choiceText(name, menus) {
   const pick = (list) => ((list || []).find((o) => o.chosen) || {}).title || 'не выбрано';
   const style = (m) => { const o = (m.style || []).find((x) => x.chosen); return o ? `, стиль ${o.value}` : ''; };
-  const rows = (menus || []).map((m) => `- ${m.title}${m.controller ? ` (${m.controller})` : ''}: язык ${pick(m.language)}, связь ${pick(m.link)}${style(m)}`);
+  // среда панели называется, когда она стоит: выбрана инженером или следует из панели материалов (тогда так и сказано)
+  const env = (m) => { const o = (m.panel || []).find((x) => x.chosen); return o ? `, среда панели ${o.title}${o.picked === false ? ' (из материалов)' : ''}` : ''; };
+  const rows = (menus || []).map((m) => `- ${m.title}${m.controller ? ` (${m.controller})` : ''}: язык ${pick(m.language)}, связь ${pick(m.link)}${env(m)}${style(m)}`);
   const styled = (menus || []).some((m) => (m.style || []).some((x) => x.chosen));
+  const envPicked = (menus || []).some((m) => (m.panel || []).some((x) => x.chosen && x.picked === true && !x.materials));
+  // «Готовое не переделывай» спорило с пометкой «переделать», которую окно ставит этапам при смене выбора (OD-1, п. 7)
   return [`Выбор по проекту ${name}:`, ...rows,
     ...(styled ? ['Стиль — проект-образец: механизмы пиши по его образцам (plc_refs_find со style = его номер, затем plc_refs_show).'] : []),
-    'Это выбор инженера в карточке «Выбор». Запиши его в решения проекта и продолжай работу с текущего этапа. Готовое не переделывай.'].join('\n');
+    ...(envPicked ? ['Среда панели выбрана в «Выборе»: модели панели под неё в материалах нет — спроси её у инженера карточкой (plc_units с panel_program назовёт вопрос и пересчитает связи).'] : []),
+    'Это выбор инженера в карточке «Выбор». Запиши его в решения проекта и продолжай работу с текущего этапа. Этапы, которые окно вернуло в „не начато“, переделай; остальное не трогай.'].join('\n');
 }
 
 // Что это за служебное сообщение: { kind, icon, title, line } или null, если его написал человек

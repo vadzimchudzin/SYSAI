@@ -32,7 +32,10 @@ UNIT_STAGES = ('plc', 'build', 'hmi')
 ORDERS = ('parallel', 'sequential')
 # `style` — the reference project the program of this controller is written like: picked in the window's menu or by
 # plc_units; without it here every plc_stage_update dropped the pick and the style cards «reset» (просьба владельца 04.12).
-UNIT_FIELDS = ('id', 'title', 'controller', 'panel', 'language', 'link', 'style', 'cabinet', 'src', 'program')
+# `panel_program` — the program of the panel picked in the window's menu (the fourth group of «Выбор»); `panel` stays
+# the model the materials or the engineer named.
+UNIT_FIELDS = ('id', 'title', 'controller', 'panel', 'language', 'link', 'style', 'cabinet', 'src', 'program',
+               'panel_program')
 # The scope of a project, chosen when it is created: the whole of it, only the PLC program, only the panel screens.
 # The stages a scope leaves out are skipped: they are not work to do, and a later stage closes without them.
 # No scope written down — the whole project (projects made before the scope existed).
@@ -42,6 +45,8 @@ SKIP = {'full': (), 'plc': ('hmi',), 'hmi': ('plc', 'build')}
 LANGUAGES = ('st', 'ld')
 # The links of a panel and a controller (the same as plclink: OPCUA, MODBUS_TCP, MODBUS_RTU).
 LINKS = ('opcua', 'modbus_tcp', 'modbus_rtu')
+# The programs a panel is made in (the same as plcunits.PANEL_PROGRAMS: a test compares).
+PANEL_PROGRAMS = ('easybuilder', 'oni')
 # the number of a reference project as the window accepts it (lib/projects.js menuOf): «630-01-LD»
 STYLE_ID = re.compile(r'[\w.-]{1,40}', re.ASCII)
 
@@ -162,6 +167,8 @@ def _units(value) -> list:
             raise StageError(f'units: id «{x["id"]}» повторяется')
         if x.get('language') and x['language'] not in LANGUAGES:
             raise StageError(f'units: {x["id"]}: language — st или ld')
+        if x.get('panel_program') and x['panel_program'] not in PANEL_PROGRAMS:
+            raise StageError(f'units: {x["id"]}: panel_program (среда панели) — ' + ' или '.join(PANEL_PROGRAMS))
         seen.add(x['id'].lower())
         out.append(x)
     return out
@@ -221,7 +228,8 @@ def _merge_units(new: list, before: list, drop=()) -> list:
     return out
 
 
-PICKS = ('language', 'link', 'style')
+# the program of the panel goes before the link: the links offered are those of the picked program
+PICKS = ('language', 'panel_program', 'link', 'style')
 
 
 def _cpu(controller) -> str:
@@ -252,9 +260,13 @@ def _keep_picks(units: list, before: list) -> list:
         if not x.get('panel') and was.get('panel'):
             x['panel'] = was['panel']
         ch = x.get('choices') or {}
+        envs = {p['id']: p for p in ch.get('panels') or []}
         offer = {'language': ch.get('languages'), 'link': ch.get('links'),
-                 'style': [s['id'] for s in ch.get('styles') or []] or None}
+                 'style': [s['id'] for s in ch.get('styles') or []] or None,
+                 'panel_program': [i for i, p in envs.items() if p['available']] or None}
         for k in PICKS:
+            if k == 'link' and x.get('panel_program') in envs:
+                offer['link'] = envs[x['panel_program']]['links']   # as the window's menu counts them (menuOf)
             if x.get(k) or not was.get(k):
                 continue
             if offer[k] is not None and was[k] not in offer[k]:
@@ -293,6 +305,29 @@ def _choices(value) -> dict:
         out['styles'] = styles[:24]
         if value.get('style_recommended') in {x['id'] for x in styles}:
             out['style_recommended'] = value['style_recommended']
+    # the programs of the panel (plc_units → plcunits.panel_programs): which can be picked and why not, the links the
+    # panels of each can do with the controller, the one the panel of the materials is made in
+    panels = []
+    for x in value.get('panels') if isinstance(value.get('panels'), list) else []:
+        if not isinstance(x, dict) or x.get('id') not in PANEL_PROGRAMS or any(p['id'] == x['id'] for p in panels):
+            continue
+        row = {'id': x['id'], 'available': x.get('available') is not False,
+               'links': [k for k in x['links'] if k in LINKS] if isinstance(x.get('links'), list) else []}
+        if not row['available'] and isinstance(x.get('why'), str) and x['why'].strip():
+            row['why'] = x['why'].strip()[:200]
+        unknown = [k for k in x['links_unknown'] if k in LINKS and k not in row['links']] \
+            if isinstance(x.get('links_unknown'), list) else []
+        if unknown:
+            row['links_unknown'] = unknown
+        if x.get('link_recommended') in row['links']:
+            row['link_recommended'] = x['link_recommended']
+        if x.get('materials') is True:
+            row['materials'] = True
+            if isinstance(x.get('model'), str) and x['model'].strip():
+                row['model'] = x['model'].strip()[:60]
+        panels.append(row)
+    if panels:
+        out['panels'] = panels
     return out
 
 

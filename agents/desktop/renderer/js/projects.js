@@ -33,7 +33,7 @@ const ASK_LABEL = { create: 'создать с нуля', analyze: 'разобр
 // картинки «Выбора»: контроллер по его модели, среда — по её логотипу, под вариантом — что он значит
 const PROGRAM_IMG = { machine_expert: 'me', haiwell_happy: 'hawell' };
 const PICK_NOTE = { st: 'структурный текст', ld: 'релейные схемы', opcua: 'теги по именам',
-  modbus_tcp: 'Ethernet, регистры', modbus_rtu: 'RS-485, регистры' };
+  modbus_tcp: 'Ethernet, регистры', modbus_rtu: 'RS-485, регистры', easybuilder: 'панели Weintek', oni: 'панели ONI' };
 export function plcPicture(m) {
   const c = String((m && m.controller) || '');
   if (/^TM2[45]\d|^M2[45]\d/i.test(c)) return 'plc-m241';
@@ -493,10 +493,12 @@ export class ProjectsView {
       }
       try {
         const done = await api.projects.choose(info.name, m.id, key, o.value);
-        toast(`${m.title}: ${{ language: 'язык', link: 'связь', style: 'стиль' }[key]} — ${done.title}`
+        const dropped = done.linkDropped ? (m.link.find((x) => x.value === done.linkDropped) || {}).title || done.linkDropped : '';
+        toast(`${m.title}: ${{ language: 'язык', link: 'связь', style: 'стиль', panel: 'среда панели' }[key]} — ${done.title}`
           + `${done.reopened.length ? `. Переделать: ${done.reopened.join(', ')}` : ''}`
-          + `${done.styleDropped ? `. Стиль ${done.styleDropped} снят — он на другом языке, выберите новый` : ''}`,
-          done.reopened.length || done.styleDropped ? 'warn' : 'ok', 5000);
+          + `${done.styleDropped ? `. Стиль ${done.styleDropped} снят — он на другом языке, выберите новый` : ''}`
+          + `${dropped ? `. Связь ${dropped} снята — для панелей ${done.title} она не подтверждена, выберите новую` : ''}`,
+          done.reopened.length || done.styleDropped || dropped ? 'warn' : 'ok', 5000);
         this.open(info.name, true);
       } catch (err) {
         toast(err.message, 'err', 6000);
@@ -514,15 +516,20 @@ export class ProjectsView {
       h('span', { class: 'nm', text: o.value }),
       h('span', { class: 'sub', text: `для ${(o.language || '').toUpperCase()}` }),
       o.chosen ? h('i', { class: 'pj-rec ok', text: 'выбрано' }) : o.recommended ? h('i', { class: 'pj-rec', text: 'рекомендую' }) : null)))) : null);
-    // вариант — плитка с картинкой (что это и как выглядит), а не голая текстовая кнопка (просьба владельца 02.12)
-    const line = (m, key, label) => (m[key].length ? h('div', { class: 'pj-menu-row' }, h('span', { class: 'k', text: label }),
+    // вариант — плитка с картинкой (что это и как выглядит), а не голая текстовая кнопка (просьба владельца 02.12).
+    // Четвёртая группа — среда панели: плитка среды, в которой сделана панель из материалов, подписана «из материалов»
+    // и стоит выбранной, пока инженер не выбрал другую; недоступная среда серая, причина — в подписи.
+    const picture = (key, o) => (key === 'panel' ? `img/format-${o.value}.svg` : `img/pick/${key === 'language' ? 'lang' : 'link'}-${o.value}.svg`);
+    const note = (o) => (o.materials ? `из материалов${o.model ? ` · ${o.model}` : ''}` : PICK_NOTE[o.value] || '');
+    const line = (m, key, label) => ((m[key] || []).length ? h('div', { class: 'pj-menu-row' }, h('span', { class: 'k', text: label }),
       h('div', { class: 'pj-tiles' }, ...m[key].map((o) => h('button', {
-        class: `pj-tile${o.chosen ? ' on' : ''}${o.available ? '' : ' off'}${o.recommended ? ' rec' : ''}`, type: 'button', disabled: !o.available,
+        class: `pj-tile${key === 'panel' ? ' pj-env' : ''}${o.chosen ? ' on' : ''}${o.available ? '' : ' off'}${o.recommended ? ' rec' : ''}`, type: 'button', disabled: !o.available,
         title: o.available ? (o.chosen ? 'Выбрано' : 'Нажмите — выбрать') : `Нельзя: ${o.why}`,
         onclick: () => pick(m, key, o),
-      }, h('img', { src: `img/pick/${key === 'language' ? 'lang' : 'link'}-${o.value}.svg`, alt: '' }),
-      h('span', { class: 'nm', text: o.title }), h('span', { class: 'sub', text: o.available ? PICK_NOTE[o.value] || '' : o.why }),
-      o.chosen ? h('i', { class: 'pj-rec ok', text: 'выбрано' }) : o.recommended ? h('i', { class: 'pj-rec', text: 'рекомендую' }) : null)))) : null);
+      }, h('img', { src: picture(key, o), alt: '' }),
+      h('span', { class: 'nm', text: o.title }), h('span', { class: 'sub', text: o.available ? note(o) : o.why }),
+      o.chosen ? h('i', { class: 'pj-rec ok', text: o.picked === false ? 'из материалов' : 'выбрано' })
+        : o.recommended ? h('i', { class: 'pj-rec', text: 'рекомендую' }) : null)))) : null);
     return h('div', { class: 'pj-menu' }, h('div', { class: 'pj-tree-hd' }, h('span', { text: 'Выбор' }),
       h('span', { text: 'по первому прогону: что умеют контроллер и панель' })),
     ...menus.map((m) => h('div', { class: 'pj-menu-unit' },
@@ -531,7 +538,7 @@ export class ProjectsView {
           h('b', { text: m.controller || 'Контроллер' }), m.place ? h('span', { class: 'sub', text: m.place }) : null,
           m.program_title ? h('span', { class: 'pj-prog' }, PROGRAM_IMG[m.program] ? h('img', { src: `img/format-${PROGRAM_IMG[m.program]}.svg`, alt: '' }) : null,
             h('span', { text: m.program_title })) : null)),
-      line(m, 'language', 'Язык'), line(m, 'link', 'Связь'), styleLine(m))),
+      line(m, 'language', 'Язык'), line(m, 'link', 'Связь'), styleLine(m), line(m, 'panel', 'Панель'))),
     // «Далее»: выбор уходит агенту в чат проекта фоном, окно остаётся здесь (tellProject, app.js)
     h('div', { class: 'pj-menu-next' }, h('span', { class: 'sub', text: 'Выбрали — передайте агенту: он запишет и продолжит в чате проекта' }),
       h('button', { class: 'btn primary', type: 'button', disabled: !this.hooks.tell,
