@@ -28,6 +28,7 @@ import plcgen  # noqa: E402
 import plcpackage  # noqa: E402
 import plcproj  # noqa: E402
 import plcspec  # noqa: E402
+import plcst  # noqa: E402
 import plcstage  # noqa: E402
 import plcunits  # noqa: E402
 import plcstyle  # noqa: E402
@@ -123,7 +124,9 @@ TOOLS = [
         "замечаний на страницу; summary — сколько всего. Что проверять: path — файл или папка, ответ как всегда; либо "
         "project_dir (и unit, когда шкафов несколько) — программа шкафа из _work/st: тогда она ещё и сверяется с "
         "выбором этого шкафа в pipeline.json (язык, связь): расхождения — предупреждения с where «выбор», а в ответе "
-        "path (какая папка прочитана) и choice (что выбрано и откуда взято).",
+        "path (какая папка прочитана) и choice (что выбрано и откуда взято); по спецификации шкафа называются механизмы "
+        "одного вида на разных блоках. При любом вызове — блок, объявленный и не использованный: предупреждение с "
+        "именем блока и файла.",
         {"path": PATH, "project_dir": {"type": "string", "description": "Папка проекта — вместо path: проверяется "
                                        "программа шкафа из _work/st и сверяется с его выбором"}, "unit": UNIT, **PAGING},
         required=()),
@@ -236,11 +239,13 @@ TOOLS = [
         "Написать программу ПЛК по спецификации проекта — кодом, без модели: каналы и привязка (IO, BIND, BIND_OUT, «!» у "
         "канала — нормально замкнутый контакт), сигналы (Signals), команды и состояния для панели (HMI: опубликованы в "
         "OPC UA или с адресами %M для Modbus), блок на механизм (свой блок вида — types.<вид>.fb и pins, иначе "
-        "встроенный FB_Mech), защиты (faults, pulse — датчик скорости), блокировки (interlocks), маршруты (routes: пуск "
+        "встроенный FB_Mech; в карточке выбранного стиля у вида есть свой блок — FB_Mech не ставится: ошибка с видом, "
+        "блоком карточки и номером стиля), защиты (faults, pulse — датчик скорости), блокировки (interlocks), маршруты (routes: пуск "
         "от конца потока, останов от начала), задача и project.json. Одна спецификация — всегда один и тот же текст. "
         "Файлы генератора перезаписываются, ваши файлы в той же папке не трогаются (свои программы — в "
         "project.programs). После записи папка проверяется (plc_check). В ответе: что записано, выходы, которыми ничто "
-        "не управляет, замечания и io_map — changes для plc_io_map после plc_project_build. Шаблон .project не нужен: "
+        "не управляет, блок каждого вида механизма (blocks: свой или общий и почему общий), замечания и io_map — changes "
+        "для plc_io_map после plc_project_build. Шаблон .project не нужен: "
         "каналы берутся из спецификации (plc_channels). Только Machine Expert; программу Haiwell пишет hawell_export.",
         {"project_dir": {"type": "string", "description": "Папка проекта: спецификация _work/spec/project.spec.json → _work/st"},
          "unit": UNIT,
@@ -753,6 +758,81 @@ def _off_choice(p, choice: dict) -> list:
     return out
 
 
+def _kinds_apart(p, spec_file: str) -> list:
+    """Mechanisms of one kind written with different blocks: issues of plc_check. The kind of a mechanism is known to
+    the specification only; its instance in the program carries the id of the mechanism (the generator writes it
+    so), and a mechanism the program has no such instance of is not compared. The generator gives one kind one block,
+    so this names a program corrected by hand. Without a specification that reads nothing is compared, and the
+    answer says so."""
+    def not_compared(why: str) -> list:
+        return [{"level": "info", "where": "спецификация", "line": None,
+                 "text": f"{why}: виды механизмов знает только она — механизмы одного вида на разных блоках не сверены"}]
+    if not os.path.isfile(spec_file):
+        return not_compared(f"спецификации шкафа нет ({spec_file})")
+    try:
+        data = plcspec.load(spec_file)
+    except plcspec.SpecError as exc:
+        return not_compared(f"{spec_file}: {exc}")
+    blocks = {x["name"].lower(): x["name"] for x in p.pous if x["kind"] == "function_block"}
+    placed = collections.defaultdict(set)   # the name of a variable, lower case -> the blocks it is an instance of
+    for v in p.variables():
+        block = blocks.get(plcst.base_type(v["type"]).lower())
+        if block:
+            placed[v["name"].lower()].add(block)
+    kinds = {}                              # kind -> {block: [the mechanisms written with it]}
+    absent = []                             # the mechanisms the program has no instance named by their id of
+    for m in data.get("mechanisms") or []:
+        if not isinstance(m, dict):
+            continue
+        found = sorted(placed.get(str(m.get("id") or "").lower(), ()))
+        if not found:
+            absent.append(str(m.get("id") or ""))
+        for block in found:
+            kinds.setdefault(str(m.get("type") or ""), {}).setdefault(block, []).append(str(m["id"]))
+    out = []
+    for kind, by_block in kinds.items():
+        if len(by_block) > 1:
+            said = "; ".join(f"{block} — {plcgen.listed(ids)}" for block, ids in by_block.items())
+            out.append({"level": "warning", "where": "механизмы", "line": None,
+                        "text": f"механизмы вида «{kind}» на разных блоках: {said}. У вида механизма один блок: приведите "
+                                "экземпляры к одному блоку; если это разные механизмы — назовите их разными видами в "
+                                "спецификации (types)"})
+    if absent:   # said, not skipped in silence: a saved style may have renamed the instances
+        out.append({"level": "info", "where": "механизмы", "line": None,
+                    "text": f"в программе нет экземпляра блока с id механизма: {plcgen.listed(absent)} — блоки этих "
+                            "механизмов по виду не сравнивались (экземпляр назван иначе, чем механизм в спецификации)"})
+    return out
+
+
+def _blocks_said(blocks: list, card, style: str) -> list:
+    """The lines of the answer of plc_generate about blocks: the block each kind of mechanism is written with and,
+    for the general one, why it is not a block of the style. The blocks of the card no kind is known for are named:
+    they refuse nothing, so the general block may stand where the style has a block of its own."""
+    if card:
+        why = f"в карточке стиля {card['id']} блока для этого вида нет"
+    elif style:
+        why = f"у стиля «{style}» нет карточки стиля — блоки по видам сверить не с чем"
+    else:
+        why = "стиль не выбран"
+    out = []
+    for row in blocks:
+        who = f"Вид «{row['kind']}» ({plcgen.listed(row['mechanisms'])}) — блок {row['block']}"
+        theirs = ", ".join(row["style_blocks"])
+        if row["general"]:
+            out.append(f"{who}: блок общий, образца для вида нет ({why}).")
+        elif not theirs:
+            out.append(f"{who}: свой блок из спецификации (types.{row['kind']}.fb).")
+        elif row["block"].lower() in (b.lower() for b in row["style_blocks"]):
+            out.append(f"{who}: свой блок, он же в карточке стиля {card['id']} для этого вида.")
+        else:
+            out.append(f"{who}: свой блок из спецификации; в карточке стиля {card['id']} для этого вида другой — {theirs}.")
+    loose = plccard.undetermined(card) if card else []
+    if loose:
+        out.append(f"В карточке стиля {card['id']} вид не определён у блоков: {plcgen.listed(loose)}. Отказа из-за них нет: "
+                   "если один из них написан для вашего вида механизма, назовите его в types.<вид>.fb сами.")
+    return out
+
+
 def _program_of(base: str, unit: str) -> str:
     """The folder plc_generate wrote the program of a cabinet into (_work/st, with several cabinets _work/st/<id>).
     It is not there, or the cabinet was not named among several — an error that says what to call."""
@@ -774,14 +854,16 @@ def _program_of(base: str, unit: str) -> str:
 
 
 def _checked_program(args) -> tuple:
-    """What plc_check reads -> (path, the choice of the cabinet | None). A path alone is checked as it always was.
-    With project_dir the program is the one plc_generate wrote for the cabinet (a path, when named too, is the
-    program), and it is compared with what was picked for that cabinet."""
+    """What plc_check reads -> (path, the choice of the cabinet | None, the specification of the cabinet | '').
+    A path alone is checked as it always was. With project_dir the program is the one plc_generate wrote for the
+    cabinet (a path, when named too, is the program), and it is compared with what was picked for that cabinet and
+    with the kinds of mechanisms its specification names."""
     path, base = str(args.get("path") or ""), str(args.get("project_dir") or "")
     if not base:
-        return path, None
+        return path, None, ""
     unit = str(args.get("unit") or "").strip()
-    return path or _program_of(base, unit), _choice(base, unit, plcspec.path_of(base, unit))
+    spec_file = plcspec.path_of(base, unit)
+    return path or _program_of(base, unit), _choice(base, unit, spec_file), spec_file
 
 
 def _picked_of_folder(src_dir: str) -> dict:
@@ -1182,6 +1264,9 @@ def _call(name, args):
                     # saved style: its manner comes through its blocks (plc_refs_show); there is no profile to
                     # rename by.
                     ref_style, style_name = style_name, ""
+            # the card of the picked style names the kinds of mechanism it has a block of its own for: the generator
+            # does not write those with the general block
+            card = plccard.load(ref_style) if style_kind == "card" else None
             # the link picked for this cabinet is stronger than the one its specification was begun with: it is written
             # into the specification before the program is made from it
             link_now, link_was = _follow_link(base, unit, spec_file) if base else ("", "")
@@ -1201,7 +1286,7 @@ def _call(name, args):
                         pass
                 style_issues = plcstyle.compare(plcbuild.load_dir(out_dir).style(), st)
             else:
-                rep = plcgen.generate(spec_file, out_dir)
+                rep = plcgen.generate(spec_file, out_dir, card)
             issues = plcbuild.load_dir(out_dir).check()
             errors = [i for i in issues if i["level"] == "error"]
             rep["check"] = {"errors": len(errors), "warnings": sum(1 for i in issues if i["level"] == "warning"),
@@ -1233,6 +1318,7 @@ def _call(name, args):
                              else f"Стиль «{style_name}»: имена уже в его манере.")
                 lines += [f"Стиль: {i['text']}" for i in style_issues[:10]]
                 rep["style"] = {"name": style_name, "changes": style_changes[:PAGE_MAX], "issues": style_issues}
+            lines += _blocks_said(rep["blocks"], card, ref_style or style_name)
             if rep["outputs_nothing_drives"]:
                 lines.append("Выходы, которыми ничто не управляет (напишите логику в своём файле): " + ", ".join(rep["outputs_nothing_drives"][:30]))
             if rep["signals_without_channel"]:
@@ -1669,13 +1755,13 @@ def _call(name, args):
                                            "max_modules_with_bus_expansion", "limit_source")} for x in rows]
             part, meta = _page(rows, args)
             return _text(_json({"rows": part, **meta}), data={"rows": part, **meta})
-        choice = None
+        choice, spec_of_unit = None, ""
         if name == "plc_check":
             if not args.get("path") and not args.get("project_dir"):
                 return _text("инструменту plc_check нужны параметры: path — проект ПЛК (файл или папка с файлами .st); либо "
                              "project_dir — папка проекта (и unit, когда шкафов несколько): тогда проверяется программа "
                              "шкафа из _work/st и сверяется с его выбором", True)
-            path, choice = _checked_program(args)
+            path, choice, spec_of_unit = _checked_program(args)
             args = {**args, "path": path}
         p = _open(args["path"])
         if name == "plc_info":
@@ -1764,7 +1850,8 @@ def _call(name, args):
                             f"не тот номер node: {len(r['node'])}; не простой тип: {len(r['not_plain'])}")
             return _text(_json(r))
         if name == "plc_check":
-            issues = p.check() + (_off_choice(p, choice) if choice else [])
+            issues = p.check() + (_off_choice(p, choice) if choice else []) \
+                + (_kinds_apart(p, spec_of_unit) if spec_of_unit else [])
             levels = {k: sum(1 for i in issues if i["level"] == k) for k in ("error", "warning", "info")}
             order = {"error": 0, "warning": 1, "info": 2}
             issues = sorted(issues, key=lambda i: order.get(i["level"], 3))  # the errors first: they are what stops the build

@@ -101,7 +101,7 @@ def load_dir(src_dir: str) -> plcme.Project:
     files = st_files(src_dir)
     if not files:
         raise plcme.PlcError(f'в папке {src_dir} нет файлов .st')
-    seen = {}
+    seen = p.files = {}     # object, lower case -> its file from the folder: the check names the file of a block
     for fn, folder in files:
         with open(os.path.join(src_dir, fn), encoding='utf-8-sig') as f:
             text = f.read()

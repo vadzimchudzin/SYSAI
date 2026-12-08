@@ -26,6 +26,7 @@ import os
 import re
 
 import plcbuild
+import plccard
 import plcchan
 import plcspec
 import plcst
@@ -310,6 +311,57 @@ def _hmi(model: dict) -> str:
     return _gvl(lines, published=not modbus)
 
 
+GENERAL = 'FB_Mech'   # the general block: what a kind of mechanism that names no block of its own is written with
+
+
+def listed(names, limit: int = 12) -> str:
+    """«N1, N2, N3» — and how many more there are when the list is long."""
+    names = [str(n) for n in names]
+    return ', '.join(names[:limit]) + (f' и ещё {len(names) - limit}' if len(names) > limit else '')
+
+
+def _blocks(model: dict, own_fbs: dict, card=None) -> list:
+    """The block each kind of mechanism is written with: [{'kind', 'title', 'block', 'general', 'mechanisms',
+    'style_blocks'}], in the order the mechanisms name their kinds. `style_blocks` — the blocks the card of the picked
+    style has for the kind ([] without a card).
+
+    A kind the style has a block of its own for is not written with the general block. The specification names no
+    block for it, names the general one as its own, or the file of the named block is not in the folder — one error
+    for all such kinds: the kind, the block of the card, the number of the style. A block of the card whose kind is
+    not known refuses nothing."""
+    rows = {}
+    for m in model['mechs']:
+        kind = m['kind']
+        row = rows.setdefault(m['type'], {'kind': m['type'], 'title': kind['title'], 'block': kind['fb'] or GENERAL,
+                                          'general': not kind['fb'], 'mechanisms': [], 'style_blocks': []})
+        row['mechanisms'].append(m['id'])
+    refused = []
+    for row in rows.values() if card else ():
+        found = plccard.blocks_for(card, row['kind'], row['title'])
+        row['style_blocks'] = [b['name'] for b in found]
+        if not found:
+            continue
+        if row['general']:
+            why = f"спецификация блока для вида не называет (types.{row['kind']}.fb)"
+        elif row['block'].lower() == GENERAL.lower():
+            why = f"в types.{row['kind']}.fb своим блоком назван общий {GENERAL}"
+        elif row['block'].lower() not in own_fbs:
+            why = f"файла блока {row['block']} в папке программы нет"
+        else:
+            continue
+        theirs = ', '.join(b['name'] + (' (вид назван по имени блока — предложение, его правит инженер)'
+                                        if b['kind_source'] == plccard.GUESSED else '') for b in found)
+        refused.append(f"вид «{row['kind']}» ({listed(row['mechanisms'])}): в карточке стиля {card['id']} для него есть "
+                       f"свой блок — {theirs}, а {why}")
+    if refused:
+        raise GenError(f'у выбранного стиля есть свой блок для вида механизма — общий {GENERAL} при таком стиле не '
+                       'ставится:\n' + '\n'.join(refused) + '\nНазовите блок стиля в types.<вид>.fb, его входы и выходы — '
+                       'в pins, и положите файл блока .st в папку программы: текст блока — plc_refs_find {style: "'
+                       f"{card['id']}\", mechanism: …}}, затем plc_refs_show с номером образца. Вид у блока в карточке "
+                       f"назван неверно — карточку правит инженер (её покажет plc_refs_show {{id: {card['id']}}}).")
+    return list(rows.values())
+
+
 def _mechs(model: dict, own_fbs: dict) -> tuple:
     """(Mechs.st, Mech.st, the outputs nothing drives, remarks)."""
     inst, body, undriven, notes = [], [], [], []
@@ -431,10 +483,11 @@ def _project_json(model: dict) -> dict:
             'tasks': [{'name': 'MAST', 'interval': '20ms', 'priority': 15, 'pous': pous}], 'generated': True}
 
 
-def render(data: dict, own_fbs=None) -> dict:
+def render(data: dict, own_fbs=None, card=None) -> dict:
     """{'files': {name: text}, 'project': project.json, 'io_map': [...], 'report': {...}} — nothing is written."""
     model = _model(data)
     io, bind, bind_out, changes, loose = _io(model)
+    blocks = _blocks(model, own_fbs or {}, card)     # refuses before anything is made: see _blocks
     mechs, mech, undriven, notes = _mechs(model, own_fbs or {})
     files = {'IO.st': io, 'Signals.st': _signals(model), 'HMI.st': _hmi(model), 'Mechs.st': mechs, 'BIND.st': bind,
              'Mech.st': mech, 'Routes.st': _routes(model), 'BIND_OUT.st': bind_out}
@@ -454,7 +507,7 @@ def render(data: dict, own_fbs=None) -> dict:
         notes.append('в спецификации нет маршрутов (routes): в автоматическом режиме механизмы никто не включит')
     report = {'mechanisms': len(model['mechs']), 'routes': len(model['routes']), 'channels': len(changes),
               'signals_without_channel': loose, 'outputs_nothing_drives': undriven, 'notes': notes,
-              'tasks': _project_json(model)['tasks'][0]['pous']}
+              'tasks': _project_json(model)['tasks'][0]['pous'], 'blocks': blocks}
     return {'files': files, 'project': _project_json(model), 'io_map': changes, 'report': report}
 
 
@@ -486,12 +539,15 @@ def _own_fbs(out_dir: str) -> dict:
     return out
 
 
-def generate(spec_file: str, out_dir: str) -> dict:
+def generate(spec_file: str, out_dir: str, card=None) -> dict:
     """Writes the folder of ST files from the specification. Files of the generator are replaced; a file of yours with
-    one of its names stops the run; other files of the folder are not touched. -> the report with what was written."""
+    one of its names stops the run; other files of the folder are not touched. -> the report with what was written.
+
+    `card` — the card of the picked style (plccard.load): a kind of mechanism the style has a block of its own for
+    is then not written with the general block (see _blocks). Nothing is written when it refuses."""
     data = plcspec.load(spec_file)
     os.makedirs(out_dir, exist_ok=True)
-    got = render(data, _own_fbs(out_dir))
+    got = render(data, _own_fbs(out_dir), card)
     for name in got['files']:
         path = os.path.join(out_dir, name)
         if os.path.isfile(path):
