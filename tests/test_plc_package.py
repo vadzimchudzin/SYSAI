@@ -19,6 +19,8 @@ import plcpackage  # noqa: E402
 import plcstage  # noqa: E402
 import plcspec  # noqa: E402
 
+from test_plc_build_evidence import compiled  # noqa: E402
+
 
 def _project(tmp_path: Path, scope: str = "full") -> Path:
     root = tmp_path / "Линия 1"
@@ -50,6 +52,9 @@ def _spec(root: Path, complete: bool = True) -> None:
 
 
 def _mark_all_done(root: Path, except_: tuple = ()) -> None:
+    if "build" not in except_:
+        # the build closes by the record of a clean build of the project file, not by a word (OD-1, item 3)
+        compiled(root / "plc" / "Линия1.project")
     for key, _, _ in plcstage.STAGES:
         if key not in except_:
             plcstage.update(str(root), stage=key, state="done")
@@ -85,6 +90,23 @@ def test_ready_only_when_all_stages_done(tmp_path):
     assert got["issues"] == []
     report = (root / got["folder"] / "PACKAGE.md").read_text(encoding="utf-8")
     assert "Компиляция проекта Machine Expert" in report
+
+
+def test_a_project_file_changed_after_the_compilation_keeps_the_package_a_draft(tmp_path):
+    """pipeline.json still says the build is done; the record was made for other bytes. The package reads the build
+    as it stands against the record, so it does not go to the customer as ready, and the record is not packed."""
+    root = _project(tmp_path)
+    _spec(root)
+    _mark_all_done(root)
+    assert plcpackage.build(str(root))["ready"] is True
+    (root / "plc" / "Линия1.project").write_bytes(b"PROJECT-BYTES-EDITED")
+    got = plcpackage.build(str(root))
+    assert got["ready"] is False and got["status"] == "черновик"
+    assert [(i["stage"], i["state"], i["note"]) for i in got["issues"]] == [
+        ("build", "todo", "файл проекта изменён после компиляции")]
+    assert json.loads((root / "pipeline.json").read_text(encoding="utf-8"))["stages"]["build"]["state"] == "done"
+    manifest = json.loads((root / got["folder"] / "manifest.json").read_text(encoding="utf-8"))
+    assert not any(f["path"].endswith(".build.json") for f in manifest["files"])
 
 
 def test_missing_specification_blocks_ready(tmp_path):

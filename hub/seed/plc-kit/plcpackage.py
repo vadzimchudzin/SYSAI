@@ -154,7 +154,9 @@ def _report(name: str, verdict: dict, files: list, now: str) -> str:
 def build(project_dir: str, name: str = '') -> dict:
     if not os.path.isdir(project_dir):
         raise PackageError(f'нет папки проекта {project_dir}')
-    pipeline = plcstage.read(project_dir)
+    # the build as it stands against the record of its clean build: a project file changed after the compilation is
+    # not a compiled one, whatever pipeline.json holds (plcstage.seen), and the package stays a draft
+    pipeline = plcstage.seen(project_dir)
     found = collect(project_dir)
     if not any(found[p] for p in ('plc', 'hmi', 'docs')):
         raise PackageError('в папках plc/, hmi/, docs/ нет результатов: собирать нечего')

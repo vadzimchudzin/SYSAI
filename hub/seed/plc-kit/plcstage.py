@@ -11,6 +11,8 @@ import os
 import re
 import time
 
+import plcrecord
+
 FILE = 'pipeline.json'
 STAGES = [
     ('materials', 'Материалы', 'Прочитаны ТЗ и схемы; перечень механизмов и сигналов в project.md'),
@@ -365,12 +367,14 @@ def _update(project_dir: str, stage: str = '', state: str = '', note=None, facts
     unit = str(unit or '').strip()
     if unit and not stage:
         raise StageError('назовите этап (stage) для контроллера')
+    closes_build, build_unit = stage == 'build' and state == 'done', ''
     if stage and multi and stage in UNIT_STAGES:
         ids = [u['id'] for u in multi]
         match = next((i for i in ids if i.lower() == unit.lower()), '')
         if not match:
             raise StageError(f'этап «{stage}» отмечается для каждого контроллера: unit — ' + ', '.join(ids))
         _mark_unit(data, stage, match, state, note, facts, now)
+        build_unit = match
         stage = ''
         state = ''
         note = None
@@ -411,8 +415,41 @@ def _update(project_dir: str, stage: str = '', state: str = '', note=None, facts
                 data['facts'].pop(k, None)
             else:
                 data['facts'][k] = v if isinstance(v, (str, int, float, list)) else str(v)
+    if closes_build and 'build' not in skipped(data['facts']):
+        # after the facts of the same call: `project_file` named together with the stage is the file that is checked
+        _need_record(project_dir, data['facts'], build_unit)
     _save(project_dir, data)
-    return view(data)
+    return view(seen(project_dir, data))
+
+
+def _need_record(project_dir: str, facts: dict, uid: str = '') -> None:
+    """The stage «Компиляция» is closed by a record of a clean build of the project file of the cabinet, not by a
+    word (plcrecord): without a fresh one — StageError with the file and the reason. Nothing here writes a record."""
+    ev = plcrecord.evidence(project_dir, facts, uid)
+    if not ev['fresh']:
+        raise StageError(f'этап «Компиляция»{" " + uid if uid else ""} не закрыт: {ev["reason"]}')
+
+
+def seen(project_dir: str, data: dict = None) -> dict:
+    """The pipeline as it stands now: what pipeline.json holds, with the compilation of every cabinet compared with the
+    record of its clean build. A build written as done without a fresh record (the project file was changed after the
+    compilation, the record is gone) is shown as not begun, the reason in its note. Nothing is written back: the
+    state is computed when read, and `data` is left as it was. Every build row carries `evidence` (plcrecord.shown)."""
+    data = read(project_dir) if data is None else data
+    if 'build' in skipped(data['facts']):
+        return data
+    out = dict(data, stages={k: dict(v) for k, v in data['stages'].items()},
+               units={u: {k: dict(v) for k, v in row.items()} for u, row in (data.get('units') or {}).items()})
+    units = units_of(out)
+    rows = [(u['id'], out['units'][u['id']]['build']) for u in units] if units else [('', out['stages']['build'])]
+    for uid, row in rows:
+        ev = plcrecord.evidence(project_dir, out['facts'], uid)
+        if row['state'] == 'done' and not ev['fresh']:
+            row.update(state='todo', note=ev['short'])
+        row['evidence'] = plcrecord.shown(ev)
+    if units:
+        out['stages']['build'] = _together([row for _, row in rows])
+    return out
 
 
 def _save(project_dir: str, data: dict) -> None:
@@ -444,8 +481,9 @@ def note_model(project_dir: str, choice: dict) -> dict:
 RESULTS = {'plc': ('.project', '.projectarchive'), 'hmi': ('.cmtp', '.emtp', '.cxob', '.exob'), 'docs': ('.docx', '.pdf')}
 # What Machine Expert and EasyBuilder keep next to a project themselves (the lock of an open project, the options of
 # the user, the caches of a compilation, backups): not a result and not a draft — it stays where the program put it.
+# `.build.json` — the record of a clean build (plcrecord): it is read next to the project file and nowhere else.
 SERVICE = ('.~u', '.opt', '.precompilecache', '.bootinfo', '.bootinfo_guids', '.compileinfo', '.map', '.settings.conf',
-           '.backup', '.bak')
+           '.backup', '.bak', plcrecord.SUFFIX)
 
 
 def extra(project_dir: str, limit: int = 200) -> list:
@@ -526,7 +564,10 @@ def view(data: dict) -> dict:
 
     With several controllers: every stage plc / build / hmi carries `units` ([{unit, title, state, note}]); `steps` is
     the strip as the window draws it — for the order sequential a step per controller (ПЛК 1, ПЛК 2…) between the
-    decisions and the documents; `next_unit` — the controller of the next stage."""
+    decisions and the documents; `next_unit` — the controller of the next stage.
+
+    `data` from `seen()`: the build of a cabinet (of the project when it has one) carries `evidence` — the record of
+    its clean build as it stands against the project file now; from `read()` — the states as pipeline.json holds them."""
     skip = skipped(data['facts'])
     units = units_of(data)
     rows = [{'stage': k, 'title': title, 'goal': goal, **data['stages'][k], 'skipped': k in skip} for k, title, goal in STAGES]

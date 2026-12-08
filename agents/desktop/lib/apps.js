@@ -54,7 +54,9 @@ const LINK_WHY = {
 };
 
 const IDS = Object.keys(FORMATS);
-const SKIP = new Set(['_work', 'materials', '.sysai', '.git', 'node_modules']);
+// `_package` — копия проекта для заказчика (plc_package): файл шкафа и запись о его сборке лежат не там
+// (то же правило у plc-kit: plcrecord.SKIP_DIRS, сверяет tests/test_plc_build_evidence.py).
+const SKIP = new Set(['_work', 'materials', '.sysai', '.git', 'node_modules', '_package']);
 
 function format(id) {
   const f = FORMATS[id];
