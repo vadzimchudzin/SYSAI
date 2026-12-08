@@ -118,6 +118,8 @@ contextBridge.exposeInMainWorld('sysai', {
     add: (name, paths) => call('projects:add', name, paths),
     tidy: (name) => call('projects:tidy', name),
     choose: (name, unit, key, value) => call('projects:choose', name, unit, key, value),
+    // «Скомпилировалось»: запись о чистой сборке рядом с файлом проекта шкафа (источник — инженер)
+    confirmBuild: (name, unit) => call('projects:confirm-build', name, unit),
     dialog: (name, dialog) => call('projects:dialog', name, dialog),
     chat: (name) => call('projects:chat', name),
     setChat: (name, id) => call('projects:set-chat', name, id),
