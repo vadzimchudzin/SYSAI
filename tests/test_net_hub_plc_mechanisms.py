@@ -16,7 +16,7 @@ TOOL = "plc-mechanisms"
 SKILL = "plc-mechanism-engineering"
 TOOLS = {f"plc_mechanism_{operation}" for operation in ("search", "detail", "review", "applicability")}
 CONTENTS = {
-    TOOL: {"TOOL.md", "server.py", "contracts.py", "catalog.json"},
+    TOOL: {"TOOL.md", "server.py", "contracts.py", "inventory.py", "catalog.json"},
     SKILL: {"SKILL.md", "references/review.md"},
 }
 
@@ -34,7 +34,7 @@ def test_release_excludes_local_donor_files(tmp_path, monkeypatch):
         assert all(b"/private/donors/" not in contents for contents in files.values())
 
 
-def test_mechanism_hub_install_remove_and_recover(client, pc, monkeypatch):
+def test_mechanism_hub_install_remove_and_recover(client, pc, monkeypatch, tmp_path):
     page = client.get("/hub").text
     for name, expected in CONTENTS.items():
         url = f"/hub/bundled/{name}"
@@ -87,6 +87,47 @@ def test_mechanism_hub_install_remove_and_recover(client, pc, monkeypatch):
 
     assert not sync()["errors"]
     verify_install()
+    evidence_dir = tmp_path / "operator evidence"
+    evidence_dir.mkdir()
+    native, extract = evidence_dir / "sample.gpc", evidence_dir / "extract.json"
+    native.write_bytes(b"synthetic private native bytes")
+    literal = ["LD M1", "OUT M2"]
+    extract.write_text(json.dumps({"blocks": [{"index": 4, "name": "Route", "networks": [literal]}]}))
+    digest = hashlib.sha256(native.read_bytes()).hexdigest()
+    inventory = evidence_dir / "inventory.json"
+    inventory.write_text(json.dumps(dict(
+        schema_version="1.0.0", status="observed_unqualified", gaps=[],
+        sources=[dict(sha256=digest, name=native.name, kind="gpc", bytes=native.stat().st_size,
+                      paths=[str(native)], coverage={}, extract=dict(path=str(extract),
+                      sha256=hashlib.sha256(extract.read_bytes()).hexdigest()))],
+        observations=[dict(source_sha256=digest, locator="Block 4 (Route), network 1", category="mnemonic_network",
+                           family="noria", literal=literal, status="observed_unqualified")],
+        haiwell_candidates=[dict(id="route", family="noria", status="observed_unqualified", observation_indexes=[0])],
+    )))
+    source_map = evidence_dir / "source-map.json"
+    source_map.write_text("{}")
+    request = dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(name="plc_mechanism_review",
+                   arguments=dict(family="noria", variant="donor-route", revision=1)))
+
+    def run_import():
+        return subprocess.run([sys.executable, "-E", "server.py", "--inventory", str(inventory),
+                               "--source-map", str(source_map)], cwd=tool_dir, text=True, capture_output=True,
+                              timeout=10, input=json.dumps(request) + "\n")
+
+    imported = run_import()
+    assert imported.returncode == 0, imported.stderr
+    assert str(evidence_dir) not in imported.stdout
+    payload = json.loads(imported.stdout)["result"]["structuredContent"]
+    observation, = payload["source_observations"]
+    assert observation["literal"] == literal
+    assert observation["verification"] == "native_and_extract_hashes_and_locator_match"
+    assert payload["inventory_sha256"] == hashlib.sha256(inventory.read_bytes()).hexdigest()
+    assert not payload["review_verified"] and not payload["generation_allowed"]
+    native.write_bytes(b"tampered synthetic native bytes")
+    rejected = run_import()
+    assert rejected.returncode == 2 and "Stale native source hash" in rejected.stderr
+    assert not rejected.stdout
+
     for name in CONTENTS:
         client.post(f"/hub/{name}/retire")
     removed = sync()

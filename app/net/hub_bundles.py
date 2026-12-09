@@ -52,7 +52,7 @@ def _pack_plc_equipment(files: dict) -> dict:
 # Explicit release contents: never pick up local evidence maps, donor projects,
 # or test artifacts that happen to live beside these seeds.
 _MECHANISM_FILES = {
-    "plc-mechanisms": (hub.TOOL_DOC, "server.py", "contracts.py", "catalog.json"),
+    "plc-mechanisms": (hub.TOOL_DOC, "server.py", "contracts.py", "inventory.py", "catalog.json"),
     "plc-mechanism-engineering": (hub.SKILL_DOC, "references/review.md"),
 }
 
