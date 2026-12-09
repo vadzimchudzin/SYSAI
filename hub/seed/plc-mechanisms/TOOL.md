@@ -129,3 +129,11 @@ coverage is independently re-established.
 контракта возвращает `needs_clarification`, а выявленный конфликт — `blocked`.
 Если переданный инвентарь или файл трассировки не проходит проверку, сервер
 пишет причину в stderr и завершается с кодом 2.
+
+`--behavior-evidence /path/to/behavior.json` optionally loads the independently
+pinned Dostoevo observation with `--inventory`. Results for the matching observed
+Noria_class expose `behavior_evidence` separately from the contract. The reader
+checks native and extract hashes and ST literals against the extract. Other
+locators are pinned producer observations, not independently resolved. Rules
+retain their source observations separately from inferences. This does not
+satisfy a coverage, safety, approval, compilation or generation gate.

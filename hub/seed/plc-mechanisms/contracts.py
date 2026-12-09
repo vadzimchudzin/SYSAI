@@ -135,7 +135,7 @@ def feature_diff(contract, requested):
 
 
 class Catalog:
-    def __init__(self, contracts=None, *, source_files=None, inventory=None, scheme_trace=None):
+    def __init__(self, contracts=None, *, source_files=None, inventory=None, scheme_trace=None, behavior_evidence=None):
         """source_files: trusted operator mapping from inventory source ID to local immutable artifact path."""
         if contracts is None:
             bundle = json.loads((HERE / 'catalog.json').read_text(encoding='utf-8'))
@@ -170,6 +170,17 @@ class Catalog:
                         record['scheme_coverage'] = {'status': 'inventory_revision_unverified'}
         elif scheme_trace is not None:
             raise ValueError('Scheme trace requires matching inventory observations')
+        if behavior_evidence is not None:
+            if inventory is None:
+                raise ValueError('Behavior evidence requires the source inventory')
+            from behavior import load_behavior
+            behavior = load_behavior(behavior_evidence, inventory)
+            linked = [record for record in self._inventory.values() if any(
+                o['source_sha256'] == behavior['source_sha256'] and o['family'] == 'noria' and
+                o['locator'] == 'POU Noria_class declaration' for o in record['source_observations'])]
+            if len(linked) != 1:
+                raise ValueError('Behavior evidence requires one matching observed Noria_class record')
+            linked[0]['behavior_evidence'] = behavior
         self._source_files = {i: Path(p) for i, p in (source_files or {}).items()}
         for contract in deepcopy(contracts):
             validate(contract, CONTRACT)
