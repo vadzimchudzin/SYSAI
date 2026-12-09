@@ -6,9 +6,9 @@ import hashlib
 import json
 from pathlib import Path
 
-from physical import evaluate
-from claim_bundle import load_bundle
-from contract import CONFIGURATION, COVERAGE, NOT_APPLICABLE, TEXT, check
+from physical import evaluate, io_completeness
+from claim_bundle import has_provenance, load_bundle
+from contract import CONFIGURATION, COVERAGE, IO_INVENTORY, IO_SCOPE_FIELDS, NOT_APPLICABLE, TEXT, check
 
 CATALOG = Path(__file__).resolve().parent.parent / "plc-kit" / "catalog"
 FILES = ("plc_haiwell.json", "plc_schneider.json")
@@ -102,12 +102,12 @@ class EquipmentCatalog:
 
     def _facts(self, context, predicate):
         records = [c for c in self._claims if c["scope"] == context and c["predicate"] == predicate
-                   and c["status"] in ("approved", "conflicted")]
+                   and c["status"] in ("approved", "conflicted") and has_provenance(c)]
         values = {json.dumps(c["value"], sort_keys=True) for c in records}
         blocked = any(c["status"] == "conflicted" for c in records) or len(values) > 1
         return (records[0]["value"] if records and not blocked else None), blocked, [c["claim_id"] for c in records]
 
-    def _evidence(self, context, predicate):
+    def _evidence(self, context, predicate, *, require_provenance=False):
         # Claims are server-side reviewed records only; the MCP caller supplies no evidence.
         applicable = [c for c in self._claims if c["scope"] == context and c["predicate"] == predicate
                       and c["status"] in ("approved", "conflicted")]
@@ -115,7 +115,8 @@ class EquipmentCatalog:
         conflict = len(values) > 1 or any(c["status"] == "conflicted" for c in applicable)
         reviewed = [c for c in applicable if all(isinstance(c.get(k), str) and c[k].strip()
                     for k in ("artifact", "locator", "publisher", "reviewer"))
-                    and c.get("trust") == "reviewed_primary"]
+                    and c.get("trust") == "reviewed_primary"
+                    and (not require_provenance or has_provenance(c))]
         passed = not conflict and bool(reviewed) and all(c["value"] is True for c in applicable)
         rejected = not conflict and bool(reviewed) and all(c["value"] is False for c in applicable)
         status = "conflict" if conflict else "pass" if passed else "incompatible" if rejected else "unknown"
@@ -167,6 +168,9 @@ class EquipmentCatalog:
                 fact_conflicts.append({"check": f"{item['instance_id']}.physical_facts", "status": "conflict",
                                        "reason": "applicable_evidence_conflicts", "claim_ids": claim_ids})
             if "requirements" in cfg:
+                if not {"hardware_revision", "firmware"} <= item.keys():
+                    checks.append({"check": "exact_device_revision", "status": "unknown",
+                                   "reason": "hardware_revision_and_firmware_required", "claim_ids": []})
                 for constraint in COVERAGE:
                     decision, disputed, sources = self._facts(context, constraint)
                     if decision is not None:
@@ -183,7 +187,17 @@ class EquipmentCatalog:
                       "needs_evidence" if "unknown" in statuses else "compatible")
             results.append({**item, "status": status if "requirements" in cfg or status == "incompatible" else "needs_evidence", "catalog_match": lookup["status"],
                             "variant_id": card["variant_id"] if card else None, "card": card, "checks": checks})
-        physical_checks = fact_conflicts + [{"check": field, "status": state,
+        inventory, disputed, sources = None, False, []
+        # Only a separately provisioned operator snapshot can attest to project scope or zero I/O.
+        if self.claim_bundle_revision is not None and all(field in cfg for field in IO_SCOPE_FIELDS):
+            inventory, disputed, sources = self._facts({field: cfg[field] for field in IO_SCOPE_FIELDS}, "io_inventory")
+        if inventory is not None:
+            check(inventory, IO_INVENTORY, "io_inventory")
+        completeness, io_status, reason = io_completeness(cfg, inventory)
+        io_check = {"check": "io_completeness", "status": "conflict" if disputed else io_status,
+                    "reason": "applicable_evidence_conflicts" if disputed else reason,
+                    "basis": "reviewed_inventory_reconciliation", "claim_ids": sources}
+        physical_checks = [io_check, *fact_conflicts] + [{"check": field, "status": state,
                             "reason": "computed_physical_check", "basis": "computed", "claim_ids": []}
                            for field, state in evaluate(cfg, facts)]
         statuses = {x["status"] for x in results} | {c["status"] for c in physical_checks}
@@ -194,12 +208,14 @@ class EquipmentCatalog:
         status = ("incompatible" if "incompatible" in statuses else
                   "needs_evidence" if "needs_evidence" in statuses else "compatible")
         return {"catalog_revision": self.revision, "claim_bundle_revision": self.claim_bundle_revision, "line_id": cfg["line_id"],
-                "cabinet_id": cfg["cabinet_id"], "environment": cfg["environment"],
+                "cabinet_id": cfg["cabinet_id"], "unit_id": cfg.get("unit_id"), "spec_revision": cfg.get("spec_revision"),
+                "environment": cfg["environment"],
                 "language": cfg["language"], "status": status,
-                "approved": status == "compatible", "physical_checks": physical_checks, "controller": results[0], "modules": results[1:],
+                "approved": status == "compatible", "io_completeness": completeness, "physical_checks": physical_checks, "controller": results[0], "modules": results[1:],
                 "replacement_recommendations": []}
 
-    def compare_substitution(self, configuration, instance_id, candidate_model):
+    def compare_substitution(self, configuration, instance_id, candidate_model,
+                             candidate_hardware_revision=None, candidate_firmware=None):
         check(instance_id, TEXT, "instance_id")
         check(candidate_model, TEXT, "candidate_model")
         original = self.validate_configuration(configuration)
@@ -209,15 +225,22 @@ class EquipmentCatalog:
         comparison_checks = []
         if len(targets) != 1:
             gaps.append("unique_target_module_required")
+        elif candidate_hardware_revision is None or candidate_firmware is None:
+            gaps.append("exact_candidate_revision_and_firmware_required")
         else:
+            check(candidate_hardware_revision, TEXT, "candidate_hardware_revision")
+            check(candidate_firmware, TEXT, "candidate_firmware")
             draft = deepcopy(configuration)
             for module in draft["modules"]:
                 if module["instance_id"] == instance_id:
-                    module["model"] = candidate_model
+                    module.update(model=candidate_model, hardware_revision=candidate_hardware_revision,
+                                  firmware=candidate_firmware)
             proposed = self.validate_configuration(draft)
             context = {"configuration": draft, "original_configuration": configuration,
                        "instance_id": instance_id, "catalog_revision": self.revision}
-            comparison_checks = []
+            comparison_checks = [self._evidence(context, predicate, require_provenance=True)
+                                 for predicate in ("channel_requirements_and_reserve", "wiring_and_address_mapping")]
+            gaps.extend(check["check"] for check in comparison_checks if check["status"] != "pass")
             if not configuration.get("requirements"):
                 gaps.append("physical_requirements")
             for label, review in (("original", original), ("proposed", proposed)):
@@ -225,10 +248,10 @@ class EquipmentCatalog:
                 for item in [review["controller"], *review["modules"]]:
                     gaps.extend(f"{label}.{item['instance_id']}.{c['check']}" for c in item["checks"]
                                 if c["status"] != "pass")
-        eligible = proposed is not None and not gaps
+        eligible = proposed is not None and original["approved"] and proposed["approved"] and not gaps
         cost_status = "unknown"
         cost = None
-        if proposed is not None:
+        if eligible:
             quote, _, _ = self._facts(context, "substitution_cost")
             if quote:
                 from datetime import datetime
@@ -244,7 +267,8 @@ class EquipmentCatalog:
                     cost = {"currency": before["currency"], "timestamp": before["timestamp"],
                             "delta_minor": before["total_minor"] - after["total_minor"]}
         return {"catalog_revision": self.revision, "claim_bundle_revision": self.claim_bundle_revision, "instance_id": instance_id,
-                "candidate": self.get_equipment(candidate_model), "original_review": original,
+                "candidate": self.get_equipment(candidate_model),
+                "candidate_hardware_revision": candidate_hardware_revision, "candidate_firmware": candidate_firmware, "original_review": original,
                 "proposed_review": proposed, "eligible": eligible,
                 "status": "eligible" if eligible else "blocked", "comparison_checks": comparison_checks,
                 "evidence_gaps": gaps, "cost_status": cost_status, "cost_comparison": cost, "savings_claim": None}

@@ -96,7 +96,8 @@ def test_plc_equipment_hub_delivery(client, net_agent, tmp_path, monkeypatch):
         assert all(row["status"] == "pending_engineering_review" for row in candidates)
         review = review["structuredContent"]
         assert not review["approved"]
-        physical, = review["physical_checks"]
+        assert review["io_completeness"] == "unknown"
+        physical = next(c for c in review["physical_checks"] if c["check"] == "physical_requirements")
         assert (physical["check"], physical["status"], physical["basis"]) == ("physical_requirements", "unknown", "computed")
         return payload, review
 

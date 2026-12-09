@@ -4,14 +4,21 @@ import json
 from pathlib import Path
 import re
 
-from contract import CONFIGURATION, COVERAGE, FACTS, NOT_APPLICABLE, QUOTE, check, obj
+from contract import CONFIGURATION, COVERAGE, FACTS, NOT_APPLICABLE, QUOTE, IO_INVENTORY, IO_SCOPE, check, obj
 
 LIMIT = 4 * 1024 * 1024
 PREDICATES = {"electrical", "bus", "power", "safety", "channel_requirements_and_reserve",
-              "wiring_and_address_mapping", "physical_facts", "substitution_cost"}
+              "wiring_and_address_mapping", "physical_facts", "substitution_cost", "io_inventory"}
 PREDICATES.update(COVERAGE)
 FIELDS = {"claim_id", "predicate", "status", "value", "scope", "artifact", "artifact_sha256",
           "locator", "publisher", "reviewer", "document_revision", "trust"}
+
+
+def has_provenance(entry):
+    return (all(isinstance(entry.get(k), str) and entry[k].strip()
+                for k in FIELDS - {"scope", "value"})
+            and entry["trust"] == "reviewed_primary"
+            and bool(re.fullmatch(r"[0-9a-f]{64}", entry["artifact_sha256"])))
 
 
 def unique_object(pairs):
@@ -37,14 +44,17 @@ def load_bundle(path, catalog_revision):
     for entry in bundle["claims"]:
         if not isinstance(entry, dict) or set(entry) != FIELDS:
             raise ValueError("Invalid claim fields")
-        if not all(isinstance(entry[k], str) and entry[k].strip() for k in FIELDS - {"scope", "value"}):
+        if not has_provenance(entry):
             raise ValueError("Invalid claim text")
         if (entry["claim_id"] in seen or entry["predicate"] not in PREDICATES
-                or entry["status"] not in {"approved", "draft", "conflicted", "superseded"}
-                or entry["trust"] != "reviewed_primary"
-                or not re.fullmatch(r"[0-9a-f]{64}", entry["artifact_sha256"])):
+                or entry["status"] not in {"approved", "draft", "conflicted", "superseded"}):
             raise ValueError("Invalid claim identity, status, trust or provenance")
         predicate = entry["predicate"]
+        if predicate == "io_inventory":
+            check(entry["value"], IO_INVENTORY, predicate)
+            check(entry["scope"], IO_SCOPE, "io_inventory.scope")
+            seen.add(entry["claim_id"])
+            continue
         if predicate == "physical_facts":
             check(entry["value"], FACTS, "physical_facts")
         elif predicate in COVERAGE:

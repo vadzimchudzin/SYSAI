@@ -37,13 +37,9 @@ physical incompatibility. See the per-instance check reasons and claim IDs.
 Haiwell Happy is LD-only in this workflow. Electrical, bus, power and safety
 requirements never pass from a SKU match, legacy I/O counts, or family hints.
 There are no reviewed field-level manufacturer claims shipped in this stage.
-The Python constructor has a local integration/test seam for reviewed claims
-(`claim_id`, `predicate`, `value`, `status`, `scope`); the scope must match the full
-configuration, instance ID and catalog revision. A passing claim must be
-approved, `reviewed_primary`, explicitly true, and include artifact, locator,
-publisher and reviewer. Draft and superseded records are ignored. MCP callers cannot supply claims or
-project memory as evidence. Neither the original BOM nor the legacy catalog is
-modified. No replacement or savings recommendation is generated.
+MCP callers cannot supply reviewed claims or substitute project memory as evidence.
+Neither the original BOM nor the legacy catalog is modified, and the tool does
+not issue a replacement recommendation or savings claim.
 
 ## Result contract
 
@@ -55,7 +51,7 @@ with an unknown SKU is a normal result, not an MCP error.
 | --- | --- |
 | `plc_equipment_lookup` | `catalog_revision`, `status` (`exact`, `alias`, `unknown`, `ambiguous`), nullable `card`, `candidate_ids` |
 | `plc_equipment_search` | Same fields plus `hints`; adds `family_hint` to the possible statuses. Hints are not variant selections. |
-| `plc_equipment_review_bom` | `catalog_revision`, line/cabinet IDs, environment/language, `status` (`needs_evidence`, `incompatible`, `compatible`), `approved`, `controller`, `modules`, `replacement_recommendations` |
+| `plc_equipment_review_bom` | `catalog_revision`, unit/line/cabinet IDs, `spec_revision`, `io_completeness`, environment/language, `status` (`needs_evidence`, `incompatible`, `compatible`), `approved`, `controller`, `modules`, `replacement_recommendations` |
 
 Each configuration instance returns the submitted identity, `catalog_match`,
 nullable `variant_id`, its own `status`, and `checks`. A check contains `check`,
@@ -73,9 +69,12 @@ installed server reads the bundled catalogs using paths relative to the
 script, independent of the working directory. No HMI catalogs are included.
 The default launch does not load a reviewed claim bundle.
 
-`plc_equipment_compare_substitution({configuration, instance_id, candidate_model})`
+`plc_equipment_compare_substitution({configuration, instance_id, candidate_model, candidate_hardware_revision, candidate_firmware})`
 returns the original and hypothetical BOM reviews, candidate lookup, eligibility,
-evidence gaps and cost status. It never mutates the BOM. With the current
+evidence gaps, `comparison_checks`, and cost status. Candidate revision and
+firmware are never copied from the original; legacy calls that omit either get
+an explicit evidence gap and no hypothetical review. The slot and instance ID
+are unchanged. It never mutates the BOM. With the current
 unreviewed source, substitution remains blocked and no savings claim is issued.
 Grouped order-code labels are ambiguous, not exact variants; suffixes and
 lookalike characters are never silently rewritten. BOM quantities must be
@@ -88,16 +87,43 @@ It reads the file once, without writing it or following claim artifact URIs.
 Keep the file under operator control and restart after reviewed updates. An
 invalid explicit bundle prevents startup. Bundle format is an object with
 `version: 1`, the exact `catalog_revision` returned by lookup, and `claims`.
-Each record has `claim_id`, `predicate`, `status`, boolean `value`, `scope`,
+Each record has `claim_id`, `predicate`, `status`, typed `value`, `scope`,
 `artifact`, `artifact_sha256`, `locator`, `publisher`, `reviewer`,
 `document_revision`, and `trust: "reviewed_primary"`. The digest describes
 an operator-reviewed artifact, not independent verification by the server.
-Scopes contain `catalog_revision`, full `configuration`, and `instance_id`.
+Except for `io_inventory`, scopes contain `catalog_revision`, full
+`configuration`, and `instance_id`.
 Substitution comparison claims also contain `original_configuration`.
 Both configurations must specify exact `hardware_revision` and `firmware`
 for every instance. Missing or changed versions cannot reuse a claim.
 Responses expose `claim_bundle_revision`, the SHA-256 of the loaded snapshot,
 or null when none was supplied.
+
+## I/O completeness
+
+For approval, provide `configuration.unit_id`, `spec_revision`, and explicit
+`io_points`. Each point has `point_id`, `instance_id`, `group_id`, `terminal`,
+`state`, `signal`, `output_type`, `polarity`, `voltage_mv`, and `connector`.
+A required point must be active, assigned once, and match both the reviewed
+inventory and its group's electrical requirements and terminal list. Reserve
+counts must agree per instance and group, and have independent terminal capacity.
+
+The separate `io_inventory` claim in the operator bundle is scoped **only** to
+`{unit_id, line_id, cabinet_id, spec_revision}`. Its `value` has `points` (the
+independently reviewed full inventory, with the same point fields) and `reserves`
+(rows of `{instance_id, group_id, reserve}` for every constrained group). Prepare
+it from the approved project drawings/specification independently of the proposed
+BOM; never use a caller's list or empty groups to attest completeness. The MCP
+cannot authenticate a source document or its reviewer itself, so only the
+operator should provision the reviewed snapshot. Injected Python diagnostic
+claims cannot attest inventory completeness.
+
+`io_completeness` is `unknown` when independent evidence is absent, disputed, or
+inconsistent with the actual mapping; inspect the `io_completeness` physical check
+for the distinction. `verified_empty` needs an explicit empty actual point list and
+an independently reviewed empty project inventory. `verified_nonempty` requires
+all reviewed active points with no missing, inactive, duplicate, or extra points.
+Either verified state still needs all other equipment checks to pass.
 
 ## Computed physical review
 
@@ -109,13 +135,17 @@ Rail budgets and reviewed draws use integer milliamps (`ma`); voltage uses
 integer millivolts. A segment specifies its interface and module count limit.
 
 Supply operator-reviewed `physical_facts` records through the claim bundle.
-Values contain channel groups with `capacity` rather than active/reserve, draw
+Values contain channel groups with `capacity` rather than active/reserve and a
+unique terminal list covering that capacity, draw
 by rail, supported bus interfaces, controller segment limits and safety class.
 Both the original and hypothetical configurations are checked independently
-against the same project requirements. Legacy boolean checks are diagnostic
+against the same project requirements. In addition, the exact before/after pair
+needs approved, reviewed `channel_requirements_and_reserve` and
+`wiring_and_address_mapping` comparison claims. Legacy BOM boolean checks are diagnostic
 only and cannot establish compatibility without computed physical checks.
 `substitution_cost` accepts both total quotes with currency, integer minor
-units, and ISO timestamps with offsets. Only same-currency, same-timestamp
+units, and ISO timestamps with offsets. Only technically eligible substitutions
+with scoped, same-currency, same-timestamp
 quotes yield a delta, which is not a savings recommendation. No real facts
 or quotes are bundled. This models a direct retained-terminal substitution,
 not rewiring, firmware commissioning, or machine safety authorization.

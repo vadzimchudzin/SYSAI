@@ -113,8 +113,10 @@ class EquipmentTests(unittest.TestCase):
                     source="Synthetic test data", cpus=[{"model": prefix + "CPU"}],
                     modules=[{"model": prefix + "32", "di": 32}, {"model": prefix + "16", "di": 16}])))
             cfg = configuration()
-            cfg["controller"]["model"] = "SBCPU"
-            cfg["modules"] = [{"model": "SB32", "instance_id": "io", "slot": 1}]
+            cfg["controller"].update(model="SBCPU", hardware_revision="cpu-r", firmware="cpu-f")
+            cfg["modules"] = [dict(model="SB32", instance_id="io", slot=1,
+                                   hardware_revision="original-r", firmware="original-f")]
+            candidate = dict(candidate_hardware_revision="candidate-r", candidate_firmware="candidate-f")
             terminals = [f"T{i}" for i in range(12)]
             group = dict(group_id="G", signal="DO", output_type="transistor", polarity="sink",
                          voltage_mv=24000, connector="C", terminals=terminals)
@@ -123,30 +125,58 @@ class EquipmentTests(unittest.TestCase):
                 dict(instance_id="cpu", segment="local", groups=[], safety_class="standard"),
                 dict(instance_id="io", segment="local", groups=[dict(group, active=12, reserve=4)],
                      safety_class="standard")], rails=[dict(rail="24V", ma=500)], segments=[segment])
+            point_attributes = {k: v for k, v in group.items() if k != "terminals"}
+            cfg.update(unit_id="unit-a", spec_revision="spec-42", io_points=[
+                dict(point_attributes, point_id=f"Q{i}", instance_id="io", terminal=t, state="active")
+                for i, t in enumerate(terminals)])
             draft = copy.deepcopy(cfg)
-            draft["modules"][0]["model"] = "SB16"
+            draft["modules"][0].update(model="SB16", hardware_revision="candidate-r", firmware="candidate-f")
             revision = EquipmentCatalog(root).revision
             claims = []
+            provenance = dict(artifact="fixture:independent-reviewed-source", artifact_sha256="a" * 64,
+                              locator="sheet 1", publisher="Fixture publisher", reviewer="Fixture reviewer",
+                              document_revision="1", trust="reviewed_primary")
+
+            def add(predicate, value, scope):
+                claims.append(dict(provenance, claim_id=f"claim-{len(claims)}", predicate=predicate,
+                                   status="approved", value=copy.deepcopy(value), scope=copy.deepcopy(scope)))
+
+            def catalog(records):
+                bundle = root / "reviewed.json"
+                bundle.write_text(json.dumps(dict(version=1, catalog_revision=revision, claims=records)))
+                return EquipmentCatalog(root, claim_bundle=bundle)
+
+            def compare(records, configuration=cfg, **identity):
+                return catalog(records).compare_substitution(configuration, "io", "SB16", **(identity or candidate))
+
             for config, count in ((cfg, 32), (draft, 16)):
                 for instance in ("cpu", "io"):
-                    fact = dict(groups=[] if instance == "cpu" else [dict(group, capacity=count)],
+                    fact = dict(groups=[] if instance == "cpu" else [dict(group, capacity=count, terminals=[f"T{i}" for i in range(count)])],
                                 draw=[dict(rail="24V", ma=100)], bus_interfaces=["synthetic-bus"],
                                 segments=[segment] if instance == "cpu" else [], safety_class="standard")
-                    claims.append(dict(claim_id=str(len(claims)), predicate="physical_facts", status="approved",
-                        value=fact, scope=dict(configuration=config, instance_id=instance, catalog_revision=revision)))
+                    add("physical_facts", fact, dict(configuration=config, instance_id=instance, catalog_revision=revision))
             for claim in list(claims):
                 for constraint in ("load_limits", "common_and_isolation", "timing", "environment", "functional_safety"):
-                    claims.append(dict(claim, claim_id=str(len(claims)), predicate=constraint,
-                                       value=dict(decision="not_applicable", rationale="Synthetic test only")))
+                    add(constraint, dict(decision="not_applicable", rationale="Synthetic test only"), claim["scope"])
+            inventory_scope = {k: cfg[k] for k in ("unit_id", "line_id", "cabinet_id", "spec_revision")}
+            reviewed_points = [dict(point_id=f"Q{i}", instance_id="io", group_id="G", terminal=f"T{i}",
+                                    state="active", signal="DO", output_type="transistor", polarity="sink",
+                                    voltage_mv=24000, connector="C") for i in range(12)]
+            add("io_inventory", dict(points=reviewed_points,
+                                     reserves=[dict(instance_id="io", group_id="G", reserve=4)]), inventory_scope)
+            inventory_claim = claims[-1]
+            comparison_scope = dict(configuration=draft, original_configuration=cfg, instance_id="io", catalog_revision=revision)
+            add("channel_requirements_and_reserve", True, comparison_scope)
+            add("wiring_and_address_mapping", True, comparison_scope)
             before = copy.deepcopy(cfg)
-            result = EquipmentCatalog(root, claims=claims).compare_substitution(cfg, "io", "SB16")
+            result = compare(claims)
             self.assertTrue(result["eligible"])
             self.assertEqual(result["cost_status"], "unknown")
             self.assertIsNone(result["savings_claim"])
             self.assertEqual(cfg, before)
             for i, missing in enumerate(claims):
-                result = EquipmentCatalog(root, claims=claims[:i] + claims[i + 1:]).compare_substitution(cfg, "io", "SB16")
-                self.assertFalse(result["eligible"], missing)
+                missing_result = compare(claims[:i] + claims[i + 1:])
+                self.assertFalse(missing_result["eligible"], missing)
 
             negatives = {
                 "capacity": lambda f: f["groups"][0].update(capacity=15),
@@ -154,7 +184,7 @@ class EquipmentTests(unittest.TestCase):
                 "polarity": lambda f: f["groups"][0].update(polarity="source"),
                 "technology": lambda f: f["groups"][0].update(output_type="relay"),
                 "connector": lambda f: f["groups"][0].update(connector="other"),
-                "map": lambda f: f["groups"][0]["terminals"].pop(),
+                "map": lambda f: f["groups"][0]["terminals"].__setitem__(11, "WRONG"),
                 "bus": lambda f: f.update(bus_interfaces=["other"]),
                 "power": lambda f: f["draw"][0].update(ma=401),
                 "safety": lambda f: f.update(safety_class="other"),
@@ -162,12 +192,92 @@ class EquipmentTests(unittest.TestCase):
             for label, change in negatives.items():
                 revised = copy.deepcopy(claims)
                 change(revised[3]["value"])
-                outcome = EquipmentCatalog(root, claims=revised).compare_substitution(cfg, "io", "SB16")
+                outcome = compare(revised)
                 self.assertFalse(outcome["eligible"], label)
                 self.assertEqual(outcome["proposed_review"]["status"], "incompatible", label)
             revised = copy.deepcopy(claims)
             revised[2]["value"]["segments"][0]["max_modules"] = 0
-            self.assertFalse(EquipmentCatalog(root, claims=revised).compare_substitution(cfg, "io", "SB16")["eligible"])
+            self.assertFalse(compare(revised)["eligible"])
+            self.assertEqual(result["original_review"]["io_completeness"], "verified_nonempty")
+            self.assertEqual(result["proposed_review"]["io_completeness"], "verified_nonempty")
+            self.assertEqual([c["status"] for c in result["comparison_checks"]], ["pass", "pass"])
+            self.assertEqual(result["proposed_review"]["modules"][0]["hardware_revision"], "candidate-r")
+            self.assertEqual(result["proposed_review"]["modules"][0]["firmware"], "candidate-f")
+            missing_identity = catalog(claims).compare_substitution(cfg, "io", "SB16")
+            self.assertFalse(missing_identity["eligible"])
+            self.assertIsNone(missing_identity["proposed_review"])
+            wrong_identity = compare(claims, candidate_hardware_revision="original-r", candidate_firmware="original-f")
+            self.assertFalse(wrong_identity["eligible"])
+            self.assertEqual([c["status"] for c in wrong_identity["comparison_checks"]], ["unknown", "unknown"])
+
+            changes = {
+                "one missing point": lambda c: c["io_points"].pop(),
+                "all points omitted": lambda c: c.pop("io_points"),
+                "inactive": lambda c: c["io_points"][0].update(state="inactive"),
+                "wrong terminal": lambda c: c["io_points"][0].update(terminal="T99"),
+                "wrong polarity": lambda c: c["io_points"][0].update(polarity="source"),
+                "wrong type": lambda c: c["io_points"][0].update(output_type="relay"),
+                "zero active": lambda c: c["requirements"]["placements"][1]["groups"][0].update(active=0),
+                "lower reserve": lambda c: c["requirements"]["placements"][1]["groups"][0].update(reserve=3),
+                "stale spec": lambda c: c.update(spec_revision="spec-41"),
+            }
+            for label, change in changes.items():
+                bad = copy.deepcopy(cfg)
+                change(bad)
+                review = catalog(claims).validate_configuration(bad)
+                self.assertFalse(review["approved"], label)
+                self.assertEqual(review["io_completeness"], "unknown", label)
+                if label not in {"all points omitted", "stale spec"}:
+                    self.assertEqual(review["status"], "incompatible", label)
+                self.assertFalse(compare(claims, bad)["eligible"], label)
+
+            # A second unit can use the same line, cabinet, spec revision, and instance IDs.
+            # It cannot borrow unit A's inventory and can independently prove a real zero-I/O BOM.
+            second = copy.deepcopy(cfg)
+            second.update(unit_id="unit-b", io_points=[], modules=[])
+            second["requirements"]["placements"].pop()
+            self.assertEqual(catalog(claims).validate_configuration(second)["io_completeness"], "unknown")
+            for claim in list(claims):
+                scope = claim["scope"]
+                if scope.get("configuration") == cfg and scope.get("instance_id") == "cpu":
+                    add(claim["predicate"], claim["value"], dict(scope, configuration=second))
+            zero_scope = dict(inventory_scope, unit_id="unit-b")
+            no_inventory = catalog(claims).validate_configuration(second)
+            self.assertEqual(no_inventory["status"], "needs_evidence")
+            self.assertFalse(no_inventory["approved"])
+            bare_claim = dict(inventory_claim, scope=zero_scope, value=dict(points=[], reserves=[]))
+            untrusted = EquipmentCatalog(root, claims=[*claims, bare_claim]).validate_configuration(second)
+            self.assertEqual(untrusted["io_completeness"], "unknown")
+            self.assertFalse(untrusted["approved"])
+            add("io_inventory", dict(points=[], reserves=[]), zero_scope)
+            both = catalog(claims)
+            self.assertTrue(both.validate_configuration(second)["approved"])
+            self.assertEqual(both.validate_configuration(second)["io_completeness"], "verified_empty")
+            self.assertEqual(both.validate_configuration(cfg)["io_completeness"], "verified_nonempty")
+            erased = copy.deepcopy(cfg)
+            erased["io_points"] = []
+            erased["requirements"]["placements"][1]["groups"] = []
+            self.assertEqual(both.validate_configuration(erased)["status"], "incompatible")
+            reduced = copy.deepcopy(cfg)
+            reduced["io_points"].pop()
+            reduced_group = reduced["requirements"]["placements"][1]["groups"][0]
+            reduced_group["active"] -= 1
+            reduced_group["terminals"].pop()
+            self.assertEqual(both.validate_configuration(reduced)["status"], "incompatible")
+
+            add("substitution_cost", dict(original=dict(currency="EUR", total_minor=10000, timestamp="2026-01-01T00:00:00Z"),
+                                          proposed=dict(currency="EUR", total_minor=7000, timestamp="2026-01-01T00:00:00Z")),
+                comparison_scope)
+            self.assertEqual(compare(claims)["cost_comparison"]["delta_minor"], 3000)
+            self.assertIsNone(compare(claims)["savings_claim"])
+            self.assertEqual(compare(claims, erased)["cost_status"], "unknown")
+
+            add("io_inventory", dict(points=[], reserves=[]), inventory_scope)
+            disputed = catalog(claims).validate_configuration(cfg)
+            self.assertEqual(disputed["status"], "incompatible")
+            self.assertEqual(disputed["io_completeness"], "unknown")
+            self.assertEqual(disputed["physical_checks"][0]["status"], "conflict")
+            self.assertTrue(catalog(claims).validate_configuration(second)["approved"])
 
     def test_four_boolean_claims_cannot_approve_without_requirements(self):
         cfg = configuration()

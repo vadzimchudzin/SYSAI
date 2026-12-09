@@ -20,6 +20,14 @@ def array(items):
 
 GROUP = dict(group_id=TEXT, signal=TEXT, output_type=TEXT, polarity=TEXT, voltage_mv=N,
              connector=TEXT, terminals=array(TEXT))
+IO_POINT = obj(point_id=TEXT, instance_id=TEXT, group_id=TEXT, terminal=TEXT,
+               state={"type": "string", "enum": ["active", "inactive"]},
+               **{k: GROUP[k] for k in ("signal", "output_type", "polarity", "voltage_mv", "connector")})
+IO_POINTS = array(IO_POINT)
+IO_RESERVE = obj(instance_id=TEXT, group_id=TEXT, reserve=N)
+IO_INVENTORY = obj(points=IO_POINTS, reserves=array(IO_RESERVE))
+IO_SCOPE_FIELDS = ("unit_id", "line_id", "cabinet_id", "spec_revision")
+IO_SCOPE = obj(**dict.fromkeys(IO_SCOPE_FIELDS, TEXT))
 GROUP_NEED = obj(**GROUP, active=N, reserve=N)
 GROUP_FACT = obj(**GROUP, capacity=N)
 RAIL = obj(rail=TEXT, ma=N)
@@ -33,13 +41,15 @@ FACTS = obj(groups=array(GROUP_FACT), draw=array(RAIL), bus_interfaces=array(TEX
 QUOTE = obj(currency=TEXT, total_minor=N, timestamp=TEXT)
 
 
-CONFIGURATION = obj(optional=("requirements",), requirements=REQUIREMENTS, line_id=TEXT, cabinet_id=TEXT, environment=ENVIRONMENT, language=LANGUAGE,
+CONFIGURATION = obj(optional=("requirements", "unit_id", "spec_revision", "io_points"),
+                    requirements=REQUIREMENTS, unit_id=TEXT, spec_revision=TEXT, io_points=IO_POINTS, line_id=TEXT, cabinet_id=TEXT, environment=ENVIRONMENT, language=LANGUAGE,
                     controller=CONTROLLER,
                     modules={"type": "array", "items": MODULE, "maxItems": 128})
 INPUTS = {"plc_equipment_search": obj(query=TEXT), "plc_equipment_lookup": obj(model=TEXT),
           "plc_equipment_review_bom": obj(configuration=CONFIGURATION),
-          "plc_equipment_compare_substitution": obj(configuration=CONFIGURATION,
-                                                  instance_id=TEXT, candidate_model=TEXT)}
+          "plc_equipment_compare_substitution": obj(optional=("candidate_hardware_revision", "candidate_firmware"),
+                                                  configuration=CONFIGURATION, instance_id=TEXT, candidate_model=TEXT,
+                                                  candidate_hardware_revision=TEXT, candidate_firmware=TEXT)}
 
 
 def check(value, schema, path="arguments"):
