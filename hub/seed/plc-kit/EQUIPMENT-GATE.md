@@ -47,3 +47,13 @@ mapping. Before returning approval, the bridge rehashes the primary files
 reported by the MCP; the operator must protect the store from concurrent edits
 outside that check. This is not verification of the proprietary native project's
 hardware or actual controller state.
+
+After comparing the fresh per-unit bindings, the package gate can also call
+`verify_snapshot(project_dir, reviews=rows)` immediately before writing the
+manifest. This does not call MCP. It compares each approved unit's source and
+configuration digests, the shared bundle and catalog byte digests, and checks
+applicable approved primary pins against their content hashes. Because the
+package review rows carry digests rather than a private artifact list, this
+check also requires any applicable approved claim's pin that the MCP did not
+use. It rejects missing or malformed snapshots, and is not a filesystem lock:
+a concurrent writer can still change files after their last read.

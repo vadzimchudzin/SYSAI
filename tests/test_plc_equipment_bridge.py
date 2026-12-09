@@ -244,3 +244,40 @@ def test_caller_cannot_remap_channel_without_independent_inventory(case):
     assert outcome['approved'] is False
     assert outcome['status'] == 'incompatible'
     assert outcome['io_completeness'] == 'unknown'
+
+
+@pytest.mark.parametrize("changed", ["early_input", "bundle", "primary", "catalog", "binding_row"])
+def test_final_equipment_snapshot_rejects_drift_without_mcp(case, monkeypatch, changed):
+    project, bundle, snapshot, units = case
+    reviews = []
+    for uid, (args, _, _) in units.items():
+        controller = " + ".join(args["ordered_models"])
+        binding = dict(version=2, unit=uid, controller=controller, ide=args["environment"],
+                       language=args["language"], spec_file=args["spec_file"], spec_sha256=args["spec_revision"])
+        unit = dict(id=uid, controller=controller, line_id=args["line_id"], cabinet_id=args["cabinet_id"])
+        result = bridge.review(project, binding=binding, unit=unit)
+        assert result["approved"]
+        reviews.append(dict(unit=uid, status=result["status"], approved=True,
+                            **{k: result[k] for k in bridge._SNAPSHOT_DIGESTS}))
+
+    def unexpected_mcp(*args, **kwargs):
+        pytest.fail("Final snapshot must not invoke MCP")
+
+    monkeypatch.setattr(bridge, "_review_bom", unexpected_mcp)
+    assert bridge.verify_snapshot(project, reviews=reviews)
+    if changed == "early_input":
+        source = units["PLC1"][1]
+        source.write_bytes(source.read_bytes() + b"\n")
+    elif changed == "bundle":
+        bundle.write_bytes(bundle.read_bytes() + b"\n")
+    elif changed == "primary":
+        pin = snapshot["claims"][0]["artifact_sha256"]
+        (bundle.with_name(bundle.name + ".artifacts") / pin).unlink()
+    elif changed == "catalog":
+        real_read = bridge._read
+        def changed_read(path, reason):
+            return real_read(path, reason) + (b"\n" if path.name == "plc_schneider.json" else b"")
+        monkeypatch.setattr(bridge, "_read", changed_read)
+    else:
+        reviews[1]["unit"] = reviews[0]["unit"]
+    assert not bridge.verify_snapshot(project, reviews=reviews)

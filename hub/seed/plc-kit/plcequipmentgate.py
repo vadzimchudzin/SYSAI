@@ -299,3 +299,91 @@ def review(project_dir: str, *, binding: dict, unit: dict) -> dict:
         return result
     except (ValueError, TypeError, KeyError, AttributeError):
         return invalid
+
+
+_SNAPSHOT_DIGESTS = ("configuration_sha256", "engineering_input_sha256", "catalog_revision",
+                     "claim_bundle_revision", "binding_sha256")
+_CATALOG_FILES = ("plc_haiwell.json", "plc_schneider.json")
+_IO_SCOPE = ("unit_id", "line_id", "cabinet_id", "spec_revision")
+_BOM_PREDICATES = {"physical_facts", "load_limits", "common_and_isolation", "timing",
+                   "environment", "functional_safety"}
+
+
+def _snapshot_artifacts(claims, cfg, catalog_revision):
+    # Conservative superset of the MCP's pinned, approved BOM evidence. The
+    # package rows do not carry the private list of selected artifacts. Do not
+    # filter on *current* availability: that would hide a disappeared pin.
+    instances = {row["instance_id"] for row in (cfg["controller"], *cfg["modules"])}
+    io_scope = {k: cfg[k] for k in _IO_SCOPE}
+    digests = set()
+    for claim in claims:
+        if claim["status"] != "approved":
+            continue
+        predicate, scope = claim["predicate"], claim["scope"]
+        if ((predicate == "io_inventory" and scope == io_scope)
+                or (predicate in _BOM_PREDICATES and scope.get("configuration") == cfg
+                    and scope.get("instance_id") in instances and scope.get("catalog_revision") == catalog_revision)):
+            digest = claim.get("artifact_sha256")
+            if not _is_digest(digest):
+                raise _Blocked("equipment_primary_artifact_changed")
+            digests.add(digest)
+    if not digests:
+        raise _Blocked("equipment_primary_artifact_changed")
+    return digests
+
+
+def verify_snapshot(project_dir: str, *, reviews: list[dict]) -> bool:
+    """Recheck bytes for all trusted approved review rows, without rerunning MCP.
+
+    Caller checks the complete stage bindings and compares fresh review rows
+    before calling this final check. This is not an atomic filesystem snapshot.
+    """
+    try:
+        if not isinstance(reviews, list) or not reviews:
+            return False
+        seen = set()
+        for row in reviews:
+            if not isinstance(row, dict) or row.get("status") != "compatible" or row.get("approved") is not True:
+                return False
+            unit = row.get("unit")
+            if (not isinstance(unit, str) or not _UNIT.fullmatch(unit) or unit in seen
+                    or not all(_is_digest(row.get(k)) for k in _SNAPSHOT_DIGESTS)):
+                return False
+            seen.add(unit)
+        root = Path(project_dir).resolve(strict=True)
+        server = _equipment_server()
+        setting = os.environ.get(BUNDLE_ENV)
+        if not root.is_dir() or server is None or not setting or not Path(setting).is_absolute():
+            return False
+        bundle = Path(setting).resolve(strict=True)
+        if bundle.is_relative_to(root):
+            return False
+        bundle_raw = _read(bundle, "operator_claim_bundle_unavailable")
+        bundle_sha = _sha(bundle_raw)
+        catalog = server.resolve(strict=True).parent.parent / "plc-kit" / "catalog"
+        catalog_rev = _sha(":".join(_sha(_read(catalog / f, "catalog_unavailable"))
+                                     for f in _CATALOG_FILES).encode("ascii"))
+        bundle_doc = _load(bundle_raw)
+        if (type(bundle_doc["version"]) is not int or bundle_doc["version"] != 1
+                or bundle_doc["catalog_revision"] != catalog_rev or not isinstance(bundle_doc["claims"], list)):
+            return False
+        artifacts = set()
+        for row in reviews:
+            if row["claim_bundle_revision"] != bundle_sha or row["catalog_revision"] != catalog_rev:
+                return False
+            relative = Path("_work") / "equipment" / f"{row['unit']}.equipment.json"
+            raw = _read(_under(root, relative), "equipment_input_missing")
+            if _sha(raw) != row["engineering_input_sha256"]:
+                return False
+            source = _load(raw)
+            if (set(source) != {"version", "configuration"}
+                    or type(source["version"]) is not int or source["version"] != 1):
+                return False
+            cfg = source["configuration"]
+            if cfg["unit_id"] != row["unit"] or _digest(cfg) != row["configuration_sha256"]:
+                return False
+            artifacts.update(_snapshot_artifacts(bundle_doc["claims"], cfg, catalog_rev))
+        _recheck_primary_artifacts(bundle, sorted(artifacts))
+        return os.environ.get(BUNDLE_ENV) == setting and Path(setting).resolve(strict=True) == bundle
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+        return False
