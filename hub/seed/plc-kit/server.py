@@ -1011,15 +1011,55 @@ def _project_of(path: str) -> str:
     return ""
 
 
-def _guard_spec_ownership(project_dir, *paths):
-    """Protect both explicitly named projects and projects inferred from file-only tool calls."""
-    roots = {_project_of(os.path.realpath(path)) for path in paths if path}
+def _spec_unit(root, spec_file):
+    """Infer unit identity only from a canonical project file, not the spec payload."""
+    try:
+        relative = os.path.relpath(os.path.realpath(spec_file), root)
+    except ValueError:  # different drives on Windows
+        return ""
+    stem, suffix = os.path.splitext(os.path.basename(relative))
+    if os.path.dirname(relative) == os.path.dirname(plcspec.FILE) and suffix == ".json" and stem.endswith(".spec"):
+        unit = stem[:-5]
+        if relative != plcspec.FILE and plcspec.UNIT.fullmatch(unit):
+            return unit
+    return ""
+
+
+def _spec_roots(project_dir, *paths):
+    roots = set()
     if project_dir and os.path.isdir(project_dir):
         roots.add(os.path.realpath(project_dir))
-    # Explicit filenames are not proof of a unit's identity. Check the entire project
-    # here rather than allow a caller-supplied unknown unit to skip unresolved reviews.
-    for root in sorted(roots - {""}):
-        plcintake.require_ownership_ready(root)
+    for path in filter(None, paths):
+        for absolute in {os.path.abspath(path), os.path.realpath(path)}:
+            candidate = absolute
+            while candidate != os.path.dirname(candidate):
+                if os.path.lexists(os.path.join(candidate, plcintake.STATE)):
+                    roots.add(candidate)
+                candidate = os.path.dirname(candidate)
+    return sorted(roots)
+
+
+def _guard_spec_ownership(project_dir, spec_file, unit="", out_dir=""):
+    """Validate a managed spec even when called with only file paths."""
+    data = None
+    for root in _spec_roots(project_dir, spec_file, out_dir):
+        inferred = _spec_unit(root, spec_file)
+        # Unidentified/custom paths cannot use a claimed unit to bypass a project-wide hold.
+        plcintake.require_ownership_ready(root, inferred or None)
+        if data is None:
+            data = plcspec.load(spec_file)
+        plcspec.require_source_ownership(root, inferred or None, data)
+        if inferred and "source_ownership" not in data and os.path.lexists(os.path.join(root, plcintake.STATE)):
+            # The backend may treat previously pasted legacy unit IDs as unrelated.
+            # That must not turn a caller-controlled filename into an intake bypass.
+            raise plcspec.SpecError("спецификация не соответствует PLC текущего разбора документов")
+        if inferred and unit and inferred.casefold() != unit.casefold() and "source_ownership" in data:
+            raise plcspec.SpecError("unit не соответствует файлу спецификации PLC")
+    if data is None:
+        data = plcspec.load(spec_file)
+        if "source_ownership" in data:
+            raise plcspec.SpecError("для отмеченной спецификации не найдена папка проекта PLC")
+    return data
 
 
 def _folder_lines(rep: dict, source) -> list:
@@ -1405,9 +1445,9 @@ def _call(name, args):
                 return _text(_no_spec(base, unit, spec_file), True)
             if not spec_file or not out_dir:
                 return _text("Назовите папку проекта (project_dir) или файл спецификации и папку (spec_file, out_dir).", True)
-            _guard_spec_ownership(base, spec_file, out_dir)
+            spec_data = _guard_spec_ownership(base, spec_file, unit, out_dir)
             picked = _picked(base, unit) if base else {}
-            controller = picked.get("controller") or (plcspec.load(spec_file).get("project") or {}).get("controller")
+            controller = picked.get("controller") or (spec_data.get("project") or {}).get("controller")
             cpu = hwcat.find_controller(controller)["cpu"] if controller else None
             if controller and not cpu:
                 raise plcgen.GenError(f"{controller}: подтвердите точный артикул контроллера перед генерацией.")
@@ -1534,8 +1574,7 @@ def _call(name, args):
                 return _text("\n".join(head), data={"file": file, "project": decided})
             if args.get("project_dir") and not args.get("file") and not os.path.isfile(file):
                 return _text(_no_spec(args["project_dir"], unit, file), True)
-            _guard_spec_ownership(args.get("project_dir"), file)
-            data = plcspec.load(file)
+            data = _guard_spec_ownership(args.get("project_dir"), file, unit)
             channels = plcproj.io(args["template_file"]) if args.get("template_file") else None
             drawn, draw_note = None, ""
             if args.get("drawing"):
@@ -1574,6 +1613,7 @@ def _call(name, args):
             for unit, spec_file in specs:  # the specification is what the stages after «materials» are made from
                 key = "spec" if not unit else f"spec_{unit}"
                 try:
+                    _guard_spec_ownership(args["project_dir"], spec_file, unit)
                     # the modules of the cabinet follow the facts the agent has just written; the link follows on
                     # every call: the window writes a pick into pipeline.json itself, without facts in the call
                     now = (_follow_facts(args["project_dir"], unit, spec_file) if args.get("facts")
@@ -1588,8 +1628,9 @@ def _call(name, args):
                         got.setdefault("spec_note", "")
                         got["spec_note"] += (f"Спецификация {unit or 'проекта'} неполная: plc_spec_check"
                                              + (f" {{unit: {unit}}}" if unit else "") + " покажет, чего не хватает. ")
-                except plcspec.SpecError as exc:
-                    got["spec_note"] = f"Спецификация {unit or 'проекта'} не читается: {exc}"
+                except (plcintake.IntakeError, plcspec.SpecError) as exc:
+                    got["spec_note"] = (got.get("spec_note") or "") + (
+                        f"Спецификация {unit or 'проекта'} не прошла проверку: {exc}. ")
             missing = [u for u in unit_ids if len(unit_ids) > 1 and not any(x == u for x, _ in specs)]
             if specs and missing and not any(not x for x, _ in specs):
                 got["spec_note"] = (got.get("spec_note") or "") + (

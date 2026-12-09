@@ -1,5 +1,6 @@
 """Exercise project ownership over stdio MCP with printed wiring and source hashes."""
 import json
+from pathlib import Path
 
 import pytest
 
@@ -188,3 +189,68 @@ def test_spec_and_generation_mcp_reject_unresolved_and_stale_ownership(printed_o
             assert spec.read_text(encoding="utf-8") == "{}"
         if expected.startswith("неподтверждённые"):
             source.write_bytes(source.read_bytes() + b"\n% new revision\n")
+
+
+def test_mcp_specs_follow_per_unit_ownership_revision(printed_ownership):
+    project, _ = printed_ownership
+    root = str(project)
+
+    def plc(tool, **kwargs):
+        return call("plc-kit", tool, project_dir=root, **kwargs)
+
+    drawing = call("drawing-kit", "draw_project", project_dir=root)
+    assert not drawing.get("isError"), drawing
+    current = _ok(plc("plc_intake_start"))
+    first, second = sorted(current["mechanism_ownership"]["questions"], key=lambda q: q["unit"])
+
+    def choose(state, question, answer):
+        return _ok(plc("plc_intake_clarify", unit=question["unit"], snapshot=state["snapshot"],
+                       answers={"question": question["key"], "answer": answer}))
+
+    def confirm(state, question):
+        choice, = question["choices"]
+        return choose(state, question, choice["id"])
+
+    def stamped_fixture(state, unit):
+        # A minimal prepared spec; its binding is from the current intake response,
+        # not generated or restamped through the read/check route under test.
+        row = next(row for row in state["units"] if row["id"] == unit)
+        revision = row["evidence"]["mechanism_ownership"]["revision"]
+        reply = _ok(plc("plc_spec_new", unit=unit))
+        path = Path(reply["file"])
+        spec = json.loads(path.read_bytes())
+        path.write_text(json.dumps(dict(spec, source_ownership={"unit": unit, "revision": revision})), encoding="utf-8")
+        return path
+
+    current = confirm(current, first)
+    first_file = stamped_fixture(current, first["unit"])
+    first_bytes = first_file.read_bytes()
+    assert json.loads(first_bytes)["source_ownership"]["unit"] == first["unit"]
+    assert not plc("plc_spec_check", unit=first["unit"]).get("isError")
+    current = confirm(current, second)
+    second_file = stamped_fixture(current, second["unit"])
+    second_bytes = second_file.read_bytes()
+    assert not call("plc-kit", "plc_spec_check", file=str(second_file)).get("isError")
+    assert plc("plc_spec_check", unit=first["unit"], file=str(second_file)).get("isError")
+    current = choose(current, first, None)
+    result = plc("plc_spec_check", unit=first["unit"])
+    assert result.get("isError") and "неподтверждённые" in result["content"][0]["text"], result
+    current = confirm(current, first)
+    assert not current["mechanism_ownership"]["questions"]
+    unknown = first_file.with_name("Unknown.spec.json")
+    unknown.write_text("{}", encoding="utf-8")
+    rejection = call("plc-kit", "plc_spec_check", file=str(unknown))
+    assert rejection.get("isError") and "PLC" in rejection["content"][0]["text"], rejection
+    result = plc("plc_spec_check", unit=first["unit"])
+    assert result.get("isError") and "ревизи" in result["content"][0]["text"], result
+    result = call("plc-kit", "plc_generate", spec_file=str(first_file), out_dir=str(project / "not-generated"))
+    assert result.get("isError") and "ревизи" in result["content"][0]["text"], result
+    assert not (project / "not-generated").exists()
+    stage = plc("plc_stage_update")
+    assert not stage.get("isError"), stage
+    stage_data = json.loads(stage["content"][0]["text"])
+    assert "spec_" + first["unit"] not in stage_data
+    assert "ревизи" in stage_data["spec_note"], stage_data
+    assert "spec_" + second["unit"] in stage_data
+    assert not plc("plc_spec_check", unit=second["unit"]).get("isError")
+    assert (first_file.read_bytes(), second_file.read_bytes()) == (first_bytes, second_bytes)
