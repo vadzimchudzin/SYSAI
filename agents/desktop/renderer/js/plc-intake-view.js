@@ -14,7 +14,7 @@ export function choiceTile(o, { picture, note, pick, panel = false, locked = fal
 
 const text = (x) => typeof x === 'string' || typeof x === 'number' ? String(x) : '';
 const join = (...x) => x.map(text).filter(Boolean).join(' · ');
-const source = (r) => r?.file ? join(r.file, r.pages?.length ? `л. ${r.pages.join(', ')}` : '')
+const source = (r) => r?.file ? join(r.file, r.pages?.length ? `л. ${r.pages.join(', ')}` : '', r.sha256 ? `SHA-256: ${r.sha256}` : '')
   : r?.finding ? 'Уточнено инженером' : '';
 function evidenceGroup(title, rows, label, empty) {
   return h('details', { class: 'pj-intake-evidence' }, h('summary', { text: `${title} · ${rows.length}` }),
@@ -22,16 +22,19 @@ function evidenceGroup(title, rows, label, empty) {
       source(r.source) ? h('small', { text: source(r.source) }) : null))) : h('p', { class: 'sub', text: empty }));
 }
 const ioLabel = (r) => join(r.addr || r.address || r.channel, r.device, r.caption, r.module, r.wire,
-  r.association === 'candidate' ? 'привязка не подтверждена' : '');
+  r.connected_element, r.explicit_reserve ? 'резерв по схеме' : '',
+  r.association === 'printed_table' ? 'строка таблицы схемы' : 'привязка не подтверждена');
 function cardEvidence(e = {}) {
   const groups = [
-    evidenceGroup('Модули', e.modules || [], (r) => join(r.device, r.model), 'В материалах не найдены подтверждённые модули.'),
+    evidenceGroup('Модули', e.modules || [], (r) => join(r.slot ? `Позиция ${r.slot}` : '', r.device, r.model), 'В материалах не найдены подтверждённые модули.'),
     evidenceGroup('Механизмы', e.mechanisms || [], (r) => join(r.mechanism || r.tag || r.device, r.name || r.caption,
       r.type, r.unscoped_devices ? 'привязка устройств не подтверждена' : (r.devices || [])
         .map((d) => typeof d === 'string' ? d : d.tag).filter(Boolean).join(', ')), 'В материалах не найдены.'),
     ...Object.entries({ di: 'DI — дискретные входы', do: 'DO — дискретные выходы', ai: 'AI — аналоговые входы', ao: 'AO — аналоговые выходы', unclassified: 'I/O — тип не уточнён' })
       .map(([key, title]) => evidenceGroup(title, e.io?.[key] || [], ioLabel, 'В материалах не найдены.')),
   ];
+  if (e.module_observations?.length) groups.push(evidenceGroup('Ссылки на позиции модулей в схеме',
+    [...e.module_observations].sort((a, b) => a.slot - b.slot), (r) => join(r.ref || (r.owner && r.slot ? `${r.owner}.${r.slot}` : ''), r.model)));
   if (e.module_references?.length) groups.push(evidenceGroup('Кандидаты: модули без подтверждённой привязки',
     e.module_references, (r) => join(r.ref, r.device, r.model)));
   if (e.io_candidates?.length) groups.push(evidenceGroup('Кандидаты: I/O без подтверждённой привязки', e.io_candidates, ioLabel));
@@ -42,7 +45,11 @@ function cardEvidence(e = {}) {
 function questionRow(q, answer, disabled) {
   const row = h('div', { class: 'pj-intake-question' }, h('b', { text: q.question }));
   const submit = (value) => answer({ question: q.key, answer: value });
-  if (q.allowed_answers?.length) {
+  if (Array.isArray(q.expected_models) && q.expected_models.length) {
+    row.append(h('ol', {}, ...q.expected_models.map((model) => h('li', { text: model }))),
+      h('button', { class: 'btn sm primary', type: 'button', disabled, text: 'Подтвердить порядок по схеме',
+        onclick: () => submit([...q.expected_models]) }));
+  } else if (q.allowed_answers?.length) {
     row.append(h('div', { class: 'pj-intake-controls' }, ...q.allowed_answers.map((n) => h('button', {
       class: 'btn sm', type: 'button', disabled, text: q.allowed_answers.length === 1 ? `Подтвердить: ${n}` : String(n),
       onclick: () => submit(n),
@@ -87,6 +94,8 @@ export function intakePanel(view, { hasMaterials, start, choose, picture, header
   // A stale projection is useful to detect change, never to present old facts as current.
   if (!current) return box;
   const units = view.units || [];
+  if (units.length) box.append(h('p', { class: 'sub pj-intake-source',
+    text: 'Показаны только найденные записи. Пустые разделы не означают, что таких устройств или сигналов нет.' }));
   if (units.length) box.append(h('div', { class: 'pj-tree-hd' }, h('span', { text: `Карточки контроллеров · ${units.length}` }),
     h('span', { text: `Документы в снимке · ${Object.keys(view.sources || {}).length}` })));
   for (const u of units) {
@@ -105,6 +114,7 @@ export function intakePanel(view, { hasMaterials, start, choose, picture, header
       options.length ? h('div', { class: 'pj-menu-row' }, h('span', { class: 'k', text: 'Язык' }), h('div', { class: 'pj-tiles' },
         ...options.map((o) => choiceTile(o, { picture: picture(o.language), note: o.language === 'st' ? 'структурный текст' : 'релейные схемы', locked,
           pick: () => !o.chosen && o.available && chooseUnit({ language: o.language }) })))) : h('p', { class: 'sub', text: 'Среда и язык не подтверждены документами.' }),
+      u.evidence?.modules_reviewed === true ? h('p', { class: 'sub', text: 'Порядок модулей сверен со схемой.' }) : null,
       ...questions.map((q) => questionRow(q, chooseUnit, locked)), cardEvidence(u.evidence)));
   }
   const onCards = new Set(units.flatMap((u) => (u.intake_questions || []).map((q) => q.key)));

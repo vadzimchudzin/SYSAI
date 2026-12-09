@@ -349,3 +349,92 @@ test('rendered upload → start → cards; cancel, repeat labels, stale sources,
   assert.equal(await page.getByRole('alert').count(), 0);
   assert.deepEqual(errors, []);
 });
+
+const bugryManifest = process.env.SYSAI_INTAKE_TEST_BUGRY_MANIFEST;
+test('real Bugry drawings render exact slots, printed wiring and isolated reviews and languages', {
+  skip: (!backend || !browserModule || !bugryManifest) && 'Set the joined seed, Chromium and local Bugry manifest',
+}, async (t) => {
+  const a = await installed(t);
+  const { page, uploads, errors } = await renderer(t, a);
+  const gt = JSON.parse(await fs.readFile(bugryManifest));
+  const files = gt.bugry_551_01.primary_intake_files.map((k) => gt.sources[k]);
+  const sha256 = new Map();
+  for (const f of files) {
+    assert.equal(require('node:crypto').createHash('sha256').update(await fs.readFile(f.path)).digest('hex'), f.sha256);
+    sha256.set(`materials/${path.basename(f.path)}`, f.sha256);
+  }
+  const name = 'Real fixture';
+  const status = () => page.locator('.pj-intake[data-status="needs_clarification"]');
+  const card = (id) => page.locator(`[data-unit="${id}"]`);
+  const choose = (id, lang) => card(id).getByRole('button', { name: new RegExp(`^${lang}`) });
+  await newPlc(page, name);
+  uploads.push(files.map((f) => f.path));
+  await page.getByTitle('Добавить файлы в материалы').click();
+  await page.getByText(path.basename(files[0].path), { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Начать', exact: true }).click();
+  await status().waitFor({ timeout: 60000 });
+  await page.getByText(/Показаны только найденные записи/).waitFor();
+  const first = (await a.info(name)).intake;
+  assert.deepEqual(first.units.map((u) => u.controller_ref), ['A1', 'A2']);
+  assert.equal(await page.locator('[data-unit]').count(), 2);
+  for (const u of first.units) {
+    const rendered = card(u.id);
+    assert.match(await rendered.innerText(), /Machine Expert/);
+    assert.equal(u.evidence.modules.length, 7);
+    const modules = rendered.locator('details').filter({ has: page.getByText(`Ссылки на позиции модулей в схеме · ${u.evidence.module_observations.length}`, { exact: true }) });
+    await modules.locator('summary').click();
+    const exactSlots = u.evidence.module_observations.filter((r) => r.association === 'ruled_block');
+    assert.deepEqual([...new Set(exactSlots.map((r) => r.slot))].sort(), [1, 2, 3, 4, 5, 6, 7]);
+    for (const r of exactSlots) {
+      assert.equal(r.owner, u.controller_ref);
+      assert.equal(r.source.sha256, sha256.get(r.source.file));
+      const text = await modules.locator('li').filter({ hasText: `${r.ref} · ${r.model}` })
+        .filter({ hasText: `л. ${r.page} · SHA-256:` }).first().innerText();
+      assert.ok(text.includes(`л. ${r.page} · SHA-256: ${r.source.sha256}`));
+    }
+    const di = rendered.locator('details').filter({ has: page.getByText(/^DI — дискретные входы · /) });
+    await di.locator('summary').click();
+    const rows = u.evidence.wiring_rows;
+    assert.ok(rows.length > 100);
+    for (const r of rows) {
+      assert.equal(r.owner, u.controller_ref);
+      assert.equal(r.source.sha256, sha256.get(r.source.file));
+      assert.deepEqual(r.source.pages, [r.page]);
+    }
+    const r = rows.find((r) => r.group === 'di' && r.caption && r.wire);
+    const visible = di.locator('li').filter({ hasText: r.caption }).filter({ hasText: r.wire })
+      .filter({ hasText: `л. ${r.page} · SHA-256: ${r.source.sha256}` }).first();
+    await visible.waitFor();
+    assert.match(await visible.innerText(), /строка таблицы схемы/);
+  }
+  const [a1, a2] = first.units;
+  const review = a1.intake_questions.find((q) => q.key.startsWith('module-review:'));
+  const ordered = [...review.expected_models];
+  const last = ordered.length - 1;
+  [ordered[0], ordered[last]] = [ordered[last], ordered[0]];
+  assert.notDeepEqual(ordered, review.expected_models);
+  await assert.rejects(a.clarify(name, { unit: a1.id, snapshot: first.snapshot,
+    answers: { question: review.key, answer: ordered } }), /порядок моделей противоречит/);
+  assert.deepEqual((await a.info(name)).intake, first);
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.dismiss()),
+    card(a1.id).getByRole('button', { name: 'Подтвердить порядок по схеме', exact: true }).click()]);
+  assert.deepEqual((await a.info(name)).intake, first);
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.accept()),
+    card(a1.id).getByRole('button', { name: 'Подтвердить порядок по схеме', exact: true }).click()]);
+  await card(a1.id).getByText('Порядок модулей сверен со схемой.').waitFor();
+  assert.equal((await a.info(name)).intake.units[1].evidence.modules_reviewed, false);
+  await choose(a1.id, 'ST').click();
+  await choose(a1.id, 'ST').and(page.locator('[aria-pressed="true"]')).waitFor();
+  assert.equal(await choose(a2.id, 'ST').getAttribute('aria-pressed'), 'false');
+  await choose(a2.id, 'LD').click();
+  await choose(a2.id, 'LD').and(page.locator('[aria-pressed="true"]')).waitFor();
+  await page.getByTitle('К списку проектов').click();
+  await page.getByText(name, { exact: true }).click();
+  await status().waitFor();
+  assert.equal(await choose(a1.id, 'ST').getAttribute('aria-pressed'), 'true');
+  assert.equal(await choose(a2.id, 'LD').getAttribute('aria-pressed'), 'true');
+  await card(a1.id).getByText('Порядок модулей сверен со схемой.').waitFor();
+  assert.deepEqual((await a.info(name)).intake.units.map((u) => u.language), ['st', 'ld']);
+  if (process.env.SYSAI_INTAKE_TEST_SCREENSHOT) await page.screenshot({ path: process.env.SYSAI_INTAKE_TEST_SCREENSHOT, fullPage: true });
+  assert.deepEqual(errors, []);
+});
