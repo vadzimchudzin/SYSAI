@@ -1,3 +1,5 @@
+import pytest
+
 """Task owner resolution uses explicit employee duties, but never guesses on a tie."""
 from types import SimpleNamespace
 
@@ -148,4 +150,83 @@ def test_assistant_target_id_alone_is_not_trusted_without_a_resolved_name():
     }, [person_with_contact])
     task = normalized["tasks"][0]
     assert task["executor"] == "assistant"
+    assert task["target_employee_id"] is None
+
+
+def test_unnamed_task_is_assigned_by_unique_relevant_responsibilities():
+    marketing = person(1, "Татьяна Иванова", "Маркетолог", "тендеры, продвижение, рекламные кампании")
+    technical = person(2, "Татьяна Петрова", "Технический специалист", "закупки оборудования, подбор поставщиков")
+    report = {
+        "tasks": [{
+            "title": "Закупить промышленное оборудование для сушилки",
+            "description": "Подобрать поставщика оборудования",
+            "employee_id": None,
+            "assignee_name": None,
+            "executor": "person",
+            "deadline": None,
+            "deadline_quote": "",
+            "priority": "medium",
+            "time": "01:00",
+            "quote": "Нужно закупить промышленное оборудование и подобрать поставщика",
+        }]
+    }
+    normalized = analyze.normalize(report, [marketing, technical])
+    assert normalized["tasks"][0]["employee_id"] == 2
+    assert normalized["tasks"][0]["assignee_name"] == "Татьяна Петрова"
+
+
+def test_unnamed_task_remains_unassigned_when_relevance_is_tied():
+    a = person(1, "Андрей Орлов", "Инженер", "закупки оборудования, подбор поставщиков")
+    b = person(2, "Иван Петров", "Технический специалист", "закупки оборудования, подбор поставщиков")
+    report = {
+        "tasks": [{
+            "title": "Закупить оборудование",
+            "description": "Подобрать поставщика",
+            "employee_id": None,
+            "assignee_name": "",
+            "executor": "person",
+            "deadline": None,
+            "deadline_quote": "",
+            "priority": "medium",
+            "time": "01:00",
+            "quote": "Нужно закупить оборудование и подобрать поставщика",
+        }]
+    }
+    normalized = analyze.normalize(report, [a, b])
+    assert normalized["tasks"][0]["employee_id"] is None
+    assert normalized["tasks"][0]["assignee_name"] == ""
+
+
+def test_placeholder_assignee_does_not_block_relevance_assignment():
+    marketing = person(31, "Татьяна Иванова", "Маркетолог", "тендеры, продвижение, рекламные кампании")
+    technical = person(32, "Татьяна Петрова", "Технический специалист", "закупки оборудования, подбор поставщиков")
+    report = {
+        "tasks": [{
+            "title": "Закупить промышленное оборудование",
+            "description": "Подобрать поставщика оборудования",
+            "employee_id": None,
+            "assignee_name": "не назначено",
+            "executor": "person",
+            "deadline": None,
+            "deadline_quote": "",
+            "priority": "medium",
+            "time": "01:00",
+            "quote": "Нужно закупить промышленное оборудование",
+        }]
+    }
+    normalized = analyze.normalize(report, [marketing, technical])
+    assert normalized["tasks"][0]["employee_id"] == 32
+    assert normalized["tasks"][0]["assignee_name"] == "Татьяна Петрова"
+
+
+@pytest.mark.parametrize(("title", "quote"), [
+    ("Заменить подшипник", "Проверь протокол прошлого совещания"),
+    ("Написать программу контроллера", "Потом сообщить о готовности"),
+])
+@pytest.mark.parametrize("executor", ["assistant", "person"])
+def test_quoted_followup_does_not_turn_technical_work_into_assistant_task(title, quote, executor):
+    report = analyze.normalize({"tasks": [{"title": title, "quote": quote, "executor": executor}]}, [])
+    task = report["tasks"][0]
+    assert task["executor"] == "person"
+    assert task["action_type"] == "do"
     assert task["target_employee_id"] is None
