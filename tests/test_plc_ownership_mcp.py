@@ -161,3 +161,30 @@ def test_repeated_position_across_plcs_requires_source_correction(tmp_path):
                    answers={"question": q["key"], "answer": "not_mechanism"})
     assert refused.get("isError")
     assert _ok(call("plc-kit", "plc_intake_read", **base)) == state
+
+
+def test_spec_and_generation_mcp_reject_unresolved_and_stale_ownership(printed_ownership):
+    project, source = printed_ownership
+    drawing = call("drawing-kit", "draw_project", project_dir=str(project))
+    assert not drawing.get("isError"), drawing
+    review = _ok(call("plc-kit", "plc_intake_start", project_dir=str(project)))
+    assert review["mechanism_ownership"]["questions"]
+    spec = project / "manual-spec.json"
+    spec.write_text("{}", encoding="utf-8")
+    output = project / "not-generated"
+    calls = [
+        ("plc_spec_check", {"file": str(spec)}),
+        ("plc_spec_check", {"file": str(spec), "project_dir": str(project), "unit": "not-a-unit"}),
+        ("plc_generate", {"spec_file": str(spec), "out_dir": str(output)}),
+        ("plc_generate", {"spec_file": str(spec), "out_dir": str(output),
+                          "project_dir": str(project), "unit": "not-a-unit"}),
+    ]
+    for expected in ("неподтверждённые привязки", "принадлежности механизмов устарели"):
+        for tool, args in calls:
+            result = call("plc-kit", tool, **args)
+            assert result.get("isError"), result
+            assert expected in result["content"][0]["text"], result
+            assert not output.exists()
+            assert spec.read_text(encoding="utf-8") == "{}"
+        if expected.startswith("неподтверждённые"):
+            source.write_bytes(source.read_bytes() + b"\n% new revision\n")

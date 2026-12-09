@@ -28,6 +28,7 @@ import plcmechanisms  # noqa: E402
 import plcmodel  # noqa: E402
 import plcformats  # noqa: E402
 import plcgen  # noqa: E402
+import plcintake  # noqa: E402
 import plcpackage  # noqa: E402
 import plcproj  # noqa: E402
 import plcspec  # noqa: E402
@@ -1010,6 +1011,17 @@ def _project_of(path: str) -> str:
     return ""
 
 
+def _guard_spec_ownership(project_dir, *paths):
+    """Protect both explicitly named projects and projects inferred from file-only tool calls."""
+    roots = {_project_of(os.path.realpath(path)) for path in paths if path}
+    if project_dir and os.path.isdir(project_dir):
+        roots.add(os.path.realpath(project_dir))
+    # Explicit filenames are not proof of a unit's identity. Check the entire project
+    # here rather than allow a caller-supplied unknown unit to skip unresolved reviews.
+    for root in sorted(roots - {""}):
+        plcintake.require_ownership_ready(root)
+
+
 def _folder_lines(rep: dict, source) -> list:
     """What the answer of a build says about folders: the objects moved to the folder of their file and the folders
     the written project shows its program in. Nothing to say — no lines."""
@@ -1224,7 +1236,6 @@ def _call_intake(name, args):
                 valid = type(value) is int or (isinstance(value, list) and all(isinstance(x, str) for x in value))
             if not valid:
                 return _text("В answers нужны ключ открытого вопроса и допустимый ответ из карточки.", True)
-    import plcintake  # server startup/listing does not load the intake implementation
 
     try:
         if name == "plc_intake_start":
@@ -1394,6 +1405,7 @@ def _call(name, args):
                 return _text(_no_spec(base, unit, spec_file), True)
             if not spec_file or not out_dir:
                 return _text("Назовите папку проекта (project_dir) или файл спецификации и папку (spec_file, out_dir).", True)
+            _guard_spec_ownership(base, spec_file, out_dir)
             picked = _picked(base, unit) if base else {}
             controller = picked.get("controller") or (plcspec.load(spec_file).get("project") or {}).get("controller")
             cpu = hwcat.find_controller(controller)["cpu"] if controller else None
@@ -1522,6 +1534,7 @@ def _call(name, args):
                 return _text("\n".join(head), data={"file": file, "project": decided})
             if args.get("project_dir") and not args.get("file") and not os.path.isfile(file):
                 return _text(_no_spec(args["project_dir"], unit, file), True)
+            _guard_spec_ownership(args.get("project_dir"), file)
             data = plcspec.load(file)
             channels = plcproj.io(args["template_file"]) if args.get("template_file") else None
             drawn, draw_note = None, ""
@@ -2046,7 +2059,7 @@ def _call(name, args):
     except plcproj.AbsentDevices as exc:
         return _text(_absent_said(exc, args), True, {"written": False, "absent_devices": exc.absent,
                                                      "next": ["plc_units", "plc_spec_check", "plc_generate"]})
-    except (plcunits.UnitError, plcme.PlcError, plcproj.ProjectFileError, plcstage.StageError, plcspec.SpecError, plcgen.GenError,
+    except (plcintake.IntakeError, plcunits.UnitError, plcme.PlcError, plcproj.ProjectFileError, plcstage.StageError, plcspec.SpecError, plcgen.GenError,
             plcpackage.PackageError, plcrefs.RefsError, plcstyle.StyleError, plccard.CardError, plcmechanisms.BindingError) as exc:
         return _text(str(exc), True)
     except KeyError as exc:
