@@ -520,7 +520,7 @@ def table(doc: dict, page_no: int) -> list:
 # designator, every channel with what stands on it, every model of hardware named on the sheets — and written into the
 # project (_work/drawing/scheme.json and a table per file). The agent then answers every question of the
 # specification from these files, all kinds of signals at once, and never walks the 60 sheets again.
-DIGEST_VERSION = 4
+DIGEST_VERSION = 5
 DIGEST_DIR = os.path.join('_work', 'drawing')
 DIGEST_FILE = 'scheme.json'
 # a model of hardware as the sheets write it: TM241CE40T, TM3DI32K, T60S0T, H40DI, cMT3072XH, ATV320U15N4B …
@@ -648,7 +648,9 @@ def digest(doc: dict, rel: str = '') -> dict:
             'pages': sh['pages'], 'scans': sh['scans'], 'channel_style': style,
             'sheets': sh['sheets'], 'inventory_status': 'needs_review',
             'devices': observations, 'mechanisms': mech, 'with_drive': sum(1 for m in mech if m['drive']),
-            'channels': channels, 'module_slots': module_slots, 'wiring_rows': wiring_rows, 'with_device': sum(1 for c in channels if c.get('device')),
+            'channels': channels, 'module_slots': module_slots, 'wiring_rows': wiring_rows,
+            'mechanism_observations': list(drawtables.mechanism_observations(wiring_rows, doc['sha256'])),
+            'with_device': sum(1 for c in channels if c.get('device')),
             'modules': sorted({m for r in sh['sheets'] for m in r['modules']}), 'parts': _parts(doc)}
 
 

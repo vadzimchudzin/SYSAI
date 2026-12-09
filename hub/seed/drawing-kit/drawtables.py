@@ -4,6 +4,7 @@ Coordinates are PDF points from the top left. A row must occupy a printed grid
 and a module model must be inside a ruled block with a uniquely printed ref.
 """
 import re
+from collections import defaultdict
 
 _REF = re.compile(r'A(\d{1,3})(?:\.(\d{1,3}))?(?:-A(\d{1,3})\.(\d{1,3}))?')
 _MODEL = re.compile(r'TM3(?:DI|DQ|AI|AQ|AM|DM)\d+[A-Z0-9]*')
@@ -190,6 +191,11 @@ def wiring_rows(page):
         if len(edges) < 3:
             continue
         cols = [wcol, *bounds[2:], right]
+        # The comment may be a merged cell across analog +/- terminals. Trust
+        # only the ruled cell edges, not vertical proximity or a shared pin name.
+        comment_right = cols[1]
+        comment_edges = sorted({header_end, *(y for l, r, y in horizontal
+                                if header_end < y <= bottom+2 and l <= wcol+2 and r >= comment_right-2)})
         headers = [_headers(_inside(page['words'], a, b, top, header_end)) for a, b in zip(cols, cols[1:])]
         for y0, y1 in zip(edges, edges[1:]):
             if not 9 <= y1-y0 <= 42:
@@ -209,11 +215,108 @@ def wiring_rows(page):
             analog = '(' in channel
             group = ('a' if analog else 'd') + ('i' if ('I' in channel) else 'o')
             cells = [_cell(_inside(words, a, b, y0, y1)) for a, b in zip(cols, cols[1:])]
+            caption, caption_bounds = cells[0], [wcol, y0, comment_right, y1]
+            if analog:
+                merged = [(a, b) for a, b in zip(comment_edges, comment_edges[1:])
+                          if a <= y0+0.2 and b >= y1-0.2 and b-a <= 80]
+                if len(merged) == 1:
+                    a, b = merged[0]
+                    caption = _cell(_inside(words, wcol, comment_right, a, b))
+                    caption_bounds = [wcol, a, comment_right, b]
             yield dict(owner=owner, device=device, pin=pin['t'], channel=channel,
                        wire=wire['t'], drawing_wire=wire['t'], group=group,
                        page=page['page'], x=pin['x'], y=pin['y'], wire_x=wire['x'], wire_y=wire['y'],
                        ref_x=ref['x'], ref_y=ref['y'], ref_literal=ref['t'], row=[left, y0, right, y1],
                        literal=' '.join(filter(None, (pin['t'], wire['t'], *cells))),
-                       caption=cells[0], association='printed_table', explicit_reserve=cells[0].strip().casefold() in ('резерв', 'reserve'),
+                       caption=caption, caption_bounds=caption_bounds, association='printed_table',
+                       explicit_reserve=caption.strip().casefold() in ('резерв', 'reserve'),
                        connected_element=next((c for h, c in zip(headers, cells) if h in ('подкл.элемент', 'элементподкл.', 'connectedelement')), ''),
+                       sheet_reference=next((c for h, c in zip(headers, cells) if h in ('лист', 'sheet')), ''),
                        cells=cells)
+
+
+_POSITION = re.compile(r'\(\s*(?:поз\.|pos\.)\s*([^()]*)\)', re.I)
+_POSITION_MARK = re.compile(r'\b(?:поз\.|pos\.)', re.I)
+_POSITION_ID = re.compile(r'[0-9]{1,9}')
+_RESERVE = re.compile(r'\b(?:резерв\w*|reserve\w*|spare)\b', re.I)
+_FAMILIES = {
+    'conveyor': r'конвейер\w*|conveyors?',
+    'elevator': r'нори[яюие]\w*|bucket elevator',
+    'gate': r'шибер\w*|slide gate',
+    'crusher': r'дробил[к]\w*|crushers?',
+    'hopper': r'бункер\w*|hoppers?',
+    'silo': r'силос\w*|silos?',
+    'scalper': r'скальператор\w*|scalpers?',
+}
+_ROLES = {
+    'emergency_stop': r'аварийн\w*\s*стоп|emergency stop',
+    'local_stop': r'местн\w*\s*стоп|local stop',
+    'local_start': r'местн\w*\s*пуск|local start',
+    'motor_protection': r'защита двигателя|motor protection',
+    'drive_fault': r'авария пч|drive fault',
+    'drive_reset': r'сброс аварии пч|drive reset',
+    'speed_monitor': r'дкс|speed monitor',
+    'open_command': r'открыть|open command',
+    'close_command': r'закрыть|close command',
+    'open_feedback': r'открыт[ао]?|open feedback',
+    'close_feedback': r'закрыт[ао]?|closed feedback',
+}
+
+
+def _unique_label(patterns, text):
+    matches = [(key, m[0]) for key, pattern in patterns.items()
+               if (m := re.search(rf'\b(?:{pattern})\b', text, re.I))]
+    return matches[0] if len(matches) == 1 else ('', '')
+
+
+def mechanism_observations(rows, sha256):
+    """A position and a PLC signal are joined only inside a recognized printed row.
+
+    Element refs and sheet/zone links are evidence, not globally unique keys.
+    Separate observations are returned for repeated positions on different rows.
+    """
+    signals = defaultdict(set)
+    for row in rows:
+        if row.get('association') != 'printed_table':
+            continue
+        signals[(row['owner'], row['device'], row['channel'])].add((
+            _norm(row['wire']), _norm(row['caption']), _norm(row.get('connected_element', ''))))
+    for row in rows:
+        if row.get('association') != 'printed_table':
+            continue
+        caption = row['caption']
+        if row.get('explicit_reserve') or _RESERVE.search(caption):
+            continue
+        refs = [match[1].strip() for match in _POSITION.finditer(caption)]
+        malformed = len(refs) != len(_POSITION_MARK.findall(caption))
+        positions = list(dict.fromkeys(p for p in refs if _POSITION_ID.fullmatch(p)))
+        key = (row['owner'], row['device'], row['channel'])
+        if len(signals[key]) > 1:
+            status = 'conflicting_signal'
+        elif malformed or any(not _POSITION_ID.fullmatch(p) for p in refs) or len(positions) > 1:
+            status = 'ambiguous_position'
+        elif not positions:
+            status = 'unidentified_position'
+        else:
+            status = 'explicit_position'
+        # Quotes around a button label are a print convention. Do not reconstruct
+        # scrambled text or infer family from a mechanism in a nearby row.
+        text = re.sub(r'["«»]', ' ', caption)
+        text = ' '.join(text.split())
+        family, family_literal = _unique_label(_FAMILIES, text)
+        role, role_literal = _unique_label(_ROLES, text)
+        variant = ''
+        if family == 'elevator':
+            if re.search(r'\b(?:z[- ]образн\w*\s+нори\w*|нори\w*\s+z[- ]образн\w*)\b', text, re.I):
+                variant = 'z'
+            elif re.search(r'\b(?:обычн\w*\s+нори\w*|нори\w*\s+обычн\w*)\b', text, re.I):
+                variant = 'ordinary'
+        yield dict(position=positions[0] if status == 'explicit_position' else '',
+                   position_literals=refs, status=status, owner=row['owner'],
+                   device=row['device'], pin=row['pin'], channel=row['channel'], group=row['group'],
+                   wire=row['wire'], connected_element=row.get('connected_element', ''),
+                   sheet_reference=row.get('sheet_reference', ''), caption=caption,
+                   caption_bounds=row.get('caption_bounds'),
+                   family=family, family_literal=family_literal, role=role, role_literal=role_literal,
+                   variant=variant, page=row['page'], x=row['x'], y=row['y'], row=row['row'],
+                   literal=row['literal'], sha256=sha256)

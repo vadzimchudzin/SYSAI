@@ -133,7 +133,7 @@ def test_the_server_answers_in_pages(scheme, tmp_path):
                          capture_output=True, text=True, timeout=120, encoding="utf-8",
                          env={**os.environ, "SYSAI_DRAWING_CACHE": str(tmp_path / "c")}).stdout.splitlines()
     replies = [json.loads(x) for x in out]
-    assert replies[0]["result"]["serverInfo"] == {"name": "drawing-kit", "title": "Схемы и чертежи в PDF", "version": "1.4.0"}
+    assert replies[0]["result"]["serverInfo"] == {"name": "drawing-kit", "title": "Схемы и чертежи в PDF", "version": "1.5.0"}
     assert [t["name"] for t in replies[1]["result"]["tools"]] == TOOLS
     assert len(json.dumps(replies[1]["result"]["tools"], ensure_ascii=False)) < 7000     # the definitions stay small
     data = [json.loads(r["result"]["content"][0]["text"]) for r in replies[2:8]]
@@ -353,6 +353,24 @@ def test_private_bugry_observations_match_ground_truth_without_claiming_cabinets
         ('A2.7', 'A(I1+)', '37/3'), ('A2.7', 'B(I1-)', '38/3')}
     assert any(r['device'] == 'A1' and r['pin'] == 'I0' and r['connected_element'] == '1К1' for r in rows)
     assert all(r['owner'] == r['device'].split('.')[0] and r['page'] and r['row'] for r in rows)
+    observations = f['mechanism_observations']
+    joined = {(r['owner'], r['device'], r['pin'], r['wire'], r['position']) for r in observations
+              if r['status'] == 'explicit_position'}
+    audited_positions = {(r['device'], r['pin']): {p for v in r['variants']
+                         for p in v['mechanism_positions_literal']}
+                         for g in exact_slots for r in g['drawing_io']}
+    checked = [(device, pin, position) for _, device, pin, _, position in joined
+               if audited_positions.get((device, pin))]
+    assert len(checked) > 200
+    assert all(position in audited_positions[device, pin] for device, pin, position in checked)
+    assert len(joined) == 354
+    assert ('A2', 'A2', 'I0', '2-Х0', '50300') in joined
+    assert {(r['channel'], r['position'], r['wire']) for r in observations if r['group'] == 'ai'} == {
+        ('A(I0+)', '30410', '27/3'), ('B(I0-)', '30410', '28/3'),
+        ('A(I1+)', '30420', '37/3'), ('B(I1-)', '30420', '38/3')}
+    assert all(r['sha256'] == source['sha256'] for r in observations)
+    assert any(r['status'] == 'ambiguous_position' and '20001-20006' in r['position_literals']
+               and not r['position'] for r in observations)
     assert f['channels'] and f['mechanisms'] and f['inventory_status'] == 'needs_review' 
 
 
@@ -438,3 +456,49 @@ def test_module_blocks_do_not_pair_off_grid_refs_or_models_on_same_sheet(tmp_pat
     ], strokes={0: grid, 2: grid}, cad=False))
     found = drawkit.digest(drawkit.load(str(source)))['module_slots']
     assert [(r['page'], r['owner'], r['slot'], r['model']) for r in found] == [(1, 'A2', 6, 'TM3DQ16TK')]
+
+
+def test_mechanism_position_is_bound_to_its_printed_row_not_a_repeated_element(tmp_path):
+    grid = [(100, y, 510, y) for y in (100, 132, 152, 172, 192, 212, 232)]
+    grid += [(x, 100, x, 232) for x in (100, 153, 212, 400, 450, 510)]
+    headers = [(108, 119, 'Pin'), (163, 119, 'Wire'), (224, 119, 'Comment'),
+               (405, 119, 'Sheet'), (455, 119, 'Connected element')]
+
+    def page(owner, captions):
+        return [(111, 94, owner), *headers, *[(x, 148 + n*20, value)
+            for n, caption in enumerate(captions) for x, value in
+            [(115, f'I{n}'), (160, f'2-1X{n}'), (224, caption), (405, '8.7'), (455, 'X2:4')]]]
+
+    src = tmp_path / 'positions.pdf'
+    src.write_bytes(_pdf([
+        page('A1.1', ['Local stop conveyor (pos. 10110)', 'Reserve (pos. 90000)',
+                      'Conveyor (pos. 10111-10115)', 'A1.1', 'Conveyor (pos. 10120']),
+        page('A2.1', ['Motor protection conveyor (pos. 20220)']),
+        page('A1.1', ['Local stop conveyor (pos. 10110)']),
+        page('A3.1', ['Local stop conveyor (pos. 30330)']),  # Unruled page
+    ], strokes={0: grid, 1: grid, 2: grid}, cad=False))
+    item = drawkit.digest(drawkit.load(str(src)))
+    rows = item['mechanism_observations']
+    assert [(r['page'], r['owner'], r['pin'], r['status'], r['position']) for r in rows] == [
+        (1, 'A1', 'I0', 'explicit_position', '10110'),
+        (1, 'A1', 'I2', 'ambiguous_position', ''),
+        (1, 'A1', 'I3', 'unidentified_position', ''),
+        (1, 'A1', 'I4', 'ambiguous_position', ''),
+        (2, 'A2', 'I0', 'explicit_position', '20220'),
+        (3, 'A1', 'I0', 'explicit_position', '10110'),
+    ]
+    assert rows[0]['role'] == 'local_stop' and rows[0]['family'] == 'conveyor'
+    assert rows[0]['sheet_reference'] == '8.7' and rows[0]['connected_element'] == 'X2:4'
+    assert all(r['sha256'] == item['sha256'] for r in rows)
+
+
+def test_conflicting_pin_rows_and_explicit_elevator_variants():
+    base = dict(association='printed_table', owner='A1', device='A1.1', pin='I0', channel='I0',
+                group='di', wire='1X0', page=1, x=1, y=2, row=[0, 1, 2, 3], literal='printed row')
+    variants = [dict(base, caption='ДКС Z-образной нории (поз.10110)'),
+                dict(base, page=2, caption='ДКС обычной нории (поз.20220)'),
+                dict(base, device='A1.2', caption='ДКС нории (поз.30330)')]
+    rows = list(drawkit.drawtables.mechanism_observations(variants, 'test-sha'))
+    assert [r['status'] for r in rows] == ['conflicting_signal', 'conflicting_signal', 'explicit_position']
+    assert [r['position'] for r in rows] == ['', '', '30330']
+    assert [r['variant'] for r in rows] == ['z', 'ordinary', '']
