@@ -9,9 +9,9 @@ def test_real(client, net_on, monkeypatch, tmp_path):
     url='/hub/plc-library'
     monkeypatch.delenv('SYSAI_PLC_FAMILY_LIBRARY', raising=False)
     assert 'Библиотека не настроена' in client.get(url).text
-    path=Path('/home/user/plc-family-styles.json')
+    path=Path(os.environ.get('SYSAI_REAL_PLC_LIBRARY', '/home/user/plc-family-styles.json'))
     monkeypatch.setenv('SYSAI_PLC_FAMILY_LIBRARY', str(path))
-    monkeypatch.setenv('SYSAI_PLC_DEEP_EVIDENCE_REGISTRY','/home/user/plc-deep-operator-registry.json')
+    monkeypatch.setenv('SYSAI_PLC_DEEP_EVIDENCE_REGISTRY',os.environ.get('SYSAI_REAL_PLC_REGISTRY', '/home/user/plc-deep-operator-registry.json'))
     t=time.monotonic(); data=plc_library.read('family_list'); print('list seconds',time.monotonic()-t)
     rows=data['variants']; print('families',len({r['family'] for r in rows}),'variants',len(rows))
     assert rows and not data['generation_allowed'] and data['status']=='observed_unqualified'

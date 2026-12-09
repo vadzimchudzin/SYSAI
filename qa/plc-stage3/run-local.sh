@@ -24,6 +24,8 @@ python -m pytest -q -rs "${files[@]}" \
   tests/test_plc_mechanism_mcp.py tests/test_plc_mechanism_inventory.py \
   tests/test_plc_mechanism_scheme.py tests/test_plc_mechanism_binding.py \
   tests/test_plc_mechanism_behavior.py \
+  tests/test_plc_mechanism_deep_evidence.py tests/test_net_hub_plc_library.py \
+  tests/test_real_local_only.py \
   tests/test_net_hub_plc_mechanisms.py
 node --test agents/desktop/test/unit.test.js \
   agents/desktop/test/buildrecord-parity.test.js \
