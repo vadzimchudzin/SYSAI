@@ -167,6 +167,8 @@ def build(project_dir: str, name: str = '') -> dict:
         raise PackageError('в папках plc/, hmi/, docs/ нет результатов: собирать нечего')
     verdict = check(project_dir, pipeline, found)
     audit = []
+    ids = [str(u.get('id') or '').casefold() for u in pipeline['facts'].get('units') or []]
+    duplicate_units = len(ids) != len(set(ids))
     if 'build' not in plcstage.skipped(pipeline['facts']):
         units = plcstage.units_of(pipeline)
         for uid in ([u['id'] for u in units] if units else ['']):
@@ -199,7 +201,7 @@ def build(project_dir: str, name: str = '') -> dict:
     copied = {f['path']: f['sha256'] for f in files}
     audit = [dict(row, copied_match=copied.get(row['path']) == row['sha256']) for row in audit]
     expected = len(plcstage.units_of(pipeline)) or 1
-    if 'build' not in plcstage.skipped(pipeline['facts']) and (len(audit) != expected or not all(row['copied_match'] for row in audit)):
+    if 'build' not in plcstage.skipped(pipeline['facts']) and (duplicate_units or len(audit) != expected or len({row['path'] for row in audit}) != len(audit) or not all(row['copied_match'] for row in audit)):
         if not any(i['stage'] == 'build' for i in verdict['issues']):
             verdict['issues'].append(dict(stage='build', title=STAGE_TITLES['build'], state='problem',
                                          note='копия проекта не соответствует записи о чистой сборке'))

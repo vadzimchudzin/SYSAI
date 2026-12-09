@@ -199,3 +199,20 @@ def test_package_copy_must_match_compile_snapshot(tmp_path, monkeypatch):
     assert not got['ready']
     manifest = json.loads((root / got['folder'] / 'manifest.json').read_text(encoding='utf-8'))
     assert manifest['build_evidence'][0]['copied_match'] is False
+
+
+def test_duplicate_cabinet_ids_cannot_make_package_ready(tmp_path, monkeypatch):
+    root = _project(tmp_path)
+    _spec(root)
+    _mark_all_done(root)
+    original = plcstage.seen
+
+    def duplicated(path):
+        state = original(path)
+        state['facts']['units'] = [{'id': 'PLC1'}, {'id': 'plc1'}]
+        return state
+
+    monkeypatch.setattr(plcstage, 'seen', duplicated)
+    got = plcpackage.build(str(root))
+    assert not got['ready']
+    assert any(item['stage'] == 'build' for item in got['issues'])

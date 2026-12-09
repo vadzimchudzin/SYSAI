@@ -367,3 +367,17 @@ def test_named_project_must_match_controller_format_and_stay_inside_project(tmp_
         compiled(path)
         with pytest.raises(plcstage.StageError, match='не соответствует папке или формату'):
             plcstage.update(d, 'build', 'done', facts={'project_file': str(path)})
+
+
+def test_named_single_cabinet_refuses_other_cabinet(tmp_path):
+    project = _project(tmp_path, 'plc/Line-PLC2.project')
+    compiled(project)
+    facts = {'units': [{'id': 'PLC1', 'controller': 'TM241CE40R'}], 'project_file': 'plc/Line-PLC2.project'}
+    assert plcrecord.evidence(str(tmp_path), facts)['state'] == 'no_file'
+
+
+@pytest.mark.parametrize('bad', [{'source': []}, {'source': {}}, {'sha256': 'not-a-digest'}])
+def test_malformed_sidecar_fields_return_broken(tmp_path, bad):
+    project = _project(tmp_path)
+    compiled(project, **bad)
+    assert plcrecord.check(str(project))['state'] == 'broken'

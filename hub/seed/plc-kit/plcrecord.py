@@ -127,6 +127,10 @@ def unit_file(project_dir: str, facts: dict, unit: str = '') -> str:
             inside = False
         if not inside or not full.lower().endswith(allowed) or not target.lower().endswith(allowed):
             raise RecordError(f'project_file не соответствует папке или формату проекта контроллера: {named}')
+        uid = str(units[0].get('id') or '') if units else ''
+        ids = re.findall(r'(?<![A-Za-z0-9])PLC[0-9]+(?![A-Za-z0-9])', os.path.relpath(target, root), re.I)
+        if uid and any(other.casefold() != uid.casefold() for other in ids):
+            raise RecordError(f'project_file указывает на другой шкаф, а не {uid}: {named}')
         if not os.path.isfile(full):
             raise RecordError(f'факт project_file называет «{named}», а такого файла нет')
         rel = os.path.relpath(full, project_dir)
@@ -155,7 +159,7 @@ def check(path: str) -> dict:
         return {'state': 'missing', 'record': None}
     except (OSError, ValueError):
         return {'state': 'broken', 'record': None}
-    if not isinstance(rec, dict) or not isinstance(rec.get('sha256'), str) or not isinstance(rec.get('source'), str) or rec.get('source') not in SOURCES:
+    if not isinstance(rec, dict) or not isinstance(rec.get('sha256'), str) or not re.fullmatch(r'[0-9a-fA-F]{64}', rec['sha256'].strip()) or not isinstance(rec.get('source'), str) or rec.get('source') not in SOURCES:
         return {'state': 'broken', 'record': None}
     if rec.get('verdict') != 'clean':
         return {'state': 'not_clean', 'record': rec}
