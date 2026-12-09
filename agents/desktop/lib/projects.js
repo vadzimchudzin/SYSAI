@@ -174,23 +174,24 @@ function template(name) {
 // The fourth group is the program of the panel (choices.panels): EasyBuilder Pro and ONI Visual Studio. Nothing picked —
 // the program of the panel the materials name stands, marked «из материалов». The links are those of the program that
 // stands; a link the catalog says nothing about for it is greyed out as unknown, never as «cannot».
-function menuOf(u) {
+function menuOf(u, scope) {
   const ch = u && typeof u.choices === 'object' && u.choices ? u.choices : {};
   const program = u && u.program;
-  const langs = Array.isArray(ch.languages) && ch.languages.length ? ch.languages.filter((x) => LANGUAGES[x])
+  const advertised = Array.isArray(ch.languages) && ch.languages.length ? ch.languages.filter((x) => LANGUAGES[x])
     : PROGRAM_LANGUAGES[program] || [];
+  const langs = (PROGRAM_LANGUAGES[program] || []).filter((x) => advertised.includes(x));
   const langRec = langs.includes(ch.language_recommended) ? ch.language_recommended
     : langs.length > 1 && langs.includes(PROGRAM_RECOMMEND[program]) ? PROGRAM_RECOMMEND[program] : '';
   const prog = PROGRAM_TITLE[program] || 'среда контроллера';
   const language = !langs.length ? [] : Object.keys(LANGUAGES).map((value) => ({
     value, title: LANGUAGES[value], available: langs.includes(value), recommended: value === langRec,
-    chosen: u.language === value,
+    chosen: langs.includes(value) && u.language === value,
     why: langs.includes(value) ? '' : `${prog} — только ${langs.map((x) => LANGUAGES[x]).join(', ')}`,
   }));
   const envs = (Array.isArray(ch.panels) ? ch.panels : []).filter((x) => x && typeof x === 'object' && PANEL_PROGRAMS[x.id]);
   const named = envs.find((x) => x.materials === true);
   const standing = envs.some((x) => x.id === u.panel_program) ? u.panel_program : named ? named.id : '';
-  const panel = envs.map((x) => {
+  const panel = scope === 'plc' ? [] : envs.map((x) => {
     const ok = x.available !== false;
     return {
       // `chosen` — the program that stands; `picked` — the engineer picked it (it may stand by the materials alone)
@@ -202,14 +203,17 @@ function menuOf(u) {
   });
   const env = envs.find((x) => x.id === standing && x.available !== false);
   const listed = (list) => (Array.isArray(list) ? list.filter((x) => LINKS[x]) : []);
-  const links = env ? listed(env.links) : listed(ch.links);
+  // PLC scope never derives a protocol from a panel-program family.
+  const links = scope === 'plc' ? (u.panel && !u.panel_program ? listed(ch.links) : [])
+    : env ? listed(env.links) : listed(ch.links);
   const unknown = env ? listed(env.links_unknown) : [];
-  const wanted = env ? env.link_recommended : ch.link_recommended;
+  const wanted = scope !== 'plc' && env ? env.link_recommended : ch.link_recommended;
   const linkRec = links.includes(wanted) ? wanted : '';
-  const link = !links.length ? [] : Object.keys(LINKS).map((value) => ({
+  const link = !links.length && scope !== 'plc' ? [] : Object.keys(LINKS).map((value) => ({
     value, title: LINKS[value], available: links.includes(value), recommended: value === linkRec,
-    chosen: u.link === value,
-    why: links.includes(value) ? '' : unknown.includes(value)
+    chosen: links.includes(value) && u.link === value,
+    unconfirmed: !links.includes(value) && (scope === 'plc' || unknown.includes(value)),
+    why: links.includes(value) ? '' : scope === 'plc' ? 'совместимость для этого шкафа не подтверждена' : unknown.includes(value)
       ? `в каталоге не сказано, умеют ли панели ${PANEL_PROGRAMS[env.id]} ${LINKS[value]}`
       : 'не умеют контроллер и панель вместе',
   }));
@@ -278,7 +282,16 @@ function pipeline(dir) {
     .map((u, i) => ({ ...u, n: i + 1, title_short: `ПЛК ${i + 1}`, program_title: PROGRAM_TITLE[u.program] || '',
       link_title: LINKS[u.link] || u.link || '', language_title: LANGUAGES[u.language] || u.language || '',
       panel_program_title: PANEL_PROGRAMS[u.panel_program] || '' }))
-    .map((u) => ({ ...u, menu: menuOf(u) }));
+    .map((u) => {
+      const menu = menuOf(u, scope);
+      return { ...u, menu, ...(scope === 'plc' ? { panel_program_title: '',
+        link_title: (menu.link.find((x) => x.chosen) || {}).title || '',
+        language_title: (menu.language.find((x) => x.chosen) || {}).title || '' } : {}) };
+    });
+  if (scope === 'plc' && units.length) {
+    facts.link_title = units.length === 1 ? units[0].link_title : '';
+    facts.language_title = units.length === 1 ? units[0].language_title : '';
+  }
   if (units.length) facts.units = units; else delete facts.units;
   const order = ORDERS.includes(facts.order) ? facts.order : 'parallel';
   const multi = units.length > 1 ? units : [];
@@ -531,7 +544,8 @@ class Projects {
     const units = facts && Array.isArray(facts.units) ? facts.units : [];
     const i = units.findIndex((u) => u && typeof u === 'object' && String(u.id).toLowerCase() === String(unit || '').toLowerCase());
     if (i < 0) throw new ProjectsError(`нет контроллера ${unit} в решениях проекта`);
-    const menu = menuOf(units[i]);
+    if (key === 'panel' && facts.scope === 'plc') throw new ProjectsError('выбор среды панели не входит в PLC-этап');
+    const menu = menuOf(units[i], facts.scope);
     const item = menu[key].find((o) => o.value === value);
     if (!item) {
       throw new ProjectsError({ language: 'для этого контроллера меню языков ещё нет', link: 'такой связи в меню нет',

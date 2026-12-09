@@ -533,7 +533,7 @@ export class ProjectsView {
     const line = (m, key, label) => ((m[key] || []).length ? h('div', { class: 'pj-menu-row' }, h('span', { class: 'k', text: label }),
       h('div', { class: 'pj-tiles' }, ...m[key].map((o) => h('button', {
         class: `pj-tile${key === 'panel' ? ' pj-env' : ''}${o.chosen ? ' on' : ''}${o.available ? '' : ' off'}${o.recommended ? ' rec' : ''}`, type: 'button', disabled: !o.available,
-        title: o.available ? (o.chosen ? 'Выбрано' : 'Нажмите — выбрать') : `Нельзя: ${o.why}`,
+        title: o.available ? (o.chosen ? 'Выбрано' : 'Нажмите — выбрать') : o.unconfirmed ? `Не подтверждено: ${o.why}` : `Нельзя: ${o.why}`,
         onclick: () => pick(m, key, o),
       }, h('img', { src: picture(key, o), alt: '' }),
       h('span', { class: 'nm', text: o.title }), h('span', { class: 'sub', text: o.available ? note(o) : o.why }),

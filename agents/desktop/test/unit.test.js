@@ -4409,3 +4409,32 @@ test('«Компиляция» is done only while the record stands: the window 
   assert.equal((pane.match(/stageSaid\(/g) || []).length, 6);
   assert.ok(pane.includes('`Компиляция не подтверждена: ${card.why}. ${how}`'));
 });
+
+test('PLC-only choices reject panel editing, stale protocols and languages across cabinets', async () => {
+  const root = tmp();
+  try {
+    const projects = new Projects(root);
+    await projects.create('PLC scope', 'plc');
+    const dir = path.join(root, 'PLC scope');
+    const file = path.join(dir, 'pipeline.json');
+    const facts = { scope: 'plc', link: 'opcua', units: [
+      { id: 'A', program: 'machine_expert', panel: 'cMT3072X', choices: { links: ['opcua'], panels: [{ id: 'easybuilder', materials: true, links: ['modbus_tcp'] }] } },
+      { id: 'B', program: 'haiwell_happy', language: 'st', link: 'opcua', choices: { languages: ['ld', 'st'], panels: [{ id: 'oni', links: ['modbus_tcp'] }] } },
+      { id: 'C', program: 'machine_expert', panel: 'cMT3072X', panel_program: 'oni', link: 'modbus_tcp', choices: { links: ['modbus_tcp'] } },
+    ] };
+    fs.writeFileSync(file, JSON.stringify({ facts }));
+    const pl = projectPipeline(dir);
+    assert.equal(pl.facts.link_title, '');
+    for (const menu of pl.menus) assert.deepEqual(menu.panel, []);
+    assert.deepEqual(pl.menus[0].link.filter(x => x.available).map(x => x.value), ['opcua']);
+    for (const menu of pl.menus.slice(1)) assert.ok(menu.link.every(x => !x.available && !x.chosen && x.unconfirmed));
+    assert.equal(pl.menus[1].language.find(x => x.value === 'st').chosen, false);
+    await assert.rejects(projects.choose('PLC scope', 'B', 'language', 'st'), /только LD/);
+    await assert.rejects(projects.choose('PLC scope', 'A', 'panel', 'easybuilder'), /не входит/);
+    await assert.rejects(projects.choose('PLC scope', 'B', 'link', 'opcua'), /не подтверждена/);
+    await projects.choose('PLC scope', 'A', 'link', 'opcua');
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).facts.units.slice(1), facts.units.slice(1));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
