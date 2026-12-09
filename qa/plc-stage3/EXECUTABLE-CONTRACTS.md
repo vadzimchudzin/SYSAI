@@ -28,3 +28,13 @@ Run `bash qa/plc-stage3/run-local.sh` or supply the three operator evidence file
 Final local integrated run: 525 Python tests passed, two skipped, 37 subtests passed; 172 Desktop tests passed; one skill packaging test passed. The skips require company stand files and an opt-in private Hub smoke fixture. Separate source/extracted-bundle demo and stdio checks passed. Independent fixed-period differential checking previously matched 38,640 scans; it is not vendor execution.
 
 Next: qualified source-specific contracts, target physical mappings and actual vendor compilation/error feedback. No compiler or controller was invoked by this block.
+
+## Native Machine Expert assembly
+
+`plccontractnative.package(project, engineering, out_dir)` now assembles one native `.project` per ST contract controller using existing Machine Expert templates or the supported offline kit. Engineering metadata is keyed by unit ID and requires an actual CPU model, ordered modules and explicit BOOL channel bindings. Unit IDs are never treated as hardware models.
+
+Each native project is reopened and checked for hardware, program objects, tasks and supplied I/O bindings before publishing a new output directory. The manifest records template/native hashes, partial kit channel caveats, `assembly=offline_readback_verified` and `compilation=not_run`.
+
+This helper is not yet exposed as an agent MCP tool. Supplied I/O claims are checked but completeness against field drawings, electrical polarity, vendor opening/compilation and commissioning remain separate acceptance steps. Haiwell contract-to-LD lowering is not implemented. Existing Haiwell native authored-spec assembly does not establish contract equivalence.
+
+Focused integrated verification: 33 tests and 18 subtests passed, including 11 native assembly tests and two independent native ST units. These results supplement, rather than replace, the earlier full local runner.
