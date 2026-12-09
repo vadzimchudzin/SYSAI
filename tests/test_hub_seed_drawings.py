@@ -25,13 +25,19 @@ _WIDTH = {"-": 333, " ": 278, ".": 278, "(": 333, ")": 333, "I": 278, "F": 611, 
           "W": 944, "i": 222, "l": 222, "r": 333, "t": 278, "f": 278, "w": 722, "m": 833, "s": 500, "c": 500, "v": 500, "k": 500}
 
 
-def _pdf(pages, size=(1191, 842)) -> bytes:
+def _pdf(pages, size=(1191, 842), strokes=None, cad=True) -> bytes:
     """A PDF whose every character is placed on its own, as a CAD exports text: pages — [[(x, y_from_top, text)]]."""
     objs = ["<< /Type /Catalog /Pages 2 0 R >>", None, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
     kids = []
-    for words in pages:
-        ops = ["BT /F1 8 Tf"]
+    for index, words in enumerate(pages):
+        ops = [f"{x0} {size[1]-y0} m {x1} {size[1]-y1} l S"
+               for x0, y0, x1, y1 in (strokes or {}).get(index, [])]
+        ops.append("BT /F1 8 Tf")
         for x, y, text in words:
+            if not cad:
+                esc = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+                ops.append(f"1 0 0 1 {x:.2f} {size[1] - y:.1f} Tm ({esc}) Tj")
+                continue
             cx = x
             for ch in text:
                 if ch != " ":
@@ -127,7 +133,7 @@ def test_the_server_answers_in_pages(scheme, tmp_path):
                          capture_output=True, text=True, timeout=120, encoding="utf-8",
                          env={**os.environ, "SYSAI_DRAWING_CACHE": str(tmp_path / "c")}).stdout.splitlines()
     replies = [json.loads(x) for x in out]
-    assert replies[0]["result"]["serverInfo"] == {"name": "drawing-kit", "title": "Схемы и чертежи в PDF", "version": "1.3.1"}
+    assert replies[0]["result"]["serverInfo"] == {"name": "drawing-kit", "title": "Схемы и чертежи в PDF", "version": "1.4.0"}
     assert [t["name"] for t in replies[1]["result"]["tools"]] == TOOLS
     assert len(json.dumps(replies[1]["result"]["tools"], ensure_ascii=False)) < 7000     # the definitions stay small
     data = [json.loads(r["result"]["content"][0]["text"]) for r in replies[2:8]]
@@ -328,7 +334,26 @@ def test_private_bugry_observations_match_ground_truth_without_claiming_cabinets
             page = int(re.search(r'PDF page (\d+)', observation['locator'])[1])
             assert page in f['parts'][observation['model']]['pages']
             assert observation['ref'] in {r['ref'] for r in f['sheets'][page - 1]['component_refs']}
-    assert f['channels'] and f['mechanisms'] and f['inventory_status'] == 'needs_review'
+    exact_slots = manifest['bugry_551_01']['controller_groups']
+    expected = {r['ref']: r['model'] for g in exact_slots for r in g['modules']}
+    assert len(expected) == 14
+    assert {(r['ref'], r['model']) for r in f['module_slots']} == set(expected.items())
+    main = {r['ref']: r for r in f['module_slots'] if r['page'] in (67, 68)}
+    assert set(main) == set(expected)
+    assert main['A2.6']['block'] != main['A2.7']['block']
+    assert all(r['model_x'] > 0 and r['model_y'] > 0 and r['x'] > 0 and r['y'] > 0 and
+               r['owner'] == r['ref'].split('.')[0] for r in main.values())
+    rows = f['wiring_rows']
+    expected_io = {(r['device'], r['pin'], r['direction'].lower(), r['drawing_wire'])
+                   for g in exact_slots for r in g['drawing_io']}
+    digital = {(r['device'], r['pin'], r['group'], r['wire']) for r in rows if r['group'] in ('di', 'do')}
+    assert len(expected_io) == 480 and digital == expected_io
+    assert {(r['device'], r['channel'], r['wire']) for r in rows if r['group'] == 'ai'} == {
+        ('A2.7', 'A(I0+)', '27/3'), ('A2.7', 'B(I0-)', '28/3'),
+        ('A2.7', 'A(I1+)', '37/3'), ('A2.7', 'B(I1-)', '38/3')}
+    assert any(r['device'] == 'A1' and r['pin'] == 'I0' and r['connected_element'] == '1К1' for r in rows)
+    assert all(r['owner'] == r['device'].split('.')[0] and r['page'] and r['row'] for r in rows)
+    assert f['channels'] and f['mechanisms'] and f['inventory_status'] == 'needs_review' 
 
 
 def test_mixed_pdf_preserves_explicit_scope_slots_and_sparse_haiwell(tmp_path):
@@ -384,3 +409,32 @@ def test_prior_digest_schema_requires_rescan(scheme):
     digest['version'] = drawkit.DIGEST_VERSION - 1
     path.write_text(json.dumps(digest), encoding='utf-8')
     assert drawkit.read_digest(str(project)) == {}
+
+
+def test_ruled_io_table_requires_printed_reference_and_keeps_rows_distinct(tmp_path):
+    entries = [(108, 119, 'Pin'), (163, 119, 'Wire'), (224, 119, 'Comment'),
+               (115, 148, 'I0'), (160, 148, '2-1X0'), (225, 148, 'Reserve'),
+               (115, 168, 'I1'), (160, 168, '2-1X1'), (225, 168, 'Sensor')]
+    grid = [(100, y, 400, y) for y in (100, 132, 152, 172)]
+    grid += [(x, 100, x, 172) for x in (100, 153, 212, 400)]
+    source = tmp_path / 'grid.pdf'
+    source.write_bytes(_pdf([[*entries, (111, 94, 'A2.1')],
+                             [*entries, (415, 94, 'A9.1')],
+                             [*entries, (111, 94, 'A2.1'), (260, 94, 'A2.2')],
+                             [*entries, (111, 94, 'A2.1')]], strokes={0: grid, 1: grid, 2: grid}))
+    found = drawkit.digest(drawkit.load(str(source)))['wiring_rows']
+    assert [(r['page'], r['owner'], r['device'], r['pin'], r['wire'], r['explicit_reserve']) for r in found] == [
+        (1, 'A2', 'A2.1', 'I0', '2-1X0', True), (1, 'A2', 'A2.1', 'I1', '2-1X1', False)]
+
+
+def test_module_blocks_do_not_pair_off_grid_refs_or_models_on_same_sheet(tmp_path):
+    source = tmp_path / 'blocks.pdf'
+    grid = [(100, y, 260, y) for y in (100, 130, 158)]
+    grid += [(x, 100, x, 158) for x in (100, 260)]
+    source.write_bytes(_pdf([
+        [(109, 95, 'A2.6'), (120, 121, 'TM3DQ16TK'), (370, 121, 'TM3AI4'), (360, 95, 'A2.7')],
+        [(109, 95, 'A2.6'), (120, 121, 'TM3DQ16TK')],
+        [(270, 95, 'A2.6'), (120, 121, 'TM3DQ16TK')],
+    ], strokes={0: grid, 2: grid}, cad=False))
+    found = drawkit.digest(drawkit.load(str(source)))['module_slots']
+    assert [(r['page'], r['owner'], r['slot'], r['model']) for r in found] == [(1, 'A2', 6, 'TM3DQ16TK')]

@@ -17,11 +17,19 @@ import sys
 import zipfile
 from xml.etree.ElementTree import ParseError
 import json
+import importlib.util
 import os
 import re
 
+# Some legacy PLC callers load this file directly without adding its directory
+# to sys.path. Resolve the bundled table reader by path in both runtimes.
+_tables_spec = importlib.util.spec_from_file_location(
+    'sysai_drawing_tables', os.path.join(os.path.dirname(__file__), 'drawtables.py'))
+drawtables = importlib.util.module_from_spec(_tables_spec)
+_tables_spec.loader.exec_module(drawtables)
+
 MAX_PAGES = 400
-CACHE_VERSION = 10
+CACHE_VERSION = 13
 GAP = 0.45  # letters of one word stand closer than this part of their height
 # A designator of the scheme: optional number of the mechanism, letters of the kind, a number — 10KM1, 1SF3, QF2, HL1.
 # Kinds by GOST 2.710 as the schemes of the customer use them.
@@ -110,7 +118,7 @@ def _chars(tp, height: float) -> list:
     return out
 
 
-def _words(chars: list) -> list:
+def _words(chars: list, cell_cuts=()) -> list:
     """Characters standing on one line next to each other are a word: [{t, x, y, w, h}]."""
     rows = []  # [the middle of the line, its height, its characters]
     prev_by_index = {c[7]: c for c in chars}
@@ -123,6 +131,13 @@ def _words(chars: list) -> list:
                 and abs(c[5] - prev[5]) < 0.3 * prev[4]
                 and 0 <= c[1] - prev[1] <= prev[3] + 0.5 * prev[4]):
             return prev[2] + prev[4] / 2
+        # A CAD wire dash can be drawn low even though it sits between two
+        # consecutive source glyphs in the same ruled cell.
+        after = prev_by_index.get(c[7] + 1) if cell_cuts and c[0] in ('-', '–', '−') else None
+        if (prev and after and not c[6] and not after[6] and prev[0].isalnum() and after[0].isalnum()
+                and prev[1] < c[1] < after[1] and abs(after[2] - prev[2]) < 1
+                and prev[2] < c[2] < c[5] <= prev[5] and after[1] - prev[1] < 2 * prev[4]):
+            return prev[2] + prev[4] / 2
         return c[2] + c[4] / 2
 
     for c in sorted(chars, key=lambda c: (middle(c), c[1])):
@@ -134,13 +149,15 @@ def _words(chars: list) -> list:
         else:
             rows.append([mid, c[4], [c]])
     words = []
-    for _, _, row in rows:
+    for mid, _, row in rows:
         row.sort(key=lambda c: c[1])
         cur = [row[0]]
         for c in row[1:]:
             last = cur[-1]
             size = max(last[4], c[4], 3.0)
             split = c[6] and 0 < c[7] - last[7] <= 3  # a space of the file between these two
+            split = split or any(y0 <= mid <= y1 and last[1] + last[3]/2 < x <= c[1] + c[3]/2
+                                 for y0, y1, x in cell_cuts)
             if c[1] - (last[1] + last[3]) <= size * GAP and c[1] >= last[1] - 0.5 and not split:
                 cur.append(c)
             else:
@@ -174,10 +191,15 @@ def read_pages(path: str) -> list:
                 width, height = page.get_size()
                 tp = page.get_textpage()
                 try:
-                    words = _words(_chars(tp, height))
+                    chars = _chars(tp, height)
+                    words = _words(chars)
                 finally:
                     tp.close()
-                pages.append({'page': n + 1, 'width': round(width), 'height': round(height), 'words': words})
+                parsed = {'page': n + 1, 'width': round(width), 'height': round(height), 'words': words,
+                          'rules': drawtables.rules(page, height, words, pdfium.raw)}
+                if cuts := drawtables.cell_cuts(parsed):
+                    parsed['table_words'] = _words(chars, cuts)
+                pages.append(parsed)
             finally:
                 page.close()
     except pdfium.PdfiumError as exc:
@@ -498,7 +520,7 @@ def table(doc: dict, page_no: int) -> list:
 # designator, every channel with what stands on it, every model of hardware named on the sheets — and written into the
 # project (_work/drawing/scheme.json and a table per file). The agent then answers every question of the
 # specification from these files, all kinds of signals at once, and never walks the 60 sheets again.
-DIGEST_VERSION = 3
+DIGEST_VERSION = 4
 DIGEST_DIR = os.path.join('_work', 'drawing')
 DIGEST_FILE = 'scheme.json'
 # a model of hardware as the sheets write it: TM241CE40T, TM3DI32K, T60S0T, H40DI, cMT3072XH, ATV320U15N4B …
@@ -571,6 +593,7 @@ def digest(doc: dict, rel: str = '') -> dict:
     channels = []
     observations = []
     module_slots = []
+    wiring_rows = []
     scope_styles = {}
     contexts = []
     for page in doc['pages']:
@@ -586,6 +609,8 @@ def digest(doc: dict, rel: str = '') -> dict:
             scope_styles.setdefault(scope, []).extend((page['page'], style_id, w) for style_id, w in anchors)
         contexts.append((labels, cabinets, line_ids, scope, anchors))
         module_slots.extend(_slot_observations(page, lines))
+        module_slots.extend(drawtables.module_slots(page))
+        wiring_rows.extend(drawtables.wiring_rows(page))
     fallback = style == 'xy' and not any(c[0] for c in contexts)
     for page, sheet, (labels, cabinets, line_ids, scope, anchors) in zip(doc['pages'], sh['sheets'], contexts):
         # Sparse labels need evidence. Never transfer the convention across an unlabeled sheet,
@@ -623,7 +648,7 @@ def digest(doc: dict, rel: str = '') -> dict:
             'pages': sh['pages'], 'scans': sh['scans'], 'channel_style': style,
             'sheets': sh['sheets'], 'inventory_status': 'needs_review',
             'devices': observations, 'mechanisms': mech, 'with_drive': sum(1 for m in mech if m['drive']),
-            'channels': channels, 'module_slots': module_slots, 'with_device': sum(1 for c in channels if c.get('device')),
+            'channels': channels, 'module_slots': module_slots, 'wiring_rows': wiring_rows, 'with_device': sum(1 for c in channels if c.get('device')),
             'modules': sorted({m for r in sh['sheets'] for m in r['modules']}), 'parts': _parts(doc)}
 
 
