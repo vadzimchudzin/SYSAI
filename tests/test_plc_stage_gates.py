@@ -64,7 +64,7 @@ def synthetic_equipment_review(monkeypatch):
                     configuration_sha256='a' * 64, catalog_revision='b' * 64, claim_bundle_revision='c' * 64,
                     engineering_input_sha256='d' * 64, binding_sha256='e' * 64)
 
-    bridge = SimpleNamespace(review=review)
+    bridge = SimpleNamespace(review=review, verify_snapshot=lambda project_dir, *, reviews: True)
     monkeypatch.setitem(sys.modules, 'plcequipmentgate', bridge)
     return bridge, calls
 
@@ -467,7 +467,9 @@ def test_documented_equipment_identity_round_trips_through_unit_plan(tmp_path):
 
 
 @pytest.mark.parametrize('failure', ['missing_bridge', 'missing_bundle', 'incompatible', 'false_approval',
-                                    'missing_digest', 'exception', 'digest_changed', 'final_incompatible', 'mixed_bundles'])
+                                    'missing_digest', 'exception', 'digest_changed', 'final_incompatible', 'mixed_bundles',
+                                    'no_snapshot_helper', 'non_boolean_snapshot', 'missing_input_digest',
+                                    'invalid_binding_digest', 'final_binding_changed'])
 def test_equipment_delivery_fails_closed(tmp_path, monkeypatch, synthetic_equipment_review, failure):
     update, _ = fixtures(tmp_path, 2)
     for i in (1, 2):
@@ -493,11 +495,21 @@ def test_equipment_delivery_fails_closed(tmp_path, monkeypatch, synthetic_equipm
             result.pop('claim_bundle_revision')
         if failure == 'exception':
             raise ValueError('bad operator bundle')
+        if failure == 'missing_input_digest':
+            result.pop('engineering_input_sha256')
+        if failure == 'invalid_binding_digest':
+            result['binding_sha256'] = 'x' * 64
+        if failure == 'final_binding_changed' and len(calls) > 2:
+            result['binding_sha256'] = '9' * 64
         if failure == 'digest_changed' and len(calls) > 2:
             result['configuration_sha256'] = 'f' * 64
         return result
 
     bridge.review = review
+    if failure == 'no_snapshot_helper':
+        del bridge.verify_snapshot
+    if failure == 'non_boolean_snapshot':
+        bridge.verify_snapshot = lambda *a, **kw: 1
     if failure == 'missing_bridge':
         monkeypatch.setitem(sys.modules, 'plcequipmentgate', None)
     result = plcpackage.build(str(tmp_path))
@@ -507,5 +519,5 @@ def test_equipment_delivery_fails_closed(tmp_path, monkeypatch, synthetic_equipm
         assert output['plc_evidence_ready'] and not output['equipment_ready']
         assert not output['plc_ready'] and not output['hmi_allowed']
         assert any(issue['stage'] == 'equipment' for issue in output['issues'])
-    if failure in ('digest_changed', 'final_incompatible'):
+    if failure in ('digest_changed', 'final_incompatible', 'final_binding_changed'):
         assert [binding['unit'] for _, binding, _ in calls] == ['PLC1', 'PLC2', 'PLC1', 'PLC2']

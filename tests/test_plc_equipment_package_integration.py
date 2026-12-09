@@ -116,3 +116,32 @@ def test_equipment_bridge_keeps_package_draft(package_case, monkeypatch, failure
     assert not response['plc_ready'] and not response['equipment_ready'] and not response['hmi_allowed']
     if failure == 'incompatible':
         assert got['equipment_reviews'][1]['status'] == 'incompatible'
+
+
+@pytest.mark.parametrize('target', ['input', 'bundle', 'primary_artifact'])
+def test_final_all_cabinet_snapshot_catches_earlier_review_drift(package_case, monkeypatch, target):
+    project, bundle, snapshot, sources = package_case
+    original = bridge.review
+    count = 0
+
+    def review_then_change(project_dir, *, binding, unit):
+        nonlocal count
+        verdict = original(project_dir, binding=binding, unit=unit)
+        count += 1
+        if count == 4:
+            assert verdict['approved'] and binding['unit'] == 'PLC2'
+            if target == 'input':
+                sources['PLC1'].unlink()
+            elif target == 'bundle':
+                bundle.write_bytes(bundle.read_bytes() + b'\n')
+            else:
+                artifact = snapshot['claims'][0]['artifact_sha256']
+                (bundle.with_name(bundle.name + '.artifacts') / artifact).write_bytes(b'Changed')
+        return verdict
+
+    monkeypatch.setattr(bridge, 'review', review_then_change)
+    got = plcpackage.build(str(project))
+    assert count == 4  # two controlled MCP passes, then a common byte check
+    assert not got['ready'] and not got['equipment_ready'] and not got['plc_ready'] and not got['hmi_allowed']
+    assert got['plc_evidence_ready']
+    assert any('общий снимок' in i['note'] for i in got['issues'])

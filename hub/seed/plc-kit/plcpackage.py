@@ -138,6 +138,14 @@ def _equipment_snapshot(reviews):
     return [tuple(r.get(k) for k in ('unit', 'status', 'approved', *_EQUIPMENT_DIGESTS)) for r in reviews]
 
 
+def _equipment_snapshot_current(project_dir, reviews):
+    try:
+        bridge = importlib.import_module('plcequipmentgate')
+        return bridge.verify_snapshot(project_dir, reviews=[dict(row) for row in reviews]) is True
+    except Exception:
+        return False
+
+
 def check(project_dir: str, pipeline: dict, found: dict | None = None) -> dict:
     """The verdict: what is ready, what is open, what only the engineer can confirm."""
     facts = pipeline['facts']
@@ -287,6 +295,7 @@ def build(project_dir: str, name: str = '') -> dict:
                           and copied.get(g.get('spec_file', '').replace('_work/spec/', 'spec/')) == g.get('spec_sha256')
                           and any(row['path'] == g.get('file') and row['sha256'] == g.get('sha256') for row in audit)
                           for g in verdict['plc_gates'])
+    final_reviews = []
     if verdict['plc_ready']:
         final_reviews = _equipment_reviews(project_dir, pipeline)
         if _equipment_snapshot(final_reviews) != _equipment_snapshot(verdict['equipment_reviews']):
@@ -308,6 +317,12 @@ def build(project_dir: str, name: str = '') -> dict:
                        equipment_ready=False, equipment_reviews=[dict(r, status='needs_evidence', approved=False)
                                                                    for r in verdict['equipment_reviews']],
                        plc_gates=[dict(g, ready=False) for g in verdict['plc_gates']])
+    if verdict['equipment_ready'] and not _equipment_snapshot_current(project_dir, final_reviews):
+        reason = 'общий снимок оборудования изменился или больше недоступен до выпуска пакета'
+        verdict['issues'].append(dict(stage='equipment', title='Совместимость оборудования', state='problem', note=reason))
+        verdict.update(ready=False, status='черновик', equipment_ready=False, plc_ready=False, hmi_allowed=False,
+                       equipment_reviews=[dict(r, status='needs_evidence', approved=False, reason=reason)
+                                          for r in verdict['equipment_reviews']])
     report = _report(pname, verdict, files, now)
     with open(os.path.join(out, 'PACKAGE.md'), 'w', encoding='utf-8', newline='\n') as f:
         f.write(report)
