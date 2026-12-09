@@ -214,9 +214,18 @@ _XY = re.compile(r"(!)?(?:[\w]+\.)?([XY])(\d{1,4})$", re.IGNORECASE)
 
 
 def _xy(channel):
-    """«X12», «PLC.Y3», «!X5» (нормально замкнутый) -> ("X12", nc); иначе None (канал Schneider, пустой…)."""
+    """«X12», «PLC.Y3», «!X5» (нормально замкнутый) -> ("X12", nc); иначе None."""
     m = _XY.match(str(channel or "").strip())
     return (f"{m.group(2).upper()}{int(m.group(3))}", bool(m.group(1))) if m else None
+
+
+def _physical_channel(channel, key, area):
+    if channel is None or (isinstance(channel, str) and not channel.strip()):
+        return None
+    parsed = _xy(channel) if isinstance(channel, str) else None
+    if not parsed or parsed[0][0] != area or (area == "Y" and parsed[1]):
+        raise HawellError(f"{key}: ожидается физический канал {area}, получен {channel!r}")
+    return parsed
 
 
 def _controller(spec: dict) -> list:
@@ -258,19 +267,17 @@ def build(spec: dict) -> dict:
     for m in mechs:
         for side, area in (("in", "X"), ("out", "Y")):
             for name, ch in (m.get(side) or {}).items():
-                got = _xy(ch)
                 key = f"{side}:{m['id']}:{_norm(name)}"
                 if side == "in" and roles[str(m["id"])][_norm(name)] & _HMI_ROLES:
                     if ch not in (None, ""):
                         raise HawellError(f"{m['id']}.{name}: команда HMI — реле M, оставьте канал пустым")
                     continue
-                if str(ch or "").strip().startswith("!") or (
+                got = _physical_channel(ch, key, area)
+                if (got and got[1]) or (
                     side == "in" and "active_low" in roles[str(m["id"])][_norm(name)]
                 ):
                     nc.add(key)
                 if got:
-                    if got[0][0] != area:
-                        raise HawellError(f"{key}: ожидается канал {area}, получен {got[0]}")
                     addr.reserve(key, got[0])
     signal_ids = set()
     for sig in spec.get("signals") or []:
@@ -279,12 +286,10 @@ def build(spec: dict) -> dict:
             if key in signal_ids:
                 raise HawellError(f"повторяющийся id входа {sig['id']!r}")
             signal_ids.add(key)
-            got = _xy(sig.get("channel"))
-            if str(sig.get("channel") or "").strip().startswith("!"):
+            got = _physical_channel(sig.get("channel"), key, "X")
+            if got and got[1]:
                 nc.add(key)
             if got:
-                if got[0][0] != "X":
-                    raise HawellError(f"{key}: ожидается вход X, получен {got[0]}")
                 addr.reserve(key, got[0])
 
     # Входы: сначала каналы механизмов, потом отдельные сигналы спецификации — чтобы адреса не зависели от порядка
@@ -331,6 +336,14 @@ def _input_roles(spec, mech):
     inputs = [_norm(x) for x in (mech.get("in") or {})]
     if not all(inputs) or len(inputs) != len(set(inputs)):
         raise HawellError(f"{mid}: пустой или повторяющийся id входа")
+    declared = kind.get("in", [])
+    if not isinstance(declared, list) or any(not isinstance(item, str) or not item.partition(":")[0].strip()
+                                             for item in declared):
+        raise HawellError(f"{mid}: types.in — список имён входов")
+    for item in declared:
+        key = item.partition(":")[0].strip()
+        if key not in inputs:
+            raise HawellError(f"{mid}.{key}: отсутствует обязательный вход из types.in")
     explicit = {}
     for owner in (kind, mech):
         mapping = owner.get("input_roles", {})
@@ -361,8 +374,12 @@ def _input_roles(spec, mech):
     result = {}
     for key in inputs:
         role = explicit.get(key, _LEGACY_ROLES.get(key))
-        if role is None and key not in fault_names and key != "speed":
+        if role is None and key not in fault_names and not kind.get("pulse"):
+            if key == "speed":
+                raise HawellError(f"{mid}.speed: защита по скорости требует отдельной LD; "
+                                  "input_roles: monitor допустим только для наблюдения")
             raise HawellError(f"{mid}.{key}: неоднозначная роль — задайте input_roles")
+        # A declared pulse style is rejected before generation, after hardware address validation.
         selected = {role} if role else set()
         if key in fault_names:
             if role not in (None, "stop", "fault"):
@@ -441,9 +458,9 @@ def _build_logic(spec, mechs, roles, addr, nc, rungs, io_rows, notes):
             raise HawellError(f"{mid}: стиль fb/pins/pulse требует отдельной реализации Haiwell LD")
         selected = m.get("run", kind.get("run"))
         if selected is None:
-            selected = "run" if "run" in outs else outs[0] if len(outs) == 1 else None
+            selected = "run" if "run" in outs else None
         if (outs and (len(outs) != 1 or selected not in outs)) or (not outs and selected is not None):
-            raise HawellError(f"{mid}: нужен один однозначный выход привода; несколько выходов требуют отдельной LD")
+            raise HawellError(f"{mid}: нужен один выход привода run или явное назначение run; out={outs!r}")
         if outs:
             run[mid] = addr.by_signal[f"out:{mid}:{selected}"]
         else:
@@ -483,8 +500,6 @@ def _build_logic(spec, mechs, roles, addr, nc, rungs, io_rows, notes):
             lines += [contact("OR", key, desc) for key, desc in faults]
             lines.append(("OUT", latch, f"{titles[mid]}: авария"))
             add(inputs_block, f"{titles[mid]} — авария (защёлка)", lines)
-        if "speed" in roles[mid] and not roles[mid]["speed"]:
-            notes.append(f"{mid}: датчик скорости не участвует — для контроля вращения нужна отдельная реализация LD")
 
     def inhibits(mid, include_estops=True):
         lines = [contact("ANI", key, desc) for key, desc in stops[mid] + resets[mid]
