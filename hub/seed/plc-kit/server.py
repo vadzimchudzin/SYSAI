@@ -38,11 +38,14 @@ import plctpl  # noqa: E402
 import mekit  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.19.1"
+VERSION = "2.20.0"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
 INSTRUCTIONS = (
+    "Приём материалов ПЛК: drawing-kit draw_project → plc_intake_start → карточки шкафов; "
+    "plc_intake_read читает сохранённые карточки, plc_intake_clarify записывает один ответ инженера из текущей карточки. "
+    "Это не проверка безопасности, не разрешение на генерацию, компиляцию или подключение. "
     "Программа ПЛК (Machine Expert / CODESYS, ST). Читать: plc_info → plc_pous → plc_pou; переменные и адреса — "
     "plc_variables, plc_addresses; теги для панели по Modbus — plc_hmi_tags; как проект построен — plc_style. "
     "Создавать: написать папку файлов .st (plc_export_st показывает пример на готовом проекте), проверить plc_check, "
@@ -78,7 +81,40 @@ def _rw(name, title, description, props, required):
     return t
 
 
-TOOLS = [
+INTAKE_PROJECT = {"type": "string", "minLength": 1, "description": "Папка проекта с загруженными materials/"}
+INTAKE_UNIT = {"type": "string", "minLength": 1, "description": "Точный id шкафа из текущей карточки приёма"}
+INTAKE_SNAPSHOT = {"type": "string", "minLength": 1, "description": "Точный snapshot текущей карточки приёма"}
+INTAKE_ANSWERS = {
+    "type": "object",
+    "description": "Одно решение инженера из текущей карточки: язык или ответ на её открытый вопрос",
+    "oneOf": [
+        {"properties": {"language": {"type": "string", "enum": ["st", "ld"]}},
+         "required": ["language"], "additionalProperties": False},
+        {"properties": {"question": {"type": "string", "minLength": 1},
+                        "answer": {"type": ["array", "integer"], "items": {"type": "string"}}},
+         "required": ["question", "answer"], "additionalProperties": False},
+    ],
+}
+INTAKE_TOOLS = [
+    _rw("plc_intake_start", "Приём материалов ПЛК",
+        "По полному актуальному индексу draw_project создать отдельные карточки шкафов. Сначала вызовите "
+        "drawing-kit draw_project для той же папки. Проверяет точные байты загруженных материалов. "
+        "Не разрешает генерацию, компиляцию, подключение или HMI.",
+        {"project_dir": INTAKE_PROJECT}, ("project_dir",)),
+    _ro("plc_intake_read", "Карточки шкафов ПЛК",
+        "Прочитать сохранённые карточки, источники и вопросы. Если материалы изменились, статус stale: "
+        "снова вызовите draw_project и plc_intake_start. Старые карточки не использовать для ответов.",
+        {"project_dir": INTAKE_PROJECT}, ("project_dir",)),
+    _rw("plc_intake_clarify", "Ответ инженера по шкафу ПЛК",
+        "Сохранить только явно полученное решение инженера для точного id шкафа и snapshot карточки. "
+        "Не записывает свободные факты, не принимает утверждение готовности и не подтверждает оборудование.",
+        {"project_dir": INTAKE_PROJECT, "unit": INTAKE_UNIT, "snapshot": INTAKE_SNAPSHOT, "answers": INTAKE_ANSWERS},
+        ("project_dir", "unit", "snapshot", "answers")),
+]
+INTAKE_SCHEMAS = {t["name"]: t["inputSchema"] for t in INTAKE_TOOLS}
+
+
+TOOLS = INTAKE_TOOLS + [
     _ro("plc_mechanism_plan_review", "Проверка привязок механизмов",
         "Проверить закреплённые контракты поведения, точки I/O и связи всего проекта. "
         "Профиль имён не является контрактом поведения. Не разрешает генерацию.",
@@ -1139,7 +1175,45 @@ def _missing(name, args):
     return f"инструменту {name} нужны параметры: {said}"
 
 
+def _call_intake(name, args):
+    schema = INTAKE_SCHEMAS[name]
+    if not isinstance(args, dict):
+        return _text("Нужен объект параметров приёма ПЛК.", True)
+    if said := _missing(name, args):
+        return _text(said, True)
+    if extra := set(args).difference(schema["properties"]):
+        return _text(f"Лишние параметры приёма ПЛК: {', '.join(sorted(extra))}.", True)
+    for key, prop in schema["properties"].items():
+        if prop["type"] == "string" and (not isinstance(args[key], str) or not args[key].strip()):
+            return _text(f"Нужна непустая строка: {key}.", True)
+    if name == "plc_intake_clarify":
+        answer = args["answers"]
+        if not isinstance(answer, dict) or set(answer) not in ({"language"}, {"question", "answer"}):
+            return _text('Нужен один ответ инженера: {"language": "st"} или {"question": "ключ", "answer": значение}.', True)
+        if "language" in answer and answer["language"] not in ("st", "ld"):
+            return _text("В answers.language нужен код st или ld из текущей карточки.", True)
+        if "question" in answer:
+            value = answer["answer"]
+            if (not isinstance(answer["question"], str) or not answer["question"].strip()
+                    or not (type(value) is int or (isinstance(value, list) and all(isinstance(x, str) for x in value)))):
+                return _text("В answers нужны ключ открытого вопроса и допустимый ответ из карточки.", True)
+    import plcintake  # server startup/listing does not load the intake implementation
+
+    try:
+        if name == "plc_intake_start":
+            result = plcintake.start(args["project_dir"], prepared=True)
+        elif name == "plc_intake_read":
+            result = plcintake.read(args["project_dir"])
+        else:
+            result = plcintake.clarify(args["project_dir"], args["unit"], args["snapshot"], args["answers"])
+    except (plcintake.IntakeError, plcstage.StageError, plcunits.UnitError, OSError) as exc:
+        return _text(str(exc), True, {"status": "error", "error": str(exc)})
+    return _text(_json(result), data=result)
+
+
 def _call(name, args):
+    if name in INTAKE_SCHEMAS:
+        return _call_intake(name, args)
     if name in (plccontracttools.VALIDATE, plccontracttools.TRACE, plccontracttools.DRAFT,
                 plccontracttools.PLAN_REVIEW):
         text, error, data = plccontracttools.call(name, args)

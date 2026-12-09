@@ -2,13 +2,25 @@
 name: plc-kit
 kind: mcp
 description: Читает, проверяет и собирает программу ПЛК Schneider Machine Expert / CODESYS на языках ST и LD без Machine Expert — в том числе сам файл .project (читает любой и пишет настоящий из папки ST и шаблона), программы, блоки, переменные, адреса Modbus, каналы ввода-вывода, теги для панели (Modbus и OPC UA), стиль проекта, PLCopen XML; спецификация объекта и программа по ней; решает связь панели и контроллера по моделям из ТЗ и ведёт этапы проекта «под ключ». Экраны панели — не здесь: ONI это oni-project, EasyBuilder это ebpro-cmtp, Haiwell Happy это haiwell-happy.
-version: 2.19.1
+version: 2.20.0
 run: python server.py
 platform: any
-tools: plc_info, plc_pous, plc_pou, plc_variables, plc_addresses, plc_hmi_tags, plc_tag_check, plc_check, plc_style, plc_style_save, plc_style_list, plc_style_show, plc_link, plc_package, plc_stage_update, plc_spec_new, plc_spec_check, plc_generate, plc_export_st, plc_build, plc_formats, hw_panel, hw_plc, plc_channels, plc_templates, me_devices, plc_units, hw_modules, plc_export, plc_project_build, plc_project_template, plc_io, plc_io_list, plc_refs_build, plc_refs_find, plc_refs_show, plc_io_map, plc_findings, plc_mechanism_plan_review, plc_mechanism_save_draft
+tools: plc_info, plc_pous, plc_pou, plc_variables, plc_addresses, plc_hmi_tags, plc_tag_check, plc_check, plc_style, plc_style_save, plc_style_list, plc_style_show, plc_link, plc_package, plc_stage_update, plc_spec_new, plc_spec_check, plc_generate, plc_export_st, plc_build, plc_formats, hw_panel, hw_plc, plc_channels, plc_templates, me_devices, plc_units, hw_modules, plc_export, plc_project_build, plc_project_template, plc_io, plc_io_list, plc_refs_build, plc_refs_find, plc_refs_show, plc_io_map, plc_findings, plc_intake_start, plc_intake_read, plc_intake_clarify, plc_mechanism_plan_review, plc_mechanism_save_draft
 requires: python>=3.11
 ---
 # ПЛК: Machine Expert / CODESYS, языки ST и LD
+
+## Приём материалов ПЛК
+
+Сначала `drawing-kit: draw_project {project_dir}` по всей папке `materials/`, без параметра `files`.
+Для работы с PDF локальный Python, запускающий **drawing-kit**, должен иметь `pypdfium2`.
+`plc_intake_start {project_dir}` читает полный сохранённый индекс (формат 2 или новее) и проверяет его по SHA-256
+точных входных файлов; PDF не переизвлекает. `plc_intake_read {project_dir}` повторно открывает сохранённые
+карточки; `stale` означает, что надо повторить `draw_project` и `plc_intake_start`.
+`plc_intake_clarify {project_dir, unit, snapshot, answers}` принимает только решение для текущей карточки, например
+`answers: {language: "ld"}` или `{question: "ключ из карточки", answer: [...]}` с модулями в порядке шины.
+Прочитайте новые карточки после каждого ответа. `ready` означает только результат приёма, не разрешение на
+создание программы, проверку оборудования, компиляцию, подключение или HMI.
 
 Читает:
 
