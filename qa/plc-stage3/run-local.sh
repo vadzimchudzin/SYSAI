@@ -26,6 +26,9 @@ python -m pytest -q -rs "${files[@]}" \
   tests/test_plc_mechanism_behavior.py \
   tests/test_plc_mechanism_deep_evidence.py tests/test_net_hub_plc_library.py \
   tests/test_real_local_only.py \
+  tests/test_plc_executable_contracts.py tests/test_hub_seed_plc_contract_gen.py \
+  tests/test_hub_seed_plc_contract_plan.py tests/test_plc_executable_tools.py \
+  tests/test_plc_executable_demo.py \
   tests/test_net_hub_plc_mechanisms.py
 node --test agents/desktop/test/unit.test.js \
   agents/desktop/test/buildrecord-parity.test.js \
