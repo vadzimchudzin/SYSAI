@@ -1070,20 +1070,6 @@ function prompts(info) {
       + 'Machine Expert на этом ПК; есть — me_build по файлу проекта из plc (src_dir: _work/st), ошибки разбери по файлу и '
       + 'строке, исправь, собери проект заново и компилируй снова до нуля ошибок; ноль — отметь этап «Компиляция» '
       + 'готовым. Machine Expert нет — скажи мне, я скомпилирую в самой программе.',
-    // «Подключиться к контроллеру»: только смотреть — найти и прочитать, ничего не загружать
-    connect: `Проект «${info.name}», навык plc-project. ${where}\nПодключись к контроллеру этого проекта только на `
-      + 'чтение: найди его в сети (me_scan, если есть Machine Expert, иначе plc_scan), покажи, что отвечает, и прочитай '
-      + 'переменные панели (plc_read по _work/hmi/tags.csv или me_online с read). Ничего не загружай, не пускай и не '
-      + 'останавливай; адреса нет — спроси меня.',
-    // «Загрузить в контроллер» (Machine Expert): the engineer pressed the button and said yes in the window's own
-    // question — that is the explicit «загружай» me_online asks for before confirm: true. Only this download.
-    upload: `Проект «${info.name}», навык plc-project. ${where}\nЗагрузи программу ПЛК в контроллер на стенде. Я, инженер, `
-      + 'нажал «Загрузить в контроллер» и подтвердил загрузку в окне: это моё «загружай» для одной загрузки этого проекта. '
-      + 'Порядок: me_find — есть ли Machine Expert на этом ПК (нет — скажи, я загружу из самой программы: Online → Login → '
-      + 'загрузка); me_scan — найди контроллер, покажи мне имя, адрес и модель и сверь модель с контроллером проекта '
-      + '(не та — ничего не загружай, спроси); me_online {file: проект из plc, download: true, confirm: true}; запускать '
-      + '(start) — только если я скажу отдельно. После загрузки прочитай переменные панели (read по plc_hmi_tags) и '
-      + 'запиши итог в pipeline (plc_stage_update build, note: куда загружено и когда).',
     // «Завершить»: the work is done — the documents first, then the question about the archive (the window asks it)
     finish: `Проект «${info.name}», навык plc-project. ${where}\nЯ завершаю проект: составь документацию по навыку `
       + 'project-docs — руководство пользователя и технический паспорт по образцу из materials (нет образца — спроси меня, '

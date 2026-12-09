@@ -8,7 +8,7 @@
 import { choiceText } from './autotext.mjs';
 import { h, icon, clear, size, when, basename, kindIcon } from './dom.js';
 import { openMenu, toast } from './ui.js';
-import { decisions, compileCards, workBeforeDocs, uploadCard, finishCard, pipelineViewStamp, compiledAnswer, stageSaid } from './decisions.mjs';
+import { decisions, compileCards, workBeforeDocs, uploadCards, finishCard, pipelineViewStamp, compiledAnswer, stageSaid } from './decisions.mjs';
 
 const api = window.sysai;
 const STATE_TEXT = { todo: 'не начат', work: 'идёт', done: 'готов', problem: 'нужен инженер' };
@@ -230,7 +230,7 @@ export class ProjectsView {
       toast(`Не удалось определить программы: ${err.message}`, 'err');
       return { error: err.message || String(err) };
     });
-    clear(this.el).append(bar, this._pipeline(info), this._menu(info), equipmentCards(info.pipeline?.equipmentCards), this._decisions(info, plan), this._compile(info, plan), this._upload(info, plan), this._where(info, plan),
+    clear(this.el).append(bar, this._pipeline(info), this._menu(info), equipmentCards(info.pipeline?.equipmentCards), this._decisions(info, plan), this._compile(info, plan), this._upload(info), this._where(info, plan),
       this._openers(info), this._actions(info), list);
     this._drop(list);
     if (!info.materials.length) {
@@ -311,7 +311,7 @@ export class ProjectsView {
         h('span', { class: 'arr', text: '→' }),
         side.ready
           ? h('button', { class: 'prog', title: `${side.vendor}: ${side.serves}\n${side.file}\nНажмите — открыть в программе`,
-            onclick: () => this.openIn({ id: side.id, title: side.program, file: side.file }) },
+            onclick: () => this.openIn(side.open || { id: side.id, title: side.program, file: side.file }, info.name) },
           h('img', { src: `img/format-${side.id}.svg`, alt: '' }),
           h('span', { text: side.program }))
           : h('span', { class: 'prog none', text: 'программы пока нет' }),
@@ -330,7 +330,8 @@ export class ProjectsView {
         box.hidden = false;
         return;
       }
-      box.append(row(env.plc || { what: 'ПЛК' }), row(env.hmi || { what: 'Экраны' }));
+      const ctl = info.controllerCards?.[0];
+      box.append(row({ ...env.plc, what: 'ПЛК', ...ctl, ready: Boolean(ctl?.open), file: ctl?.open?.file }), row(env.hmi || { what: 'Экраны' }));
       if (env.link) box.append(h('div', { class: 'pj-where-note', text: `Связь: ${String(env.link).toUpperCase()}` }));
       if (!(env.plc && env.plc.fact) || !(env.hmi && env.hmi.fact)) {
         box.append(h('div', { class: 'pj-where-hint', text: 'Скажите агенту, что за железо: «контроллер M241, панель cMT3072X, 1024×768» — '
@@ -344,8 +345,9 @@ export class ProjectsView {
   _openers(info) {
     const row = h('div', { class: 'pj-open' });
     row.append(h('span', { class: 'pj-open-hint', text: 'Открыть в программе' }));
-    api.apps.detect(info.path).then((list) => {
-      if (!list || !list.length) {
+    api.apps.detect(info.path).then((detected) => {
+      const list = (detected || []).filter((a) => a.kind !== 'plc');
+      if (!list.length) {
         row.remove();
         return;
       }
@@ -361,9 +363,11 @@ export class ProjectsView {
     return row;
   }
 
-  async openIn(a) {
+  async openIn(a, projectName = this.info?.name) {
     try {
-      const res = await api.apps.open(a.id, a.file);
+      const res = a.controllerRequest
+        ? await api.projects.openController(projectName, a.controllerRequest)
+        : await api.apps.open(a.id, a.file);
       if (res && res.clipboard) {
         toast(res.auto
           ? `${a.title} открыт, вставка отправлена. Если текст не появился — F7, Ctrl+V, F9.`
@@ -463,7 +467,7 @@ export class ProjectsView {
       // The plan failed: there is no environment to lean on. An empty one would claim the project file
       // does not exist yet — the reason lives in the where-block, with a way to retry.
       if (!plan || plan.error) return;
-      const cards = compileCards(info.pipeline, (plan && plan.environment) || {});
+      const cards = compileCards(info.pipeline, { ...plan.environment, controllers: info.controllerCards });
       if (!cards.length) return;
       for (const card of cards) box.append(this._compileOne(info, card));
       box.hidden = false;
@@ -474,7 +478,8 @@ export class ProjectsView {
   _compileOne(info, card) {
     const unitAsk = card.unit && info.prompts && info.prompts.units && info.prompts.units[card.unit];
     const send = (what, label) => {
-      if (!unitAsk) return this.ask(what);
+      if (!card.unit) return this.ask(what);
+      if (!unitAsk) return;
       if (!unitAsk[what] || !this.hooks.ask) return;
       this.hooks.ask(unitAsk[what], { name: info.name, path: info.path, label: `${card.title}: ${label}` });
     };
@@ -494,11 +499,11 @@ export class ProjectsView {
     const hint = card.why ? `Компиляция не подтверждена: ${card.why}. ${how}` : how;
     return h('div', { class: `pj-compile-unit${card.unit ? ' multi' : ''}` },
       h('div', { class: 'pj-compile-q' },
-        card.open ? h('button', { class: 'logo-btn', type: 'button', title: `Открыть в ${card.open.title}`, onclick: () => this.openIn(card.open) }, logo) : logo,
+        card.open ? h('button', { class: 'logo-btn', type: 'button', title: `Открыть в ${card.open.title}`, onclick: () => this.openIn(card.open, info.name) }, logo) : logo,
         h('div', {}, h('b', { text: head }), card.name ? h('span', { class: 'pj-compile-name', text: card.name }) : null,
           h('span', { text: hint }))),
       h('div', { class: 'pj-compile-acts' },
-        card.open ? h('button', { class: 'open-app', onclick: () => this.openIn(card.open) },
+        card.open ? h('button', { class: 'open-app', onclick: () => this.openIn(card.open, info.name) },
           h('img', { src: `img/format-${card.open.id}.svg`, alt: '' }), h('span', { text: `Открыть ${card.open.title}` })) : null,
         unitAsk && unitAsk.compileHere ? h('button', { class: 'btn sm', onclick: () => send('compileHere', 'скомпилировать здесь') },
           icon('play', 'sm'), h('span', { text: 'Скомпилировать здесь' })) : null,
@@ -583,33 +588,17 @@ export class ProjectsView {
         } }, h('span', { text: 'Далее' }), icon('chevR', 'sm'))));
   }
 
-  // «Загрузить в контроллер»: after the compilation. The window asks the engineer first (a native question: the
-  // controller stops, people may be next to the machine), then the agent loads through Machine Expert.
-  _upload(info, planned) {
-    const box = h('div', { class: 'pj-compile', hidden: true });
-    planned.then((plan) => {
-      if (!plan || plan.error) return;
-      const card = uploadCard(info.pipeline, (plan && plan.environment) || {});
-      if (!card) return;
-      const go = async () => {
-        const ask = await api.ui.confirm({
-          kind: 'warning', title: 'Загрузить в контроллер',
-          message: `Загрузить программу проекта «${info.name}» в контроллер?`,
-          detail: 'Агент найдёт контроллер в сети, сверит модель с проектом и загрузит программу через Machine Expert. '
-            + 'Контроллер остановится на время загрузки. Запускать его агент не будет без вашего отдельного слова.\n\n'
-            + 'Убедитесь, что рядом с оборудованием никто не работает.',
-          buttons: ['Отмена', 'Загрузить'], defaultId: 0, cancelId: 0,
-        }).catch(() => ({ response: 0 }));
-        if (ask.response === 1) this.ask('upload');
-      };
-      box.append(h('div', { class: 'pj-compile-q' }, icon('play', 'sm'),
-        h('div', {}, h('b', { text: 'Скомпилировано — загрузить в контроллер?' }), h('span', { text: card.why }))),
-      h('div', { class: 'pj-compile-acts' },
-        card.can ? h('button', { class: 'btn sm primary', onclick: go }, icon('play', 'sm'), h('span', { text: 'Загрузить в контроллер' })) : null,
-        card.open ? h('button', { class: 'open-app', onclick: () => this.openIn(card.open) },
+  _upload(info) {
+    const cards = uploadCards(info.pipeline, info.controllerCards);
+    const box = h('div', { class: 'pj-compile', hidden: !cards.length });
+    for (const card of cards) {
+      const label = [card.title, card.name, card.program, card.language.toUpperCase()].filter(Boolean).join(' · ');
+      box.append(h('div', { class: 'pj-compile-unit' },
+        h('div', { class: 'pj-compile-q' }, icon('globe', 'sm'),
+          h('div', {}, h('b', { text: label || 'Подключение к контроллеру' }), h('span', { text: card.why }))),
+        card.open ? h('button', { class: 'open-app', onclick: () => this.openIn(card.open, info.name) },
           h('img', { src: `img/format-${card.open.id}.svg`, alt: '' }), h('span', { text: `Открыть в ${card.open.title}` })) : null));
-      box.hidden = false;
-    });
+    }
     return box;
   }
 

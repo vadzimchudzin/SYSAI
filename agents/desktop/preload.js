@@ -114,6 +114,7 @@ contextBridge.exposeInMainWorld('sysai', {
   projects: {
     list: () => call('projects:list'),
     create: (name, scope) => call('projects:create', name, scope),
+    openController: (name, request) => call('projects:open-controller', name, request),
     info: (name) => call('projects:info', name),
     add: (name, paths) => call('projects:add', name, paths),
     tidy: (name) => call('projects:tidy', name),

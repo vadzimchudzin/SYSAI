@@ -22,6 +22,7 @@ const files = require('./lib/files');
 const storage = require('./lib/storage');
 const convExport = require('./lib/export');
 const { storageFiles } = require('./lib/projects');
+const controllerActions = require('./lib/controller-actions');
 const { Projects, prompts: projectPrompts, STAGES: projectStages, UNIT_STAGES: projectUnitStages } = require('./lib/projects');
 const shortcuts = require('./lib/shortcuts');
 const { Bridge } = require('./lib/bridge');
@@ -1182,7 +1183,19 @@ function ipc() {
     // several controllers: the stages plc, build, hmi are asked for one controller at a time
     const unitStages = Object.fromEntries(((info.pipeline && info.pipeline.units) || []).map((u) => [u.id,
       Object.fromEntries(projectUnitStages.map((key) => [key, stage(key, u.id)]))]));
-    return { ...info, prompts: { ...pr, stages: Object.fromEntries(projectStages.map(([key]) => [key, stage(key)])), unitStages } };
+    return { ...info, controllerCards: controllerActions.controllerCards(info.path, info.pipeline), prompts: { ...pr, stages: Object.fromEntries(projectStages.map(([key]) => [key, stage(key)])), unitStages } };
+  });
+  handle('projects:open-controller', async (name, request) => {
+    const info = await projects.info(String(name || ''));
+    const initial = controllerActions.verifiedOpen(info.path, info.pipeline, request);
+    const exe = await appExe(initial.id);
+    // Selecting an installed IDE can take time. Re-read project and bytes after the dialog.
+    const latest = await projects.info(String(name || ''));
+    const open = controllerActions.verifiedOpen(latest.path, latest.pipeline, request);
+    startApp(exe, [open.file]);
+    const result = { id: open.id, file: open.file, exe, clipboard: false, auto: true };
+    watchCompile(result);
+    return result;
   });
   handle('projects:add', (name, paths) => projects.add(String(name || ''), Array.isArray(paths) ? paths.map(need) : []));
   handle('projects:tidy', (name) => projects.tidy(String(name || '')));
