@@ -4,6 +4,8 @@ from pathlib import Path
 import sys
 
 import plccontractgen
+import plccontractplan
+import plcmechanisms
 
 
 def _runtime():
@@ -55,9 +57,26 @@ _TASK = _object(name=_STR, program=_STR, period_ms={**_POSITIVE, 'maximum': 2147
 _PROJECT = _object(controllers=_array(_object(id=_STR, target={'enum': ['Machine Expert']},
                                               language={'enum': ['ST']}, tasks=_array(_TASK))))
 
+_PORT_REF = {'oneOf': [_object(role=_STR), _object(offline=_STR)]}
+_PORT_GROUP = dict(type='object', additionalProperties=_PORT_REF)
+_PLAN_INPUTS = _object(Mode=_object(offline=_STR), Restart=_object(offline=_STR),
+                       ManualStart=_PORT_REF, AutoStart=_PORT_REF, Reset=_PORT_REF,
+                       stops=_PORT_GROUP, permits=_PORT_GROUP, faults=_PORT_GROUP)
+_PLAN_INPUTS['properties']['Feedback'] = _object(role=_STR)
+_PLAN_TASK = _object(**{k: v for k, v in _TASK['properties'].items() if k != 'instances'})
+_EXECUTABLE = _object(schema_version={'type': 'integer', 'enum': [1]}, project_id=_STR,
+    controllers=_array(_object(id=_STR, target={'enum': ['Machine Expert']}, language={'enum': ['ST']},
+                              tasks=_array(_PLAN_TASK))),
+    instances=_array(_object(id=_STR, task=_STR, fb_type=_STR, contract=_CONTRACT,
+                            inputs=_PLAN_INPUTS,
+                            results=_object(DriveCommand=_object(role=_STR), FaultLatched=_PORT_REF))))
+_PLAN_ARGS = _object(plan=plcmechanisms.PLAN)
+_PLAN_ARGS['properties']['executable'] = _EXECUTABLE
+
 VALIDATE = 'plc_contract_validate'
 TRACE = 'plc_contract_trace'
 DRAFT = 'plc_contract_generate_draft'
+PLAN_REVIEW = 'plc_contract_plan_review'
 _LIMIT = 'Not donor equivalence, engineering qualification, compilation, or deployment approval.'
 _SPECS = {
     VALIDATE: ('Offline PLC contract policy review',
@@ -66,6 +85,11 @@ _SPECS = {
     TRACE: ('Offline PLC contract scan trace',
             'Trace complete logical input images against an executable policy. Start with a cold scan. '
             'No hardware I/O or vendor timer emulation.', _object(contract=_CONTRACT, scans=_array(_SCAN))),
+    PLAN_REVIEW: ('Offline PLC plan-to-draft candidate review',
+                  'Preserve mandatory mechanism qualification and review a candidate only when the inline '
+                  'executable specification is supplied. Requires the trusted plc-mechanisms companion bundle. '
+                  'No files are generated. For a separate draft write, pass candidate.project to '
+                  'plc_contract_generate_draft explicitly.', _PLAN_ARGS),
     DRAFT: ('Generate Machine Expert ST draft only',
             'Generate local draft files in a fresh absolute directory. Only Machine Expert ST is supported. '
             'Haiwell Happy ST is rejected and LD draft generation is unsupported.',
@@ -78,15 +102,26 @@ TOOLS = [dict(name=name, title=title, description=f'{description} {_LIMIT}', inp
 
 def call(name, args):
     """Return text, MCP argument/I/O error flag, and optional structured data."""
-    required = _SPECS[name][2]['required']
-    if type(args) is not dict or set(args) != set(required):
-        return f'Expected exactly these arguments: {", ".join(required)}.', True, None
+    schema = _SPECS[name][2]
+    required = schema['required']
+    if type(args) is not dict or not set(required) <= args.keys() <= schema['properties'].keys():
+        optional = schema['properties'].keys() - set(required)
+        extra = f' Optional: {", ".join(sorted(optional))}.' if optional else ''
+        return f'Expected required arguments: {", ".join(required)}.{extra}', True, None
     if name == VALIDATE:
         data = _RUNTIME.validate_contract(args['contract'])
         status = 'Runnable offline' if data['runnable'] else 'Not runnable offline'
     elif name == TRACE:
         data = _RUNTIME.run_trace(args['contract'], args['scans'])
         status = f"Offline policy trace: {len(data['frames'])} frames"
+    elif name == PLAN_REVIEW:
+        if 'executable' in args and type(args['executable']) is not dict:
+            return 'executable must be an inline object, or omitted to skip candidate review.', True, None
+        try:
+            data = plccontractplan.build_draft(args['plan'], args.get('executable'))
+        except plcmechanisms.BindingError as exc:
+            return f'Offline plan review failed: {exc}', True, None
+        status = f"Offline plan-to-draft review: {data['review']['status']}. No files generated"
     else:
         dest = args['out_dir']
         if (not isinstance(dest, str) or '\0' in dest or dest.startswith(('//', '\\\\'))

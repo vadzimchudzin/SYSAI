@@ -1140,7 +1140,8 @@ def _missing(name, args):
 
 
 def _call(name, args):
-    if name in (plccontracttools.VALIDATE, plccontracttools.TRACE, plccontracttools.DRAFT):
+    if name in (plccontracttools.VALIDATE, plccontracttools.TRACE, plccontracttools.DRAFT,
+                plccontracttools.PLAN_REVIEW):
         text, error, data = plccontracttools.call(name, args)
         return _text(text if data is None else f"{text}\n{_json(data)}", error, data)
     said = _missing(name, args)

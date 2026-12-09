@@ -121,3 +121,55 @@ def test_draft_isolated_output_without_approval_or_overwrite(command, tmp_path):
         assert message in result['content'][0]['text']
     assert all(not (tmp_path / dirname).exists() for dirname in ('hh', 'ld', 'invalid', 'relative'))
     assert before == {p.relative_to(dest).as_posix(): p.read_bytes() for p in dest.rglob('*') if p.is_file()}
+
+
+def test_opt_in_plan_review_and_explicit_candidate_generation(command, tmp_path):
+    from test_hub_seed_plc_contract_plan import fixture
+    from app.net import hub, hub_bundles
+
+    plan, executable = fixture()
+    name = 'plc_contract_plan_review'
+    server = Path(command[1])
+    companion = server.parent.parent / 'plc-mechanisms'
+    if not companion.exists():
+        [missing] = _rpc(command, tmp_path, _call(name, plan=plan, executable=executable))
+        assert missing['isError'] and 'trusted plc-mechanisms bundle' in missing['content'][0]['text']
+        for rel, data in hub.read_zip(hub_bundles.package('plc-mechanisms')['blob']).items():
+            path = companion / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+    snapshot = set(tmp_path.rglob('*'))
+    malformed = deepcopy(executable)
+    malformed['instances'][0]['inputs']['Mode']['artifact_path'] = '/private/source.json'
+    listed, legacy, opted_out, reviewed, blocked, rejected, null = _rpc(
+        command, tmp_path, dict(method='tools/list'), _call('plc_mechanism_plan_review', plan=plan),
+        _call(name, plan=plan), _call(name, plan=plan, executable=executable),
+        _call(name, plan=plan, executable=malformed),
+        _call(name, plan=plan, executable=executable, out_dir=str(tmp_path / 'implicit')),
+        _call(name, plan=plan, executable=None))
+    tool = next(t for t in listed['tools'] if t['name'] == name)
+    assert tool['annotations']['readOnlyHint'] and not tool['inputSchema']['additionalProperties']
+    assert tool['inputSchema']['required'] == ['plan']
+    assert set(tool['inputSchema']['properties']) == {'plan', 'executable'}
+    assert rejected['isError'] and null['isError']
+    for reply in (opted_out, reviewed, blocked):
+        assert reply['structuredContent']['qualification_review'] == legacy['structuredContent']
+    assert opted_out['structuredContent']['review']['status'] == 'not_requested'
+    assert opted_out['structuredContent']['candidate'] is None
+    assert blocked['structuredContent']['review']['status'] == 'blocked'
+    assert blocked['structuredContent']['candidate'] is None
+    data = reviewed['structuredContent']
+    assert data['review']['status'] == 'draft_candidate', data['review']
+    assert not data['review']['generation_allowed'] and not data['review']['deployment_approved']
+    assert not data['qualification_review']['generation_allowed']
+    assert any(i['code'] == 'project_evidence_unverified' for i in data['qualification_review']['issues'])
+    candidate = data['candidate']
+    assert candidate['draft_generation_only'] and candidate['unresolved']
+    assert set(candidate['provenance']) == {'CtrlA', 'CtrlB'}
+    assert {p for p in set(tmp_path.rglob('*')) - snapshot if '__pycache__' not in p.parts} == set()
+    [generated] = _rpc(command, tmp_path,
+                       _call(DRAFT, project=candidate['project'], out_dir=str(tmp_path / 'explicit')))
+    assert not generated['structuredContent']['compiled']
+    assert (tmp_path / 'explicit' / 'CtrlA' / 'Programs' / 'Main0.st').is_file()
+    assert (tmp_path / 'explicit' / 'CtrlB' / 'Programs' / 'Main1.st').is_file()
