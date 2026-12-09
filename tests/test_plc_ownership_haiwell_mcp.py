@@ -80,9 +80,9 @@ def test_managed_haiwell_export_recovers_after_ownership_edit(tmp_path):
     materials = project / "materials"
     materials.mkdir(parents=True)
     source = materials / "diagram.pdf"
-    page = [(100, 45, "A1 T60S0T"), (110, 94, "A1"), (108, 119, "Pin"), (163, 119, "Wire"),
-            (224, 119, "Comment"), (115, 148, "I0"), (160, 148, "1-X0"), (225, 148, "Sensor (pos. 10)"),
-            (115, 168, "Q0"), (160, 168, "1-Y0"), (225, 168, "Run (pos. 10)"),
+    page = [(100, 45, "A1 T60S0T"), (110, 94, "A1"), (180, 94, "T60S0T"), (108, 119, "Pin"), (163, 119, "Wire"),
+            (224, 119, "Comment"), (115, 148, "X0"), (160, 148, "1-X0"), (225, 148, "Sensor (pos. 10)"),
+            (115, 168, "Y0"), (160, 168, "1-Y0"), (225, 168, "Run (pos. 10)"),
             (900, 790, "CABINET 1 LINE 10")]
     grid = [(100, y, 400, y) for y in (100, 132, 152, 172)]
     grid += [(x, 100, x, 172) for x in (100, 153, 212, 400)]
@@ -105,7 +105,9 @@ def test_managed_haiwell_export_recovers_after_ownership_edit(tmp_path):
     questions = initial["mechanism_ownership"]["questions"]
     assert questions, initial
     current = initial
-    while current["mechanism_ownership"]["questions"]:
+    for _ in range(8):
+        if not current["mechanism_ownership"]["questions"]:
+            break
         question = current["mechanism_ownership"]["questions"][0]
         choice, = question["choices"]
         current = choose(current, question, choice["id"])
@@ -122,7 +124,8 @@ def test_managed_haiwell_export_recovers_after_ownership_edit(tmp_path):
         for signal in projection["signals"]:
             side = "in" if signal["group"] == "di" else "out"
             role = "monitor" if side == "in" else "run"
-            row[side][role] = {"I0": "X0", "Q0": "Y0"}[signal["pin"]]
+            assert signal["channel_basis"] == "printed_channel"
+            row[side][role] = signal["ide_channel"]
             row["source_signals"][side][role] = signal["id"]
         spec["mechanisms"] = [row]
         filename.write_text(json.dumps(spec), encoding="utf-8")
@@ -141,6 +144,19 @@ def test_managed_haiwell_export_recovers_after_ownership_edit(tmp_path):
 
     filename = create(current)
     gpc = check_export(export(filename))
+    original = gpc.read_bytes()
+    authored = filename.read_bytes()
+    wrong_pin = json.loads(authored)
+    assert wrong_pin["mechanisms"][0]["in"]["monitor"] == "X0"
+    wrong_pin["mechanisms"][0]["in"]["monitor"] = "X1"
+    filename.write_text(json.dumps(wrong_pin), encoding="utf-8")
+    edited = filename.read_bytes()
+    wrong = export(filename)
+    assert wrong.get("isError") and "X0" in wrong["content"][0]["text"], wrong
+    assert gpc.read_bytes() == original
+    assert filename.read_bytes() == edited
+    filename.write_bytes(authored)
+    assert check_export(export(filename)) == gpc
     original = gpc.read_bytes()
     q = next(row for row in current["mechanism_ownership"]["reviews"] if row["key"].startswith("signal-role:"))
     current = choose(current, q, None)

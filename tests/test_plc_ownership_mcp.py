@@ -9,7 +9,7 @@ from test_plc_intake_mcp import call, tools
 from test_plc_intake_mcp_install import INTAKE, installed  # noqa: F401
 
 
-def _drawing(project, *, repeated_position=False):
+def _drawing(project, *, repeated_position=False, input_pin="I0"):
     materials = project / "materials"
     materials.mkdir(parents=True, exist_ok=True)
     pages = []
@@ -17,7 +17,7 @@ def _drawing(project, *, repeated_position=False):
         position = 10 if repeated_position else 10 * n
         pages.append([(100, 45, f"{ref} {model}"), (110, 94, ref),
                       (108, 119, "Pin"), (163, 119, "Wire"), (224, 119, "Comment"),
-                      (115, 148, "I0"), (160, 148, f"{n}-1X0"), (225, 148, f"Sensor (pos. {position})"),
+                      (115, 148, input_pin), (160, 148, f"{n}-1X0"), (225, 148, f"Sensor (pos. {position})"),
                       (115, 168, "I1"), (160, 168, f"{n}-1X1"), (225, 168, "Reserve"),
                       (509, 95, f"{ref}.1"), (520, 121, "TM3DI16"),
                       (900, 790, f"CABINET {n} LINE {10*n}")])
@@ -191,8 +191,11 @@ def test_spec_and_generation_mcp_reject_unresolved_and_stale_ownership(printed_o
             source.write_bytes(source.read_bytes() + b"\n% new revision\n")
 
 
-def test_mcp_specs_follow_per_unit_ownership_revision(printed_ownership):
-    project, _ = printed_ownership
+def test_mcp_specs_follow_per_unit_ownership_revision(tmp_path):
+    pytest.importorskip("pypdfium2")
+    project = tmp_path / "confirmed-address"
+    # The printed alias is not an exact catalog terminal and needs explicit review.
+    _drawing(project, input_pin="I00")
     root = str(project)
 
     def plc(tool, **kwargs):
@@ -201,7 +204,8 @@ def test_mcp_specs_follow_per_unit_ownership_revision(printed_ownership):
     drawing = call("drawing-kit", "draw_project", project_dir=root)
     assert not drawing.get("isError"), drawing
     current = _ok(plc("plc_intake_start"))
-    first, second = sorted(current["mechanism_ownership"]["questions"], key=lambda q: q["unit"])
+    first, second = sorted((q for q in current["mechanism_ownership"]["questions"]
+                            if q["key"].startswith("signal-role:")), key=lambda q: q["unit"])
 
     def choose(state, question, answer):
         return _ok(plc("plc_intake_clarify", unit=question["unit"], snapshot=state["snapshot"],
@@ -209,7 +213,17 @@ def test_mcp_specs_follow_per_unit_ownership_revision(printed_ownership):
 
     def confirm(state, question):
         choice, = question["choices"]
-        return choose(state, question, choice["id"])
+        state = choose(state, question, choice["id"])
+        channel, = [q for q in state["mechanism_ownership"]["questions"]
+                    if q["unit"] == question["unit"] and q["key"].startswith("signal-channel:")]
+        assert "DI.I0" in {candidate["id"] for candidate in channel["choices"]}
+        bad = plc("plc_intake_clarify", unit=channel["unit"], snapshot=state["snapshot"],
+                  answers={"question": channel["key"], "answer": "invented-channel"})
+        assert bad.get("isError"), bad
+        assert _ok(plc("plc_intake_read"))["mechanism_ownership"] == state["mechanism_ownership"]
+        state = choose(state, channel, "DI.I0")
+        assert _ok(plc("plc_intake_read"))["mechanism_ownership"] == state["mechanism_ownership"]
+        return state
 
     def new_spec(state, unit, **kwargs):
         reply = _ok(plc("plc_spec_new", unit=unit, **kwargs))
@@ -223,7 +237,7 @@ def test_mcp_specs_follow_per_unit_ownership_revision(printed_ownership):
         mechanism, = [m for m in ownership["mechanisms"] if m["unit"] == unit]
         signal, = [s for s in ownership["signals"] if s["unit"] == unit and not s["explicit_reserve"]]
         spec["mechanisms"] = [{"id": "M1", "type": "fixture", "source_mechanism_id": mechanism["id"],
-                               "in": {signal["role"]: signal["pin"]},
+                               "in": {signal["role"]: signal["ide_channel"]},
                                "source_signals": {"in": {signal["role"]: signal["id"]}}}]
         path.write_text(json.dumps(spec), encoding="utf-8")
         return path
@@ -248,7 +262,7 @@ def test_mcp_specs_follow_per_unit_ownership_revision(printed_ownership):
     current = choose(current, first, None)
     result = plc("plc_spec_check", unit=first["unit"])
     assert result.get("isError") and "неподтверждённые" in result["content"][0]["text"], result
-    current = confirm(current, first)
+    current = choose(current, first, first["choices"][0]["id"])
     assert not current["mechanism_ownership"]["questions"]
     unknown = first_file.with_name("Unknown.spec.json")
     invalid_new = plc("plc_spec_new", unit="Unknown")

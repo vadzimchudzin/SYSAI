@@ -86,7 +86,7 @@ def _rw(name, title, description, props, required):
 INTAKE_PROJECT = {"type": "string", "minLength": 1, "description": "Папка проекта с загруженными materials/"}
 INTAKE_UNIT = {"type": "string", "minLength": 1, "description": "Точный id шкафа из текущей карточки приёма"}
 INTAKE_SNAPSHOT = {"type": "string", "minLength": 1, "description": "Точный snapshot текущей карточки приёма"}
-OWNERSHIP_QUESTION_PATTERN = r"^signal-(unit|mechanism|role):"
+OWNERSHIP_QUESTION_PATTERN = r"^signal-(unit|mechanism|role|channel):"
 INTAKE_ANSWERS = {
     "type": "object",
     "description": "Одно решение инженера из текущей карточки: язык, среда разработки, принадлежность к шкафу и линии или ответ на её открытый вопрос",
