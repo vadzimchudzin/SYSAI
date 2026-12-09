@@ -459,11 +459,12 @@ def _call(name, args):
             out = _run(job, args)
             res = out["result"]
             lines = [f"Контроллер {res['controller']}: {res['target']}."]
-            if res.get("build"):                          # built before a download or a simulation: in only on `clean`
+            if (job["download"] or job["simulation"]) and res.get("build"):
                 blines, res["build"] = _build_text(res["build"])
-                if res["build"]["verdict"] != "clean":    # the record of a clean build of this file goes as well
-                    rec_lines, res["record"] = _record(job["file"], res["build"])
+                rec_lines, res["record"] = _record(job["file"], res["build"])
+                if res["build"]["verdict"] != "clean":
                     return _text("\n".join(lines + [res.get("note") or ""] + blines + _notes(out) + rec_lines), True, res)
+                lines.extend(blines + rec_lines)
             lines.append(("Вход выполнен" + (", проект загружен" if res.get("downloaded") else ", без загрузки")
                           + (f", состояние: {res['state']}" if res.get("state") else "") + ".") if res.get("logged_in")
                          else "Вход не выполнен.")
