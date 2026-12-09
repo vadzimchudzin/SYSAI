@@ -76,6 +76,58 @@ class BridgeTests(unittest.TestCase):
         self.assertIn(expected, str(report['review']['issues']))
         self.assertFalse(report['qualification_review']['generation_allowed'])
 
+    def explicit_semantics(self):
+        declarations = {p['id']: dict(kind='logical_asserted') for p in self.plan['points']
+                        if p['direction'] == 'input'}
+        self.spec['source_semantics'] = declarations
+        return declarations
+
+    def test_electrical_polarity_is_explicit_and_must_be_known(self):
+        declarations = self.explicit_semantics()
+        declarations['Belt_Stop'] = dict(kind='electrical_level', active_when='active_low')
+        self.blocked('must agree with documented point polarity')
+        point = next(p for p in self.plan['points'] if p['id'] == 'Belt_Stop')
+        point['polarity'] = 'unknown'
+        self.blocked('requires known point polarity')
+        del declarations['Belt_Stop']
+        self.blocked('must cover exactly')
+
+    def test_nc_no_normalize_to_same_assertions(self):
+        declarations = self.explicit_semantics()
+        for pid, polarity in [('Belt_Stop', 'low'), ('Belt_Permit', 'high'), ('Belt_Trip', 'low')]:
+            point = next(p for p in self.plan['points'] if p['id'] == pid)
+            point['polarity'] = polarity
+            role = pid.split('_')[1]
+            next(r for r in self.api[1].roles['Belt'] if r['id'] == role)['polarity'] = polarity
+            declarations[pid] = dict(kind='electrical_level', active_when='active_' + polarity)
+        report = self.build()
+        self.assertEqual(report['review']['status'], 'draft_candidate', report['review']['issues'])
+        candidate = report['candidate']
+        inputs = candidate['project']['controllers'][0]['tasks'][0]['instances'][0]['inputs']
+        rendered = plccontractgen.render(candidate['project'])['CtrlA/Programs/Main0.st'].decode()
+        for binding, expected in [(inputs['stops']['local'], True), (inputs['permits']['enable'], False),
+                                  (inputs['faults']['trip'], True)]:
+            self.assertIs(binding['invert'], expected)
+            for asserted in (False, True):
+                electrical = asserted ^ expected
+                self.assertEqual(electrical ^ binding['invert'], asserted)
+            signal = candidate['provenance']['CtrlA']['signals'][binding['symbol'].lower()]
+            self.assertEqual(signal['physical_mapping'], 'unresolved')
+            self.assertEqual(signal['effective_polarity'], 'active_low' if expected else 'active_high')
+            self.assertIn(('NOT ' if expected else '') + 'ContractInputs.' + binding['symbol'], rendered)
+
+    def test_contradictory_alias_still_blocked_after_normalization(self):
+        declarations = self.explicit_semantics()
+        point = next(p for p in self.plan['points'] if p['id'] == 'Belt_Permit')
+        point['polarity'] = 'low'
+        self.plan['instances'][0]['bindings'][1]['point'] = 'Belt_Permit'
+        for role in self.api[1].roles['Belt']:
+            if role['id'] in ('Stop', 'Permit'):
+                role['polarity'] = 'low'
+        del declarations['Belt_Stop']
+        declarations['Belt_Permit'] = dict(kind='electrical_level', active_when='active_low')
+        self.blocked('contradictory logical bindings')
+
     def test_legacy_review_unchanged(self):
         expected = plcmechanisms.review(self.plan, api=self.api)
         report = plccontractplan.build_draft(self.plan, api=self.api)

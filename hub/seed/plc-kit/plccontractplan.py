@@ -12,8 +12,14 @@ pin/group shape, but leaves are either {role: <plan binding role>} or
 configured by this bridge. DriveCommand, Feedback (when present), and at
 least one member of each stop/permit/fault group must resolve to actual
 plan roles. Mode/Restart are offline USINT images. Every plan binding must
-be accounted for. Role leaves denote logical assertions, not raw channel
-values; polarity adaptation still requires engineering.
+be accounted for. By default role leaves denote already-asserted logical values, as in the
+legacy API. Optional ``source_semantics`` maps exact point IDs for every
+bound BOOL input to {kind: 'logical_asserted'} or {kind: 'electrical_level',
+active_when: 'active_high' | 'active_low'}. Electrical declarations must
+agree with known point polarity. Active means the policy pin's assertion
+is true: for example, permit means healthy/allowed, stop means stop
+requested, fault means fault present. NC/NO alone does not establish that
+meaning. Physical channel mapping and output polarity remain unresolved.
 
 ``build_draft`` returns qualification_review and a separate draft review
 (issues, purpose and status), plus candidate or None. It never writes files
@@ -76,10 +82,33 @@ def build_draft(plan, executable=None, *, api=None):
 
 
 def _translate(plan, spec, qualification):
-    gen._object(spec, 'schema_version', 'project_id', 'controllers', 'instances')
+    fields = ('schema_version', 'project_id', 'controllers', 'instances')
+    if isinstance(spec, dict) and 'source_semantics' in spec:
+        fields += ('source_semantics',)
+    gen._object(spec, *fields)
     if type(spec['schema_version']) is not int or spec['schema_version'] != 1 or spec['project_id'] != plan['project_id']:
         raise gen.DraftError('Executable specification must pin this project and schema_version 1')
     points = {p['id'].lower(): p for p in plan['points']}
+    semantics = spec.get('source_semantics')
+    if 'source_semantics' in spec:
+        required = {p['id'] for i in plan['instances'] for b in i['bindings']
+                    if (p := points[b['point'].lower()])['direction'] == 'input'
+                    and p['plc_type'] == 'BOOL'}
+        if type(semantics) is not dict or semantics.keys() != required:
+            raise gen.DraftError('source_semantics must cover exactly the bound BOOL input point IDs')
+        for pid, declaration in semantics.items():
+            kind = declaration.get('kind') if type(declaration) is dict else None
+            if kind == 'logical_asserted':
+                gen._object(declaration, 'kind')
+            elif kind == 'electrical_level':
+                gen._object(declaration, 'kind', 'active_when')
+                polarity = points[pid.lower()].get('polarity', 'unknown')
+                if polarity not in ('high', 'low'):
+                    raise gen.DraftError(f'{pid}: electrical adaptation requires known point polarity')
+                if declaration['active_when'] != 'active_' + polarity:
+                    raise gen.DraftError(f'{pid}: active_when must agree with documented point polarity')
+            else:
+                raise gen.DraftError(f'{pid}: unsupported source_semantics kind')
     identities = {p['point']: p for p in qualification['io_identities']}
     scopes = {c['controller']: c for c in plan['controllers']}
     controller_ids = {key.lower(): key for key in scopes}
@@ -137,6 +166,7 @@ def _translate(plan, spec, qualification):
         def port(ref, pin, typ, access='read', *, physical=False, offline=False):
             if type(ref) is not dict or ref.keys() not in ({'role'}, {'offline'}):
                 raise gen.DraftError(f'{iid}/{pin}: expected exactly one role or offline reference')
+            invert = None
             if 'role' in ref:
                 role = ref['role']
                 b = bindings.get(role)
@@ -160,7 +190,18 @@ def _translate(plan, spec, qualification):
                     symbol = 'Point_' + sha256(point_id.encode('ascii')).hexdigest()[:56]
                 image = dict(kind='actual_plan_point', identity=identities[point_id], point_id=p['id'],
                              source_address=p['address'], polarity=p.get('polarity', 'unknown'),
-                             polarity_mapping='not_implemented')
+                             physical_mapping='unresolved')
+                if access == 'read':
+                    declaration = semantics[p['id']] if semantics is not None else None
+                    electrical = declaration is not None and declaration['kind'] == 'electrical_level'
+                    image.update(source_semantics=declaration or {'kind': 'logical_asserted'},
+                                 semantics_explicit=declaration is not None,
+                                 effective_polarity=declaration['active_when'] if electrical else 'logical_asserted')
+                    if electrical:
+                        invert = declaration['active_when'] == 'active_low'
+                    image['inverted'] = invert is True
+                else:
+                    image['polarity_mapping'] = 'not_implemented'
             else:
                 if physical:
                     raise gen.DraftError(f'{iid}/{pin}: critical pin requires an actual plan binding')
@@ -173,7 +214,7 @@ def _translate(plan, spec, qualification):
             if any(previous[k] != v for k, v in signal.items()):
                 raise gen.DraftError(f'{iid}/{pin}: conflicting logical port {symbol}')
             previous['uses'].append(dict(instance=iid, pin=pin, **ref))
-            return symbol
+            return dict(symbol=symbol, invert=invert) if invert is not None else symbol
 
         fixed = dict(gen._FIXED)
         if contract['profile'] == 'single_drive_feedback':
@@ -200,6 +241,6 @@ def _translate(plan, spec, qualification):
     gen.render(project)
     return dict(project=project, provenance=provenance, draft_generation_only=True,
                 plan_sha256=qualification['plan_sha256'], deployment_approved=False,
-                unresolved=['No physical channel assignment or polarity adaptation',
+                unresolved=['No physical channel assignment or output polarity adaptation',
                             'Offline ports require explicit producer/consumer and restart integration',
                             'No vendor compilation, donor-equivalence proof or physical verification'])
