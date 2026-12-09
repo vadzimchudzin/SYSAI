@@ -21,6 +21,11 @@ def _read(data):
     return json.loads(data, object_pairs_hook=_object)
 
 
+def canonical_digest(bundle):
+    return sha256(json.dumps(bundle, sort_keys=True, ensure_ascii=True, separators=(',', ':'),
+                             allow_nan=False).encode('ascii')).hexdigest()
+
+
 def _only(rows):
     matches = list(rows)
     if len(matches) != 1:
@@ -130,6 +135,7 @@ def _load(bundle, bundle_hash):
                              'verification': ('native_and_extract_hashes_and_locator_match' if native else
                                               'extract_hash_and_locator_match_native_unavailable')})
 
+    content_hash = canonical_digest(bundle)
     records, assigned = {}, set()
 
     def add(family, variant, title, indexes):
@@ -148,7 +154,7 @@ def _load(bundle, bundle_hash):
                                           'specialized_equipment'},
                         features=[], roles=[], behavior=behavior, dependencies=[], evidence=[])
         records[pin] = {'contract': contract, 'source_observations': items, 'inventory_sha256': bundle_hash,
-                        'inventory_gaps': bundle['gaps']}
+                        'inventory_gaps': bundle['gaps'], 'inventory_content_sha256': content_hash}
 
     for candidate in bundle['haiwell_candidates']:
         if candidate['status'] != 'observed_unqualified':

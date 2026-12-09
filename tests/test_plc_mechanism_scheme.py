@@ -73,3 +73,24 @@ class SchemeTests(unittest.TestCase):
         self.assertEqual(review['status'], 'blocked')
         self.assertEqual(review['scheme_coverage']['status'], 'required_trace_missing')
         self.assertIn('conflicts cannot be excluded', ' '.join(review['blockers']))
+
+    def test_reserialized_inventory_retains_coverage_but_changed_claims_do_not_match(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'inventory.json'
+            inventory = json.loads(Path(self.inventory).read_bytes())
+            path.write_text(json.dumps(inventory, sort_keys=True, separators=(',', ':')))
+            for trace, expected in ((None, 'required_trace_missing'), (self.trace, 'snapshot_matches')):
+                catalog = Catalog(inventory=path, scheme_trace=trace)
+                pin = next({k: c[k] for k in ('family', 'variant', 'revision')}
+                           for c in catalog.call('search', dict(family='noria', features=[]))['candidates']
+                           if c['title'].startswith('Noria_class '))
+                result = catalog.call('review', pin)
+                self.assertEqual(result['status'], 'blocked')
+                self.assertEqual(result['scheme_coverage']['status'], expected)
+            inventory['observations'][0]['note'] = 'Changed evidence interpretation'
+            path.write_text(json.dumps(inventory))
+            with self.assertRaisesRegex(ValueError, 'No independent coverage pin'):
+                Catalog(inventory=path, scheme_trace=self.trace)
+            result = Catalog(inventory=path).call('review', pin)
+            self.assertEqual(result['status'], 'blocked')
+            self.assertEqual(result['scheme_coverage']['status'], 'inventory_revision_unverified')

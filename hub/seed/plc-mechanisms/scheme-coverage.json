@@ -42,7 +42,9 @@
       "pages": [
         4,
         9
-      ]
+      ],
+      "inventory_content_sha256": "d63e498fd9e1670608c9a4b31c8ea23c716a79a22a113f5ff6d667729377c880",
+      "native_name": "Dostoevo.project"
     }
   ]
 }

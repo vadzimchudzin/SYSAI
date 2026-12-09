@@ -5,7 +5,7 @@ import re
 import struct
 
 from contracts import HASH, TEXT, validate
-from inventory import _read, _resolve, _only
+from inventory import _read, _resolve, _only, canonical_digest
 
 
 def artifact(paths, digest):
@@ -28,22 +28,24 @@ def points(values, size, count):
         raise ValueError('Invalid scheme raster coordinates')
 
 
-def coverage(inventory_digest):
+def coverage(inventory_digest=None):
     """Independent, checked-in operator inventory pin; never derived from a submitted trace."""
     manifest = _read(Path(__file__).with_name('scheme-coverage.json').read_bytes())
     if manifest['schema_version'] != 1:
         raise ValueError('Unsupported scheme coverage manifest')
-    return next((entry for entry in manifest['snapshots'] if entry['inventory_sha256'] == inventory_digest), None)
+    if inventory_digest is None:
+        return manifest['snapshots']
+    return next((entry for entry in manifest['snapshots'] if entry['inventory_content_sha256'] == inventory_digest), None)
 
 
 def load_scheme(path, inventory):
     raw = Path(path).read_bytes()
     try:
         inventory_raw = Path(inventory).read_bytes()
-        pin = coverage(sha256(inventory_raw).hexdigest())
+        pin = coverage(canonical_digest(_read(inventory_raw)))
         if not pin:
             raise ValueError('No independent coverage pin for scheme inventory snapshot')
-        result = _load(_read(raw), inventory_raw, sha256(raw).hexdigest())
+        result = _load(_read(raw), inventory_raw, sha256(raw).hexdigest(), pin['inventory_sha256'])
         if (sorted(t['page'] for t in result['traces']) != pin['pages'] or
                 result['drawing']['sha256'] != pin['drawing_sha256'] or
                 result['native']['sha256'] != pin['native_sha256'] or
@@ -56,9 +58,9 @@ def load_scheme(path, inventory):
         raise ValueError(f'Malformed visual trace: {exc}') from exc
 
 
-def _load(trace, inventory_raw, trace_digest):
+def _load(trace, inventory_raw, trace_digest, original_inventory_digest):
     if (trace['schema_version'] != '1.0.0' or trace['status'] != 'observed_unqualified' or
-            trace['inventory_sha256'] != sha256(inventory_raw).hexdigest()):
+            trace['inventory_sha256'] != original_inventory_digest):
         raise ValueError('Unsupported visual trace or inventory digest mismatch')
     inventory = _read(inventory_raw)
     for field, kind in [('drawing', 'pdf'), ('native', 'project')]:

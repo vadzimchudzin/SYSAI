@@ -152,19 +152,22 @@ class Catalog:
             raise ValueError('Scheme trace requires its source inventory')
         if self._inventory:
             from scheme import coverage, load_scheme
-            inventory_digest = next(iter(self._inventory.values()))['inventory_sha256']
+            inventory_digest = next(iter(self._inventory.values()))['inventory_content_sha256']
             pin = coverage(inventory_digest)
             trace = load_scheme(scheme_trace, inventory) if scheme_trace is not None else None
             if pin:
                 refs = set(pin['inventory_refs'])
                 for record in self._inventory.values():
                     if refs.intersection(o['index'] for o in record['source_observations']):
-                        if trace and inventory_digest != trace['inventory_sha256']:
-                            raise ValueError('Scheme trace inventory snapshot mismatch')
                         record['scheme_coverage'] = {'status': 'snapshot_matches' if trace else 'required_trace_missing',
                                                      'required_pages': deepcopy(pin['pages'])}
                         if trace:
                             record['scheme_trace'] = trace
+            else:
+                for record in self._inventory.values():
+                    if any(o['source_sha256'] == known['native_sha256'] or o['source_name'] == known['native_name']
+                           for o in record['source_observations'] for known in coverage()):
+                        record['scheme_coverage'] = {'status': 'inventory_revision_unverified'}
         elif scheme_trace is not None:
             raise ValueError('Scheme trace requires matching inventory observations')
         self._source_files = {i: Path(p) for i, p in (source_files or {}).items()}
@@ -226,6 +229,8 @@ class Catalog:
                 blockers.append(f'Drawing/native conflict, page {conflict["page"]}, {conflict["channel"]}: '
                                 f'{conflict["drawing_role"]} vs {conflict["native_variable_name"]}.')
             questions.extend(gap for sheet in trace['traces'] for gap in sheet['gaps'])
+        if record.get('scheme_coverage', {}).get('status') == 'inventory_revision_unverified':
+            blockers.append('Drawing evidence is not pinned to this inventory revision; conflicts cannot be excluded.')
         claims = {}
         hashes = {}
         for evidence in row['evidence']:

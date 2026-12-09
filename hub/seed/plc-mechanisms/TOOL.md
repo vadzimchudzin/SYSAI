@@ -102,3 +102,10 @@ SHA-256. A trace cannot declare its own completeness. Omitting a required page
 rejects the trace at startup; omitting the entire trace blocks linked records.
 A new evidence revision requires a separately reviewed coverage manifest update.
 The manifest covers only the named pages, not the entire drawing or project.
+
+Coverage lookup uses a separate canonical JSON inventory content digest, so
+reformatting or reordering object keys does not change coverage. The original
+inventory byte digest still identifies the exact inventory cited by the pinned
+trace, and the trace's own byte digest remains mandatory. Changed inventory
+content cannot inherit the pin; known native project records stay blocked until
+coverage is independently re-established.
