@@ -12,6 +12,8 @@ BUNDLES = {
     "ebpro-cmtp": "EasyBuilder Pro — инструмент MCP",
     "ebpro-mnemoscheme": "EasyBuilder Pro — умение сборки мнемосхем",
     "ebpro-gui": "EasyBuilder Pro — работа в программе (Windows)",
+    "plc-equipment": "Каталог контроллеров и модулей расширения ПЛК — инструмент MCP",
+    "plc-equipment-engineering": "Инженерный разбор оборудования ПЛК — умение",
     "plc-kit": "ПЛК Machine Expert (ST) — инструмент MCP",
     "oni-project": "Экраны панели ONI — инструмент MCP",
     "haiwell-happy": "ПЛК Haiwell Happy (.gpc, LD) — инструмент MCP",
@@ -24,6 +26,25 @@ BUNDLES = {
     "project-docs": "Документация проекта: руководство и паспорт — умение",
     "asutp-kb": "База знаний АСУ ТП: среда по контроллеру, Haiwell, раздел «АСУ ТП» в общей памяти — умение",
 }
+
+
+def _pack_plc_equipment(files: dict) -> dict:
+    """Keep the MCP's relative catalog layout inside a single install directory."""
+    doc = files.get(hub.TOOL_DOC, b"")
+    run = b"\nrun: python server.py\n"
+    if run not in doc:
+        raise hub.HubError("Некорректная команда запуска пакета plc-equipment")
+    packed = {f"plc-equipment/{path}": data for path, data in files.items() if path != hub.TOOL_DOC}
+    packed[hub.TOOL_DOC] = doc.replace(run, b"\nrun: python plc-equipment/server.py\n", 1)
+    catalog = ROOT / "plc-kit" / "catalog"
+    if catalog.is_symlink() or catalog.parent.is_symlink():
+        raise hub.HubError("Ссылки в пакете не допускаются")
+    for filename in ("plc_haiwell.json", "plc_schneider.json"):
+        path = catalog / filename
+        if path.is_symlink() or not path.is_file():
+            raise hub.HubError(f"Недоступен файл каталога: {filename}")
+        packed[f"plc-kit/catalog/{filename}"] = path.read_bytes()
+    return packed
 
 
 def package(name: str):
@@ -41,6 +62,8 @@ def package(name: str):
             raise hub.HubError("Ссылки в пакете не допускаются")
         if path.is_file():
             files[rel.as_posix()] = path.read_bytes()
+    if name == "plc-equipment":
+        files = _pack_plc_equipment(files)
     files = hub.safe_files(files)
     doc = hub.doc_of(files)
     meta, checks = hub.check(files)
