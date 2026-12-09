@@ -32,6 +32,12 @@ python -m pytest -q -s tests/test_real_local_only.py
 
 This tests Hub browsing, exact source citations, clarification responses, unknown revisions and portable module packaging. The regular regression does not require proprietary sources; the smoke test is skipped unless explicitly enabled.
 
+## Optional per-instance plan selection
+
+`plc_mechanism_plan_review` and `plc_mechanism_save_draft` accept an optional `style` on each instance. It contains exact `family`, `variant`, `revision`, `environment`, `language` and `features`. Optional `signals` are assertions checked against actual bound IO; they cannot override point type, direction or polarity. Missing or ambiguous bindings remain unresolved. The existing engineering `contract` is still required and is not replaced by a source-observed style.
+
+The operator must set `SYSAI_PLC_MECHANISM_PROJECT_ID` to the reviewed plan's project ID, in addition to the private library variables. Evidence for another project is not silently reused. Style blockers and questions are retained in each instance's `style_review` and project issues. Unknown revisions, Haiwell ST and invalid pins fail closed. Blocked plans do not publish draft snapshots. Legacy plans without `style` retain their existing behavior.
+
 ## Limits
 
 Extraction coverage, source integrity and matching are separate from engineering approval. Some styles have incomplete signal polarity, timing, restart, writer precedence or electrical mappings. Matching preserves these gaps as questions. Multiple source examples are merged only where the recorded behavior supports equivalence.
