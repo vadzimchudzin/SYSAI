@@ -13,6 +13,7 @@ import plcspec
 
 BUNDLE_ENV = "SYSAI_PLC_EQUIPMENT_CLAIM_BUNDLE"
 MAX_BYTES = 4 * 1024 * 1024
+ARTIFACT_LIMIT = 32 * 1024 * 1024
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _UNIT = re.compile(r"[A-Za-z0-9_]{1,16}\Z")
 _ENVIRONMENT = {"machine_expert": "Machine Expert", "haiwell_happy": "Haiwell Happy",
@@ -73,15 +74,51 @@ def _under(root, relative):
     return resolved
 
 
-def _point_ids(spec):
-    points = []
+def _channel(value):
+    return value.strip().removeprefix("!").strip().casefold()
+
+
+def _match_points(spec, points):
+    expected = {}
     for row in plcspec.signals(spec):
-        if not row["role"].strip() or not row["channel"].strip():
+        if not row["role"].strip() or not _channel(row["channel"]) or row["dir"] not in {"in", "out"}:
             raise _Blocked("spec_signal_not_assigned")
-        points.append(f'{row["owner"]}.{row["role"]}' if row["owner"] else row["role"])
-    if len(points) != len({point.casefold() for point in points}):
-        raise _Blocked("duplicate_spec_point_identity")
-    return sorted(points)
+        point = f'{row["owner"]}.{row["role"]}' if row["owner"] else row["role"]
+        if point.casefold() in expected:
+            raise _Blocked("duplicate_spec_point_identity")
+        expected[point.casefold()] = (point, row["dir"], _channel(row["channel"]))
+    if not isinstance(points, list) or sorted(row["point_id"] for row in points) != sorted(
+            point[0] for point in expected.values()):
+        raise _Blocked("equipment_spec_point_ids_mismatch")
+    for row in points:
+        _, direction, channel = expected[row["point_id"].casefold()]
+        # Exact cfg/inventory point equality in the MCP binds this mapping to the
+        # operator-reviewed instance, connector and terminal, not a caller-only alias.
+        signal_direction = {"DI": "in", "AI": "in", "DO": "out", "AO": "out"}.get(row.get("signal"))
+        if row.get("direction") != direction or signal_direction != direction:
+            raise _Blocked("equipment_spec_direction_mismatch")
+        if not isinstance(row.get("channel"), str) or _channel(row["channel"]) != channel:
+            raise _Blocked("equipment_spec_channel_mismatch")
+
+
+def _recheck_primary_artifacts(bundle, digests):
+    if (not isinstance(digests, list) or not digests or not all(_is_digest(d) for d in digests)
+            or digests != sorted(set(digests))):
+        raise _Blocked("equipment_mcp_invalid_review")
+    store = bundle.with_name(bundle.name + ".artifacts")
+    if store.is_symlink() or not store.is_dir():
+        raise _Blocked("equipment_primary_artifact_changed")
+    for digest in digests:
+        path = store / digest
+        try:
+            if path.is_symlink() or not path.is_file():
+                raise _Blocked("equipment_primary_artifact_changed")
+            with path.open("rb") as stream:
+                data = stream.read(ARTIFACT_LIMIT + 1)
+        except OSError:
+            raise _Blocked("equipment_primary_artifact_changed") from None
+        if not 0 < len(data) <= ARTIFACT_LIMIT or _sha(data) != digest:
+            raise _Blocked("equipment_primary_artifact_changed")
 
 
 def _equipment_server():
@@ -172,8 +209,7 @@ def _review(project_dir, *, unit_id, line_id, cabinet_id, spec_file, spec_revisi
                    for k in ("instance_id", "hardware_revision", "firmware")) or not isinstance(cfg.get("requirements"), dict):
             raise _Blocked("exact_equipment_inputs_required")
         points = cfg["io_points"]
-        if not isinstance(points, list) or sorted(row["point_id"] for row in points) != _point_ids(spec):
-            raise _Blocked("equipment_spec_point_ids_mismatch")
+        _match_points(spec, points)
         server = _equipment_server()
         if server is None:
             raise _Blocked("equipment_mcp_unavailable")
@@ -201,6 +237,7 @@ def _review(project_dir, *, unit_id, line_id, cabinet_id, spec_file, spec_revisi
                 or io_status not in {"unknown", "verified_empty", "verified_nonempty"}
                 or approved and io_status != ("verified_nonempty" if points else "verified_empty")):
             raise _Blocked("equipment_mcp_invalid_review")
+        primary_artifacts = actual.get("primary_artifact_sha256") if approved else []
         if approved:
             actual_modules = actual.get("modules")
             if not isinstance(actual_modules, list) or len(actual_modules) != len(modules):
@@ -213,7 +250,8 @@ def _review(project_dir, *, unit_id, line_id, cabinet_id, spec_file, spec_revisi
             if (not isinstance(checks, list) or not all(isinstance(c, dict) and c.get("status") == "pass" for c in checks)
                     or not any(c.get("check") == "io_completeness" and c.get("claim_ids") for c in checks)):
                 raise _Blocked("equipment_mcp_invalid_review")
-        binding = dict(version=1, **expected, configuration_sha256=_digest(cfg),
+            _recheck_primary_artifacts(bundle, primary_artifacts)
+        binding = dict(version=1, **expected, primary_artifact_sha256=primary_artifacts, configuration_sha256=_digest(cfg),
                        engineering_input_sha256=_sha(source_raw), catalog_revision=actual["catalog_revision"],
                        claim_bundle_revision=bundle_sha, io_completeness=io_status, status=status, approved=approved)
         return {**verdict, "status": status, "reason": "review_approved" if approved else "review_not_approved",

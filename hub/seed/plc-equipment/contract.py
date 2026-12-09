@@ -20,7 +20,8 @@ def array(items):
 
 GROUP = dict(group_id=TEXT, signal=TEXT, output_type=TEXT, polarity=TEXT, voltage_mv=N,
              connector=TEXT, terminals=array(TEXT))
-IO_POINT = obj(point_id=TEXT, instance_id=TEXT, group_id=TEXT, terminal=TEXT,
+IO_POINT = obj(optional=("channel", "direction"), channel=TEXT,
+               direction={"type": "string", "enum": ["in", "out"]}, point_id=TEXT, instance_id=TEXT, group_id=TEXT, terminal=TEXT,
                state={"type": "string", "enum": ["active", "inactive"]},
                **{k: GROUP[k] for k in ("signal", "output_type", "polarity", "voltage_mv", "connector")})
 IO_POINTS = array(IO_POINT)

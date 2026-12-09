@@ -21,8 +21,11 @@ current specification and native build checks, compilation or bench evidence.
    hardware revisions and firmware for each device, ordered module slots,
    `requirements`, and explicit `io_points`. For `point_id`, use
    `mechanism_id.role` for mechanism signals and the standalone signal ID for
-   standalone signals. Include exactly the specification's signal IDs, with the
-   reviewed physical mapping and electrical data. A zero-signal spec still
+   standalone signals. For each point include `channel` (e.g. `Module_1.I0`)
+   and `direction` (`in` or `out`) as well as the physical instance, connector,
+   terminal and electrical data. The independently reviewed inventory must
+   contain the same complete point rows. The spec direction must also agree
+   with the electrical signal (`DI`/`AI` for `in`, `DO`/`AO` for `out`). A zero-signal spec still
    needs `io_points: []` and independently reviewed proof of zero required I/O.
 3. Install the local `plc-equipment` MCP beside `plc-kit`. An operator sets
    `SYSAI_PLC_EQUIPMENT_CLAIM_BUNDLE` to an absolute path outside the project and
@@ -32,14 +35,15 @@ current specification and native build checks, compilation or bench evidence.
    bundle. Catalog metadata alone never approves an input.
 
 Each call runs the local MCP afresh. A missing tool, bundle, or input blocks
-approval, as do stale or mismatched scope, BOM/slot order, point IDs, exact
+approval, as do stale or mismatched scope, BOM/slot order, point IDs, channel/direction, exact
 revision/firmware, or negative review. Review output includes the configuration,
 engineering input, catalog and claim-bundle revisions and a `binding_sha256`
 when the MCP returns a bound verdict. The binding hash includes the entire
 current stage binding; it is for detecting changes, not an authenticated receipt.
 
 A matching artifact digest verifies local bytes, not who published the document
-or whether its interpretation is correct. The operator must independently review
-physical terminal assignment against the logical specification channels. This
-bridge checks the complete specification digest and point IDs, not the proprietary
-native project's hardware or actual controller state.
+or whether its interpretation is correct. The operator must independently review the logical-channel-to-physical-terminal
+mapping. Before returning approval, the bridge rehashes the primary files
+reported by the MCP; the operator must protect the store from concurrent edits
+outside that check. This is not verification of the proprietary native project's
+hardware or actual controller state.

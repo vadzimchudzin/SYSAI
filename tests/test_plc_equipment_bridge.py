@@ -44,7 +44,8 @@ def case(tmp_path, monkeypatch):
         reserves = []
         if not zero:
             modules.append(dict(instance_id="input", slot=1, model="TM3DI16", hardware_revision="R1", firmware="F1"))
-            points.append(dict(group, point_id="start", instance_id="input", terminal="X00", state="active"))
+            points.append(dict(group, point_id="start", instance_id="input", terminal="X00", state="active",
+                               channel="Module_1.I0", direction="in"))
             reserves.append(dict(instance_id="input", group_id="inputs", reserve=1))
             placements.append(dict(instance_id="input", segment="local", safety_class="standard", groups=[
                 dict(group, terminals=["X00"], active=1, reserve=1)]))
@@ -176,3 +177,70 @@ def test_public_gate_binds_opaque_stage_context_and_rechecks(case):
     stale["modules"][0]["firmware"] = "F2"
     write_json(source, dict(version=1, configuration=stale))
     assert not bridge.review(project, binding=binding, unit=unit)["approved"]
+
+
+@pytest.mark.parametrize('changes,reason', [
+    (dict(dir='out'), 'equipment_spec_direction_mismatch'),
+    (dict(channel='Module_1.I1'), 'equipment_spec_channel_mismatch'),
+])
+def test_refreshed_spec_does_not_reassign_reviewed_physical_point(case, changes, reason):
+    project, bundle, snapshot, units = case
+    args, source, cfg = units['PLC1']
+    spec = project / args['spec_file']
+    document = json.loads(spec.read_bytes())
+    document['signals'][0].update(changes)
+    revision = write_json(spec, document)
+    args['spec_revision'] = cfg['spec_revision'] = revision
+    write_json(source, dict(version=1, configuration=cfg))
+    for claim in snapshot['claims']:
+        scope = claim['scope']
+        if scope.get('unit_id') == 'PLC1':
+            scope['spec_revision'] = revision
+    write_json(bundle, snapshot)
+    verdict = bridge._review(project, **args)
+    assert verdict['approved'] is False and verdict['reason'] == reason
+
+
+@pytest.mark.parametrize('tamper', ['remove', 'replace'])
+def test_primary_evidence_disappearing_after_real_mcp_review_blocks(case, monkeypatch, tamper):
+    project, bundle, snapshot, units = case
+    real_review = bridge._review_bom
+    digest = snapshot['claims'][0]['artifact_sha256']
+    artifact = bundle.with_name(bundle.name + '.artifacts') / digest
+
+    def changed(*args):
+        actual = real_review(*args)
+        assert actual['approved'] is True
+        if tamper == 'remove':
+            artifact.unlink()
+        else:
+            artifact.write_bytes(b'Not the verified primary bytes')
+        return actual
+
+    monkeypatch.setattr(bridge, '_review_bom', changed)
+    verdict = bridge._review(project, **units['PLC1'][0])
+    assert verdict['approved'] is False and verdict['reason'] == 'equipment_primary_artifact_changed'
+
+
+def test_caller_cannot_remap_channel_without_independent_inventory(case):
+    project, bundle, snapshot, units = case
+    args, source, old_cfg = units['PLC1']
+    spec = project / args['spec_file']
+    document = json.loads(spec.read_bytes())
+    document['signals'][0]['channel'] = 'Module_1.I1'
+    revision = write_json(spec, document)
+    cfg = copy.deepcopy(old_cfg)
+    cfg['spec_revision'] = args['spec_revision'] = revision
+    cfg['io_points'][0]['channel'] = 'Module_1.I1'
+    write_json(source, dict(version=1, configuration=cfg))
+    for claim in snapshot['claims']:
+        scope = claim['scope']
+        if scope.get('unit_id') == 'PLC1':
+            scope['spec_revision'] = revision
+        if scope.get('configuration') == old_cfg:
+            scope['configuration'] = cfg
+    write_json(bundle, snapshot)
+    outcome = bridge._review(project, **args)
+    assert outcome['approved'] is False
+    assert outcome['status'] == 'incompatible'
+    assert outcome['io_completeness'] == 'unknown'

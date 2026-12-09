@@ -210,11 +210,20 @@ class EquipmentCatalog:
             statuses.add("needs_evidence")
         status = ("incompatible" if "incompatible" in statuses else
                   "needs_evidence" if "needs_evidence" in statuses else "compatible")
+        evidence_digests = []
+        if status == "compatible":
+            instances = {item["instance_id"] for item in [controller, *modules]}
+            scope = {field: cfg[field] for field in IO_SCOPE_FIELDS}
+            evidence_digests = sorted({c["artifact_sha256"] for c in self._claims
+                if c["status"] == "approved" and self._is_pinned(c) and (
+                    c["predicate"] == "io_inventory" and c["scope"] == scope or
+                    c["predicate"] in (*COVERAGE, "physical_facts") and c["scope"].get("configuration") == cfg
+                    and c["scope"].get("instance_id") in instances and c["scope"].get("catalog_revision") == self.revision)})
         return {"catalog_revision": self.revision, "claim_bundle_revision": self.claim_bundle_revision, "line_id": cfg["line_id"],
                 "cabinet_id": cfg["cabinet_id"], "unit_id": cfg.get("unit_id"), "spec_revision": cfg.get("spec_revision"),
                 "environment": cfg["environment"],
                 "language": cfg["language"], "status": status,
-                "approved": status == "compatible", "io_completeness": completeness, "physical_checks": physical_checks, "controller": results[0], "modules": results[1:],
+                "approved": status == "compatible", "primary_artifact_sha256": evidence_digests, "io_completeness": completeness, "physical_checks": physical_checks, "controller": results[0], "modules": results[1:],
                 "replacement_recommendations": []}
 
     def compare_substitution(self, configuration, instance_id, candidate_model,

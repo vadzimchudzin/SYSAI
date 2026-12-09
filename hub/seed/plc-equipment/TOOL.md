@@ -110,6 +110,10 @@ or null when none was supplied.
 For approval, provide `configuration.unit_id`, `spec_revision`, and explicit
 `io_points`. Each point has `point_id`, `instance_id`, `group_id`, `terminal`,
 `state`, `signal`, `output_type`, `polarity`, `voltage_mv`, and `connector`.
+Package-time review additionally requires `channel` and `direction` on every
+actual and independently reviewed point. These record the logical spec channel
+and `in`/`out` direction for the reviewed physical assignment. An approved BOM
+returns `primary_artifact_sha256` for the package gate to rehash before use.
 A required point must be active, assigned once, and match both the reviewed
 inventory and its group's electrical requirements and terminal list. Reserve
 counts must agree per instance and group, and have independent terminal capacity.
