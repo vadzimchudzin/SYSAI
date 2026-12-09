@@ -1,0 +1,176 @@
+"""Read-only projection of plc-kit's local catalog, not an engineering approval source."""
+
+from collections import Counter, defaultdict
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import Path
+
+from contract import CONFIGURATION, TEXT, check
+
+CATALOG = Path(__file__).resolve().parent.parent / "plc-kit" / "catalog"
+FILES = ("plc_haiwell.json", "plc_schneider.json")
+CRITICAL = ("electrical", "bus", "power", "safety")
+
+
+def key(text):
+    # Do not strip internal punctuation or map lookalikes: either may change an SKU.
+    return text.strip().lower()
+
+
+class EquipmentCatalog:
+    def __init__(self, catalog_dir=CATALOG, *, claims=()):
+        self._models = defaultdict(list)
+        self._aliases = defaultdict(list)
+        self._families = defaultdict(list)
+        self._claims = deepcopy(tuple(claims))
+        digests = []
+        for filename in FILES:
+            raw = (catalog_dir / filename).read_bytes()
+            sha = hashlib.sha256(raw).hexdigest()
+            digests.append(sha)
+            data = json.loads(raw)
+            for section, kind in (("cpus", "plc"), ("modules", "module")):
+                for index, row in enumerate(data[section]):
+                    model, vendor = row["model"], data["vendor"]
+                    aliases = [f"{vendor} {model}", *row.get("aliases", [])]
+                    card = {
+                        "variant_id": f"{vendor.lower()}:{model}", "model": model, "vendor": vendor,
+                        "kind": kind, "environment": "Machine Expert" if filename == "plc_schneider.json" else "Haiwell Happy",
+                        "aliases": aliases,
+                        "hardware_revision": None, "region": None,
+                        "status": "grouped_variant" if "/" in model else "catalog_reference",
+                        "approved": False, "claims": [], "source_gaps": list(CRITICAL),
+                        "provenance": {"artifact": f"plc-kit/catalog/{filename}", "sha256": sha,
+                                       "locator": f"/{section}/{index}", "source": data["source"],
+                                       "row_source": row.get("source"), "status": "unreviewed"},
+                        "reference_facts": {k: v for k, v in row.items() if k not in {"model", "aliases"}},
+                    }
+                    self._models[key(model)].append(card)
+                    for alias in dict.fromkeys(map(key, aliases)):
+                        self._aliases[alias].append(card)
+                    if row.get("family"):
+                        self._families[key(row["family"])].append(card)
+        self.revision = hashlib.sha256(":".join(digests).encode()).hexdigest()
+
+    def get_equipment(self, model):
+        check(model, TEXT, "model")
+        lookup = key(model)
+        cards = self._models.get(lookup, [])
+        aliases = self._aliases.get(lookup, [])
+        candidates = list({c["variant_id"]: c for c in cards + aliases}.values())
+        status = ("ambiguous" if len(candidates) > 1 or any(
+            c["status"] == "grouped_variant" for c in candidates) else "exact" if cards else
+                  "alias" if aliases else "unknown")
+        return {"catalog_revision": self.revision, "status": status, "reason_code": {"unknown": "unknown_sku", "ambiguous": "ambiguous_sku"}.get(status), "card":
+                deepcopy(candidates[0]) if status in ("exact", "alias") else None,
+                "candidate_ids": [c["variant_id"] for c in candidates]}
+
+    def search_equipment(self, query):
+        result = self.get_equipment(query)
+        lookup = key(query)
+        if result["status"] != "unknown":
+            return {**result, "hints": []}
+        by_id = {c["variant_id"]: c for c in self._families.get(lookup, [])}
+        for model, cards in self._models.items():
+            if len(lookup) >= 3 and model.startswith(lookup):
+                by_id.update((c["variant_id"], c) for c in cards)
+        hints = [{"model": c["model"], "variant_id": c["variant_id"], "kind": c["kind"],
+                  "approved": False} for _, c in sorted(by_id.items())]
+        return {**result, "status": "family_hint" if hints else "unknown", "hints": hints[:50]}
+
+    def _evidence(self, context, predicate):
+        # Claims are server-side reviewed records only; the MCP caller supplies no evidence.
+        applicable = [c for c in self._claims if c["scope"] == context and c["predicate"] == predicate
+                      and c["status"] in ("approved", "conflicted")]
+        values = {json.dumps(c["value"], sort_keys=True, allow_nan=False) for c in applicable}
+        conflict = len(values) > 1 or any(c["status"] == "conflicted" for c in applicable)
+        reviewed = [c for c in applicable if all(isinstance(c.get(k), str) and c[k].strip()
+                    for k in ("artifact", "locator", "publisher", "reviewer"))
+                    and c.get("trust") == "reviewed_primary"]
+        passed = not conflict and bool(reviewed) and all(c["value"] is True for c in applicable)
+        rejected = not conflict and bool(reviewed) and all(c["value"] is False for c in applicable)
+        status = "conflict" if conflict else "pass" if passed else "incompatible" if rejected else "unknown"
+        reason = {"conflict": "applicable_evidence_conflicts", "pass": "reviewed_scope_match",
+                  "incompatible": "reviewed_constraint_failed", "unknown": "critical_evidence_not_established"}[status]
+        return {"check": predicate, "status": status, "reason": reason,
+                "claim_ids": [c["claim_id"] for c in applicable],
+                "evidence": deepcopy([{k: c.get(k) for k in ("claim_id", "artifact", "locator",
+                    "publisher", "reviewer", "trust", "status", "value")} for c in applicable])}
+
+    def validate_configuration(self, configuration):
+        check(configuration, CONFIGURATION, "configuration")
+        cfg = configuration
+        controller, modules = cfg["controller"], cfg["modules"]
+        ids = Counter(key(x["instance_id"]) for x in [controller, *modules])
+        slots = Counter(x["slot"] for x in modules)
+        results = []
+        for position, item in enumerate([controller, *modules]):
+            lookup = self.get_equipment(item["model"])
+            card = lookup["card"]
+            checks = []
+
+            def incompatible(name, reason):
+                checks.append({"check": name, "status": "incompatible", "reason": reason, "claim_ids": []})
+
+            if ids[key(item["instance_id"])] > 1:
+                incompatible("identity", "duplicate_instance_id")
+            if position and slots[item["slot"]] > 1:
+                incompatible("slot", "duplicate_module_slot")
+            if not card:
+                checks.append({"check": "identity", "status": "unknown", "reason": lookup["reason_code"],
+                               "claim_ids": []})
+            elif card["kind"] != ("module" if position else "plc"):
+                incompatible("component_kind", "wrong_component_kind")
+            elif not position and card["environment"] != cfg["environment"]:
+                incompatible("environment", "controller_environment_mismatch")
+            if not position and cfg["environment"] == "Haiwell Happy" and cfg["language"] == "ST":
+                incompatible("language", "haiwell_happy_ld_only")
+            context = {"configuration": cfg, "instance_id": item["instance_id"],
+                       "catalog_revision": self.revision}
+            checks.extend(self._evidence(context, field) for field in CRITICAL)
+            statuses = {c["status"] for c in checks}
+            status = ("incompatible" if statuses.intersection({"conflict", "incompatible"}) else
+                      "needs_evidence" if "unknown" in statuses else "compatible")
+            results.append({**item, "status": status, "catalog_match": lookup["status"],
+                            "variant_id": card["variant_id"] if card else None, "card": card, "checks": checks})
+        statuses = {x["status"] for x in results}
+        status = ("incompatible" if "incompatible" in statuses else
+                  "needs_evidence" if "needs_evidence" in statuses else "compatible")
+        return {"catalog_revision": self.revision, "line_id": cfg["line_id"],
+                "cabinet_id": cfg["cabinet_id"], "environment": cfg["environment"],
+                "language": cfg["language"], "status": status,
+                "approved": status == "compatible", "controller": results[0], "modules": results[1:],
+                "replacement_recommendations": []}
+
+    def compare_substitution(self, configuration, instance_id, candidate_model):
+        check(instance_id, TEXT, "instance_id")
+        check(candidate_model, TEXT, "candidate_model")
+        original = self.validate_configuration(configuration)
+        targets = [m for m in original["modules"] if m["instance_id"] == instance_id]
+        proposed = None
+        gaps = []
+        comparison_checks = []
+        if len(targets) != 1:
+            gaps.append("unique_target_module_required")
+        else:
+            draft = deepcopy(configuration)
+            for module in draft["modules"]:
+                if module["instance_id"] == instance_id:
+                    module["model"] = candidate_model
+            proposed = self.validate_configuration(draft)
+            context = {"configuration": draft, "original_configuration": configuration,
+                       "instance_id": instance_id, "catalog_revision": self.revision}
+            comparison_checks = [self._evidence(context, predicate) for predicate in
+                                 ("channel_requirements_and_reserve", "wiring_and_address_mapping")]
+            gaps.extend(c["check"] for c in comparison_checks if c["status"] != "pass")
+            for label, review in (("original", original), ("proposed", proposed)):
+                for item in [review["controller"], *review["modules"]]:
+                    gaps.extend(f"{label}.{item['instance_id']}.{c['check']}" for c in item["checks"]
+                                if c["status"] != "pass")
+        eligible = proposed is not None and not gaps
+        return {"catalog_revision": self.revision, "instance_id": instance_id,
+                "candidate": self.get_equipment(candidate_model), "original_review": original,
+                "proposed_review": proposed, "eligible": eligible,
+                "status": "eligible" if eligible else "blocked", "comparison_checks": comparison_checks,
+                "evidence_gaps": gaps, "cost_status": "unknown", "savings_claim": None}
