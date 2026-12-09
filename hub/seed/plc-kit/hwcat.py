@@ -92,6 +92,14 @@ def controllers() -> list:
     return out
 
 
+MAX_BOM_ITEMS = 128  # Parser resource limit, not a hardware limit.
+
+
+def _sku_key(label):
+    # Preserve suffixes and separators; only normalize case/document lookalikes.
+    return label.strip().translate(_LOOK).upper()
+
+
 def _split_config(text: str) -> list:
     """«T60S0T + H40DI + 2×H64XDT» -> ['T60S0T', 'H40DI', 'H64XDT', 'H64XDT']"""
     items = []
@@ -99,39 +107,57 @@ def _split_config(text: str) -> list:
         part = part.strip()
         if not part:
             continue
-        m = re.match(r'(\d+)\s*[x×хX*]\s*(.+)', part)            # «2×H64XDT»
+        m = re.fullmatch(r'(\d+)\s*[x×хX*]\s*(.+)', part)
         if m:
-            n, name = int(m.group(1)), m.group(2)
+            digits, name = m.groups()
         else:
-            m = re.match(r'(.+?)\s*[x×хX*]\s*(\d+)$', part)       # «TM3DI16 ×2»
-            n, name = (int(m.group(2)), m.group(1)) if m and re.search(r'\s|[×*]', part[len(m.group(1)):]) \
-                else (1, part)
-        items += [name.strip()] * n
+            m = re.fullmatch(r'(.+?)\s*[x×хX*]\s*(\d+)', part)
+            if m and re.search(r'\s|[×*]', part[len(m.group(1)):]):
+                name, digits = m.groups()
+            else:
+                digits, name = '1', part
+        if (len(digits) > len(str(MAX_BOM_ITEMS)) or
+                not 1 <= int(digits) <= MAX_BOM_ITEMS - len(items)):
+            raise ValueError(f'Недопустимое количество в «{part[:80]}»: BOM до {MAX_BOM_ITEMS} позиций')
+        items.extend([name.strip()] * int(digits))
     return items
 
 
 def find_controller(text: str) -> dict:
     """Контроллер и модули по записи «T60S0T + H40DI + 2×H64XDT» или «TM241CE40T, TM3DI16 ×2».
 
-    -> {ok, cpu, modules, io: {di, do, ai, ao}, limit, problems, unknown}
+    `ok` means no lookup/structural issue was detected. `io` is diagnostic;
+    this lookup never verifies electrical compatibility or approves the BOM.
     """
     rows = controllers()
     by = {}
     for r in rows:
-        by.setdefault(norm(r['model']), r)
-        # «B20M0R/T» is two models, B20M0R and B20M0T: the part after the slash replaces the end of the first
         parts = r['model'].split('/')
-        for v in parts[1:]:
-            by.setdefault(norm(parts[0][:len(parts[0]) - len(v)] + v), r)
-        by.setdefault(norm(parts[0]), r)
-    found, unknown = [], []
-    for name in _split_config(text):
-        r = by.get(norm(name)) or by.get(norm(re.sub(r'-E$', '', name, flags=re.I)))
-        (found if r else unknown).append(r or name)
+        keys = [r['model'], parts[0]] + [parts[0][:-len(v)] + v for v in parts[1:]]
+        for key in keys:
+            bucket = by.setdefault(_sku_key(key), [])
+            if r not in bucket:
+                bucket.append(r)
+    problems = []
+    found, unknown, ambiguous = [], [], []
+    try:
+        items = _split_config(text)
+    except ValueError as exc:
+        items = []
+        problems.append(str(exc))
+    for name in items:
+        matches = by.get(_sku_key(name), [])
+        if not matches:
+            unknown.append(name)
+        elif len(matches) != 1 or '/' in matches[0]['model']:
+            ambiguous.append(name)
+        else:
+            found.append(matches[0])
+    if ambiguous:
+        problems.append('Не установлен точный артикул для групповой/неоднозначной записи: ' + ', '.join(ambiguous))
     cpus = [r for r in found if r['role'] == 'cpu']
     cpu = cpus[0] if cpus else None
     mods = [r for r in found if r['role'] == 'module']
-    problems = []
     if not cpu:
         problems.append('процессора среди названного нет — первым должен идти CPU (T60S0T, TM241CE40T …)')
     if len(cpus) > 1:
@@ -142,16 +168,13 @@ def find_controller(text: str) -> dict:
     limit = None
     counted = [m for m in mods if m.get('kind') not in ('bus_expansion', 'bus_coupler')]
     if cpu:
+        limit = cpu.get('max_modules')
         if cpu['vendor'] == 'Schneider Electric':
-            # the 14-module bus needs both ends: the transmitter TM3XTRA1 and the receiver TM3XREC1
-            tra = any(m['model'] == 'TM3XTRA1' for m in mods)
-            rec = any(m['model'] == 'TM3XREC1' for m in mods)
-            if tra != rec:
-                problems.append(f"для расширения шины нужны оба модуля TM3XTRA1 и TM3XREC1, названо только "
-                                f"{'TM3XTRA1' if tra else 'TM3XREC1'}")
-            limit = cpu.get('max_modules_with_bus_expansion' if tra and rec else 'max_modules')
-        else:
-            limit = cpu.get('max_modules')
+            expanded, topology_problem = _tm3_topology(cpu, [m['model'] for m in mods])
+            if topology_problem:
+                problems.append(topology_problem)
+            elif expanded:
+                limit = cpu.get('max_modules_with_bus_expansion')
         if limit == 0 and counted:
             problems.append(f"{cpu['model']} — без модулей расширения (серия C), названо {len(counted)}: "
                             f"нужен процессор серии T/H/N или AT/AH")
@@ -163,12 +186,37 @@ def find_controller(text: str) -> dict:
             problems.append(f"сколько модулей ставится на {cpu['model']}, в каталоге нет — названо {len(counted)}, "
                             f"уточнить у инженера")
         other = {m['vendor'] for m in mods} - {cpu['vendor']}
+        if any(m['vendor'] == cpu['vendor'] and not _supported_module(cpu, m) for m in mods):
+            problems.append('Сочетание серий не подтверждено каталогом — уточнить у инженера')
         if other:
             problems.append(f"модули другой марки ({', '.join(sorted(other))}) с процессором {cpu['vendor']}")
     if unknown:
         problems.append('нет в каталоге: ' + ', '.join(unknown) + ' — уточнить модель у инженера')
     return {'ok': not problems, 'cpu': cpu, 'modules': mods, 'io': io, 'limit': limit,
-            'problems': problems, 'unknown': unknown}
+            'problems': problems, 'unknown': unknown, 'ambiguous': ambiguous,
+            'status': 'blocked' if problems else 'needs_evidence', 'approved': False}
+
+
+
+def _tm3_topology(cpu, bus):
+    """Structural check only; does not establish current draw or hardware compatibility."""
+    tx, rx = 'TM3XTRA1', 'TM3XREC1'
+    if any(m.startswith('TM3BC') for m in bus):
+        return False, 'Топология с шинным ответвителем TM3BC не подтверждена'
+    if tx not in bus and rx not in bus:
+        return False, None
+    if bus.count(tx) != 1 or bus.count(rx) != 1:
+        return False, 'Для расширения шины нужны ровно по одному TM3XTRA1 и TM3XREC1'
+    pos = bus.index(tx)
+    if bus.index(rx) != pos + 1:
+        return False, 'TM3XREC1 должен идти сразу после TM3XTRA1'
+    per = cpu.get('max_modules')
+    total = cpu.get('max_modules_with_bus_expansion')
+    if per is None or total is None:
+        return False, 'Лимиты сегментов TM3XTRA1/TM3XREC1 не подтверждены'
+    if max(pos, len(bus) - pos - 2) > per or len(bus) - 2 > total:
+        return False, f'До TM3XTRA1 и после TM3XREC1 — не больше {per} модулей в каждой части'
+    return True, None
 
 
 # ── Modules for the channels the object needs: the fewest spare channels, then the fewest modules ──────────────────
@@ -223,9 +271,9 @@ def module_candidates(cpu: dict, output: str = '') -> list:
                 continue
             if re.match(r'^TM3(DI8A|DIA8)$', model):          # 120/230 V AC inputs: only when the scheme says so
                 continue
-        if int(m.get('do') or 0) and output and _output_kind(model, vendor) not in ('', output):
+        if int(m.get('do') or 0) and (not output or _output_kind(model, vendor) != output):
             continue
-        if vendor == 'Schneider Electric' and re.match(r'^TM3DQ\d+U', model) and output != 'sink':
+        if vendor == 'Schneider Electric' and re.match(r'^TM3D[QM]\d+U', model):
             continue
         if not any(int(m.get(k) or 0) for k in ('di', 'do', 'ai', 'ao')):
             continue
@@ -276,28 +324,41 @@ def _cheapest(cands: list, need: tuple, keys: tuple, by_count: bool = False) -> 
     return best[a_max][b_max]
 
 
-def pick_modules(cpu_model: str, need: dict, reserve: float = 0.1, output: str = '') -> dict:
-    """Expansion modules for the channels an object needs, economical: a module no bigger than the channels left
-    after the processor's own, with `reserve` spare (0.1 — 10 %, rounded up). Fewest channels in all, then fewest
-    modules; the limit of modules of the processor is checked.
+CHANNELS = ('di', 'do', 'ai', 'ao')
+REQUIRED_EVIDENCE = (
+    'channel_mapping', 'electrical', 'connector_and_common_groups', 'bus_and_slot',
+    'power', 'timing', 'safety', 'price',
+)
+REVIEW_NOTE = ('Только расчёт вместимости — не замена. Требуется подтверждение распиновки, электрических '
+               'параметров, разъёмов и общих групп, шины и слотов, питания, времени, безопасности и цены.')
 
-    -> {ok, cpu, need, with_reserve, cpu_io, modules: [model…], config: 'T60S0T + H40DI + …', io, spare, problems}"""
+
+def _supported_module(cpu, module):
+    if cpu['vendor'] != module['vendor']:
+        return False
+    if cpu['vendor'] == 'Haiwell':
+        prefixes = _haiwell_prefixes(cpu['model'])
+        return bool(prefixes and module['model'].startswith(prefixes))
+    return (cpu['vendor'] == 'Schneider Electric' and
+            cpu['model'].startswith(('TM241', 'TM251', 'TM262')) and module['model'].startswith('TM3'))
+
+
+def _pick_capacity(cpu_model: str, need: dict, reserve: float, output: str, reserve_channels: dict) -> dict:
+    """Internal channel arithmetic, not a compatibility assessment."""
     r = find_controller(cpu_model)
     cpu = r['cpu']
-    if not cpu:
-        return {'ok': False, 'cpu': None, 'problems': r['problems'] or [f'процессор {cpu_model} не найден']}
-    try:
-        reserve = max(0.0, min(1.0, float(reserve)))
-    except (TypeError, ValueError):
-        reserve = 0.1
-    need = {k: max(0, int((need or {}).get(k) or 0)) for k in ('di', 'do', 'ai', 'ao')}
+    if not r['ok'] or r['modules'] or len(_split_config(cpu_model)) != 1:
+        return {'ok': False, 'cpu': None, 'problems': r['problems'] or ['Укажите только один CPU']}
     import math
-    want = {k: (math.ceil(v * (1 + reserve)) if v else 0) for k, v in need.items()}
+    want = {k: max(math.ceil(v * (1 + reserve)), v + reserve_channels.get(k, 0)) for k, v in need.items()}
     own = {k: int(cpu.get(k) or 0) for k in want}
+    cpu_output = _output_kind(cpu['model'], cpu['vendor'])
+    if output and (cpu_output != output or re.fullmatch(r'TM241C.*\dU', cpu['model'])):
+        own['do'] = 0  # No credit for built-in outputs of a different or unconfirmed type.
     left = {k: max(0, want[k] - own[k]) for k in want}
-    output = output or _output_kind(cpu['model'], cpu['vendor'])
+    output = output or cpu_output
     problems = []
-    limit = cpu.get('max_modules') if cpu['vendor'] == 'Haiwell' else cpu.get('max_modules')
+    limit = cpu.get('max_modules')
     if limit == 0 and any(left.values()):
         return {'ok': False, 'cpu': cpu['model'], 'vendor': cpu['vendor'], 'need': need, 'reserve': reserve,
                 'with_reserve': want, 'cpu_io': own, 'modules': [], 'config': cpu['model'], 'io': own,
@@ -306,9 +367,18 @@ def pick_modules(cpu_model: str, need: dict, reserve: float = 0.1, output: str =
                 'problems': [f'{cpu["model"]} без модулей расширения, а каналов процессора не хватает: '
                              + ', '.join(f'{k.upper()} {own[k]} из {want[k]}' for k in want if left[k])
                              + ' — нужна серия T/H/N или AT/AH']}
-    if cpu['vendor'] == 'Haiwell' and _haiwell_prefixes(cpu['model']) is None and any(left.values()):
+    if (limit is None or (cpu['vendor'] == 'Haiwell' and _haiwell_prefixes(cpu['model']) is None)) and any(left.values()):
         problems.append(f'{cpu["model"]}: какие модули ставятся на эту серию, в каталоге не сказано — уточнить')
-    cands = module_candidates(cpu, output) if any(left.values()) and not problems else []
+    cands = [m for m in module_candidates(cpu, output) if _supported_module(cpu, m)] \
+        if any(left.values()) and not problems else []
+    # Reject impossible channel counts before allocating the dynamic-programming tables.
+    ceiling = max(limit or 0, cpu.get('max_modules_with_bus_expansion') or 0)
+    for k in left:
+        per_module = max((int(m.get(k) or 0) for m in cands), default=0)
+        if left[k] and per_module and left[k] > ceiling * per_module:
+            problems.append(f'{k.upper()}: требуемое число каналов превышает предел модулей')
+            cands = []
+            break
     dig = [m for m in cands if m['kind'] in DIGITAL]
     ana = [m for m in cands if m['kind'] in ANALOG]
     chosen = _choose(cpu, dig, ana, left, problems)
@@ -332,30 +402,100 @@ def pick_modules(cpu_model: str, need: dict, reserve: float = 0.1, output: str =
             'limit_source': cpu.get('limit_source') or '', 'output': output, 'problems': problems}
 
 
-def compare_config(config: str, need: dict, reserve: float = 0.1) -> dict:
-    """A configuration named in the documents against the economical one for the same need: which modules are
-    bigger than needed. -> {given, proposal, saved_channels, saved_modules, notes}"""
-    need = {k: max(0, int((need or {}).get(k) or 0)) for k in ('di', 'do', 'ai', 'ao')}
-    given = find_controller(config)
-    if not given['cpu']:
-        return {'given': given, 'proposal': None, 'notes': given['problems']}
-    prop = pick_modules(given['cpu']['model'], need, reserve)
-    cap = lambda io: sum(io.values())  # noqa: E731
-    g_mod = [m for m in given['modules'] if m.get('kind') not in ('bus_expansion', 'bus_coupler', 'communication')]
-    notes = []
-    short = {k: v for k, v in need.items() if v and given['io'].get(k, 0) < v}
-    if short:
-        notes.append('в названной конфигурации не хватает каналов: '
-                     + ', '.join(f'{k.upper()} {given["io"].get(k, 0)} из {v}' for k, v in short.items()))
-    saved_ch = cap(given['io']) - cap(prop.get('io') or {}) if prop.get('io') else 0
-    saved_mod = len(g_mod) - len(prop.get('modules') or [])
-    if prop.get('ok') and not short and (saved_ch >= 8 or saved_mod > 0):
-        notes.append(f'экономнее: {prop["config"]} — на {saved_ch} каналов'
-                     + (f' и {saved_mod} модул{"ь" if saved_mod == 1 else "я" if saved_mod < 5 else "ей"}' if saved_mod > 0 else '')
-                     + ' меньше, запас ' + ', '.join(f'{k.upper()} +{v}' for k, v in prop['spare'].items() if v or need[k]))
-    return {'given': {'config': config, 'io': given['io'], 'modules': [m['model'] for m in g_mod],
-                      'problems': given['problems']},
-            'proposal': prop, 'saved_channels': saved_ch, 'saved_modules': saved_mod, 'notes': notes}
+def _requirements(need, reserve, reserve_channels):
+    import math
+    need = {} if need is None else need
+    reserve_channels = {} if reserve_channels is None else reserve_channels
+    if (not isinstance(need, dict) or not isinstance(reserve_channels, dict) or
+            any(k not in CHANNELS or type(v) is not int or v < 0
+                for counts in (need, reserve_channels) for k, v in counts.items())):
+        raise ValueError('Каналы и обязательный резерв: неотрицательные целые DI/DO/AI/AO')
+    if any(v > 2048 for counts in (need, reserve_channels) for v in counts.values()):
+        raise ValueError('Число каналов превышает предел расчёта вместимости')
+    if isinstance(reserve, bool):
+        raise ValueError('Доля резерва должна быть от 0 до 1')
+    try:
+        reserve = float(reserve)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError('Доля резерва должна быть от 0 до 1') from None
+    if not math.isfinite(reserve) or not 0 <= reserve <= 1:
+        raise ValueError('Доля резерва должна быть от 0 до 1')
+    return {k: need.get(k, 0) for k in CHANNELS}, reserve, reserve_channels
+
+
+def pick_modules(cpu_model: str, need: dict, reserve: float = 0.1, output: str = '', *,
+                 reserve_channels: dict | None = None) -> dict:
+    """Calculate capacity only. This catalogue cannot approve a BOM or estimate savings."""
+    try:
+        need, reserve, reserve_channels = _requirements(need, reserve, reserve_channels)
+        if output not in ('', 'relay', 'transistor'):
+            raise ValueError('Тип выхода не подтверждён (в том числе sink/source)')
+    except ValueError as exc:
+        result = {'ok': False, 'cpu': None, 'problems': [str(exc)]}
+    else:
+        result = _pick_capacity(cpu_model, need, reserve, output, reserve_channels)
+    capacity_ok = result['ok']
+    config = result.pop('config', None)
+    if capacity_ok:
+        result['candidate_config'] = config
+        result['problems'].append(REVIEW_NOTE)
+    if result.get('cpu'):
+        # The legacy renderer prints this field verbatim. Do not display an
+        # actionable BOM there; the SKU string lives in candidate_config only.
+        result['config'] = 'Расчёт вместимости (проектная конфигурация не утверждена)'
+    result.update(ok=False, capacity_ok=capacity_ok, approved_replacement=None,
+                  status='needs_evidence' if capacity_ok else 'blocked',
+                  required_evidence=list(REQUIRED_EVIDENCE))
+    return result
+
+
+def compare_config(config: str, need: dict, reserve: float = 0.1, *, reserve_channels: dict | None = None) -> dict:
+    """Retain the original BOM; expose only a separate, unapproved capacity candidate."""
+    raw = find_controller(config)
+    cpu, modules = raw['cpu'], raw['modules']
+    result = {
+        'given': {'config': config, 'io': raw['io'], 'modules': [m['model'] for m in modules],
+                  'unknown': raw['unknown'], 'ambiguous': raw['ambiguous'], 'problems': raw['problems']},
+        'proposal': None, 'approved_replacement': None, 'capacity_candidate': None,
+        'saved_channels': 0, 'saved_modules': 0, 'status': 'blocked', 'notes': list(raw['problems']),
+    }
+    if not raw['ok']:
+        return result
+    notes = result['notes']
+    try:
+        need, reserve, reserve_channels = _requirements(need, reserve, reserve_channels)
+    except ValueError as exc:
+        notes.append(str(exc))
+        return result
+    if any(raw['io'][k] < need[k] for k in CHANNELS):
+        notes.append('в названной конфигурации не хватает каналов: ' + ', '.join(
+            f'{k.upper()} {raw["io"][k]} из {need[k]}' for k in CHANNELS if raw['io'][k] < need[k]))
+        return result
+    # Do not drop bus/communication hardware or reinterpret a fallback SKU.
+    if (sorted(map(norm, _split_config(config))) != sorted(norm(m['model']) for m in [cpu] + modules) or
+            any(not _supported_module(cpu, m) or m.get('kind') not in DIGITAL + ANALOG or
+                re.fullmatch(r'TM3(DI8A|DIA8)', m['model']) or re.match(r'TM3D[QM]\d+U', m['model']) for m in modules)):
+        notes.append('Не подтверждены точный артикул, серия, назначение или электрический тип исходных модулей.')
+        return result
+    # A CPU output suffix is not evidence of the expansion modules' output type.
+    kinds = {_output_kind(m['model'], m['vendor']) for m in modules if m.get('do')}
+    if '' in kinds or len(kinds) > 1:
+        notes.append('Не подтверждён единый тип выходов модулей в исходной спецификации.')
+        return result
+    prop = pick_modules(cpu['model'], need, reserve, next(iter(kinds), ''), reserve_channels=reserve_channels)
+    if not prop['capacity_ok']:
+        notes.extend(prop['problems'])
+        return result
+    fewer_channels = sum(raw['io'].values()) - sum(prop['io'].values())
+    fewer_modules = len(modules) - len(prop['modules'])
+    if fewer_modules < 0 or fewer_channels < 0 or (fewer_channels == 0 and fewer_modules == 0):
+        result['status'] = 'no_candidate'
+        notes.append('По числу каналов и модулей меньшего варианта не найдено. Исходная спецификация сохранена.')
+        return result
+    notes.append(REVIEW_NOTE)
+    result.update(status='needs_evidence', capacity_candidate=prop,
+                  saved_channels=fewer_channels, saved_modules=fewer_modules)
+    return result
 
 
 class MeDeviceError(ValueError):
@@ -390,20 +530,12 @@ def me_device_tree(controller: str, modules: list) -> dict:
         raise MeDeviceError(f'{controller}: контроллера нет в каталоге Schneider')
     bus = [norm(m) for m in modules]
     io = [m for m in bus if m not in ('TM3XTRA1', 'TM3XREC1') and not m.startswith('TM3BC')]
-    expanded = 'TM3XTRA1' in bus and 'TM3XREC1' in bus
+    expanded, problem = _tm3_topology(cpu, bus)
+    if problem:
+        raise MeDeviceError(f'{cpu["model"]}: {problem}')
     limit = cpu.get('max_modules_with_bus_expansion' if expanded else 'max_modules') or 7
     if len(io) > limit:
-        raise MeDeviceError(f'{cpu["model"]}: модулей TM3 {len(io)}, можно не больше {limit}'
-                            + ('' if expanded else ' (14 — с TM3XTRA1 + TM3XREC1)'))
-    if expanded:
-        tx, rx = bus.index('TM3XTRA1'), bus.index('TM3XREC1')
-        if rx != tx + 1:
-            raise MeDeviceError(f'{cpu["model"]}: TM3XREC1 должен идти сразу после TM3XTRA1')
-        local = [m for m in bus[:bus.index('TM3XTRA1')] if m in io]
-        per = cpu.get('max_modules') or 7
-        if len(local) > per or len(io) - len(local) > per:
-            raise MeDeviceError(f'{cpu["model"]}: до TM3XTRA1 и после TM3XREC1 — не больше {per} модулей в каждой части '
-                                f'(сейчас {len(local)} и {len(io) - len(local)})')
+        raise MeDeviceError(f'{cpu["model"]}: модулей TM3 {len(io)}, можно не больше {limit}')
     tree = {'controller': dict(model=cpu['model'], **me_device(cpu['model'])), 'io_bus': []}
     known = {norm(x['model']) for x in doc.get('modules', [])}
     for slot, m in enumerate(modules, 1):
