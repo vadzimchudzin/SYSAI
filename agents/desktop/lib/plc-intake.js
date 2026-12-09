@@ -73,10 +73,11 @@ function clarifyArgs(request) {
   const k = answers.question;
   const v = answers.answer;
   const ownershipQuestion = typeof k === 'string' && /^signal-/.test(k);
-  const ownershipChoice = ownershipQuestion && /^signal-(unit|mechanism|role):signal:[a-f0-9]{24}$/.test(k)
+  const ownershipChoice = ownershipQuestion && /^signal-(unit|mechanism|role|channel):signal:[a-f0-9]{24}$/.test(k)
     && (v === null || (typeof v === 'string' && (
       (k.startsWith('signal-unit:') && /^[A-Za-z0-9_]{1,16}$/.test(v))
       || (k.startsWith('signal-mechanism:') && /^(?:mechanism:[a-f0-9]{24}|not_mechanism)$/.test(v))
+      || (k.startsWith('signal-channel:') && /^(?:[XY][0-9]{1,4}|(?:DI|DQ|Module_[1-9][0-9]{0,3})\.[IQ][0-9]{1,4})$/.test(v))
       || (k.startsWith('signal-role:') && /^[a-z_]{1,32}$/.test(v)))));
   const clarification = n === 2 && own(answers, 'answer') && typeof answers.question === 'string'
     && answers.question.length > 0 && answers.question.length <= 4096

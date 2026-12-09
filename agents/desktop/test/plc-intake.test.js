@@ -580,9 +580,9 @@ test('source-bound signal choices use actual IPC and render separately on repeat
   const name = 'Repeated signal labels';
   const lines = [100, 132, 152, 172].map((y) => [100, y, 400, y]).concat([100, 153, 212, 400].map((x) => [x, 100, x, 172]));
   const file = path.join(a.tmp, 'Two PLCs.pdf');
-  const sheets = ['A1', 'A2'].map((ref) => [[111, 94, `${ref}.1`], [108, 119, 'Pin'], [163, 119, 'Wire'], [224, 119, 'Comment'],
+  const sheets = ['A1', 'A2'].map((ref) => [[111, 94, ref === "A1" ? "A3" : `${ref}.1`], [108, 119, 'Pin'], [163, 119, 'Wire'], [224, 119, 'Comment'],
       [115, 148, 'I0'], [160, 148, '2-1X0'], [225, 148, 'Local stop position 101'],
-      [115, 168, 'I1'], [160, 168, '2-1X1'], [225, 168, 'Sensor'], [560, 200, ref], [565, 217, ref === 'A1' ? 'TM241CE40T' : 'T60S0T'],
+      [115, 168, 'I1'], [160, 168, '2-1X1'], [225, 168, 'Control system power'], [560, 200, ref], [565, 217, ref === 'A1' ? 'TM241CE40T' : 'T60S0T'],
       [550, 80, 'Electrical equipment installation wiring diagram'], [900, 790, ref === 'A1' ? 'CABINET 1 LINE 10' : 'CABINET 2 LINE 20']]);
   await fs.writeFile(file, pdf(sheets, lines));
   await newPlc(page, name);
@@ -595,17 +595,17 @@ test('source-bound signal choices use actual IPC and render separately on repeat
   const initial = await read();
   assert.equal(initial.units.length, 2);
   const graph = initial.mechanism_ownership;
-  const repeated = graph.signals.filter((s) => s.caption === 'Sensor');
+  const repeated = graph.signals.filter((s) => s.caption === 'Control system power');
   assert.equal(repeated.length, 2);
   assert.notEqual(repeated[0].id, repeated[1].id);
   const q = graph.questions.find((x) => x.key.startsWith('signal-unit:') && x.subject === repeated[0].id);
   assert.ok(q, JSON.stringify(graph.questions));
-  const chosen = q.choices.find((x) => x.id === initial.units[0].id);
+  const chosen = q.choices.find((x) => x.id === initial.units.find((u) => u.controller === 'T60S0T').id);
   assert.ok(chosen);
   const card = (unit) => page.locator(`[data-unit="${unit}"]`);
   const item = card(q.unit).locator(`[data-review="${q.key}"]`);
-  const open = async (label) => {
-    const summary = card(q.unit).getByText(new RegExp(`^${label} · `));
+  const open = async (label, unit = q.unit) => {
+    const summary = card(unit).getByText(new RegExp(`^${label} · `));
     if (!(await summary.evaluate((el) => el.parentElement.open))) await summary.click();
   };
   const writes = () => sent.filter((method) => method === 'projects:intake-clarify').length;
@@ -621,6 +621,38 @@ test('source-bound signal choices use actual IPC and render separately on repeat
   let current = await read();
   assert.ok(current.mechanism_ownership.reviews.some((r) => r.key === q.key && r.answer === chosen.id));
   assert.deepEqual(current.mechanism_ownership.signals.find((s) => s.id === repeated[1].id), repeated[1]);
+  if (/signal-channel:/.test(await fs.readFile(path.join(kitPath, 'plc-kit', 'plcownership.py'), 'utf8'))) {
+    const system = current.mechanism_ownership.questions.find((r) => r.key === `signal-mechanism:${q.subject}`);
+    assert.ok(system.choices.some((c) => c.id === 'not_mechanism'));
+    await a.clarify(name, { unit: system.unit, snapshot: current.snapshot, answers: { question: system.key, answer: 'not_mechanism' } });
+    current = await read();
+    const address = current.mechanism_ownership.questions.find((r) => r.key === `signal-channel:${q.subject}`);
+    assert.ok(address?.choices.length, JSON.stringify({ address, signal: current.mechanism_ownership.signals.find((s) => s.id === q.subject), unit: current.units.find((u) => u.id === q.unit).controller }));
+    const addrItem = card(address.unit).locator(`[data-review="${address.key}"]`);
+    await page.getByTitle('К списку проектов').click();
+    await page.getByText(name, { exact: true }).click();
+    await open('Неуточнённые связи', address.unit);
+    await addrItem.getByText('Подтвердите адрес IDE для контакта по схеме', { exact: true }).waitFor();
+    assert.equal(await addrItem.locator('select').inputValue(), '');
+    const addressId = address.choices[0].id;
+    assert.throws(() => a.clarify(name, { unit: address.unit, snapshot: current.snapshot,
+      answers: { question: address.key, answer: '2-1X1' } }), /ответ из карточки/);
+    await assert.rejects(a.clarify(name, { unit: address.unit, snapshot: current.snapshot,
+      answers: { question: address.key, answer: 'X9999' } }), /допустимый/);
+    const saveAddress = addrItem.getByRole('button', { name: 'Подтвердить связь' });
+    await addrItem.locator('select').selectOption(addressId);
+    await Promise.all([page.waitForEvent('dialog').then(async (d) => { assert.ok(d.message().includes(addressId)); await d.accept(); }), saveAddress.click()]);
+    await saveAddress.waitFor({ state: 'detached' });
+    await readyAfterWrite(page);
+    current = await read();
+    const signal = current.mechanism_ownership.signals.find((s) => s.id === q.subject);
+    assert.equal(signal.ide_channel, addressId);
+    assert.equal(signal.channel_basis, 'engineer_confirmation');
+    await page.getByTitle('К списку проектов').click();
+    await page.getByText(name, { exact: true }).click();
+    await card(address.unit).getByText(/^Сигналы этого PLC · /).click();
+    await card(address.unit).getByText(`Адрес IDE: ${addressId} (подтверждён инженером)`, { exact: false }).waitFor();
+  }
   const other = initial.units.find((u) => u.id !== q.unit).id;
   await assert.rejects(a.clarify(name, { unit: other, snapshot: current.snapshot, answers: { question: q.key, answer: null } }), /другому/);
   await assert.rejects(a.clarify(name, { unit: q.unit, snapshot: current.snapshot, answers: { question: q.key, answer: 'PLC99' } }), /допустимый/);

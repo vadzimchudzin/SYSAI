@@ -38,6 +38,9 @@ export function mechanismOwnership(view) {
     s.mechanism_id ? mechanismLabel(mechanisms.get(s.mechanism_id) || { position: 'неизвестна' })
       : ['reserve', 'not_mechanism'].includes(s.role) ? '' : 'связь с механизмом не подтверждена',
     s.role ? roles[s.role] || s.role : 'назначение не уточнено',
+    s.ide_channel ? `Адрес IDE: ${s.ide_channel} (${s.channel_basis === 'engineer_confirmation'
+      ? 'подтверждён инженером' : 'совпадает с контактом на схеме'})`
+      : s.channel_program ? 'адрес IDE не подтверждён' : '',
     [s.mechanism_basis, s.role_basis].includes('engineer_confirmation') ? 'связь или назначение подтверждены инженером' : '') }), sources(s));
   const mechanismItem = (m) => h('div', {}, h('b', { text: mechanismLabel(m) }), sources(m),
     group('Связанные сигналы', (m.signal_ids || []).map((id) => signals.get(id)).filter(Boolean), signalItem));
@@ -56,7 +59,9 @@ export function mechanismOwnership(view) {
     const item = h('div', { class: 'pj-intake-question pj-mechanism-review', dataset: { review: q.key } }, title,
       subject ? h('p', { text: subject }) : null, subject ? sources(signal || mechanism) : null);
     if (!q.choices?.length) {
-      item.append(h('p', { class: 'sub', text: 'Разрешить выбором нельзя: уточните документы и повторите разбор.' }));
+      item.append(h('p', { class: 'sub', text: q.key.startsWith('signal-channel:')
+        ? 'Нет подтверждаемого адреса IDE: уточните адрес контакта в исходных документах и повторите разбор.'
+        : 'Разрешить выбором нельзя: уточните документы и повторите разбор.' }));
       return item;
     }
     const set = (answer, label) => choose({ question: q.key, answer }, join(subject, label));
