@@ -133,7 +133,7 @@ def test_the_server_answers_in_pages(scheme, tmp_path):
                          capture_output=True, text=True, timeout=120, encoding="utf-8",
                          env={**os.environ, "SYSAI_DRAWING_CACHE": str(tmp_path / "c")}).stdout.splitlines()
     replies = [json.loads(x) for x in out]
-    assert replies[0]["result"]["serverInfo"] == {"name": "drawing-kit", "title": "Схемы и чертежи в PDF", "version": "1.5.1"}
+    assert replies[0]["result"]["serverInfo"] == {"name": "drawing-kit", "title": "Схемы и чертежи в PDF", "version": "1.5.2"}
     assert [t["name"] for t in replies[1]["result"]["tools"]] == TOOLS
     assert len(json.dumps(replies[1]["result"]["tools"], ensure_ascii=False)) < 7000     # the definitions stay small
     data = [json.loads(r["result"]["content"][0]["text"]) for r in replies[2:8]]
@@ -512,3 +512,28 @@ def test_bounded_caption_can_reorder_only_glyphs_observed_in_the_cell():
     order = drawkit.drawtables._caption_order
     assert order('( 20015) поз.', '(поз.20015)') == '(поз.20015)'
     assert order('( 20015) поз.', '(поз.20016)') == '( 20015) поз.'
+
+
+def test_haiwell_ruled_schedule_keeps_literal_owner_position_and_pin(tmp_path):
+    grid = [(100, y, 400, y) for y in (100, 132, 152, 172, 192, 212, 232)]
+    grid += [(x, 100, x, 232) for x in (100, 153, 212, 400)]
+    entries = [(110, 94, 'A2'), (180, 94, 'T60S0T'), (108, 119, 'Pin'),
+               (163, 119, 'Wire'), (224, 119, 'Comment')]
+    for i, pin in enumerate(('X0', 'Y007', 'AI0', 'AQ0', 'X2:3')):
+        y = 148 + i * 20
+        entries += [(115, y, pin), (160, y, f'W{i}'), (225, y, f'Conveyor (pos. {50300+i})')]
+    src = tmp_path / 'haiwell.pdf'
+    src.write_bytes(_pdf([entries, [v for v in entries if v[2] != 'T60S0T'],
+                          [(x, y, 'TM241CE40T' if text == 'T60S0T' else text) for x, y, text in entries],
+                          [*entries, (280, 94, 'A3')], [*entries, (280, 94, 'TM241CE40T')]],
+                         strokes={i: grid for i in range(5)}, cad=False))
+    result = drawkit.digest(drawkit.load(str(src)))
+    assert [(r['owner'], r['device'], r['pin'], r['channel'], r['group'], r['wire'], r['position'])
+            for r in result['mechanism_observations']] == [
+        ('A2', 'A2', 'X0', 'X0', 'di', 'W0', '50300'),
+        ('A2', 'A2', 'Y007', 'Y007', 'do', 'W1', '50301'),
+        ('A2', 'A2', 'AI0', 'AI0', 'ai', 'W2', '50302'),
+        ('A2', 'A2', 'AQ0', 'AQ0', 'ao', 'W3', '50303'),
+    ]
+    assert all(r['page'] == 1 and r['row'] and r['sha256'] == drawkit.sha256(src)
+               for r in result['mechanism_observations'])

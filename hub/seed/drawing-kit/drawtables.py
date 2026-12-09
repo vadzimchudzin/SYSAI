@@ -9,6 +9,10 @@ from collections import Counter, defaultdict
 _REF = re.compile(r'A(\d{1,3})(?:\.(\d{1,3}))?(?:-A(\d{1,3})\.(\d{1,3}))?')
 _MODEL = re.compile(r'TM3(?:DI|DQ|AI|AQ|AM|DM)\d+[A-Z0-9]*')
 _PIN = re.compile(r'[IQ]\d{1,3}|[AB]\([IQ]\d{1,3}[+-]\)')
+HAIWELL_CPU = re.compile(r'(?:A[BCHLNT]|[CHNT]|KT)\d{2}[SM][02][RT]', re.I)
+_IQ_CPU = re.compile(r'TM24[01][A-Z0-9]+', re.I)
+_HAIWELL_PIN = re.compile(r'(AI|AQ|X|Y)[0-9]{1,3}', re.I | re.ASCII)
+_HAIWELL_GROUPS = {'AI': 'ai', 'AQ': 'ao', 'X': 'di', 'Y': 'do'}
 _WIRE = re.compile(r'[A-Z0-9]+(?:[-./][A-Z0-9]+)*')
 _LATIN = str.maketrans('АВЕКМНОРСТУХ', 'ABEKMHOPCTYX')
 
@@ -18,7 +22,7 @@ def _norm(word):
 
 
 def _has_pins(words):
-    return any(_PIN.fullmatch(_norm(w['t'])) for w in words)
+    return any(_PIN.fullmatch(_norm(w['t'])) or _HAIWELL_PIN.fullmatch(w['t']) for w in words)
 
 
 def rules(pdf, height, words, raw):
@@ -113,14 +117,17 @@ def _schedule_title(words, refs, l, r, top, header_end):
         l-3 <= w['x'] < r and 0 <= top-w['y']-w['h'] < 32 or
         m[2] and -3 <= l-w['x']-w['w'] < 18 and top-13 < w['y'] < header_end)]
     if len(named) == 1:
-        return named[0]
+        w, m = named[0]
+        models = [v for v in words if l <= v['x'] < r and abs(v['y']-w['y']) <= 6
+                  and (HAIWELL_CPU.fullmatch(v['t']) or _IQ_CPU.fullmatch(_norm(v['t'])))]
+        return w, m, len(models) == 1 and bool(HAIWELL_CPU.fullmatch(models[0]['t']))
     title_refs = [(w, m) for w, m in refs if top-110 < w['y'] < top-40 and 0 < w['x']]
     if not named and len(title_refs) == 1 and not title_refs[0][1][2]:
         w, m = title_refs[0]
         # Shared CPU heading must be printed above both tables and contain a CPU model.
-        if top-110 < w['y'] < top-40 and any(re.fullmatch(r'TM24[01][A-Z0-9]+', _norm(v['t']))
+        if top-110 < w['y'] < top-40 and any(_IQ_CPU.fullmatch(_norm(v['t']))
                                               for v in words if w['y'] <= v['y'] < top-35):
-            return w, m
+            return w, m, False
     return None
 
 
@@ -183,7 +190,7 @@ def wiring_rows(page):
     seen = set()
     for left, right, top, header_end, bottom, bounds, anchor in _schedules(page):
         pcol, wcol = bounds[:2]
-        ref, match = anchor
+        ref, match, haiwell = anchor
         owner = 'A' + match[1]
         device = owner + ('.' + match[2] if match[2] else '')
         # Read row boundaries from strokes that cross both the pin and wire cells.
@@ -218,14 +225,16 @@ def wiring_rows(page):
                 continue
             pin, wire = pins[0], wires[0]
             channel = _norm(pin['t'])
-            if not _PIN.fullmatch(channel) or not _WIRE.fullmatch(_norm(wire['t'])):
+            xy = _HAIWELL_PIN.fullmatch(pin['t']) if haiwell else None
+            if not (xy or (not haiwell and _PIN.fullmatch(channel))) or not _WIRE.fullmatch(_norm(wire['t'])):
                 continue
             key = (pin['x'], pin['y'])
             if key in seen:
                 continue
             seen.add(key)
             analog = '(' in channel
-            group = ('a' if analog else 'd') + ('i' if ('I' in channel) else 'o')
+            group = (_HAIWELL_GROUPS[xy[1].upper()] if xy else
+                     ('a' if analog else 'd') + ('i' if 'I' in channel else 'o'))
             cells = [_cell(_inside(words, a, b, y0, y1)) for a, b in zip(cols, cols[1:])]
             caption, caption_bounds = cells[0], [wcol, y0, comment_right, y1]
             if analog:
