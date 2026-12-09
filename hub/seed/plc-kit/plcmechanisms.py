@@ -1,0 +1,365 @@
+"""Review-only PLC binding plans. No generator, compiler or controller access.
+
+The co-installed sibling `plc-mechanisms` is trusted package code, not a path
+provided by a tool caller. If unavailable, opted-in checks fail closed.
+"""
+from collections import Counter, defaultdict, deque
+from hashlib import sha256
+from importlib.util import module_from_spec, spec_from_file_location
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+
+
+class BindingError(ValueError):
+    pass
+
+
+ID = {'type': 'string', 'pattern': r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}'}
+TEXT = {'type': 'string'}
+
+
+def obj(required, **optional):
+    return {'type': 'object', 'properties': {**required, **optional},
+            'required': list(required), 'additionalProperties': False}
+
+
+def arr(item):
+    return {'type': 'array', 'items': item}
+
+
+def enum(*values):
+    return {'enum': list(values)}
+
+
+PIN = obj(dict(family=ID, variant=ID, revision={'type': 'integer', 'minimum': 1}))
+SCOPE = dict(line=ID, cabinet=ID, controller=ID)
+PLAN = obj(dict(schema_version=enum(1), project_id=ID,
+                controllers=arr(obj(SCOPE)),
+                points=arr(obj(dict(id=ID, controller=ID, address=TEXT,
+                                    direction=enum('input', 'output'),
+                                    plc_type=enum('BOOL', 'INT', 'UINT', 'DINT', 'UDINT', 'REAL', 'TIME')),
+                               polarity=enum('high', 'low', 'not_applicable', 'unknown'))),
+                instances=arr(obj(dict(id=ID, controller=ID, contract=PIN,
+                                       bindings=arr(obj(dict(role=ID, point=ID, access=enum('read', 'write'))))),
+                                  naming_profile=TEXT, features=arr(obj(dict(id=ID, value=TEXT))))),
+                links=arr(obj(dict(id=ID, source=ID, target=ID, reference=TEXT))),
+                dependencies=arr(obj(dict(source=ID, requirement=ID, target=ID,
+                                          kind=enum('route', 'interlock', 'shared_resource'), relationship=TEXT), link=ID, links=arr(ID))),
+                resources=arr(obj(dict(id=ID, members=arr(ID), reference=TEXT)))))
+
+
+def _api():
+    sibling = Path(__file__).resolve().parent.parent / 'plc-mechanisms'
+    path = sibling / 'contracts.py'
+    if not path.is_file() or not (sibling / 'catalog.json').is_file():
+        raise BindingError('Install the trusted plc-mechanisms bundle alongside plc-kit; no fallback contract is used.')
+    spec = spec_from_file_location('_sysai_plc_mechanism_contracts', path)
+    module = module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+        return module, module.Catalog()
+    except (OSError, ImportError, ValueError, KeyError, AttributeError) as exc:
+        raise BindingError('Cannot load the local plc-mechanisms contract bundle.') from exc
+
+
+def _json(data):
+    return json.dumps(data, ensure_ascii=True, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('ascii')
+
+
+def _hash(data):
+    return sha256(_json(data)).hexdigest()
+
+
+def _address(value):
+    """Explicit IEC direct address subset. X indices are byte-based in this plan,
+    never a claim that the target vendor uses this numbering convention.
+    """
+    m = re.fullmatch(r'%([IQ])([XBWD])([0-9]{1,9})(?:\.([0-7]))?', value.strip().upper())
+    if not m:
+        return None
+    area, width, byte, bit = m.groups()
+    if (width == 'X') != (bit is not None):
+        return None
+    size = {'X': 1, 'B': 8, 'W': 16, 'D': 32}[width]
+    start = int(byte) * (8 if width == 'X' else size) + int(bit or 0)
+    return area, range(start, start + size)
+
+
+def review(plan, *, api=None):
+    module, catalog = _api() if api is None else api
+    try:
+        module.validate(plan, PLAN)
+    except ValueError as exc:
+        raise BindingError(str(exc)) from exc
+    issues, details, cache = [], [], {}
+
+    def issue(code, subject, message, level='error'):
+        issues.append(dict(code=code, subject=subject, message=message, level=level))
+
+    def index(rows, kind):
+        result = {}
+        for row in rows:
+            key = row['controller' if kind == 'controller' else 'id'].lower()
+            if key in result:
+                issue('duplicate_id', key, f'Duplicate {kind} ID (case insensitive).')
+            else:
+                result[key] = row
+        return result
+
+    for section in ('controllers', 'instances'):
+        if not plan[section]:
+            issue('empty_scope', section, 'Document the complete project scope.', 'question')
+    controllers = index(plan['controllers'], 'controller')
+    points = index(plan['points'], 'point')
+    instances = index(plan['instances'], 'instance')
+    links = index(plan['links'], 'link')
+    resources = index(plan['resources'], 'resource')
+    physical = {}
+    identities = []
+    for key, row in points.items():
+        controller = row['controller'].lower()
+        scope = controllers.get(controller)
+        if not scope:
+            issue('dangling_controller', key, row['controller'])
+        addr = _address(row['address'])
+        if not addr:
+            issue('invalid_address', key, 'Use explicit IEC direct addressing with byte-numbered X addresses.')
+            continue
+        area, bits = addr
+        if area != ('I' if row['direction'] == 'input' else 'Q'):
+            issue('address_direction', key, 'Address area disagrees with signal direction.')
+        expected_size = {'BOOL': 1, 'INT': 16, 'UINT': 16}.get(row['plc_type'], 32)
+        if expected_size != len(bits):
+            issue('address_width', key, 'Address width disagrees with PLC type.')
+        overlaps = set()
+        for bit in bits:
+            occupied = physical.setdefault((controller, area, bit), key)
+            if occupied != key:
+                overlaps.add(occupied)
+        for other in sorted(overlaps):
+            issue('duplicate_address', key, f'Address overlaps {other} on controller {controller}.')
+        if scope:
+            identities.append(dict(point=key, **{k: scope[k].lower() for k in SCOPE}, area=area,
+                                   bit_offset=bits.start, bit_width=len(bits), plc_type=row['plc_type'],
+                                   direction=row['direction']))
+
+    writers, requirements = {}, {}
+    for key, row in instances.items():
+        controller = row['controller'].lower()
+        if controller not in controllers:
+            issue('dangling_controller', key, row['controller'])
+        pin = row['contract']
+        version = tuple(pin[k] for k in ('family', 'variant', 'revision'))
+        if version not in cache:
+            detail = catalog.call('detail', pin)
+            cache[version] = detail.get('contract'), catalog.call('review', pin)
+        contract, result = cache[version]
+        details.append(dict(instance=key, pin=pin, naming_profile=row.get('naming_profile'),
+                            contract_sha256=_hash(contract) if contract else None,
+                            review_status=result.get('structural_status', result['status'])))
+        requirements[key] = {d['id']: d['relationship'] for d in contract['dependencies']} if contract else {}
+        if not contract or contract['unique']:
+            issue('instance_evidence', key, 'Provide instance-specific behavior, I/O, route and dependency evidence; do not substitute another variant.', 'question')
+        for message in result.get('blockers', []):
+            issue('contract_blocker', key, message)
+        for message in result.get('questions', []):
+            issue('contract_question', key, message, 'question')
+        features = row.get('features', [])
+        if len({f['id'] for f in features}) != len(features):
+            issue('duplicate_feature', key, 'Each documented feature must appear once.')
+        elif contract:
+            comparison = module.feature_diff(contract, features)
+            for item in comparison['different']:
+                issue('feature_mismatch', key, item['id'])
+            for feature in comparison['not_documented'] + comparison['not_supplied']:
+                issue('feature_evidence', key, f'Clarify feature: {feature}.', 'question')
+        roles = {role['id']: role for role in contract['roles']} if contract else {}
+        seen = set()
+        for binding in row['bindings']:
+            role_id, point_id, access = binding['role'], binding['point'].lower(), binding['access']
+            if role_id in seen:
+                issue('duplicate_binding', key, role_id)
+            seen.add(role_id)
+            role, point = roles.get(role_id), points.get(point_id)
+            if not role:
+                issue('undeclared_role', key, role_id)
+            if not point:
+                issue('dangling_point', key, point_id)
+                continue
+            if point['controller'].lower() != controller:
+                issue('remote_io_binding', key, 'Bind local I/O only; represent remote dependencies with explicit links.')
+            if role and (role['direction'], role['plc_type']) != (point['direction'], point['plc_type']):
+                issue('role_type_direction', key, role_id)
+            polarity = point.get('polarity', 'unknown')
+            if role and 'unknown' in (role['polarity'], polarity):
+                issue('polarity_evidence', key, f'Confirm electrical polarity for {role_id}.', 'question')
+            elif role and role['polarity'] != polarity:
+                issue('role_polarity', key, role_id)
+            if access != ('read' if point['direction'] == 'input' else 'write'):
+                issue('invalid_access', key, f'{access} is incompatible with {point_id}.')
+            if access == 'write':
+                if point_id in writers:
+                    issue('multiple_writers', key, f'{point_id} already written by {writers[point_id]}.')
+                else:
+                    writers[point_id] = key
+        for role_id in sorted(roles.keys() - seen):
+            if roles[role_id]['required']:
+                issue('missing_role', key, role_id)
+
+    for link_id, link in links.items():
+        if any(link[k].lower() not in controllers for k in ('source', 'target')):
+            issue('dangling_link', link_id, 'Link endpoints must be declared controllers.')
+
+    memberships = {}
+    for resource_id, resource in resources.items():
+        members = [m.lower() for m in resource['members']]
+        memberships[resource_id] = set(members)
+        if len(members) != len(set(members)):
+            issue('duplicate_member', resource_id, 'Resource member listed more than once.')
+        if len(set(members)) < 2:
+            issue('unshared_resource', resource_id, 'A shared resource requires at least two members.')
+        for member in sorted(set(members) - instances.keys()):
+            issue('dangling_member', resource_id, member)
+        issue('resource_arbitration', resource_id, 'Verify ownership, arbitration and failure behavior against project evidence.', 'question')
+
+    assigned, routes, indegree = set(), defaultdict(set), dict.fromkeys(instances, 0)
+    covered_members = defaultdict(set)
+    for edge in plan['dependencies']:
+        source, target = edge['source'].lower(), edge['target'].lower()
+        requirement, kind = edge['requirement'], edge['kind']
+        if source not in instances:
+            issue('dangling_source', source, requirement)
+            continue
+        if (source, requirement) in assigned:
+            issue('duplicate_dependency', source, requirement)
+        assigned.add((source, requirement))
+        if requirement not in requirements[source]:
+            issue('undeclared_dependency', source, requirement)
+        elif edge['relationship'] != requirements[source][requirement]:
+            issue('dependency_relationship', source, f'{requirement}: relationship differs from the pinned contract.')
+        if kind == 'shared_resource':
+            if target not in resources:
+                issue('dangling_target', source, target)
+                continue
+            if source not in memberships[target]:
+                issue('resource_membership', source, target)
+            covered_members[target].add(source)
+            targets = memberships[target] & instances.keys() - {source}
+        elif target not in instances:
+            issue('dangling_target', source, target)
+            continue
+        else:
+            targets = {target}
+            if target == source:
+                issue('self_dependency', source, requirement)
+            if kind == 'route' and target not in routes[source]:
+                routes[source].add(target)
+                indegree[target] += 1
+        src = instances[source]['controller'].lower()
+        remote = {instances[t]['controller'].lower() for t in targets} - {src}
+        referenced = [ref.lower() for ref in edge.get('links', [])]
+        if 'link' in edge:
+            referenced.append(edge['link'].lower())
+        covered = set()
+        for ref in referenced:
+            link = links.get(ref)
+            if not link or link['source'].lower() != src or link['target'].lower() not in remote:
+                issue('unexpected_link', source, f'{requirement}: {ref} has no matching directed endpoint.')
+                continue
+            endpoint = link['target'].lower()
+            if endpoint in covered:
+                issue('duplicate_dependency_link', source, f'{requirement}: multiple links to {endpoint}.')
+            covered.add(endpoint)
+        for endpoint in sorted(remote - covered):
+            issue('missing_cross_controller_link', source, f'{requirement}: declare an explicit directed link to {endpoint}.')
+
+    for resource_id, members in memberships.items():
+        for member in sorted(members & instances.keys() - covered_members[resource_id]):
+            issue('missing_resource_dependency', member, resource_id)
+    for source, needed in requirements.items():
+        for requirement in sorted(needed):
+            if (source, requirement) not in assigned:
+                issue('missing_dependency', source, requirement)
+
+    ready = deque(node for node, degree in indegree.items() if degree == 0)
+    while ready:
+        for target in routes[ready.popleft()]:
+            indegree[target] -= 1
+            if indegree[target] == 0:
+                ready.append(target)
+    if any(indegree.values()):
+        issue('route_cycle', plan['project_id'], 'Route graph contains a cycle.')
+
+    pins = Counter(tuple(row['pin'][k] for k in ('family', 'variant', 'revision')) for row in details)
+    summary = [dict(family=f, variant=v, revision=r, instances=count)
+               for (f, v, r), count in sorted(pins.items())]
+    counts = Counter(i['level'] for i in issues)
+    return dict(schema_version=1, plan_sha256=_hash(plan), instances=details, io_identities=identities,
+                controllers=sorted(controllers), pin_summary=summary, counts=dict(counts), issues=issues, status='blocked' if counts['error'] else 'needs_evidence',
+                generation_allowed=False, human_review_required=True, vendor_compile_required=True,
+                physical_verification_required=True)
+
+
+def save_draft(plan, out_file, *, api=None):
+    """Publish a new immutable-name snapshot only after validation and complete write.
+
+    Hard-link publication is atomic and no-clobber. Unsupported filesystems fail
+    closed; never fall back to overwriting or copying a partial snapshot.
+    """
+    result = review(plan, api=api)
+    if result['status'] == 'blocked':
+        return result
+    payload = dict(schema_version=1, status='draft', plan=plan, review=result)
+    digest = _hash(payload)
+    body = _json({**payload, 'snapshot_sha256': digest}) + b'\n'
+    if not isinstance(out_file, str) or not out_file.strip() or '\x00' in out_file:
+        raise BindingError('out_file must be a nonempty local destination path.')
+    destination = Path(out_file)
+    try:
+        with tempfile.NamedTemporaryFile(dir=destination.parent, prefix='.plc-draft-', delete=False) as stream:
+            temp = Path(stream.name)
+            try:
+                stream.write(body)
+                stream.flush()
+                os.fsync(stream.fileno())
+                stream.close()
+                os.link(temp, destination)
+            finally:
+                temp.unlink()
+    except OSError as exc:
+        raise BindingError(f'Cannot publish a new draft snapshot: {exc}') from exc
+    return {**result, 'snapshot_sha256': digest, 'snapshot_file': str(destination)}
+
+
+def program_issues(program, report, controller):
+    """Compare one explicitly selected program to its slice of the project plan.
+
+    This checks declarations, not program semantics, runtime I/O, or compilation.
+    """
+    problems = []
+
+    def add(text, level='error'):
+        problems.append(dict(level=level, where='mechanism binding', line=None, text=text))
+
+    if not isinstance(controller, str) or not controller.strip():
+        add('Select mechanism_controller explicitly for comparison with this program.')
+        return problems
+    scope = controller.lower()
+    if scope not in report['controllers']:
+        add(f'Controller {controller} is not declared in the binding plan.')
+        return problems
+    actual = defaultdict(set)
+    for row in program.addresses()['variables']:
+        actual[(row['area'], row['bit_start'], row['bits'])].add(row['type'].strip().upper())
+    if program.word_bits:
+        add('Program uses word-numbered bits. Verify the mapping separately; byte-numbered binding comparison skipped.', 'warning')
+        return problems
+    for point in report['io_identities']:
+        if point['controller'] == scope:
+            key = point['area'], point['bit_offset'], point['bit_width']
+            if point['plc_type'] not in actual[key]:
+                add(f'{point["point"]}: no declaration at the planned physical address with type {point["plc_type"]}.')
+    return problems

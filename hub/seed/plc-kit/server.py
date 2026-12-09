@@ -22,6 +22,7 @@ import plciolist  # noqa: E402
 import plcrefs  # noqa: E402
 import plclink  # noqa: E402
 import plcme  # noqa: E402
+import plcmechanisms  # noqa: E402
 import plcmodel  # noqa: E402
 import plcformats  # noqa: E402
 import plcgen  # noqa: E402
@@ -77,6 +78,14 @@ def _rw(name, title, description, props, required):
 
 
 TOOLS = [
+    _ro("plc_mechanism_review", "Проверка привязок механизмов",
+        "Проверить закреплённые контракты поведения, точки I/O и связи всего проекта. "
+        "Профиль имён не является контрактом поведения. Не разрешает генерацию.",
+        {"plan": plcmechanisms.PLAN}, required=("plan",)),
+    _rw("plc_mechanism_save_draft", "Снимок черновика привязок",
+        "Сохранить новый JSON-снимок без перезаписи. Структурные ошибки запрещают запись. "
+        "Черновик не подтверждает проверку, компиляцию или испытание на ПЛК.",
+        {"plan": plcmechanisms.PLAN, "out_file": {"type": "string"}}, ("plan", "out_file")),
     _ro("plc_info", "Сведения о проекте ПЛК",
         "Прочитать проект ПЛК: контроллер, задачи (период, какие программы вызывают), сколько программ, блоков и функций, "
         "сколько на ST и сколько графических, списки глобальных переменных, сколько переменных с адресами и сколько "
@@ -128,7 +137,9 @@ TOOLS = [
         "одного вида на разных блоках. При любом вызове — блок, объявленный и не использованный: предупреждение с "
         "именем блока и файла.",
         {"path": PATH, "project_dir": {"type": "string", "description": "Папка проекта — вместо path: проверяется "
-                                       "программа шкафа из _work/st и сверяется с его выбором"}, "unit": UNIT, **PAGING},
+                                       "программа шкафа из _work/st и сверяется с его выбором"}, "unit": UNIT,
+         "mechanism_plan": plcmechanisms.PLAN,
+         "mechanism_controller": {"type": "string", "description": "Контроллер программы в mechanism_plan"}, **PAGING},
         required=()),
     _ro("plc_style", "Стиль проекта",
         "Как проект построен: программы и их роли, классы механизмов (функциональные блоки: входы, выходы, таймеры), их "
@@ -1132,6 +1143,12 @@ def _call(name, args):
     if said:
         return _text(said, True)
     try:
+        if name == "plc_mechanism_review":
+            result = plcmechanisms.review(args["plan"])
+            return _text(_json(result), data=result)
+        if name == "plc_mechanism_save_draft":
+            result = plcmechanisms.save_draft(args["plan"], args["out_file"])
+            return _text(_json(result), result["status"] == "blocked", result)
         if name == "plc_build":
             p = plcbuild.load_dir(args["src_dir"])
             issues = p.check()
@@ -1880,13 +1897,22 @@ def _call(name, args):
         if name == "plc_check":
             issues = p.check() + (_off_choice(p, choice) if choice else []) \
                 + (_kinds_apart(p, spec_of_unit) if spec_of_unit else [])
+            binding = {}
+            if "mechanism_plan" in args:
+                report = plcmechanisms.review(args["mechanism_plan"])
+                issues += [{"level": "error" if row["level"] == "error" else "warning",
+                            "where": "mechanism binding", "line": None,
+                            "text": f'{row["subject"]}: {row["message"]}'} for row in report["issues"]]
+                issues += plcmechanisms.program_issues(p, report, args.get("mechanism_controller"))
+                binding = {"mechanism_review": {k: report[k] for k in
+                           ("status", "plan_sha256", "counts", "generation_allowed")}}
             levels = {k: sum(1 for i in issues if i["level"] == k) for k in ("error", "warning", "info")}
             order = {"error": 0, "warning": 1, "info": 2}
             issues = sorted(issues, key=lambda i: order.get(i["level"], 3))  # the errors first: they are what stops the build
             part, meta = _page(issues, args)
             # named by the project: the answer says which folder was read and what the cabinet was picked to be
             named = {"path": args["path"], "choice": choice} if choice else {}
-            return _text(_json({"summary": levels, **meta, **named, "issues": part}))
+            return _text(_json({"summary": levels, **meta, **named, **binding, "issues": part}))
         if name == "plc_style":
             st = p.style()
             md = plcme.style_markdown(st)
@@ -1911,7 +1937,7 @@ def _call(name, args):
         return _text(_absent_said(exc, args), True, {"written": False, "absent_devices": exc.absent,
                                                      "next": ["plc_units", "plc_spec_check", "plc_generate"]})
     except (plcunits.UnitError, plcme.PlcError, plcproj.ProjectFileError, plcstage.StageError, plcspec.SpecError, plcgen.GenError,
-            plcpackage.PackageError, plcrefs.RefsError, plcstyle.StyleError, plccard.CardError) as exc:
+            plcpackage.PackageError, plcrefs.RefsError, plcstyle.StyleError, plccard.CardError, plcmechanisms.BindingError) as exc:
         return _text(str(exc), True)
     except KeyError as exc:
         return _text(f"не хватает поля {exc}", True)
