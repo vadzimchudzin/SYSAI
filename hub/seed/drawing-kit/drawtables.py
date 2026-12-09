@@ -4,7 +4,7 @@ Coordinates are PDF points from the top left. A row must occupy a printed grid
 and a module model must be inside a ruled block with a uniquely printed ref.
 """
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 _REF = re.compile(r'A(\d{1,3})(?:\.(\d{1,3}))?(?:-A(\d{1,3})\.(\d{1,3}))?')
 _MODEL = re.compile(r'TM3(?:DI|DQ|AI|AQ|AM|DM)\d+[A-Z0-9]*')
@@ -165,6 +165,18 @@ def cell_cuts(page):
     return [(top, bottom, x) for _, _, top, _, bottom, bounds, _ in _schedules(page) for x in bounds]
 
 
+def bounds_key(bounds):
+    return ','.join(f'{x:.3f}' for x in bounds)
+
+
+def _caption_order(raw, bounded):
+    # Do not let bounded extraction introduce adjacent-cell text or replace
+    # letters/numbers that were not observed in this cell.
+    def glyphs(text):
+        return Counter(c for c in text if not c.isspace())
+    return bounded if bounded and glyphs(raw) == glyphs(bounded) else raw
+
+
 def wiring_rows(page):
     horizontal, _ = _strokes(page)
     words = page.get('table_words', page['words'])
@@ -223,11 +235,12 @@ def wiring_rows(page):
                     a, b = merged[0]
                     caption = _cell(_inside(words, wcol, comment_right, a, b))
                     caption_bounds = [wcol, a, comment_right, b]
+            caption = _caption_order(caption, page.get('bounded_captions', {}).get(bounds_key(caption_bounds), ''))
             yield dict(owner=owner, device=device, pin=pin['t'], channel=channel,
                        wire=wire['t'], drawing_wire=wire['t'], group=group,
                        page=page['page'], x=pin['x'], y=pin['y'], wire_x=wire['x'], wire_y=wire['y'],
                        ref_x=ref['x'], ref_y=ref['y'], ref_literal=ref['t'], row=[left, y0, right, y1],
-                       literal=' '.join(filter(None, (pin['t'], wire['t'], *cells))),
+                       literal=' '.join(filter(None, (pin['t'], wire['t'], caption, *cells[1:]))),
                        caption=caption, caption_bounds=caption_bounds, association='printed_table',
                        explicit_reserve=caption.strip().casefold() in ('резерв', 'reserve'),
                        connected_element=next((c for h, c in zip(headers, cells) if h in ('подкл.элемент', 'элементподкл.', 'connectedelement')), ''),
@@ -254,6 +267,9 @@ _ROLES = {
     'local_start': r'местн\w*\s*пуск|local start',
     'motor_protection': r'защита двигателя|motor protection',
     'drive_fault': r'авария пч|drive fault',
+    'mode_selection': r'авт\.\s*/\s*ручн\.?(?!\w)|auto/manual',
+    'enable_command': r'включить|enable command',
+    'current_measurement': r'ток дробилки|current measurement',
     'drive_reset': r'сброс аварии пч|drive reset',
     'speed_monitor': r'дкс|speed monitor',
     'open_command': r'открыть|open command',
@@ -265,7 +281,7 @@ _ROLES = {
 
 def _unique_label(patterns, text):
     matches = [(key, m[0]) for key, pattern in patterns.items()
-               if (m := re.search(rf'\b(?:{pattern})\b', text, re.I))]
+               if (m := re.search(rf'(?<!\w)(?:{pattern})(?!\w)', text, re.I))]
     return matches[0] if len(matches) == 1 else ('', '')
 
 

@@ -29,7 +29,7 @@ drawtables = importlib.util.module_from_spec(_tables_spec)
 _tables_spec.loader.exec_module(drawtables)
 
 MAX_PAGES = 400
-CACHE_VERSION = 13
+CACHE_VERSION = 14
 GAP = 0.45  # letters of one word stand closer than this part of their height
 # A designator of the scheme: optional number of the mechanism, letters of the kind, a number — 10KM1, 1SF3, QF2, HL1.
 # Kinds by GOST 2.710 as the schemes of the customer use them.
@@ -193,12 +193,21 @@ def read_pages(path: str) -> list:
                 try:
                     chars = _chars(tp, height)
                     words = _words(chars)
+                    parsed = {'page': n + 1, 'width': round(width), 'height': round(height), 'words': words,
+                              'rules': drawtables.rules(page, height, words, pdfium.raw)}
+                    if cuts := drawtables.cell_cuts(parsed):
+                        parsed['table_words'] = _words(chars, cuts)
+                        # PDF text order within a ruled comment cell handles CAD
+                        # text whose superscripts/descenders split geometry rows.
+                        parsed['bounded_captions'] = {}
+                        for row in drawtables.wiring_rows(parsed):
+                            left, top, right, bottom = row['caption_bounds']
+                            key = drawtables.bounds_key(row['caption_bounds'])
+                            if key not in parsed['bounded_captions']:
+                                value = fix_text(tp.get_text_bounded(left, height-bottom, right, height-top))
+                                parsed['bounded_captions'][key] = ' '.join(value.split())
                 finally:
                     tp.close()
-                parsed = {'page': n + 1, 'width': round(width), 'height': round(height), 'words': words,
-                          'rules': drawtables.rules(page, height, words, pdfium.raw)}
-                if cuts := drawtables.cell_cuts(parsed):
-                    parsed['table_words'] = _words(chars, cuts)
                 pages.append(parsed)
             finally:
                 page.close()
@@ -520,7 +529,7 @@ def table(doc: dict, page_no: int) -> list:
 # designator, every channel with what stands on it, every model of hardware named on the sheets — and written into the
 # project (_work/drawing/scheme.json and a table per file). The agent then answers every question of the
 # specification from these files, all kinds of signals at once, and never walks the 60 sheets again.
-DIGEST_VERSION = 5
+DIGEST_VERSION = 6
 DIGEST_DIR = os.path.join('_work', 'drawing')
 DIGEST_FILE = 'scheme.json'
 # a model of hardware as the sheets write it: TM241CE40T, TM3DI32K, T60S0T, H40DI, cMT3072XH, ATV320U15N4B …

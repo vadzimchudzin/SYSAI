@@ -133,7 +133,7 @@ def test_the_server_answers_in_pages(scheme, tmp_path):
                          capture_output=True, text=True, timeout=120, encoding="utf-8",
                          env={**os.environ, "SYSAI_DRAWING_CACHE": str(tmp_path / "c")}).stdout.splitlines()
     replies = [json.loads(x) for x in out]
-    assert replies[0]["result"]["serverInfo"] == {"name": "drawing-kit", "title": "Схемы и чертежи в PDF", "version": "1.5.0"}
+    assert replies[0]["result"]["serverInfo"] == {"name": "drawing-kit", "title": "Схемы и чертежи в PDF", "version": "1.5.1"}
     assert [t["name"] for t in replies[1]["result"]["tools"]] == TOOLS
     assert len(json.dumps(replies[1]["result"]["tools"], ensure_ascii=False)) < 7000     # the definitions stay small
     data = [json.loads(r["result"]["content"][0]["text"]) for r in replies[2:8]]
@@ -363,7 +363,11 @@ def test_private_bugry_observations_match_ground_truth_without_claiming_cabinets
                if audited_positions.get((device, pin))]
     assert len(checked) > 200
     assert all(position in audited_positions[device, pin] for device, pin, position in checked)
-    assert len(joined) == 354
+    assert len(joined) == 356
+    assert ("A1", "A1.1", "I5", "1X5", "20015") in joined
+    assert ("A1", "A1.3", "I6", "3X6", "10700") in joined
+    assert {(r["device"], r["pin"], r["role_literal"]) for r in observations if (r["device"], r["pin"]) in {("A1.1", "I5"), ("A1.3", "I6")}} == {
+        ("A1.1", "I5", "ДКС"), ("A1.3", "I6", "Местный Стоп")}
     assert ('A2', 'A2', 'I0', '2-Х0', '50300') in joined
     assert {(r['channel'], r['position'], r['wire']) for r in observations if r['group'] == 'ai'} == {
         ('A(I0+)', '30410', '27/3'), ('B(I0-)', '30410', '28/3'),
@@ -371,7 +375,7 @@ def test_private_bugry_observations_match_ground_truth_without_claiming_cabinets
     assert all(r['sha256'] == source['sha256'] for r in observations)
     assert any(r['status'] == 'ambiguous_position' and '20001-20006' in r['position_literals']
                and not r['position'] for r in observations)
-    assert f['channels'] and f['mechanisms'] and f['inventory_status'] == 'needs_review' 
+    assert f['channels'] and f['mechanisms'] and f['inventory_status'] == 'needs_review'
 
 
 def test_mixed_pdf_preserves_explicit_scope_slots_and_sparse_haiwell(tmp_path):
@@ -502,3 +506,9 @@ def test_conflicting_pin_rows_and_explicit_elevator_variants():
     assert [r['status'] for r in rows] == ['conflicting_signal', 'conflicting_signal', 'explicit_position']
     assert [r['position'] for r in rows] == ['', '', '30330']
     assert [r['variant'] for r in rows] == ['z', 'ordinary', '']
+
+
+def test_bounded_caption_can_reorder_only_glyphs_observed_in_the_cell():
+    order = drawkit.drawtables._caption_order
+    assert order('( 20015) поз.', '(поз.20015)') == '(поз.20015)'
+    assert order('( 20015) поз.', '(поз.20016)') == '( 20015) поз.'
