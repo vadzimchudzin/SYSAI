@@ -7,6 +7,10 @@ const FILE = '_work/plc-equipment-review.json';
 const text = (v) => typeof v === 'string' ? v.trim().slice(0, 500) : '';
 const id = (v) => typeof v === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(v);
 
+const digest = (v) => typeof v === 'string' && v.length === 64 && /^[0-9a-f]+$/i.test(v);
+const validRevisions = (r) => digest(r.catalog_revision) &&
+  (r.claim_bundle_revision === undefined || r.claim_bundle_revision === null || digest(r.claim_bundle_revision));
+
 function readReview(dir) {
   try {
     const file = path.join(dir, FILE);
@@ -49,7 +53,7 @@ function mapReview(unit, configuration, result, sources) {
       configuration.environment !== env || configuration.language !== unit.language.toUpperCase() ||
       !['line_id', 'cabinet_id'].every((k) => id(configuration[k])) ||
       !['line_id', 'cabinet_id', 'environment', 'language'].every((k) => configuration[k] === r[k]) ||
-      !text(r.catalog_revision) || !status(r.status) || !Array.isArray(r.physical_checks) ||
+      !validRevisions(r) || !status(r.status) || !Array.isArray(r.physical_checks) ||
       !Array.isArray(configuration.modules) || !Array.isArray(r.modules) || configuration.modules.length !== r.modules.length) fail();
   const map = (expected, actual, module) => {
     const source = Object.hasOwn(sources || {}, expected?.instance_id) ? text(sources[expected.instance_id]) : '';
@@ -61,8 +65,8 @@ function mapReview(unit, configuration, result, sources) {
       status: actual.status, checks: checks(actual.checks), catalog_match: actual.catalog_match, variant_id: actual.variant_id };
   };
   const row = { unit_id: unit.id, basis: Object.fromEntries(BASIS.map((k) => [k, unit[k] || ''])),
-    cabinet_id: r.cabinet_id, line_id: r.line_id, catalog_revision: text(r.catalog_revision),
-    claim_bundle_revision: text(r.claim_bundle_revision), status: r.status, physical_checks: checks(r.physical_checks),
+    cabinet_id: r.cabinet_id, line_id: r.line_id, catalog_revision: r.catalog_revision,
+    claim_bundle_revision: r.claim_bundle_revision ?? null, status: r.status, physical_checks: checks(r.physical_checks),
     controller: map(configuration.controller, r.controller, false),
     modules: configuration.modules.map((m) => map(m, r.modules.find((x) => x?.instance_id === m.instance_id), true)) };
   if (!equipmentFor(unit, [row]).catalog_revision) fail();
@@ -94,6 +98,7 @@ function equipmentFor(unit, reviews) {
   const hits = reviews.filter((x) => x?.unit_id === unit.id);
   if (hits.length !== 1) return fallback;
   const raw = hits[0];
+  if (!validRevisions(raw)) return fallback;
   // Bind to the current first-pass identity and choices. Legacy fields may be
   // empty. A changed BOM, cabinet, source, environment or language needs review anew.
   if (!BASIS.every((k) =>
@@ -102,7 +107,7 @@ function equipmentFor(unit, reviews) {
   if (!Array.isArray(raw.modules) || raw.modules.length > 128 || text(raw.controller?.model) !== cpu.model) return fallback;
   const symbols = new Set();
   const slots = new Set();
-  const revision = text(raw.catalog_revision);
+  const revision = raw.catalog_revision;
   const read = (x, mod) => {
     if (!id(x?.instance_id) || symbols.has(x.instance_id) || typeof x.model !== 'string') return null;
     const source = text(x.source);

@@ -26,14 +26,14 @@ test('PLC first pass carries review instructions and exposes independent equipme
   assert.equal(initial[1].controller.model, 'Unknown-SKU');
 
   // Mock an agent's persisted MCP lookup output plus documented physical positions.
-  const review = { unit_id: 'PLC1', basis, cabinet_id: 'cab-A', line_id: 'line-1', catalog_revision: 'rev-mock',
+  const review = { unit_id: 'PLC1', basis, cabinet_id: 'cab-A', line_id: 'line-1', catalog_revision: 'a'.repeat(64),
     controller: { instance_id: 'cpu-A', model: 'TM241C24R', catalog_match: 'exact', variant_id: 'mock:cpu' },
     modules: [3, 1].map((slot) => ({ slot, instance_id: `A-${slot}`, model: 'TM3DI16', source: `a.pdf p${slot}`,
       catalog_match: 'unknown', variant_id: 'must-not-show', approved: true })) };
   const persist = () => fs.writeFileSync(path.join(dir, FILE), JSON.stringify({ version: 2, units: [review] }));
   persist();
   const current = pipeline(dir).equipmentCards;
-  assert.equal(current[0].catalog_revision, 'rev-mock');
+  assert.equal(current[0].catalog_revision, 'a'.repeat(64));
   assert.deepEqual(current[0].modules.map((m) => [m.instance_id, m.slot, m.catalog_match, m.variant_id]),
     [['A-3', 3, 'unknown', ''], ['A-1', 1, 'unknown', '']]);
   assert.equal(current[0].modules[0].approved, undefined);
@@ -65,7 +65,7 @@ test('writer binds the structured MCP snapshot to explicit IDs and the captured 
     controller: { instance_id: 'cpu1', model: 'CPU' }, modules: [1, 3].map((slot) => ({ instance_id: `m${slot}`, slot, model: 'MOD' })) };
   const check = { check: 'bus', status: 'unknown', reason: 'missing review', claim_ids: [] };
   const instance = (row) => ({ ...row, status: 'needs_evidence', catalog_match: 'exact', checks: [check] });
-  const result = { structuredContent: { ...configuration, catalog_revision: 'old-snapshot', status: 'needs_evidence',
+  const result = { structuredContent: { ...configuration, catalog_revision: 'b'.repeat(64), status: 'needs_evidence',
     controller: instance(configuration.controller), modules: configuration.modules.map(instance).reverse(), physical_checks: [check] } };
   const sources = { cpu1: 'a.pdf p1', m1: 'a.pdf p2', m3: 'a.pdf p3' };
   assert.throws(() => writeReview(dir, 'PLC1', configuration, result, sources, { ...basis, src: 'stale.pdf' }));
@@ -75,8 +75,27 @@ test('writer binds the structured MCP snapshot to explicit IDs and the captured 
   assert.equal(card.modules[0].snapshot_status, 'needs_evidence');
   assert.deepEqual(card.modules[0].checks, [check]);
   assert.deepEqual(card.physical_checks, [check]);
-  assert.equal(card.catalog_revision, 'old-snapshot');
+  assert.equal(card.catalog_revision, 'b'.repeat(64));
   assert.equal(card.current, undefined);
+  const file = path.join(dir, FILE);
+  const valid = fs.readFileSync(file, 'utf8');
+  for (const revisions of [{ catalog_revision: 'not-a-digest' }, { catalog_revision: 'a'.repeat(63) },
+    { catalog_revision: 'g'.repeat(64) }, { claim_bundle_revision: 42 }, { claim_bundle_revision: '' }]) {
+    const invalid = { structuredContent: { ...result.structuredContent, ...revisions } };
+    assert.throws(() => writeReview(dir, 'PLC1', configuration, invalid, sources, basis));
+    assert.equal(fs.readFileSync(file, 'utf8'), valid);
+    const snapshot = JSON.parse(valid);
+    Object.assign(snapshot.units[0], revisions);
+    fs.writeFileSync(file, JSON.stringify(snapshot));
+    const [pending] = pipeline(dir).equipmentCards;
+    assert.equal(pending.catalog_revision, '');
+    assert.equal(pending.snapshot_status, undefined);
+    assert.ok(pending.modules.every((m) => m.slot === null));
+    fs.writeFileSync(file, valid);
+  }
+  result.structuredContent.claim_bundle_revision = 'F'.repeat(64);
+  writeReview(dir, 'PLC1', configuration, result, sources, basis);
+  assert.equal(pipeline(dir).equipmentCards[0].claim_bundle_revision, 'F'.repeat(64));
   result.structuredContent.modules[0].slot = 99;
   assert.throws(() => writeReview(dir, 'PLC1', configuration, result, sources, basis));
 });
