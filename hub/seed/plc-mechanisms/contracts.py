@@ -1,0 +1,292 @@
+"""Versioned PLC mechanism contracts; deliberately not a code generator."""
+from copy import deepcopy
+from hashlib import file_digest
+import json
+from pathlib import Path
+import re
+
+HERE = Path(__file__).resolve().parent
+ID = {'type': 'string', 'pattern': r'^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'}
+TEXT = {'type': 'string', 'minLength': 1}
+REV = {'type': 'integer', 'minimum': 1}
+HASH = {'type': 'string', 'pattern': '^[a-f0-9]{64}$'}
+BOOL = {'type': 'boolean'}
+
+
+def enum(*values):
+    return {'enum': list(values)}
+
+
+def obj(fields, required=None):
+    return {'type': 'object', 'properties': fields, 'required': list(fields) if required is None else required,
+            'additionalProperties': False}
+
+
+def arr(item):
+    return {'type': 'array', 'items': item}
+
+
+KEY = dict(family=ID, variant=ID, revision=REV)
+FEATURE = obj(dict(id=ID, value=TEXT))
+PLC_TYPE = enum('BOOL', 'INT', 'UINT', 'DINT', 'UDINT', 'REAL', 'TIME')
+LEVEL = enum('high', 'low', 'not_applicable', 'unknown')
+ROLE = obj(dict(id=ID, direction=enum('input', 'output'), plc_type=PLC_TYPE,
+                polarity=LEVEL, meaning=TEXT, fail_state=TEXT, required=BOOL))
+RESTART = obj(dict(warm=enum('fresh_start_after_permissives', 'automatic', 'unknown'),
+                   cold=enum('fresh_start_after_permissives', 'automatic', 'unknown'),
+                   retains_run_request=enum(True, False, None)))
+BEHAVIOR = obj(dict(start=arr(TEXT), stop=arr(TEXT), interlocks=arr(TEXT), fault_reset=arr(TEXT),
+                    sequence=arr(TEXT), modes=arr(TEXT), override_authority=arr(TEXT),
+                    timing=arr(TEXT), restart=RESTART))
+DEPENDENCY = obj(dict(id=ID, relationship=TEXT))
+EVIDENCE = obj(dict(source_id=ID, sha256=HASH, locator=TEXT, fact=ID, value=TEXT, literal=TEXT))
+CONTRACT = obj(dict(**KEY, status=enum('draft', 'observed', 'reviewed'), title=TEXT, unique=BOOL,
+                    features=arr(FEATURE), roles=arr(ROLE), behavior=BEHAVIOR, dependencies=arr(DEPENDENCY),
+                    evidence=arr(EVIDENCE), reviewer=TEXT, review_reference=TEXT),
+               [*KEY, 'status', 'title', 'unique', 'features', 'roles', 'behavior', 'dependencies', 'evidence'])
+SCOPE = dict(line_id=ID, cabinet_id=ID, controller_id=ID)
+BINDING = obj(dict(**SCOPE, role=ID, device_id=ID, slot={'type': 'integer', 'minimum': 0},
+                   channel=ID, direction=enum('input', 'output'), plc_type=PLC_TYPE, polarity=LEVEL))
+EDGE = obj(dict(**SCOPE, dependency=ID, instance_id=ID, relationship=TEXT))
+SCHEMAS = {
+    'search': obj(dict(family=ID, variant=ID, features=arr(FEATURE)), ['family', 'features']),
+    'detail': obj(KEY), 'review': obj(KEY),
+    'applicability': obj(dict(**KEY, **SCOPE, instance_id=ID, environment=enum('Machine Expert', 'Haiwell Happy'),
+                              language=enum('LD', 'ST'), features=arr(FEATURE), bindings=arr(BINDING),
+                              dependencies=arr(EDGE))),
+}
+
+
+def validate(value, schema, path='$'):
+    """Validate the small JSON Schema subset used by this module."""
+    def fail(reason):
+        raise ValueError(f'{path}: {reason}')
+    if 'enum' in schema and not any(type(value) is type(v) and value == v for v in schema['enum']):
+        fail('unexpected value')
+    kind = schema.get('type')
+    types = {'object': dict, 'array': list, 'integer': int, 'boolean': bool, 'string': str}
+    if kind and type(value) is not types[kind]:
+        fail(f'expected {kind}')
+    if kind == 'object':
+        fields = schema['properties']
+        if set(value) - fields.keys() or set(schema['required']) - value.keys():
+            fail('unexpected or missing fields')
+        for key, child in value.items():
+            validate(child, fields[key], f'{path}.{key}')
+    elif kind == 'array':
+        for i, child in enumerate(value):
+            validate(child, schema['items'], f'{path}[{i}]')
+    elif kind == 'string':
+        if not value.strip() or ('pattern' in schema and not re.fullmatch(schema['pattern'], value)):
+            fail('invalid string')
+    elif kind == 'integer' and value < schema['minimum']:
+        fail('below minimum')
+
+
+def indexed(rows, key):
+    result = {}
+    for row in rows:
+        if row[key] in result:
+            raise ValueError(f'duplicate {key}: {row[key]}')
+        result[row[key]] = row
+    return result
+
+
+def located_literal(path, locator, literal):
+    """Resolve exact text line or JSON pointer, then compare literal bytes as text."""
+    try:
+        if locator.startswith('line:'):
+            index = int(locator.removeprefix('line:'))
+            return index > 0 and literal == path.read_text(encoding='utf-8').splitlines()[index - 1]
+        if locator.startswith('/'):
+            value = json.loads(path.read_text(encoding='utf-8'))
+            for part in locator[1:].split('/'):
+                part = part.replace('~1', '/').replace('~0', '~')
+                if isinstance(value, list):
+                    if not re.fullmatch(r'0|[1-9][0-9]*', part):
+                        return False
+                    value = value[int(part)]
+                else:
+                    value = value[part]
+            return isinstance(value, str) and literal in value.splitlines()
+    except (OSError, ValueError, TypeError, KeyError, IndexError):
+        return False
+    return False
+
+
+def key(row):
+    return tuple(row[name] for name in KEY)
+
+
+def feature_diff(contract, requested):
+    documented = {r['id']: r['value'] for r in contract['features']}
+    supplied = {i: r['value'] for i, r in indexed(requested, 'id').items()}
+    return {
+        'matched': sorted(k for k in documented.keys() & supplied.keys() if documented[k] == supplied[k]),
+        'different': [{'id': k, 'documented': documented[k], 'requested': supplied[k]}
+                      for k in sorted(documented.keys() & supplied.keys()) if documented[k] != supplied[k]],
+        'not_documented': sorted(supplied.keys() - documented.keys()),
+        'not_supplied': sorted(documented.keys() - supplied.keys()),
+    }
+
+
+class Catalog:
+    def __init__(self, contracts=None, *, source_files=None):
+        """source_files: trusted operator mapping from inventory source ID to local immutable artifact path."""
+        if contracts is None:
+            bundle = json.loads((HERE / 'catalog.json').read_text(encoding='utf-8'))
+            if type(bundle['schema_version']) is not int or bundle['schema_version'] != 1:
+                raise ValueError('unknown catalog schema version')
+            contracts = bundle['contracts']
+        self._contracts = {}
+        self._source_files = {i: Path(p) for i, p in (source_files or {}).items()}
+        for contract in deepcopy(contracts):
+            validate(contract, CONTRACT)
+            for section, field in [('roles', 'id'), ('features', 'id'), ('dependencies', 'id')]:
+                indexed(contract[section], field)
+            if key(contract) in self._contracts:
+                raise ValueError('duplicate contract revision')
+            self._contracts[key(contract)] = contract
+
+    def call(self, operation, args):
+        validate(args, SCHEMAS[operation])
+        return getattr(self, '_' + operation)(args)
+
+    def _search(self, args):
+        indexed(args['features'], 'id')
+        variant = args.get('variant')
+        candidates = []
+        for (family, name, _), row in sorted(self._contracts.items()):
+            if family != args['family'] or (variant is not None and name != variant):
+                continue
+            candidates.append({**{k: row[k] for k in KEY}, 'title': row['title'], 'status': row['status'],
+                               'comparison': feature_diff(row, args['features'])})
+        return {'status': 'candidates_only' if candidates else 'needs_clarification', 'candidates': candidates,
+                'selected': None, 'generation_allowed': False,
+                'questions': [] if candidates else ['Provide the exact family and variant and its documented behavior.']}
+
+    @staticmethod
+    def _unknown():
+        return {'status': 'needs_clarification', 'generation_allowed': False,
+                'questions': ['What is the exact documented family, variant and revision? No fallback is used.']}
+
+    def _detail(self, args):
+        contract = self._contracts.get(key(args))
+        if contract is None:
+            return self._unknown()
+        return {'status': 'found', 'schema_version': 1, 'contract': deepcopy(contract), 'generation_allowed': False}
+
+    def _review(self, args):
+        row = self._contracts.get(key(args))
+        if row is None:
+            return self._unknown()
+        blockers, questions, checks = [], [], []
+        if row['status'] != 'reviewed' or not row.get('reviewer') or not row.get('review_reference'):
+            questions.append('Obtain a human review of this exact revision with a traceable review reference.')
+        claims = {}
+        hashes = {}
+        for evidence in row['evidence']:
+            src = evidence['source_id']
+            claims.setdefault(evidence['fact'], set()).add(evidence['value'])
+            if src not in hashes:
+                try:
+                    with self._source_files[src].open('rb') as artifact:
+                        hashes[src] = file_digest(artifact, 'sha256').hexdigest()
+                except (KeyError, OSError):
+                    hashes[src] = None
+            current = hashes[src]
+            state = ('artifact_unavailable' if current is None else
+                     'stale_hash' if current != evidence['sha256'] else
+                     'locator_matches' if located_literal(self._source_files[src], evidence['locator'], evidence['literal'])
+                     else 'locator_mismatch')
+            checks.append({**evidence, 'state': state})
+            if state == 'stale_hash':
+                blockers.append(f'Stale source hash: {src} at {evidence["locator"]}.')
+            elif state == 'locator_mismatch':
+                blockers.append(f'Unresolved source locator: {src} at {evidence["locator"]}.')
+            elif state == 'artifact_unavailable':
+                questions.append(f'Provide the original artifact for {src}.')
+        for fact, values in sorted(claims.items()):
+            if len(values) > 1:
+                blockers.append(f'Conflicting evidence for {fact}.')
+        if not checks:
+            questions.append('Provide source file hashes and exact locators for the contract claims.')
+        if not row['features'] or not row['roles']:
+            questions.append('Document the distinguishing features and typed signal roles.')
+        for role in row['roles']:
+            levels = ('low', 'high') if role['plc_type'] == 'BOOL' else ('not_applicable',)
+            if role['polarity'] not in levels or role['fail_state'].casefold() in ('unknown', 'tbd'):
+                questions.append(f'Document electrical polarity and failure state for {role["id"]}.')
+        for name, value in row['behavior'].items():
+            if name != 'restart' and (not value or any(x.casefold() in ('unknown', 'tbd') for x in value)):
+                questions.append(f'Document behavior: {name}.')
+        restart = row['behavior']['restart']
+        if 'automatic' in restart.values() or restart['retains_run_request'] is True:
+            blockers.append('Unsafe restart: automatic restart or retained run request is prohibited by this gate.')
+        elif 'unknown' in restart.values() or restart['retains_run_request'] is None:
+            questions.append('Document warm and cold restart and run-request retention.')
+        if row['unique'] and not row['dependencies']:
+            questions.append('Document the unique mechanism dependencies and route relationships.')
+        return self._result(blockers, questions, contract_status=row['status'], evidence_checks=checks)
+
+    @staticmethod
+    def _result(blockers, questions, **extra):
+        return {'status': 'blocked' if blockers else 'needs_clarification' if questions else 'review_candidate',
+                'blockers': sorted(set(blockers)), 'questions': sorted(set(questions)),
+                'generation_allowed': False, 'human_review_required': True,
+                'vendor_compile_required': True, 'physical_verification_required': True, **extra}
+
+    def _applicability(self, args):
+        contract = self._contracts.get(key(args))
+        if contract is None:
+            return self._unknown()
+        review = self._review(args)
+        blockers, questions = review['blockers'], review['questions']
+        if args['environment'] == 'Haiwell Happy' and args['language'] != 'LD':
+            blockers.append('Haiwell Happy supports LD only.')
+        diff = feature_diff(contract, args['features'])
+        blockers.extend(f'Conflicting feature: {x["id"]}.' for x in diff['different'])
+        questions.extend(f'Clarify feature: {x}.' for x in diff['not_documented'] + diff['not_supplied'])
+        roles = indexed(contract['roles'], 'id')
+        seen_roles, channels = set(), set()
+        device_slots, slot_devices = {}, {}
+        for binding in args['bindings']:
+            role_id = binding['role']
+            if any(binding[k] != args[k] for k in SCOPE):
+                blockers.append(f'Cross-scope binding: {role_id}.')
+            address = (binding['slot'], binding['direction'], binding['channel'].casefold())
+            device = binding['device_id'].casefold()
+            if role_id in seen_roles or address in channels:
+                blockers.append(f'Binding alias or duplicate role: {role_id}.')
+            if (device_slots.setdefault(device, binding['slot']) != binding['slot'] or
+                    slot_devices.setdefault(binding['slot'], device) != device):
+                blockers.append(f'Device/slot identity conflict: {role_id}.')
+            channels.add(address)
+            seen_roles.add(role_id)
+            role = roles.get(role_id)
+            if role is None:
+                questions.append(f'Explain undocumented signal role: {role_id}.')
+            else:
+                for field in ('direction', 'plc_type', 'polarity'):
+                    if field == 'polarity' and 'unknown' in (role[field], binding[field]):
+                        questions.append(f'Confirm polarity for {role_id}.')
+                    elif role[field] != binding[field]:
+                        blockers.append(f'Binding {field} mismatch: {role_id}.')
+        questions.extend(f'Bind required role {i} to an exact channel.' for i, role in roles.items()
+                         if role['required'] and i not in seen_roles)
+        deps = indexed(contract['dependencies'], 'id')
+        seen_deps = set()
+        for edge in args['dependencies']:
+            dep = edge['dependency']
+            if dep in seen_deps or edge['instance_id'] == args['instance_id']:
+                blockers.append(f'Duplicate or self dependency: {dep}.')
+            seen_deps.add(dep)
+            if any(edge[k] != args[k] for k in SCOPE):
+                blockers.append(f'Cross-scope dependency: {dep}.')
+            if dep not in deps:
+                questions.append(f'Document extra dependency: {dep}.')
+            elif deps[dep]['relationship'] != edge['relationship']:
+                blockers.append(f'Dependency relationship mismatch: {dep}.')
+        questions.extend(f'Identify required dependency instance and relationship: {i}.' for i in deps.keys() - seen_deps)
+        return self._result(blockers, questions, comparison=diff, contract_status=contract['status'],
+                            evidence_checks=review['evidence_checks'], adapter_verified=False)

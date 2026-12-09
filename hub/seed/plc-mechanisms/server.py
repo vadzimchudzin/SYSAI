@@ -1,0 +1,81 @@
+"""Read-only PLC mechanism catalog over MCP stdio."""
+import argparse
+import json
+from pathlib import Path
+import sys
+
+from contracts import Catalog, SCHEMAS
+
+PREFIX = 'plc_mechanism_'
+DESCRIPTIONS = {
+    'search': 'Compare documented features without selecting a substitute variant.',
+    'detail': 'Read an exact family, variant and revision.',
+    'review': 'Inspect evidence and review readiness without approving a contract.',
+    'applicability': 'Check scoped signal bindings, dependencies and contract readiness without generating code.',
+}
+
+
+def handle(catalog, msg):
+    response = {'jsonrpc': '2.0', 'id': msg.get('id') if isinstance(msg, dict) else None}
+
+    def error(code, message):
+        return {**response, 'error': {'code': code, 'message': message}}
+
+    if not isinstance(msg, dict) or msg.get('jsonrpc') != '2.0' or not isinstance(msg.get('method'), str):
+        return error(-32600, 'Invalid Request')
+    if 'id' not in msg:
+        return None
+    method, params = msg['method'], msg.get('params', {})
+    if not isinstance(params, dict):
+        return error(-32602, 'Expected object params')
+    if method == 'initialize':
+        version = params.get('protocolVersion')
+        result = {'protocolVersion': version if version in ('2024-11-05', '2025-03-26', '2025-06-18') else '2025-03-26',
+                  'capabilities': {'tools': {}}, 'serverInfo': {'name': 'plc-mechanisms', 'version': '1.0.0'}}
+    elif method == 'ping':
+        result = {}
+    elif method == 'tools/list':
+        result = {'tools': [{'name': PREFIX + op, 'description': DESCRIPTIONS[op], 'inputSchema': schema,
+                             'annotations': {'readOnlyHint': True}} for op, schema in SCHEMAS.items()]}
+    elif method == 'tools/call':
+        name = params.get('name')
+        op = name[len(PREFIX):] if isinstance(name, str) and name.startswith(PREFIX) else None
+        try:
+            if op not in SCHEMAS:
+                raise ValueError('Unknown tool')
+            data = catalog.call(op, params.get('arguments', {}))
+        except ValueError as exc:
+            result = {'isError': True, 'content': [{'type': 'text', 'text': str(exc)}]}
+        else:
+            result = {'content': [{'type': 'text', 'text': json.dumps(data, ensure_ascii=False)}],
+                      'structuredContent': data}
+    else:
+        return error(-32601, 'Method not found')
+    return {**response, 'result': result}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--source-map', type=Path, help='Trusted local JSON mapping source IDs to absolute artifact paths')
+    options = parser.parse_args()
+    try:
+        sources = json.loads(options.source_map.read_text(encoding='utf-8')) if options.source_map else {}
+        if not isinstance(sources, dict) or any(not isinstance(p, str) or not Path(p).is_absolute()
+                                                for p in sources.values()):
+            raise ValueError('Expected a source ID to absolute artifact path mapping')
+        catalog = Catalog(source_files=sources)
+    except (OSError, ValueError) as exc:
+        parser.exit(2, f'Cannot load mechanism catalog: {exc}\n')
+    for line in sys.stdin:
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            reply = {'jsonrpc': '2.0', 'id': None, 'error': {'code': -32700, 'message': 'Parse error'}}
+        else:
+            reply = handle(catalog, msg)
+        if reply is not None:
+            print(json.dumps(reply, ensure_ascii=True), flush=True)
+
+
+if __name__ == '__main__':
+    main()

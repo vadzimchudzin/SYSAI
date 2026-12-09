@@ -1,0 +1,52 @@
+---
+name: plc-mechanisms
+kind: mcp
+description: Read-only PLC mechanism contracts with exact variant and revision selection, provenance checks, and cabinet-scoped applicability.
+version: 1.0.0
+run: python server.py
+platform: any
+tools: plc_mechanism_search, plc_mechanism_detail, plc_mechanism_review, plc_mechanism_applicability
+requires: python>=3.11
+---
+# PLC mechanism style library
+
+Run `python hub/seed/plc-mechanisms/server.py` with an MCP stdio client. No IDE,
+network, or external Python dependencies are needed. `tools/list` exposes the
+runtime-enforced request schemas. Results are returned in `structuredContent`
+and mirrored in text content. Bad input has `isError`; an unknown pin is a
+normal `needs_clarification` outcome, never a fallback.
+
+| Tool | Request |
+| --- | --- |
+| `plc_mechanism_search` | `{family, variant?, features:[{id,value}]}`. Compares exact documented feature IDs and values. Omitting variant lists distinct candidates, without selecting one. |
+| `plc_mechanism_detail` | `{family, variant, revision}`. Reads the exact version. |
+| `plc_mechanism_review` | `{family, variant, revision}`. Checks provenance and contract gaps, never writes or approves. |
+| `plc_mechanism_applicability` | Same exact key plus `line_id`, `cabinet_id`, `controller_id`, `instance_id`, `environment`, `language`, `features`, `bindings` and `dependencies`. |
+
+Bindings repeat the line/cabinet/controller IDs and identify a role, device
+instance ID, slot, direction, channel, type and polarity. Edges repeat scope
+and identify the contract dependency, other mechanism instance and relationship.
+Use canonical physical channel IDs from the equipment inventory: the local gate
+can catch duplicate addresses within one request, not arbitrary engineering alias
+spellings or cross-request collisions. It does not establish equipment identity,
+physical wiring, or graph integrity across the entire project.
+
+`draft` templates are not evidence. `observed` means a source describes a
+literal fact, not that behavior or physical polarity has been qualified.
+`reviewed` records a separately traceable human review of a revision. The seed
+ships no reviewed contracts. Ordinary and Z-noria remain separate drafts. The
+Rodina observation is an export declaration, not a geometry classification or
+proof of source pin edges. A local operator may provide `--source-map` with a
+JSON object mapping evidence source IDs to absolute artifact paths; this is
+not accepted from tool callers. Review compares SHA-256 and resolves either
+`line:<one-based line>` or a JSON Pointer to a string containing the exact
+literal. A matching hash/locator proves a literal, not engineering interpretation.
+
+Hard conflicts are `blocked` even when clarification is also required.
+`review_candidate` only means the local structural checks found no known
+blocker; it is not generation approval. `generation_allowed` stays false. No
+adapter, code generator, vendor compilation, physical verification, or human
+approval is performed. The existing naming-style and generic generator paths
+are not changed or connected by this module.
+
+Local tests: `python -m unittest discover -s tests -p test_plc_mechanism_mcp.py -v`.
