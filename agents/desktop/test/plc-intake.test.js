@@ -140,6 +140,28 @@ test('actual PLC IPC reads sourced modules and I/O, persists isolated choices, r
   assert.deepEqual((await a.start(name)).units.map((u) => [u.id, u.language]), [[hh.id, 'ld'], [me.id, '']]);
 });
 
+test('missing PDF dependency keeps intake unresolved and reports how to recover', {
+  skip: !backend && 'Install the PLC intake seed or set SYSAI_INTAKE_TEST_SEED',
+}, async (t) => {
+  const a = await installed(t);
+  const name = 'PDF extractor not installed';
+  await a.projects.create(name, 'plc');
+  await material(a, name, 'drawing.pdf', pdf([mixed[0]]));
+  const emptyEnv = path.join(a.tmp, 'bare-python');
+  execFileSync(python, ['-m', 'venv', '--without-pip', emptyEnv]);
+  const barePython = path.join(emptyEnv, ...(process.platform === 'win32' ? ['Scripts', 'python.exe'] : ['bin', 'python']));
+  await fs.writeFile(path.join(a.home, 'state.json'), JSON.stringify({ tools: { 'drawing-kit': { python: barePython } } }));
+  // Some drawing-kit versions return the failure as an indexed per-file question; others fail the invocation.
+  const got = await a.start(name).then((view) => ({ view }), (error) => ({ error }));
+  if (got.error) {
+    assert.match(got.error.message, /PDF-модуль drawing-kit \(pypdfium2\).*Обновите drawing-kit/);
+  } else {
+    assert.equal(got.view.status, 'needs_clarification');
+    assert.equal(got.view.units.length, 0);
+    assert.ok(got.view.questions.some((q) => /pypdfium2/.test(q.question) && /обновите инструмент/i.test(q.question)));
+  }
+});
+
 async function renderer(t, a) {
   const { chromium } = require(browserModule);
   const browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
@@ -255,7 +277,7 @@ test('rendered upload → start → cards; cancel, repeat labels, stale sources,
 
   await page.getByTitle('К списку проектов').click();
   await newPlc(page, 'Renderer repeated');
-  const renamed = mixed[1].map(([x, y, s]) => [x, y, s === 'CABINET 2 LINE 20' ? 'CABINET 1 LINE 10' : s]);
+  const renamed = sheet('CABINET 1 LINE 10', 'TM241CE40T', 'I0', '20SQ1', 'Q0', '20KM1');
   uploads.push([await fixture('cabinet-first.pdf', [mixed[0]]), await fixture('cabinet-second.pdf', [renamed])]);
   await browse();
   await page.getByText('cabinet-second.pdf', { exact: true }).waitFor();
@@ -269,7 +291,10 @@ test('rendered upload → start → cards; cancel, repeat labels, stale sources,
   await hasText(card(ids[1]), /cabinet-second\.pdf/);
   await choose(ids[0], 'LD').click();
   await choose(ids[0], 'LD').and(page.locator('[aria-pressed="true"]')).waitFor();
-  assert.equal(await choose(ids[1], 'LD').getAttribute('aria-pressed'), 'true');
+  assert.equal(await choose(ids[1], 'LD').getAttribute('aria-pressed'), 'false');
+  await choose(ids[1], 'ST').click();
+  await choose(ids[1], 'ST').and(page.locator('[aria-pressed="true"]')).waitFor();
+  assert.equal(await choose(ids[0], 'LD').getAttribute('aria-pressed'), 'true');
   await status('needs_clarification').waitFor();
 
   await page.getByTitle('К списку проектов').click();
