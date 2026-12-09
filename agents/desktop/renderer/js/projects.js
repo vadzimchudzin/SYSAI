@@ -41,6 +41,25 @@ export function plcPicture(m) {
   return 'plc';
 }
 
+// Lookup provenance is informative only; this view never approves hardware or substitutions.
+export function equipmentCards(groups) {
+  if (!groups?.length) return h('div', { hidden: true });
+  const lookup = { exact: 'точное совпадение', alias: 'алиас', unknown: 'артикул не найден', ambiguous: 'неоднозначный артикул' };
+  const row = (r, module) => h('div', { class: 'pj-menu-unit' },
+    h('b', { text: `${module ? 'Модуль' : 'Контроллер'}: ${r.model || 'артикул неизвестен'}` }),
+    h('div', { class: 'sub', text: `${r.instance_id}${module ? ` · слот: ${r.slot ?? 'не подтверждён'}` : ''}` }),
+    h('div', { class: 'sub', text: `Каталог: ${lookup[r.catalog_match] || 'проверка не выполнена'}${r.variant_id ? ` · ${r.variant_id}` : ''}` }),
+    h('div', { class: 'sub', text: `Источник: ${r.source || 'не указан'} · Совместимость требует инженерной проверки` }));
+  return h('section', { class: 'pj-menu' },
+    h('div', { class: 'pj-tree-hd' }, h('span', { text: 'Оборудование ПЛК' })),
+    ...groups.map((g) => h('div', { class: 'pj-menu-unit' },
+      h('b', { text: `${g.unit_id} · шкаф: ${g.cabinet || g.cabinet_id || 'не подтверждён'} · линия: ${g.line_id || 'не подтверждена'}` }),
+      g.cabinet && g.cabinet_id ? h('div', { class: 'sub', text: `ID шкафа: ${g.cabinet_id}` }) : null,
+      h('div', { class: 'sub', text: g.catalog_revision ? `Ревизия каталога: ${g.catalog_revision}` : 'Нет результата проверки по каталогу' }),
+      g.claim_bundle_revision ? h('div', { class: 'sub', text: `Ревизия свидетельств: ${g.claim_bundle_revision}` }) : null,
+      row(g.controller, false), ...g.modules.map((r) => row(r, true)))));
+}
+
 export class ProjectsView {
   constructor(hooks = {}) {
     // open(path), ask(text, {name, path}) — put a request for the agent into the message box of a conversation
@@ -205,7 +224,7 @@ export class ProjectsView {
       toast(`Не удалось определить программы: ${err.message}`, 'err');
       return { error: err.message || String(err) };
     });
-    clear(this.el).append(bar, this._pipeline(info), this._menu(info), this._decisions(info, plan), this._compile(info, plan), this._upload(info, plan), this._where(info, plan),
+    clear(this.el).append(bar, this._pipeline(info), this._menu(info), equipmentCards(info.pipeline?.equipmentCards), this._decisions(info, plan), this._compile(info, plan), this._upload(info, plan), this._where(info, plan),
       this._openers(info), this._actions(info), list);
     this._drop(list);
     if (!info.materials.length) {

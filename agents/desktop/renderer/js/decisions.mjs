@@ -12,7 +12,7 @@ const DOCS = { todo: 'не начаты', work: 'идут', done: 'готовы'
 export function pipelineViewStamp(pl) {
   pl = pl || {};
   return JSON.stringify({ stages: pl.stages, steps: pl.steps, facts: pl.facts, scope: pl.scope, order: pl.order,
-    units: pl.units, menus: pl.menus, next: pl.next, next_unit: pl.next_unit, model: pl.model });
+    units: pl.units, menus: pl.menus, equipmentCards: pl.equipmentCards, next: pl.next, next_unit: pl.next_unit, model: pl.model });
 }
 const SCOPE_WHY = {
   full: 'ПЛК → компиляция → экраны → документы',

@@ -12,6 +12,7 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const buildrecord = require('./buildrecord');
+const equipment = require('./equipment');
 
 const PARTS = ['materials', 'plc', 'hmi', 'docs', '_work'];
 const WORK = '_work';
@@ -361,8 +362,10 @@ function pipeline(dir) {
     name: [u.title, u.controller].filter(Boolean).join(' · '), program_title: u.program_title,
     controller: String(u.controller || ''), program: String(u.program || ''), place: String(u.title || ''), ...u.menu }))
     .filter((m) => m.language.length || m.link.length || m.style.length || m.panel.length);
+  const reviews = scope === 'plc' ? equipment.readReview(dir) : [];
+  const equipmentCards = scope === 'plc' ? units.map((u) => equipment.equipmentFor(u, reviews)) : [];
   const model = modelOf(data && data.model);
-  return { stages, steps, facts, scope, order, units: multi, menus, next, next_unit: nextUnit, ...(model ? { model } : {}),
+  return { stages, steps, facts, scope, order, units: multi, menus, equipmentCards, next, next_unit: nextUnit, ...(model ? { model } : {}),
     done: stages.filter((s) => s.state === 'done').length,
     started: stages.some((s) => s.state !== 'todo') || Object.values(per).some((r) => Object.values(r).some((x) => x.state !== 'todo')) };
 }
@@ -992,6 +995,24 @@ function prompts(info) {
     + 'переделывай. Контроллеров несколько (facts.units) — спроси, для какого, и запиши facts {units: [{id, …}]} только '
     + 'с ним: остальные останутся как есть. Язык, связь и стиль из меню «Выбор» окна не спрашивай — скажи, что выбор там. '
     + 'После ответа продолжи с этапа next.';
+  const review = scope === 'plc' ? 'Оборудование ПЛК: если доступен навык plc-equipment-engineering, следуй ему. '
+    + 'Сохрани исходный BOM. Если MCP plc-equipment доступен, используй plc_equipment_lookup для каждого точного артикула '
+    + 'и plc_equipment_review_bom для каждого документированного состава шкафа (линия, шкаф, ПЛК, экземпляры модулей '
+    + 'и явные слоты; не выводи слот из позиции в списке). Если данных не хватает, спроси карточкой по этому шкафу. '
+    + 'Если MCP недоступен или ответ не получен, не имитируй его: проверка не выполнена. Совпадение артикула не подтверждает '
+    + 'совместимость; hw_modules — не доказательство. Не рекомендуй замену или экономию по количеству каналов. '
+    + 'По запросу инженера проверяй замену через plc_equipment_compare_substitution; при неизвестных или конфликтующих данных '
+    + 'не рекомендуй и не меняй BOM. Запиши сведения для карточек в ' + equipment.FILE + ' отдельно от pipeline.json: '
+    + '{version: 1, units: [{unit_id, line_id, cabinet_id, basis: {controller, cabinet, src, program, language}, '
+    + 'catalog_revision, claim_bundle_revision, controller: {instance_id, model, source, catalog_match, variant_id}, '
+    + 'modules: [{instance_id, model, slot, source, catalog_match, variant_id}]}]}. '
+    + 'unit_id — существующий id из facts.units; basis — исходные строки соответствующего шкафа из сохранённого pipeline '
+    + '(если поля нет, пустая строка). ID линии, шкафа и экземпляров сохраняй между прогонами; исходные артикулы сохраняй '
+    + 'дословно, модель ПЛК — без списка модулей. Различай повторные экземпляры, source — строка/лист с подтверждением '
+    + 'экземпляра и слота. Неизвестная линия/шкаф — пустая строка, неизвестный слот — null, каталог без ответа — '
+    + 'пустые ревизия, catalog_match и variant_id. Переноси catalog_match и variant_id только из результата MCP; '
+    + 'не записывай собственных утверждений о производителе или совместимости. После уточнения обнови только затронутый '
+    + 'шкаф и его карточки, без повторного чтения уже разобранных схем. ' : '';
   const doneList = pl.stages.filter((s) => s.state === 'done' && !s.skipped).map((s) => `«${s.title}»`).join(', ');
   const continueText = pl.started && next
     ? `Продолжи проект «${info.name}» по навыку plc-project — это продолжение, не новый проект. ${where}\n${route}`
@@ -1003,7 +1024,7 @@ function prompts(info) {
       + 'Спецификация в _work/spec (plc_spec_new) — начатая работа: plc_spec_new заново не вызывай и overwrite не ставь, '
       + 'дописывай этот файл с того места, где остановился (чего не хватает — plc_spec_check). '
       + `Иди по этапам и отмечай каждый (plc_stage_update): ${steps} → в конце предложи мне документацию. `
-      + 'Среда — уже в решениях (project.md, факты pipeline): не выбирай её заново. '
+      + review + 'Среда — уже в решениях (project.md, факты pipeline): не выбирай её заново. '
       + 'Работай до конца этапа сам, не останавливайся на «сообщу результат» и не спрашивай «делать остальное?». '
       + 'Ошибку правь точечно, файл целиком не переписывай (только крайней мерой). Чего нет в материалах и в решениях — '
       + 'спроси карточкой, не додумывай.'
@@ -1020,7 +1041,7 @@ function prompts(info) {
       + 'оттуда за раз, новый проход по листам на каждый вид сигнала запрещён. Сразу за ним plc_units {project_dir}: '
       + 'шкафы объекта (контроллер и панель каждого) по этому прогону, среда, языки и связь с '
       + '«рекомендую»; сверь с ТЗ, его facts (units с choices) сразу запиши в pipeline — окно само покажет мне меню «Выбор» языка и '
-      + 'связи, я выберу там, а ты читай выбор из pipeline.json и карточкой не переспрашивай; модули расширения под каналы — hw_modules (экономно: на 12 входов — 16-канальный). Контроллеров '
+      + 'связи, я выберу там, а ты читай выбор из pipeline.json и карточкой не переспрашивай. ' + review + 'Контроллеров '
       + 'больше одного — спроси меня карточкой: делать все сразу или по очереди, запиши facts units и order; тогда '
       + 'этапы программы, компиляции и экранов отмечай для каждого (unit); спецификация и программа — у каждого шкафа '
       + 'своя (plc_spec_new, plc_spec_check, plc_generate с unit), общей на два шкафа нет; id шкафов (PLC1, PLC2) не меняй. '
