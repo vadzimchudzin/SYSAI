@@ -685,6 +685,9 @@ def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
                 rival_pages = {h['page'] for other, records in anchored.items() if other != ref for h in records} | {
                     s['page'] for s in f.get('module_slots', []) if s.get('owner') not in (None, ref)}
                 scope = _scoped(f, pages - rival_pages)
+                if any(h.get('association') == 'candidate' for h in hits):
+                    scope['channels'] = []
+                    scope['mechanisms'] = []
                 scope['module_slots'] = slots
                 scoped.append(('controller', ref, scope))
         elif not cpus:
@@ -712,6 +715,8 @@ def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
             anchors = anchored.get(name, []) if split_refs else next(iter(anchored.values()), [])
             models = {a['model'] for a in anchors} if split_refs else _cpus(sheet)
             if split_refs:
+                if any(a.get('association') == 'candidate' for a in anchors):
+                    rules.append(('cpu-binding', 'подтвердите связь позиции PLC с моделью по схеме'))
                 rules.append(('ownership', 'контроллер ' + name + ' найден; подтвердите физический шкаф и линию по источнику'))
                 all_models = {a['model'] for values in anchored.values() for a in values}
                 if set(cpus) - all_models:
@@ -759,6 +764,14 @@ def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
                 sheet = {**sheet, 'sheets': []}
             _attach(u, sheet, bus, rules, revision, anchors)
             if split_refs:
+                u['evidence']['module_references'] = [
+                    {**r, 'source': _locator(f, [r['page']])}
+                    for r in f.get('module_references', {}).get(name, [])]
+                candidate_pages = {r['page'] for r in u['evidence']['module_references']}
+                candidate_pages.update(a['page'] for a in anchors if a.get('association') == 'candidate')
+                u['evidence']['io_candidates'] = [
+                    {**r, 'association': 'candidate', 'source': _locator(f, [r['page']])}
+                    for r in f.get('channels', []) if r['page'] in candidate_pages]
                 u['evidence']['cabinets_as_drawn'] = cab
                 u['evidence']['unassigned_pages'] = sorted({r['page'] for r in f.get('channels', [])} -
                                                           {r['page'] for s in scoped for r in s[2].get('channels', [])})
@@ -790,6 +803,9 @@ def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
 def _cabinets(f: dict) -> list:
     found = []
     for r in f.get('sheets') or []:
+        if 'cabinets' in r:
+            found.extend(n for n in r['cabinets'] if n not in found)
+            continue
         seen = False
         for m in _CABINET.finditer(r.get('title') or ''):
             seen = True

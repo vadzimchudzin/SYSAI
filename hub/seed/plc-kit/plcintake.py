@@ -100,6 +100,13 @@ def _supplement(dk, root, f, cache):
         phrases = [r['text'] for r in dk.lines_of(page)
                    if r['x'] > page['width'] * .55 and r['y'] > page['height'] * .82]
         labelled = [t for t in phrases if plcunits._CABINET.search(t) or plcunits._LINE.search(t)]
+        if 'cabinets' in sheet:
+            for text in labelled:
+                match = plcunits._CABINET.match(text.strip())
+                if match and match.group(1).upper() == 'CABINET':
+                    name = 'CABINET-' + match.group(2)
+                    if name not in sheet['cabinets']:
+                        sheet['cabinets'].append(name)
         sheet['title'] = ' / '.join(dict.fromkeys([t for t in [sheet['title'], *labelled] if t]))
     cpus = plcunits._cpus(f)
     cabinet_styles = {}
@@ -140,7 +147,7 @@ def _supplement(dk, root, f, cache):
                     slots.append({'owner': 'A' + prefix, 'slot': int(suffix), 'model': model, **locator})
                 elif len(slots_named) == 1:
                     slots.append({'slot': int(next(iter(slots_named))), 'model': model, **locator})
-        channels.extend({'page': p, **{k: v for k, v in row.items() if k not in ('x', 'y')}} for row in mapped)
+        channels.extend({'page': p, **row} for row in mapped)
         for w in page['words']:
             for label in re.split(r'[\s,;()]+', w['t'].upper()):
                 if re.fullmatch(r'%?(?:IW|QW|AI|AO)\d+(?:\.\d+)*', label):
@@ -149,6 +156,35 @@ def _supplement(dk, root, f, cache):
     f['channels'] = channels
     f['module_slots'] = slots
     f['controller_anchors'] = anchors
+
+
+def _indexed_evidence(f):
+    """Carry independent drawing observations, not geometry-inferred wiring."""
+    cpus = plcunits._cpus(f)
+    modules = {m: hit for m, hit in f.get('parts', {}).items() if plcunits._module_row(m, hit)}
+    observed = [(sheet['page'], r) for sheet in f.get('sheets', []) for r in sheet.get('component_refs', [])]
+    slot_refs = {}
+    for page, r in observed:
+        match = re.fullmatch(r'(A\d+)\.(\d+)', r['ref'])
+        if not match:
+            continue
+        owner, slot = match.groups()
+        candidates = [{'model': m, **loc} for m, h in modules.items()
+                      for loc in h.get('locations', []) if loc['page'] == page]
+        slot_refs.setdefault(owner, []).append({**r, 'page': page, 'slot': int(slot),
+                                                'model_candidates': candidates})
+    anchors = list(f.get('controller_anchors', []))
+    for page, r in observed:
+        ref = r['ref']
+        if ref not in slot_refs or any(a['ref'] == ref for a in anchors):
+            continue
+        candidates = [{'model': model, **loc} for model in cpus for key, hit in f.get('parts', {}).items()
+                      if hwcat.norm(model) == hwcat.norm(key) for loc in hit.get('locations', []) if loc['page'] == page]
+        models = {c['model'] for c in candidates}
+        if len(models) == 1:
+            anchors.append({**r, 'page': page, 'model': next(iter(models)),
+                            'model_candidates': candidates, 'association': 'candidate'})
+    return {**f, 'controller_anchors': anchors, 'module_references': slot_refs}
 
 
 def _digest(root, manifest):
@@ -171,7 +207,7 @@ def _digest(root, manifest):
         dig = {'files': [], 'errors': []}
     dig['errors'] += [{'file': p, 'error': 'нет поддерживаемого локального разбора для этого файла' if sha else
                        'файл не читается или является ссылкой'} for p, sha in manifest.items() if p not in supported]
-    return dig
+    return {**dig, 'files': [_indexed_evidence(f) for f in dig['files']]}
 
 
 def _prepared_digest(root, manifest):
@@ -193,7 +229,7 @@ def _prepared_digest(root, manifest):
         raise IntakeError('индекс не покрывает все загруженные документы')
     errors = [*errors, *({'file': p, 'sha256': sha, 'error': 'формат не поддержан в draw_project'}
                          for p, sha in omitted.items())]
-    return {**dig, 'files': files, 'errors': errors}
+    return {**dig, 'files': [_indexed_evidence(f) for f in files], 'errors': errors}
 
 
 def _token(obj):
