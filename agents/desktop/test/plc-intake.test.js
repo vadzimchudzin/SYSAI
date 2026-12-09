@@ -476,6 +476,44 @@ test('real Bugry drawings render exact slots, printed wiring and isolated review
   assert.equal(await meIde(a2.id).getAttribute('aria-pressed'), 'true');
   assert.deepEqual((await a.info(name)).intake.units.map((u) => [u.ide, u.language]),
     [['machine_expert', 'st'], ['machine_expert', 'ld']]);
+  const form = (u) => card(u.id).locator('.pj-intake-ownership');
+  const submitMapping = async (u, cabinet, line, accept = true) => {
+    await form(u).getByLabel('Физический шкаф').fill(cabinet);
+    await form(u).getByLabel('Линия', { exact: true }).fill(line);
+    await Promise.all([page.waitForEvent('dialog').then((d) => accept ? d.accept() : d.dismiss()),
+      form(u).getByRole('button', { name: 'Подтвердить шкаф и линию' }).click()]);
+  };
+  const beforeMapping = (await a.info(name)).intake;
+  assert.throws(() => a.clarify(name, { unit: a1.id, snapshot: beforeMapping.snapshot,
+    answers: { cabinet_id: 'Bad\nName', line_id: 'A' } }), /Выберите язык, среду/);
+  await submitMapping(a1, 'QA <Шкаф A>', 'Тестовая линия A', false);
+  assert.deepEqual((await a.info(name)).intake, beforeMapping);
+  await submitMapping(a1, 'QA <Шкаф A>', 'Тестовая линия A');
+  const a1Mapping = card(a1.id).getByText('Подтверждено инженером: шкаф QA <Шкаф A> · линия Тестовая линия A', { exact: true });
+  await a1Mapping.waitFor();
+  assert.match(await a1Mapping.innerHTML(), /&lt;Шкаф A&gt;/);
+  assert.match(await card(a1.id).locator('.pj-intake-source').first().innerText(), /Позиция: A1$/);
+  const savedA1 = (await a.info(name)).intake;
+  assert.equal(savedA1.units[0].evidence.ownership.kind, 'engineer_confirmation');
+  await submitMapping(a2, 'qa <шкаф a>', 'Тестовая линия B');
+  await page.getByRole('alert').filter({ hasText: 'имя шкафа уже используется другим PLC' }).waitFor();
+  assert.deepEqual((await a.info(name)).intake, savedA1);
+  await submitMapping(a2, 'QA Шкаф B', 'Тестовая линия B');
+  const a2Mapping = card(a2.id).getByText('Подтверждено инженером: шкаф QA Шкаф B · линия Тестовая линия B', { exact: true });
+  await a2Mapping.waitFor();
+  await page.getByTitle('К списку проектов').click();
+  await page.getByText(name, { exact: true }).click();
+  await a1Mapping.waitFor();
+  await a2Mapping.waitFor();
+  const mapped = (await a.info(name)).intake;
+  assert.deepEqual(mapped.units.map((u) => [u.cabinet_id, u.line_id, u.ide, u.language]),
+    [['QA <Шкаф A>', 'Тестовая линия A', 'machine_expert', 'st'], ['QA Шкаф B', 'Тестовая линия B', 'machine_expert', 'ld']]);
   if (process.env.SYSAI_INTAKE_TEST_SCREENSHOT) await page.screenshot({ path: process.env.SYSAI_INTAKE_TEST_SCREENSHOT, fullPage: true });
+  await fs.appendFile(path.join(a.projects.dir(name), 'materials', path.basename(files[0].path)), '\n');
+  await page.getByTitle('Обновить', { exact: true }).click();
+  await page.locator('.pj-intake[data-status="stale"]').waitFor();
+  assert.equal(await page.locator('[data-unit]').count(), 0);
+  await assert.rejects(a.clarify(name, { unit: a1.id, snapshot: mapped.snapshot,
+    answers: { cabinet_id: 'Other cabinet', line_id: 'Other line' } }), /устарел/);
   assert.deepEqual(errors, []);
 });

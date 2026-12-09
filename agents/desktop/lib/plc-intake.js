@@ -65,11 +65,16 @@ function clarifyArgs(request) {
   const n = Object.keys(answers).length;
   const language = n === 1 && own(answers, 'language') && ['ld', 'st'].includes(answers.language);
   const ide = n === 1 && own(answers, 'ide') && ['machine_expert', 'haiwell_happy'].includes(answers.ide);
+  const ownership = n === 2 && ['cabinet_id', 'line_id'].every((key) => {
+    const value = answers[key];
+    return own(answers, key) && typeof value === 'string' && value.length <= 480 && !/\p{C}/u.test(value)
+      && [...value.normalize('NFKC').trim().replace(/\s+/gu, ' ')].length <= 120 && !!value.trim();
+  });
   const clarification = n === 2 && own(answers, 'answer') && typeof answers.question === 'string'
     && answers.question.length > 0 && answers.question.length <= 4096
     && (Number.isSafeInteger(answers.answer) || (Array.isArray(answers.answer) && answers.answer.length <= 64
       && answers.answer.every((a) => typeof a === 'string' && a.length > 0 && a.length <= 128)));
-  if (!language && !ide && !clarification) throw Error('Выберите язык, среду разработки или ответ из карточки ПЛК.');
+  if (!language && !ide && !ownership && !clarification) throw Error('Выберите язык, среду разработки, шкаф и линию или ответ из карточки ПЛК.');
   return ['--unit', unit, '--snapshot', snapshot, '--answers', JSON.stringify(answers)];
 }
 

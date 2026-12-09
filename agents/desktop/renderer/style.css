@@ -1028,3 +1028,6 @@ html[data-theme="light"] .conv > .tools .tool { background: transparent; }
 .pj-intake-evidence summary { cursor: pointer; padding: 4px 0; }
 .pj-intake-evidence ul { margin: 4px 0 8px; padding-inline-start: 20px; overflow-wrap: anywhere; }
 .pj-intake-evidence small { display: block; opacity: .75; }
+
+.pj-intake-ownership label { display: grid; gap: 4px; flex: 1 1 140px; min-width: 0; }
+.pj-intake-ownership input { width: 100%; }

@@ -542,9 +542,10 @@ export class ProjectsView {
   async _runIntake(info, unit, answers) {
     const { name } = info;
     if (this.name !== name || this.intakeBusy.has(name)) return;
-    if ((unit && (unit.language || answers.ide || answers.question)) || (!unit && ['needs_clarification', 'ready'].includes(info.intake.status))) {
+    if ((unit && (unit.language || answers.ide || answers.cabinet_id || answers.question)) || (!unit && ['needs_clarification', 'ready'].includes(info.intake.status))) {
       const title = unit ? 'Подтвердить выбор для шкафа' : 'Повторить разбор';
       const message = unit ? `${unit.title || unit.cabinet} · ${unit.id}: ${answers.language?.toUpperCase()
+        || (answers.cabinet_id ? `Шкаф: ${answers.cabinet_id} · Линия: ${answers.line_id}` : '')
         || unit.ide_options?.find((o) => o.ide === answers.ide)?.title
         || (Array.isArray(answers.answer) ? answers.answer.join(' → ') || 'нет модулей' : answers.answer)}`
         : 'Повторно прочитать материалы проекта?';
@@ -557,7 +558,7 @@ export class ProjectsView {
     const panel = this.el.querySelector('.pj-intake');
     if (panel) {
       panel.querySelector('[role=status]').textContent = unit ? 'Сохраняем выбор…' : 'Читаем документы…';
-      for (const button of panel.querySelectorAll('button')) button.disabled = true;
+      for (const button of panel.querySelectorAll('button, input')) button.disabled = true;
     }
     try {
       if (unit) await api.projects.intakeClarify(name, { unit: unit.id, snapshot: info.intake.snapshot, answers });

@@ -58,6 +58,25 @@ function cardEvidence(e = {}) {
   return h('div', { class: 'pj-intake-details' }, ...groups);
 }
 
+function ownershipForm(unit, question, choose, disabled) {
+  const field = (label, value) => {
+    const input = h('input', { type: 'text', required: true, maxlength: '120', disabled, value: value || '' });
+    return [h('label', {}, h('span', { text: label }), input), input];
+  };
+  const [cabinetField, cabinet] = field('Физический шкаф', unit.cabinet_id);
+  const [lineField, line] = field('Линия', unit.line_id);
+  const submit = h('button', { class: 'btn sm primary', type: 'submit', disabled, text: 'Подтвердить шкаф и линию' });
+  const update = () => { submit.disabled = disabled || !cabinet.value.trim() || !line.value.trim(); };
+  const form = h('form', { class: 'pj-intake-question pj-intake-ownership', oninput: update, onsubmit: (event) => {
+    event.preventDefault();
+    if (!submit.disabled) choose({ cabinet_id: cabinet.value.trim(), line_id: line.value.trim() });
+  } }, h('b', { text: question }),
+  h('p', { class: 'sub', text: 'Введите проверенные обозначения. Это подтверждение инженера, а не данные со схемы.' }),
+  h('div', { class: 'pj-intake-controls' }, cabinetField, lineField), h('div', {}, submit));
+  update();
+  return form;
+}
+
 function questionRow(q, answer, disabled) {
   const row = h('div', { class: 'pj-intake-question' }, h('b', { text: q.question }));
   const submit = (value) => answer({ question: q.key, answer: value });
@@ -116,6 +135,8 @@ export function intakePanel(view, { hasMaterials, start, choose, picture, header
     h('span', { text: `Документы в снимке · ${Object.keys(view.sources || {}).length}` })));
   for (const u of units) {
     const questions = u.intake_questions || [];
+    const ownership = u.evidence?.ownership?.kind === 'engineer_confirmation';
+    const ownershipQuestion = questions.find((q) => q.accepts_ownership);
     const chooseUnit = (answers) => choose(u, answers);
     const languages = (u.languages || []).filter((o) => ['st', 'ld'].includes(o.language));
     const options = languages.map((o) => ({ ...o, available: true, chosen: u.language === o.language,
@@ -124,15 +145,18 @@ export function intakePanel(view, { hasMaterials, start, choose, picture, header
       options.push({ language: 'st', title: 'ST', available: false, why: 'Haiwell Happy поддерживает только LD' });
     }
     box.append(h('article', { class: 'pj-menu-unit', dataset: { unit: u.id }, 'aria-label': `${u.title || u.cabinet || 'Шкаф'} · ${u.id}` },
-      header(u), h('p', { class: 'sub pj-intake-source', text: join(source(u.evidence?.controller), u.controller_ref ? `Позиция: ${u.controller_ref}` : '', u.line_id ? `Линия: ${u.line_id}` : '', u.cabinet_id ? `Шкаф: ${u.cabinet_id}` : '') }),
+      header(u), h('p', { class: 'sub pj-intake-source', text: join(source(u.evidence?.controller), u.controller_ref ? `Позиция: ${u.controller_ref}` : '', !ownership && u.line_id ? `Линия: ${u.line_id}` : '', !ownership && u.cabinet_id ? `Шкаф: ${u.cabinet_id}` : '') }),
       u.evidence?.cabinets_as_drawn?.length && !u.cabinet_id ? h('p', { class: 'sub pj-intake-source',
         text: `Обозначения на схеме (принадлежность не подтверждена): ${u.evidence.cabinets_as_drawn.join(', ')}` }) : null,
+      ownership ? h('p', { class: 'sub pj-intake-source',
+        text: `Подтверждено инженером: шкаф ${u.cabinet_id} · линия ${u.line_id}` }) : null,
+      ownershipQuestion ? ownershipForm(u, ownershipQuestion.question, chooseUnit, locked) : null,
       ideChoices(u, chooseUnit, locked),
       options.length ? h('div', { class: 'pj-menu-row' }, h('span', { class: 'k', text: 'Язык' }), h('div', { class: 'pj-tiles' },
         ...options.map((o) => choiceTile(o, { picture: picture(o.language), note: o.language === 'st' ? 'структурный текст' : 'релейные схемы', locked,
           pick: () => !o.chosen && o.available && chooseUnit({ language: o.language }) })))) : h('p', { class: 'sub', text: 'Язык не подтверждён документами.' }),
       u.evidence?.modules_reviewed === true ? h('p', { class: 'sub', text: 'Порядок модулей сверен со схемой.' }) : null,
-      ...questions.map((q) => questionRow(q, chooseUnit, locked)), cardEvidence(u.evidence)));
+      ...questions.filter((q) => !q.accepts_ownership).map((q) => questionRow(q, chooseUnit, locked)), cardEvidence(u.evidence)));
   }
   const onCards = new Set(units.flatMap((u) => (u.intake_questions || []).map((q) => q.key)));
   const projectQuestions = (view.questions || []).filter((q) => !q.unit && !onCards.has(q.key));
