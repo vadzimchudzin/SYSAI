@@ -49,7 +49,7 @@ export function stageSaid(row) {
 // (send). The record did not get written — nothing is sent, the reason goes to the engineer (fail). -> was it sent
 export async function compiledAnswer(confirm, send, fail) {
   try {
-    await confirm();
+    if (await confirm() === false) return false;
   } catch (err) {
     fail(err);
     return false;

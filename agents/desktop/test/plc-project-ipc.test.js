@@ -15,7 +15,7 @@ function setup(options = {}) {
   const calls = [];
   const info = () => options.info ? options.info() : { path: '/project', name: 'Local', pipeline: { stages: [{ stage: 'build' }] } };
   registerPlcProjectHandlers({
-    handle: (key, handler) => handlers.set(key, handler), projects: { info }, home: options.home,
+    handle: (key, handler) => handlers.set(key, handler), projects: { info, confirmBuild: options.confirmBuild }, home: options.home,
     getWindow: () => 'window', dialog: {
       showOpenDialog: async (win, opts) => {
         calls.push('picker');
@@ -174,4 +174,39 @@ test('project tidy moves stray files but leaves sibling cabinet verification rec
     assert.equal(fs.readFileSync(path.join(project.path, `${file}.plc-verification.json`), 'utf8'), JSON.stringify({ fixture: file }));
   }
   assert.deepEqual(await projects.tidy(project.name), []);
+});
+
+test('compile confirmation IPC rejects old card bytes and unknown single-cabinet IDs, and honors cancellation', async (t) => {
+  const { Projects } = require('../lib/projects');
+  const { compiledAnswer } = await import('../renderer/js/decisions.mjs');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'plc-compile-ipc-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const projects = new Projects(home);
+  const project = await projects.create('Local', 'plc');
+  const native = path.join(project.path, 'plc/PLC1.project');
+  const receipt = `${native}.build.json`;
+  fs.writeFileSync(path.join(project.path, 'pipeline.json'), JSON.stringify({
+    facts: { scope: 'plc', units: [{ id: 'PLC1', controller: 'TM241CE40R', program: 'machine_expert', language: 'st' }] },
+  }));
+  const run = (confirm) => setup({ info: () => projects.info('Local'), confirmBuild: projects.confirmBuild.bind(projects), confirm });
+  const snapshot = async () => controllerCards(project.path, (await projects.info('Local')).pipeline)[0].open.controllerRequest;
+  fs.writeFileSync(native, 'v1');
+  const v1 = await snapshot();
+  fs.writeFileSync(native, 'v2');
+  const stale = run();
+  await assert.rejects(stale.invoke('confirm-build', v1), /изменились/);
+  assert.deepEqual(stale.calls, []);
+  const v2 = await snapshot();
+  await assert.rejects(run().invoke('confirm-build', { ...v2, unit: 'NOT-PLC1' }), /изменились/);
+  await assert.rejects(run().invoke('confirm-build', 'PLC1'), /недоступна/);
+  let sent = 0;
+  const canceled = run(() => ({ response: 0 }));
+  assert.equal(await compiledAnswer(() => canceled.invoke('confirm-build', v2), () => sent++, assert.fail), false);
+  assert.equal(sent, 0);
+  assert.deepEqual(canceled.calls, ['confirm']);
+  await assert.rejects(run(() => { fs.writeFileSync(native, 'v3'); return { response: 1 }; }).invoke('confirm-build', v2), /изменились/);
+  assert.equal(fs.existsSync(receipt), false);
+  const v3 = await snapshot();
+  assert.equal((await run().invoke('confirm-build', v3)).sha256, v3.artifact_hash);
+  assert.equal(JSON.parse(fs.readFileSync(receipt)).sha256, v3.artifact_hash);
 });

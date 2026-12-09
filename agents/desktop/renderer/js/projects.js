@@ -488,7 +488,7 @@ export class ProjectsView {
     };
     // the record first, the request after it; the record did not get written — nothing goes to the agent
     const compiled = () => compiledAnswer(
-      () => api.projects.confirmBuild(info.name, card.unit),
+      () => api.projects.confirmBuild(info.name, card.open?.controllerRequest),
       () => send('compiled', 'скомпилировано без ошибок'),
       (err) => toast(`Запись о сборке не сделана: ${err.message}. Агенту ничего не отправлено.`, 'err', 9000));
     const logo = card.id ? h('img', { class: 'pj-compile-logo', src: `img/format-${card.id}.svg`, alt: card.program }) : icon('code', 'sm');
@@ -511,7 +511,7 @@ export class ProjectsView {
         unitAsk && unitAsk.compileHere ? h('button', { class: 'btn sm', onclick: () => send('compileHere', 'скомпилировать здесь') },
           icon('play', 'sm'), h('span', { text: 'Скомпилировать здесь' })) : null,
         h('button', { class: 'btn sm ok', title: 'Записать рядом с файлом проекта, что он скомпилирован без ошибок (подтвердил инженер), и сказать агенту',
-          onclick: compiled }, icon('check', 'sm'), h('span', { text: 'Скомпилировалось' })),
+          disabled: !card.open?.controllerRequest, onclick: compiled }, icon('check', 'sm'), h('span', { text: 'Скомпилировалось' })),
         h('button', { class: 'btn sm warn', onclick: () => send('compileErrors', 'ошибки компиляции') }, icon('alert', 'sm'), h('span', { text: 'Есть ошибки' }))));
   }
 

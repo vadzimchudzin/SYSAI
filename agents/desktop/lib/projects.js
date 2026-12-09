@@ -13,6 +13,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const buildrecord = require('./buildrecord');
 const equipment = require('./equipment');
+const { verifiedOpen } = require('./controller-actions');
 
 const PARTS = ['materials', 'plc', 'hmi', 'docs', '_work'];
 const WORK = '_work';
@@ -496,10 +497,10 @@ class Projects {
 
   // «Скомпилировалось»: the engineer compiled the program of the cabinet in the vendor's program and says there are
   // no errors. The window writes the record of a clean build next to the project file of that cabinet (source
-  // `engineer`, the hash of the file as it lies now) — before the request goes to the agent: the stage is closed by
+  // `engineer`, the hash from the verified card snapshot) — before the request goes to the agent: the stage is closed by
   // the record, the agent only marks it. No file of the cabinet, or several fitting — refused with the reason, and
   // nothing is sent. -> {file, sha256, at, source, project, path}
-  async confirmBuild(name, unit) {
+  async confirmBuild(name, request) {
     const dir = this.dir(name);
     let facts = {};
     try {
@@ -509,7 +510,10 @@ class Projects {
       if (err.code !== 'ENOENT') throw new ProjectsError(`pipeline.json проекта не читается: ${err.message}`);
     }
     try {
-      return buildrecord.confirm(dir, facts, String(unit || ''));
+      const current = pipeline(dir);
+      if (current.stages.find((s) => s.stage === 'build')?.skipped) throw new buildrecord.RecordError('Проект не включает ПЛК.');
+      verifiedOpen(dir, current, request);
+      return buildrecord.confirm(dir, facts, request.unit, new Date(), request);
     } catch (err) {
       throw new ProjectsError(err instanceof buildrecord.RecordError ? err.message : `запись о сборке не записалась: ${err.message}`);
     }

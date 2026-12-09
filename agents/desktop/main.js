@@ -1203,8 +1203,6 @@ function ipc() {
   handle('projects:tidy', (name) => projects.tidy(String(name || '')));
   // the menu of the window: a language or a link of one controller, only what the menu offers (lib/projects.js choose)
   handle('projects:choose', (name, unit, key, value) => projects.choose(String(name || ''), String(unit || ''), String(key || ''), String(value || '')));
-  // «Скомпилировалось»: the record of a clean build next to the project file of the cabinet, before the agent is told
-  handle('projects:confirm-build', (name, unit) => projects.confirmBuild(String(name || ''), String(unit || '')));
   handle('projects:dialog', (name, dialog) => projects.noteDialog(String(name || ''), dialog || {}));
   // чат проекта: куда «Продолжить», этапы и «Документация» пишут поручение (один разговор на проект)
   handle('projects:chat', (name) => projects.chat(String(name || '')));

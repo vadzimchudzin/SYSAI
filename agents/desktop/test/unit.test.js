@@ -4211,6 +4211,8 @@ const BR_DONE = { materials: { state: 'done' }, decisions: { state: 'done' }, pl
 
 test('«Скомпилировалось» writes the record of a clean build before the request goes to the agent', async () => {
   const { compiledAnswer } = await import('../renderer/js/decisions.mjs');
+  const { controllerCards } = require('../lib/controller-actions');
+  const snapshot = (dir, unit = '') => controllerCards(dir, projectPipeline(dir)).find((c) => c.unit === unit)?.open?.controllerRequest;
   const root = tmp();
   try {
     const pj = new Projects(path.join(root, 'Проекты'));
@@ -4219,11 +4221,11 @@ test('«Скомпилировалось» writes the record of a clean build be
     const record = `${file}.build.json`;
     // no project file of the controller: refused with the reason, nothing is written and nothing is sent
     const said = [];
-    const answer = () => compiledAnswer(() => pj.confirmBuild('Элеватор', ''),
+    const answer = () => compiledAnswer(() => pj.confirmBuild('Элеватор', snapshot(info.path)),
       () => said.push(['request', fs.existsSync(record)]), (err) => said.push(['refused', err.message]));
     assert.equal(await answer(), false);
     assert.deepEqual(said.map((x) => x[0]), ['refused']);
-    assert.match(said[0][1], /в папке проекта нет файла проекта контроллера/);
+    assert.match(said[0][1], /Операция контроллера недоступна/);
 
     fs.writeFileSync(file, 'PROJECT-BYTES');
     said.length = 0;
@@ -4260,29 +4262,30 @@ test('«Скомпилировалось» writes the record of a clean build be
     fs.writeFileSync(path.join(two.path, 'plc', 'Line-PLC1.project'), 'ONE');
     fs.writeFileSync(path.join(two.path, 'plc', 'Line-PLC10.project'), 'TEN');
     fs.writeFileSync(path.join(two.path, 'hawell', 'PLC2', 'Line.gpc'), 'TWO');
-    const rec = await pj.confirmBuild('Линия', 'PLC2');
+    const rec = await pj.confirmBuild('Линия', snapshot(two.path, 'PLC2'));
     assert.deepEqual([rec.project, rec.path, rec.file], ['hawell/PLC2/Line.gpc', 'hawell/PLC2/Line.gpc.build.json', 'Line.gpc']);
     assert.deepEqual(fs.readdirSync(path.join(two.path, 'plc')).sort(), ['Line-PLC1.project', 'Line-PLC10.project']);
-    await assert.rejects(pj.confirmBuild('Линия', 'PLC3'), /в проекте нет шкафа «PLC3»: шкафы — PLC1, PLC2/);
+    await assert.rejects(pj.confirmBuild('Линия', { ...snapshot(two.path, 'PLC2'), unit: 'PLC3' }), /изменились/);
+    const first = snapshot(two.path, 'PLC1');
     fs.writeFileSync(path.join(two.path, 'plc', 'old_PLC1.project'), 'OLD');
-    await assert.rejects(pj.confirmBuild('Линия', 'PLC1'), /файлов проекта шкафа PLC1 несколько: plc\/Line-PLC1\.project, plc\/old_PLC1\.project/);
+    await assert.rejects(pj.confirmBuild('Линия', first), /изменились/);
     // a pipeline.json that does not read is said, not taken for «one controller, any file»
     fs.writeFileSync(path.join(two.path, 'pipeline.json'), '{not json');
-    await assert.rejects(pj.confirmBuild('Линия', 'PLC2'), /pipeline\.json проекта не читается/);
+    await assert.rejects(pj.confirmBuild('Линия', snapshot(two.path, 'PLC2')), /pipeline\.json проекта не читается/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
   // both cards — of the project pane and of the chat — answer through the record, and the main process writes it
   const pane = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'projects.js'), 'utf8');
   const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'app.js'), 'utf8');
-  assert.ok(pane.includes('() => api.projects.confirmBuild(info.name, card.unit),'));
-  assert.ok(app.includes('() => api.projects.confirmBuild(info.name, unit),'));
+  assert.ok(pane.includes('() => api.projects.confirmBuild(info.name, card.open?.controllerRequest),'));
+  assert.ok(app.includes('() => api.projects.confirmBuild(info.name, open?.controllerRequest),'));
   assert.doesNotMatch(pane, /onclick: \(\) => send\('compiled'/, 'кнопка не шлёт поручение мимо записи');
   assert.doesNotMatch(app, /onclick: \(\) => say\([^)]*'compiled'/);
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-  assert.ok(main.includes("handle('projects:confirm-build', (name, unit) => projects.confirmBuild("));
+  assert.ok(main.includes('registerPlcProjectHandlers({ handle, projects'));
   const preload = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8');
-  assert.ok(preload.includes("confirmBuild: (name, unit) => call('projects:confirm-build', name, unit)"));
+  assert.ok(preload.includes("confirmBuild: (name, request) => call('projects:confirm-build', name, request)"));
 });
 
 test('the trace of a compilation is a hint: the card waits for the button and sends nothing', async () => {

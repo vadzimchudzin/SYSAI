@@ -366,7 +366,7 @@ function compileInChat(conv, kind) {
     // программа шкафа: сначала запись о чистой сборке, потом поручение; запись не сделана — агенту ничего не уходит.
     // Экраны записи о сборке не имеют (порог стоит перед ними, а не за ними) — их ответ уходит как раньше.
     const compiled = () => (hmi ? say('hmiCompiled', 'экраны скомпилированы') : compiledAnswer(
-      () => api.projects.confirmBuild(info.name, unit),
+      () => api.projects.confirmBuild(info.name, open?.controllerRequest),
       () => say('compiled', 'скомпилировано без ошибок'),
       (err) => toast(`Запись о сборке не сделана: ${err.message}. Агенту ничего не отправлено.`, 'err', 9000)));
     const openApp = () => pane.projects.openIn(open, info.name);
@@ -401,7 +401,7 @@ function compileInChat(conv, kind) {
         icon('play', 'sm'), h('span', { text: 'Скомпилировать здесь' })) : null,
       open ? h('button', { class: 'open-app', onclick: openApp },
         h('img', { src: `img/format-${open.id}.svg`, alt: '' }), h('span', { text: `Открыть в ${open.title}` })) : null,
-      h('button', { class: 'btn sm ok', onclick: compiled }, icon('check', 'sm'), h('span', { text: 'Скомпилировалось' })),
+      h('button', { class: 'btn sm ok', disabled: !hmi && !open?.controllerRequest, onclick: compiled }, icon('check', 'sm'), h('span', { text: 'Скомпилировалось' })),
       h('button', { class: 'btn sm warn', onclick: () => say(hmi ? 'hmiCompileErrors' : 'compileErrors', 'ошибки компиляции') }, icon('alert', 'sm'), h('span', { text: 'Есть ошибки' }))));
     return box;
   };

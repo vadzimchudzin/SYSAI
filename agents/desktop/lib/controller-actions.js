@@ -13,7 +13,11 @@ function controllerCards(root, pipeline) {
   const ids = units.map((u) => u.id.toLowerCase());
   const stage = (pipeline.stages || []).find((s) => s.stage === 'build');
   return rows.map((u) => {
-    const id = u.program && !['machine_expert', 'haiwell_happy'].includes(u.program) ? '' : apps.formatOfUnit(u);
+    let id = u.program && !['machine_expert', 'haiwell_happy'].includes(u.program) ? '' : apps.formatOfUnit(u);
+    if (!id && !u.id && !u.controller) {
+      // Legacy single-PLC project without controller facts: only a unique native file can identify its IDE.
+      try { id = path.extname(build.unitFile(root, facts)).toLowerCase() === '.gpc' ? 'hawell' : 'me'; } catch { /* no unique file */ }
+    }
     const lang = (u.menu ? (u.menu.language.find((entry) => entry.available && entry.chosen) || {}).value : u.language) || '';
     const language = (id === 'me' && ['st', 'ld'].includes(lang)) || (id === 'hawell' && lang === 'ld') ? lang : '';
     const row = units.length > 1 ? (stage?.units || []).find((s) => s.unit === u.id) : stage;

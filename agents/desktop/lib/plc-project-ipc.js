@@ -25,6 +25,19 @@ function registerPlcProjectHandlers({ handle, projects, dialog, getWindow, home,
     // This signals that an observation was stored, not that it passed or that the PLC is ready.
     return true;
   });
+  handle('projects:confirm-build', async (name, request) => {
+    const project = String(name || '');
+    const info = await projects.info(project);
+    const open = controllerActions.verifiedOpen(info.path, info.pipeline, request);
+    if (info.pipeline.stages.find((s) => s.stage === 'build')?.skipped) throw Error('Проект не включает ПЛК.');
+    const result = await dialog.showMessageBox(getWindow(), { type: 'warning', title: 'Подтвердить компиляцию ПЛК',
+      message: `Подтвердить чистую компиляцию ${open.controllerRequest.unit || 'ПЛК'} в ${open.title}?`,
+      detail: `${open.file}\nSHA-256: ${open.controllerRequest.artifact_hash}\nПодтверждайте только результат компиляции этого файла.`,
+      buttons: ['Отмена', 'Подтвердить'], defaultId: 0, cancelId: 0 });
+    if (result.response !== 1) return false;
+    // Use the original card snapshot after the dialog, not a new hash approved implicitly.
+    return projects.confirmBuild(project, request);
+  });
   handle('projects:open-controller', async (name, request) => {
     const info = await projects.info(String(name || ''));
     const initial = controllerActions.verifiedOpen(info.path, info.pipeline, request);
