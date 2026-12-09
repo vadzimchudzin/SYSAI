@@ -556,13 +556,14 @@ def _ordered_config(cpu, f, mods, answer, finding):
         slots_by_number = {}
         for hit in f.get('module_slots', []):
             bucket = slots_by_number.setdefault(hit['slot'], {})
-            bucket.setdefault(hit['model'], set()).add(hit['page'])
+            bucket.setdefault(hit['model'], []).append(hit)
         numbers = sorted(slots_by_number)
         drawn = {m for by_number in slots_by_number.values() for m in by_number}
         if (numbers and numbers == list(range(1, len(numbers) + 1)) and
                 all(len(b) == 1 for b in slots_by_number.values()) and drawn == {r['model'] for r in mods}):
-            slots = [{'model': model, 'pages': sorted(pages)} for n in numbers
-                     for model, pages in slots_by_number[n].items()]
+            slots = [{'model': model, 'pages': sorted({loc['page'] for loc in locations}),
+                      'locations': locations} for n in numbers
+                     for model, locations in slots_by_number[n].items()]
         else:
             return cpu, [], 'уточните количество и порядок модулей на шине: ' + ', '.join(
                 f"{r['model']} (листы {r['pages']})" for r in mods)
@@ -585,8 +586,10 @@ def _attach(unit, f, bus, questions, revision, anchors=()):
     cpus = _cpus(f)
     lines = {}
     cabinets = []
+    labels = []
     for row in f.get('sheets', []):
-        for line in _LINE.findall(row.get('title') or ''):
+        labels.extend({'page': row['page'], **label} for label in row.get('scope_labels', []))
+        for line in row.get('lines', _LINE.findall(row.get('title') or '')):
             lines.setdefault(line, []).append(row['page'])
         if _cabinets({'sheets': [row]}):
             cabinets.append(row['page'])
@@ -625,8 +628,10 @@ def _attach(unit, f, bus, questions, revision, anchors=()):
                        'locations': list(anchors) or [loc for model, hit in f.get('parts', {}).items()
                                                       if hwcat.norm(model) == hwcat.norm(cpu)
                                                       for loc in hit.get('locations', []) if loc['page'] in cpus.get(cpu, [])]},
-        'cabinet': _locator(f, cabinets),
-        'line': _locator(f, lines.get(unit.get('line_id'), [])),
+        'cabinet': {**_locator(f, cabinets), 'locations': [r for r in labels if r['kind'] == 'cabinet'
+                                                           and r['value'] == unit.get('cabinet_id')]},
+        'line': {**_locator(f, lines.get(unit.get('line_id'), [])),
+                 'locations': [r for r in labels if r['kind'] == 'line' and r['value'] == unit.get('line_id')]},
         'modules': [{**r, 'source': _locator(f, r.get('pages', [])) if r.get('pages') else
                      {'finding': r.get('finding', MODULES_KEY + unit['src'])}} for r in bus],
         'mechanisms': [{**r, 'source': _locator(f, r.get('sheets', []))} for r in f.get('mechanisms', [])],

@@ -187,3 +187,23 @@ def test_missing_cpu_or_io_does_not_claim_readiness(tmp_path):
     picked = plcintake.clarify(tmp_path, 'PLC1', found['snapshot'], {'language': 'ld'})
     assert picked['status'] == 'needs_clarification'
     assert picked['units'][0]['evidence']['io'] == {kind: [] for kind in plcunits._IO_GROUPS}
+
+
+def test_prepared_cabinet_line_and_slot_literals(tmp_path, monkeypatch):
+    pytest.importorskip('pypdfium2')
+    _source(tmp_path, _mixed())
+    dk = plcintake._drawkit()
+    digest = dk.project_digest(str(tmp_path))
+    assert digest['files'][0].get('module_slots')
+    monkeypatch.setattr(plcintake, '_drawkit', lambda: pytest.fail('prepared mode must not import drawing-kit'))
+    state = plcintake.start(tmp_path, prepared=True)
+    a, b = sorted(state['units'], key=lambda u: u['line_id'])
+    assert (a['cabinet_id'], a['line_id'], b['cabinet_id'], b['line_id']) == ('CABINET-1', '10', 'CABINET-2', '20')
+    assert {r['language'] for r in a['languages']} == {'st', 'ld'}
+    assert [r['language'] for r in b['languages']] == ['ld']
+    assert [m['model'] for m in a['evidence']['modules']] == ['TM3DI16', 'TM3DQ16TK']
+    assert [m['model'] for m in b['evidence']['modules']] == ['H16DI']
+    assert all(loc['literal'] for m in a['evidence']['modules'] for loc in m['locations'])
+    assert a['evidence']['line']['locations'] and b['evidence']['cabinet']['locations']
+    assert {r['channel'] for r in b['evidence']['io']['di']} == {'X0', 'X7'}
+    assert all('x' in r and 'y' in r for r in b['evidence']['io']['di'])
