@@ -262,6 +262,7 @@ TOOLS = [
                    "группы; или номер проекта-образца («630-01-ST»): программа пишется по его блокам. Имя, которого "
                    "нет ни среди сохранённых стилей, ни среди карточек стиля, ни среди проектов библиотеки "
                    "образцов, — ошибка со списком доступных"},
+         "style_source": {"type": "string", "enum": ["saved", "card", "reference"], "description": "Источник при совпадении ID стилей"},
          "style_folder": {"type": "string", "description": r"Папка стилей, если она не ~/.sysai/styles"}}, ()),
     _rw("plc_export_st", "Проект в папку ST",
         "Разложить проект в папку: по файлу .st на каждый POU, список переменных и тип + project.json (контроллер, задачи). "
@@ -1045,34 +1046,26 @@ def _picked_style(base: str, unit: str) -> tuple:
     return (name, "choice") if name else ("", "")
 
 
-def _style_kind(name: str, folder: str = "") -> tuple:
-    """What the name of a style stands for -> (kind, the name as it is kept): `saved` — a style of plc_style_save,
-    `card` — a style card of plc-kit (catalog/styles), `reference` — a project of the reference library of this PC
-    that has no card. A name that is none of the three is an error with what there is: before, a misspelt name
-    passed for a reference project, and the program came out without the style and without a word about it."""
+def _style_kind(name: str, folder: str = "", source: str = "") -> tuple:
+    """Resolve a style by explicit provenance or by an unambiguous legacy ID."""
     low = name.lower()
-    saved = [r["name"] for r in plcstyle.listing(folder)]
-    hit = name if name in saved else next((s for s in saved if s.lower() == low), "")
-    saved_hit = hit
-    cards, refs = [], []
-    if not folder:      # a folder of saved styles was named: the style is looked for there and nowhere else
-        cards = plccard.ids()
-        hit = plccard.find(name)
-        card_hit = hit
+    if source not in ('', 'saved', 'card', 'reference') or (folder and source not in ('', 'saved')):
+        raise plcstyle.StyleError('style_source: saved, card или reference; style_folder только для saved')
+    saved = [r['name'] for r in plcstyle.listing(folder)] if source in ('', 'saved') else []
+    cards = plccard.ids() if not folder and source in ('', 'card') else []
+    refs = []
+    if not folder and source in ('', 'reference'):
         try:
-            refs = [str(p.get("id") or "") for p in plcrefs.load()["projects"]]
-        except plcrefs.NoLibrary:   # never built on this PC: it holds no styles. A library that does not read is
-            refs = []               # an error of its own (RefsError) and goes up with the name of its file
-        hit = next((r for r in refs if r.lower() == low), "")
-        if saved_hit and (card_hit or hit):
-            raise plcstyle.StyleError(f'Неоднозначный стиль {name}: сохранённый стиль и образец имеют один ID. '
-                                      'Переименуйте сохранённый стиль или укажите его style_folder.')
-        if card_hit:
-            return "card", card_hit
-        if hit:
-            return "reference", hit
-    if saved_hit:
-        return "saved", saved_hit
+            refs = [str(row.get('id') or '') for row in plcrefs.load()['projects']]
+        except plcrefs.NoLibrary:
+            pass
+    matches = [(kind, candidate) for kind, names in (('saved', saved), ('card', cards), ('reference', refs))
+               for candidate in dict.fromkeys(names) if candidate.lower() == low]
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        raise plcstyle.StyleError(f'Неоднозначный стиль {name}: ' + ', '.join(f'{kind}:{value}' for kind, value in matches)
+                                  + '. Укажите style_source или устраните дубликат ID.')
     have = [f"{title} — {', '.join(names)}" for title, names in (("сохранённые стили", saved), ("карточки стиля", cards),
                                                                 ("проекты библиотеки образцов", refs)) if names]
     where = f"в папке {plcstyle.folder(folder)}" if folder else \
@@ -1277,7 +1270,7 @@ def _call(name, args):
             picked = _picked(base, unit) if base else {}
             controller = picked.get("controller") or (plcspec.load(spec_file).get("project") or {}).get("controller")
             cpu = hwcat.find_controller(controller)["cpu"] if controller else None
-            if controller and not cpu and plcunits.program_of(controller).get("family_hint"):
+            if controller and not cpu:
                 raise plcgen.GenError(f"{controller}: подтвердите точный артикул контроллера перед генерацией.")
             if cpu and cpu["vendor"] == "Haiwell":
                 raise plcgen.GenError("Haiwell Happy: для LD используйте hawell_export, а не plc_generate.")
@@ -1288,7 +1281,7 @@ def _call(name, args):
                 style_name, style_from = _picked_style(base, unit)
             style_changes, style_issues, ref_style, style_kind = [], [], "", ""
             if style_name:
-                style_kind, style_name = _style_kind(style_name, args.get("style_folder") or "")
+                style_kind, style_name = _style_kind(style_name, args.get("style_folder") or "", args.get("style_source") or "")
                 if style_kind != "saved":
                     # The pick is a reference project (a style card of plc-kit or a project of the library), not a
                     # saved style: its manner comes through its blocks (plc_refs_show); there is no profile to
@@ -1301,11 +1294,8 @@ def _call(name, args):
                 plcgen.require_st(card.get("language"))
             st = plcstyle.load(style_name, args.get("style_folder") or "") if style_name else None
             if st:
-                languages = collections.Counter(str(row.get("language") or "").lower()
-                                                for row in st.get("programs", []) + st.get("classes", [])
-                                                if row.get("language"))
-                if languages:
-                    plcgen.require_st(languages.most_common(1)[0][0])
+                for row in (st.get("programs") or []) + (st.get("classes") or []):
+                    plcgen.require_st(row.get("language"))
             # the link picked for this cabinet is stronger than the one its specification was begun with: it is written
             # into the specification before the program is made from it
             link_now, link_was = _follow_link(base, unit, spec_file) if base else ("", "")

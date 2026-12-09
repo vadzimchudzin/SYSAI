@@ -314,3 +314,42 @@ def test_the_tool_page_names_the_fields_of_a_style_card():
     # «Достоево» stays on the page as the name of a project; as an example of a style name it is gone: such a
     # name is refused by plc_style_save
     assert "`Достоево`" not in page and "`OPO_TM241_ST`" in page
+
+
+def test_mixed_saved_style_refuses_before_any_write(tmp_path):
+    plcstyle.save({**PROFILE, 'programs': [{'language': x} for x in ('ST', 'ST', 'LD')]},
+                  'Mixed', '', str(tmp_path / 'styles'))
+    base, spec, out = _project(tmp_path, 'Mixed')
+    before = spec.read_bytes()
+    files = {p.name: p.read_bytes() for p in out.iterdir()}
+    got = _server([_generate(base, spec, out)])[0]
+    assert got.get('isError') and 'выбран LD' in _said(got)
+    assert spec.read_bytes() == before and {p.name: p.read_bytes() for p in out.iterdir()} == files
+
+
+def test_card_reference_collision_requires_source(tmp_path):
+    _cards(tmp_path, {**CARD, 'blocks': []})
+    _library(tmp_path, CARD['id'].lower())
+    base, spec, out = _project(tmp_path, CARD['id'])
+    before = spec.read_bytes()
+    files = {p.name: p.read_bytes() for p in out.iterdir()}
+    name, args = _generate(base, spec, out)
+    got = _server([(name, args)])[0]
+    assert got.get('isError') and 'card:' in _said(got) and 'reference:' in _said(got)
+    assert spec.read_bytes() == before and {p.name: p.read_bytes() for p in out.iterdir()} == files
+    for source in ('card', 'reference'):
+        got = _server([(name, {**args, 'style_source': source})])[0]
+        assert not got.get('isError'), _said(got)
+        assert got['structuredContent']['style']['kind'] == source
+
+
+def test_named_uncatalogued_sku_is_not_generic_st(tmp_path):
+    base, spec, out = _project(tmp_path, '')
+    data = json.loads((base / 'pipeline.json').read_text())
+    data['facts']['units'][0]['controller'] = 'NOT-IN-CATALOG'
+    (base / 'pipeline.json').write_text(json.dumps(data))
+    before = spec.read_bytes()
+    files = {p.name: p.read_bytes() for p in out.iterdir()}
+    got = _server([_generate(base, spec, out)])[0]
+    assert got.get('isError') and 'NOT-IN-CATALOG' in _said(got)
+    assert spec.read_bytes() == before and {p.name: p.read_bytes() for p in out.iterdir()} == files
