@@ -17,7 +17,7 @@ TOOL = "plc-mechanisms"
 SKILL = "plc-mechanism-engineering"
 TOOLS = {f"plc_mechanism_{operation}" for operation in ("search", "detail", "review", "applicability")}
 CONTENTS = {
-    TOOL: {"TOOL.md", "server.py", "contracts.py", "inventory.py", "scheme.py", "scheme-coverage.json", "catalog.json"},
+    TOOL: {"TOOL.md", "server.py", "contracts.py", "inventory.py", "scheme.py", "scheme-coverage.json", "behavior.py", "catalog.json"},
     SKILL: {"SKILL.md", "references/review.md"},
 }
 
@@ -28,6 +28,7 @@ def test_release_excludes_local_donor_files(tmp_path, monkeypatch):
         shutil.copytree(hub_bundles.ROOT / name, seed)
         (seed / "source-map.json").write_text('{"fixture": "/private/donors/project.project"}')
         (seed / "project.project").write_text("private fixture")
+        (seed / "behavior-evidence.json").write_text("private behavior evidence fixture")
     monkeypatch.setattr(hub_bundles, "ROOT", tmp_path)
     for name, expected in CONTENTS.items():
         files = hub.read_zip(hub_bundles.package(name)["blob"])
@@ -228,6 +229,19 @@ def test_binding_kit_uses_hub_installed_sibling(client, pc, tmp_path):
                                 input=search, text=True, capture_output=True, check=True, timeout=15)
         candidates = json.loads(result.stdout)["result"]["structuredContent"]["candidates"]
         entry = next(row for row in candidates if row["title"].startswith("Noria_class "))
+        behavior = os.environ.get("SYSAI_MECHANISM_BEHAVIOR_TEST")
+        if behavior:
+            pin = {key: entry[key] for key in ("family", "variant", "revision")}
+            request = json.dumps(dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(
+                name="plc_mechanism_detail", arguments=pin))) + "\n"
+            imported = subprocess.run([sys.executable, "-E", "server.py", "--inventory", inventory,
+                                       "--behavior-evidence", behavior], cwd=sibling, input=request, text=True,
+                                      capture_output=True, check=True, timeout=15)
+            result = json.loads(imported.stdout)["result"]["structuredContent"]
+            assert result["behavior_evidence"]["behavior_evidence_sha256"] == hashlib.sha256(
+                Path(behavior).read_bytes()).hexdigest()
+            assert not result["behavior_evidence"]["complete_behavior_contract"]
+            assert not result["generation_allowed"]
         plan["instances"][0]["contract"] = {key: entry[key] for key in ("family", "variant", "revision")}
         result, refusal = call(tool_request(review, plan=plan), tool_request(save, plan=plan, out_file=str(output)),
                                env=evidence_env)
