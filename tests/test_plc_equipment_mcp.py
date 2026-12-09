@@ -41,6 +41,19 @@ class EquipmentTests(unittest.TestCase):
         for model in ("TM3DI32K-UNKNOWN", "TM3-DI32K", "M241", "cMT3072XH"):
             self.assertEqual(self.catalog.get_equipment(model)["status"], "unknown")
 
+    def test_manufacturer_candidates_are_not_configuration_evidence(self):
+        for sku in ("TM241CE40T", "TM3DI32K", "TM3DI16", "T60S0T", "H40DI"):
+            card = self.catalog.get_equipment(sku)["card"]
+            self.assertTrue(card["manufacturer_candidates"], sku)
+            self.assertTrue(card["manufacturer_candidate_gaps"], sku)
+            self.assertFalse(card["approved"], sku)
+            for claim in card["manufacturer_candidates"]:
+                self.assertEqual(claim["status"], "pending_engineering_review")
+                self.assertEqual(claim["scope"], {"sku": sku})
+                self.assertEqual(len(claim["source"]["sha256"]), 64)
+        result = self.catalog.compare_substitution(configuration(), "m1", "TM3DI16")
+        self.assertFalse(result["eligible"])
+
     def test_unknown_vs_known_and_repeated_instances(self):
         cfg = configuration()
         result = self.catalog.validate_configuration(cfg)

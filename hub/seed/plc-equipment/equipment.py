@@ -26,6 +26,10 @@ class EquipmentCatalog:
         self._aliases = defaultdict(list)
         self._families = defaultdict(list)
         self._claims = deepcopy(tuple(claims))
+        candidate_raw = Path(__file__).with_name("manufacturer_candidates.json").read_bytes()
+        candidate_data = json.loads(candidate_raw)
+        candidates = {r["sku"]: r for r in candidate_data["records"]}
+        self.manufacturer_candidate_revision = hashlib.sha256(candidate_raw).hexdigest()
         digests = []
         for filename in FILES:
             raw = (catalog_dir / filename).read_bytes()
@@ -48,6 +52,16 @@ class EquipmentCatalog:
                                        "row_source": row.get("source"), "status": "unreviewed"},
                         "reference_facts": {k: v for k, v in row.items() if k not in {"model", "aliases"}},
                     }
+                    candidate = candidates.get(model)
+                    if candidate and vendor in {"Schneider Electric", "Haiwell"}:
+                        source = candidate_data["sources"][candidate["source"]]
+                        card["manufacturer_candidates"] = [
+                            {"predicate": field, "value": value, "scope": {"sku": model},
+                             "status": "pending_engineering_review", "source": source,
+                             "locator": candidate["locator"]}
+                            for field, value in candidate["claims"].items()]
+                        card["manufacturer_candidate_gaps"] = candidate["unknown"]
+                        card["manufacturer_candidate_revision"] = self.manufacturer_candidate_revision
                     self._models[key(model)].append(card)
                     for alias in dict.fromkeys(map(key, aliases)):
                         self._aliases[alias].append(card)

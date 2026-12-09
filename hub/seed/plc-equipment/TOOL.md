@@ -114,3 +114,8 @@ units, and ISO timestamps with offsets. Only same-currency, same-timestamp
 quotes yield a delta, which is not a savings recommendation. No real facts
 or quotes are bundled. This models a direct retained-terminal substitution,
 not rewiring, firmware commissioning, or machine safety authorization.
+
+Five exact SKU cards also show `manufacturer_candidates`: field observations
+from official source extracts with document, digest and locator. These are
+pending engineering review, separate from operator-reviewed bundle facts and
+never used for compatibility. The candidate snapshot has its own digest.
