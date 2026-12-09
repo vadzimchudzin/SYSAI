@@ -24,12 +24,14 @@ import plcproj  # noqa: E402
 import plcst  # noqa: E402
 import plcstage  # noqa: E402
 
+INTAKE_TOOLS = ["plc_intake_start", "plc_intake_read", "plc_intake_clarify"]
 TOOLS = ["plc_info", "plc_pous", "plc_pou", "plc_variables", "plc_addresses", "plc_hmi_tags", "plc_tag_check", "plc_check", "plc_style",
          "plc_style_save", "plc_style_list", "plc_style_show",
          "plc_link", "plc_package", "plc_stage_update", "plc_spec_new", "plc_spec_check", "plc_generate", "plc_export_st", "plc_build",
          "plc_formats", "hw_panel", "hw_plc", "plc_channels", "plc_templates", "me_devices", "plc_units", "hw_modules",
          "plc_export", "plc_project_build", "plc_project_template", "plc_io", "plc_io_list", "plc_refs_build", "plc_refs_find",
-         "plc_refs_show", "plc_io_map", "plc_findings", "plc_mechanism_plan_review", "plc_mechanism_save_draft"]
+         "plc_refs_show", "plc_io_map", "plc_findings"]
+MECHANISM_TOOLS = ["plc_mechanism_plan_review", "plc_mechanism_save_draft"]
 
 GVL = """VAR_GLOBAL
 	PUSK AT %MX0.0:BOOL; //ПУСК
@@ -153,7 +155,7 @@ def test_the_tool_and_the_skill_pass_the_hub_check():
     assert report["errors"] == [] and meta["name"] == "plc-kit" and meta["kind"] == "mcp"
     # XML namespace names are identifiers, not addresses: the check must not report them (the tool opens no connection)
     assert report["warnings"] == []
-    assert [t.strip() for t in meta["tools"].split(",")] == TOOLS
+    assert [t.strip() for t in meta["tools"].split(",")] == [*TOOLS, *INTAKE_TOOLS, *MECHANISM_TOOLS]
     for file in SEED.glob("*.py"):
         imports = set()
         for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
@@ -411,9 +413,9 @@ def test_server_reads_checks_and_builds(tmp_path):
         ("plc_build", {"src_dir": str(out / "st"), "out_file": str(out / "plc.xml")}), ("plc_info", {"path": str(out / "st")}),
         ("plc_info", {"path": str(tmp_path / "x.project")}), ("plc_pou", {"path": exp, "name": "Nope"}),
     ])
-    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.19.1"}
+    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.20.0"}
     assert [t["name"] for t in replies[1]["result"]["tools"]] == [
-        "plc_mechanism_plan_review", "plc_mechanism_save_draft", *TOOLS[:-2],
+        *INTAKE_TOOLS, *MECHANISM_TOOLS, *TOOLS,
         "plc_contract_validate", "plc_contract_trace", "plc_contract_plan_review", "plc_contract_generate_draft",
     ]
     r = [x["result"] for x in replies[2:]]
