@@ -1,0 +1,123 @@
+"""Exercise the actual plc-kit JSON-RPC server, including a standalone Hub ZIP."""
+from copy import deepcopy
+import json
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+
+import pytest
+
+from test_hub_seed_plc_contract_gen import _controller, _instance
+
+
+SEED = Path(__file__).resolve().parents[1] / 'hub' / 'seed'
+VALIDATE = 'plc_contract_validate'
+TRACE = 'plc_contract_trace'
+DRAFT = 'plc_contract_generate_draft'
+
+
+def _rpc(command, cwd, *messages):
+    requests = [dict(jsonrpc='2.0', id=i, **msg) for i, msg in enumerate(messages, 1)]
+    proc = subprocess.run(command, cwd=cwd, input=''.join(json.dumps(r) + '\n' for r in requests),
+                          encoding='utf-8', capture_output=True, check=True, timeout=20)
+    assert not proc.stderr
+    responses = [json.loads(line) for line in proc.stdout.splitlines()]
+    assert [r['id'] for r in responses] == list(range(1, len(requests) + 1))
+    return [r['result'] for r in responses]
+
+
+def _call(name, **arguments):
+    return dict(method='tools/call', params=dict(name=name, arguments=arguments))
+
+
+@pytest.fixture(params=['seed', 'bundle'])
+def command(request, tmp_path):
+    if request.param == 'seed':
+        return [sys.executable, str(SEED / 'plc-kit' / 'server.py')]
+
+    from app.net import hub, hub_bundles
+
+    bundle = hub_bundles.package('plc-kit')
+    files = hub.read_zip(bundle['blob'])
+    root = SEED / 'plc-kit'
+    for old in root.rglob('*'):
+        rel = old.relative_to(root)
+        if old.is_file() and not any(part.startswith('.') or part == '__pycache__' for part in rel.parts) and old.suffix != '.pyc':
+            assert files[rel.as_posix()] == old.read_bytes()
+    expected_runtime = {'_contract_runtime/executable_contracts.py', '_contract_runtime/executable-contracts.schema.json'}
+    assert {name for name in files if name.startswith('_contract_runtime/')} == expected_runtime
+    installed = tmp_path / 'isolated' / 'plc-kit'
+    for name, data in files.items():
+        path = installed / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(data)
+    assert not (installed.parent / 'plc-mechanisms').exists()
+    meta, _ = hub.parse_skill_md(files[hub.TOOL_DOC].decode('utf-8'))
+    interpreter, entry = shlex.split(meta['run'])
+    assert interpreter == 'python'
+    return [sys.executable, str(installed / entry)]
+
+
+def test_contract_review_and_scan_trace(command, tmp_path):
+    contract = _instance('Belt')['contract']
+    bad = {**contract, 'artifact_path': '/private/evidence.json'}
+    scan = dict(duration_ms=10, restart='cold', mode='manual', manual_start=False, auto_start=False,
+                reset=False, stops=dict(local=False, remote=False), permits=dict(enable=True),
+                faults=dict(trip=False), feedback=None)
+    idle = {**scan, 'restart': 'none'}
+    start = {**idle, 'manual_start': True}
+    stop = {**start, 'stops': dict(local=True, remote=False)}
+    init, listed, review, invalid, trace, rejected, override = _rpc(
+        command, tmp_path, dict(method='initialize'), dict(method='tools/list'),
+        _call(VALIDATE, contract=contract), _call(VALIDATE, contract=bad),
+        _call(TRACE, contract=contract, scans=[scan, idle, start, start, stop]),
+        _call(TRACE, contract=contract, scans=[idle]),
+        _call(VALIDATE, contract=contract, registry_path='/private/registry.json'))
+    assert init['serverInfo']['name'] == 'plc-kit'
+    tools = {item['name']: item for item in listed['tools']}
+    assert 'plc_info' in tools
+    assert all(tools[key]['inputSchema']['additionalProperties'] is False for key in (VALIDATE, TRACE, DRAFT))
+    assert tools[VALIDATE]['inputSchema']['properties']['contract']['additionalProperties'] is False
+    assert tools[DRAFT]['annotations']['readOnlyHint'] is False
+    assert 'deployment approval' in tools[DRAFT]['description']
+    data = review['structuredContent']
+    assert data['runnable'] and data['valid'] and not data['deployment_approved']
+    data = invalid['structuredContent']
+    assert not data['valid'] and data['errors'][0]['path'] == '$.artifact_path'
+    assert [f['outputs']['drive_command'] for f in trace['structuredContent']['frames']] == [False, False, False, True, False]
+    failed = rejected['structuredContent']
+    assert not failed['frames'] and failed['scan_errors'][0]['code'] == 'cold_start_required'
+    assert override['isError']
+
+
+def test_draft_isolated_output_without_approval_or_overwrite(command, tmp_path):
+    project = dict(controllers=[_controller('CabinetA', _instance('Belt')),
+                                _controller('CabinetB', _instance('Lift', True))])
+    dest = tmp_path / 'draft'
+    [first] = _rpc(command, tmp_path, _call(DRAFT, project=project, out_dir=str(dest)))
+    data = first['structuredContent']
+    assert not data['compiled'] and not data['deployment_approved']
+    before = {p.relative_to(dest).as_posix(): p.read_bytes() for p in dest.rglob('*') if p.is_file()}
+    assert set(data['files']) == set(before)
+    for cabinet in ('CabinetA', 'CabinetB'):
+        assert 'not donor replay' in before[f'{cabinet}/Programs/Main.st'].decode()
+        assert not json.loads(before[f'{cabinet}/draft.json'])['compiled']
+
+    hh = deepcopy(project)
+    hh['controllers'][1]['target'] = 'Haiwell Happy'
+    ld = deepcopy(project)
+    ld['controllers'][1]['language'] = 'LD'
+    invalid = deepcopy(project)
+    invalid['controllers'][0]['tasks'][0]['instances'][0]['contract']['private_path'] = '/private/registry.json'
+    rejected = _rpc(command, tmp_path, _call(DRAFT, project=project, out_dir=str(dest)),
+                    _call(DRAFT, project=hh, out_dir=str(tmp_path / 'hh')),
+                    _call(DRAFT, project=ld, out_dir=str(tmp_path / 'ld')),
+                    _call(DRAFT, project=invalid, out_dir=str(tmp_path / 'invalid')),
+                    _call(DRAFT, project=project, out_dir='relative'))
+    assert all(r['isError'] for r in rejected)
+    for result, message in zip(rejected, ('already exists', 'does not support ST', 'LD draft serialization',
+                                          'private_path', 'absolute path')):
+        assert message in result['content'][0]['text']
+    assert all(not (tmp_path / dirname).exists() for dirname in ('hh', 'ld', 'invalid', 'relative'))
+    assert before == {p.relative_to(dest).as_posix(): p.read_bytes() for p in dest.rglob('*') if p.is_file()}

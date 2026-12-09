@@ -101,6 +101,12 @@ def package(name: str):
                 files[rel.as_posix()] = path.read_bytes()
     if name == "plc-equipment":
         files = _pack_plc_equipment(files)
+    if name == "plc-kit":
+        runtime = ROOT / "plc-mechanisms"
+        if runtime.is_symlink():
+            raise hub.HubError("Ссылки в пакете не допускаются")
+        for path, data in _mechanism_files(runtime, ("executable_contracts.py", "executable-contracts.schema.json")).items():
+            files[f"_contract_runtime/{path}"] = data
     files = hub.safe_files(files)
     doc = hub.doc_of(files)
     meta, checks = hub.check(files)

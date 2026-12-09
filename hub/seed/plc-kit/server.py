@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hwcat  # noqa: E402
 import plcbuild  # noqa: E402
 import plccard  # noqa: E402
+import plccontracttools  # noqa: E402
 import plcfind  # noqa: E402
 import plcchan  # noqa: E402
 import plciolist  # noqa: E402
@@ -500,7 +501,7 @@ TOOLS = [
          "checked": {"type": "array", "items": {"type": "object"}, "description": "[{file, pages: [12, 13]}]"},
          "replace": {"type": "boolean"}},
         ("project_dir",)),
-]
+] + plccontracttools.TOOLS
 
 
 def _page(rows, args):
@@ -1139,6 +1140,9 @@ def _missing(name, args):
 
 
 def _call(name, args):
+    if name in (plccontracttools.VALIDATE, plccontracttools.TRACE, plccontracttools.DRAFT):
+        text, error, data = plccontracttools.call(name, args)
+        return _text(text if data is None else f"{text}\n{_json(data)}", error, data)
     said = _missing(name, args)
     if said:
         return _text(said, True)

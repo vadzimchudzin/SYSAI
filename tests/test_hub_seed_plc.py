@@ -397,7 +397,10 @@ def test_server_reads_checks_and_builds(tmp_path):
         ("plc_info", {"path": str(tmp_path / "x.project")}), ("plc_pou", {"path": exp, "name": "Nope"}),
     ])
     assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.19.1"}
-    assert [t["name"] for t in replies[1]["result"]["tools"]] == ["plc_mechanism_plan_review", "plc_mechanism_save_draft", *TOOLS[:-2]]
+    assert [t["name"] for t in replies[1]["result"]["tools"]] == [
+        "plc_mechanism_plan_review", "plc_mechanism_save_draft", *TOOLS[:-2],
+        "plc_contract_validate", "plc_contract_trace", "plc_contract_generate_draft",
+    ]
     r = [x["result"] for x in replies[2:]]
     assert json.loads(r[0]["content"][0]["text"])["pous"] == 3
     assert [x["name"] for x in json.loads(r[1]["content"][0]["text"])["pous"]] == ["Noria_class", "Main", "BIND"]
