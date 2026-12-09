@@ -16,6 +16,12 @@ To exercise the external donor inventory and drawing trace as well:
 bash qa/plc-stage3/run-local.sh /absolute/path/inventory.json /absolute/path/scheme-trace.json
 ```
 
+Optionally add the separately reviewed, pinned behavior artifact as a third argument:
+
+```bash
+bash qa/plc-stage3/run-local.sh /absolute/path/inventory.json /absolute/path/scheme-trace.json /absolute/path/behavior.json
+```
+
 Private donor/native files are not bundled. Evidence tests without those inputs explicitly skip the relevant cases; a synthetic fixture is not a substitute for real-source validation. The drawing trace also references local native/extract/raster artifacts, which must remain available with their recorded hashes.
 
 ## Implemented
@@ -23,6 +29,7 @@ Private donor/native files are not bundled. Evidence tests without those inputs 
 - Standalone Hub `plc-mechanisms` MCP: exact versioned contract search, detail, review and applicability.
 - Hub `plc-mechanism-engineering` skill: distinguish naming profiles from behavior contracts and ordinary/Z variants.
 - Operator-provisioned source inventory with literal/locator/hash checks, native-byte availability separated from extract integrity.
+- Optional pinned Dostoevo noria behavior observations, kept separate from qualified contracts and approval.
 - Independently pinned drawing coverage. Omitted pages, changed traces and missing evidence cannot silently remove documented conflicts.
 - PLC Kit project review: canonical typed I/O, conflicting writers, instance scope, missing edges, cycles and explicit cross-controller links.
 - Draft snapshots and optional program comparison; no automatic approval or production generation.
