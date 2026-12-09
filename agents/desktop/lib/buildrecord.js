@@ -98,6 +98,7 @@ function unitFile(dir, facts, unit = '') {
   const named = String(f.project_file || '').trim();
   if (named) {
     const full = path.resolve(dir, named);
+    if (!fs.existsSync(full)) throw new RecordError(`факт project_file называет «${named}», а такого файла нет`);
     const target = projectTarget(dir, full, id);
     if (!target) throw new RecordError(`project_file не соответствует папке или формату проекта контроллера: ${named}`);
     const uid = String((units[0] || {}).id || '').toLowerCase();

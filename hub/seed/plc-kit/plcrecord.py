@@ -97,6 +97,11 @@ def unit_file(project_dir: str, facts: dict, unit: str = '') -> str:
     names, and without the fact the only file of the format. No file or several fitting — RecordError with the list.
     """
     units = [u for u in facts.get('units') or [] if isinstance(u, dict)]
+    ids = [str(u.get('id') or '').casefold() for u in units]
+    if len(units) > 1 and any(not uid for uid in ids):
+        raise RecordError('не указан идентификатор шкафа')
+    if len(ids) != len(set(ids)):
+        raise RecordError('идентификаторы шкафов повторяются')
     if len(units) > 1:
         u = next((x for x in units if str(x.get('id') or '').lower() == str(unit).lower()), None)
         if u is None:

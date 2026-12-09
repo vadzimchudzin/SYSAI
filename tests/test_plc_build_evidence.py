@@ -381,3 +381,10 @@ def test_malformed_sidecar_fields_return_broken(tmp_path, bad):
     project = _project(tmp_path)
     compiled(project, **bad)
     assert plcrecord.check(str(project))['state'] == 'broken'
+
+
+@pytest.mark.parametrize("ids", [("PLC1", "plc1"), ("PLC1", "")])
+def test_resolver_rejects_ambiguous_cabinet_identity(tmp_path, ids):
+    facts = {"units": [{"id": uid, "controller": "TM241CE40T"} for uid in ids]}
+    with pytest.raises(plcrecord.RecordError):
+        plcrecord.unit_file(str(tmp_path), facts, "PLC1")
