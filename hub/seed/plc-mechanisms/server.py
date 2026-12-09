@@ -57,13 +57,14 @@ def handle(catalog, msg):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source-map', type=Path, help='Trusted local JSON mapping source IDs to absolute artifact paths')
+    parser.add_argument('--inventory', type=Path, help='Trusted operator source inventory v1.0.0')
     options = parser.parse_args()
     try:
         sources = json.loads(options.source_map.read_text(encoding='utf-8')) if options.source_map else {}
         if not isinstance(sources, dict) or any(not isinstance(p, str) or not Path(p).is_absolute()
                                                 for p in sources.values()):
             raise ValueError('Expected a source ID to absolute artifact path mapping')
-        catalog = Catalog(source_files=sources)
+        catalog = Catalog(source_files=sources, inventory=options.inventory)
     except (OSError, ValueError) as exc:
         parser.exit(2, f'Cannot load mechanism catalog: {exc}\n')
     for line in sys.stdin:

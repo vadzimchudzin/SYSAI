@@ -131,7 +131,7 @@ def feature_diff(contract, requested):
 
 
 class Catalog:
-    def __init__(self, contracts=None, *, source_files=None):
+    def __init__(self, contracts=None, *, source_files=None, inventory=None):
         """source_files: trusted operator mapping from inventory source ID to local immutable artifact path."""
         if contracts is None:
             bundle = json.loads((HERE / 'catalog.json').read_text(encoding='utf-8'))
@@ -139,6 +139,11 @@ class Catalog:
                 raise ValueError('unknown catalog schema version')
             contracts = bundle['contracts']
         self._contracts = {}
+        self._inventory = {}
+        if inventory is not None:
+            from inventory import load_inventory
+            self._inventory = load_inventory(inventory)
+            contracts = [*contracts, *(v['contract'] for v in self._inventory.values())]
         self._source_files = {i: Path(p) for i, p in (source_files or {}).items()}
         for contract in deepcopy(contracts):
             validate(contract, CONTRACT)
@@ -159,8 +164,10 @@ class Catalog:
         for (family, name, _), row in sorted(self._contracts.items()):
             if family != args['family'] or (variant is not None and name != variant):
                 continue
+            inventory = self._inventory.get(key(row), {})
             candidates.append({**{k: row[k] for k in KEY}, 'title': row['title'], 'status': row['status'],
-                               'comparison': feature_diff(row, args['features'])})
+                               'comparison': feature_diff(row, args['features']),
+                               'source_observation_count': len(inventory.get('source_observations', ()))})
         return {'status': 'candidates_only' if candidates else 'needs_clarification', 'candidates': candidates,
                 'selected': None, 'generation_allowed': False,
                 'questions': [] if candidates else ['Provide the exact family and variant and its documented behavior.']}
@@ -174,7 +181,11 @@ class Catalog:
         contract = self._contracts.get(key(args))
         if contract is None:
             return self._unknown()
-        return {'status': 'found', 'schema_version': 1, 'contract': deepcopy(contract), 'generation_allowed': False}
+        return {'status': 'found', 'schema_version': 1, 'contract': deepcopy(contract), 'generation_allowed': False,
+                **self._observations(args)}
+
+    def _observations(self, args):
+        return {k: deepcopy(v) for k, v in self._inventory.get(key(args), {}).items() if k != 'contract'}
 
     def _review(self, args):
         row = self._contracts.get(key(args))
@@ -210,7 +221,7 @@ class Catalog:
             if len(values) > 1:
                 blockers.append(f'Conflicting evidence for {fact}.')
         if not checks:
-            questions.append('Provide source file hashes and exact locators for the contract claims.')
+            questions.append('Link reviewed contract claims to exact source hashes and locators; observations alone do not qualify.')
         if not row['features'] or not row['roles']:
             questions.append('Document the distinguishing features and typed signal roles.')
         for role in row['roles']:
@@ -227,7 +238,7 @@ class Catalog:
             questions.append('Document warm and cold restart and run-request retention.')
         if row['unique'] and not row['dependencies']:
             questions.append('Document the unique mechanism dependencies and route relationships.')
-        return self._result(blockers, questions, contract_status=row['status'], evidence_checks=checks)
+        return self._result(blockers, questions, contract_status=row['status'], evidence_checks=checks, **self._observations(args))
 
     @staticmethod
     def _result(blockers, questions, **extra):

@@ -50,3 +50,28 @@ approval is performed. The existing naming-style and generic generator paths
 are not changed or connected by this module.
 
 Local tests: `python -m unittest discover -s tests -p test_plc_mechanism_mcp.py -v`.
+
+## Donor inventory
+
+Provision the inventory and its referenced extracts on the MCP host, then start:
+
+```sh
+python hub/seed/plc-mechanisms/server.py --inventory /home/user/stage3-source-inventory.json
+```
+
+Only the operator can configure the inventory path. v1.0.0 accepts unqualified
+observations only. Referenced extract hashes and every locator/literal pair are
+checked before publishing any row. Available absolute native source paths are
+also hashed. Missing native bytes remain explicitly unverified; a mismatched
+native hash, missing referenced source/extract, conflicting locator, or variant
+collision rejects the inventory. No archive is unpacked by the service.
+
+Inventory rows are startup snapshots, keyed separately from draft variant names.
+`detail` and `review` return `source_observations`, `inventory_sha256`, and
+`inventory_gaps`. The inventory digest identifies the loaded snapshot; restart
+with a new inventory to refresh it. `verification` refers to file bytes and
+locator/literal agreement, not a PLC program's behavior. A POU, mnemonic network,
+manual, or simulator reference stays labeled with its own evidence kind. A
+malformed Bugry XML cannot supply observations through its separate native project.
+Inventoried clauses remain source observations rather than becoming contract
+features, electrical polarities, executable dependencies, or reviewed behavior.
