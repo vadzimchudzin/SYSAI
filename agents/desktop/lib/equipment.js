@@ -37,7 +37,10 @@ function inventory(unit) {
   return rows;
 }
 
-const BASIS = ['controller', 'cabinet', 'src', 'program', 'language'];
+const SCOPE = ['line_id', 'cabinet_id', 'spec_revision'];
+const BASIS = ['controller', 'cabinet', 'src', 'program', 'language', ...SCOPE];
+const matchesScope = (unit, review) => id(unit.id) && review?.unit_id === unit.id &&
+  SCOPE.every((key) => typeof unit[key] === 'string' && unit[key].trim() && unit[key] === review[key]);
 const status = (v) => ['needs_evidence', 'incompatible', 'compatible'].includes(v) ? v : '';
 const checks = (rows) => Array.isArray(rows) ? rows.slice(0, 500).filter((r) =>
   text(r?.check) && text(r.reason) && ['unknown', 'conflict', 'incompatible', 'pass'].includes(r.status))
@@ -51,8 +54,8 @@ function mapReview(unit, configuration, result, sources) {
   const env = { machine_expert: 'Machine Expert', haiwell_happy: 'Haiwell Happy' }[unit.program];
   if (result?.isError || !r || !env || !['ld', 'st'].includes(unit.language) ||
       configuration.environment !== env || configuration.language !== unit.language.toUpperCase() ||
-      !['line_id', 'cabinet_id'].every((k) => id(configuration[k])) ||
-      !['line_id', 'cabinet_id', 'environment', 'language'].every((k) => configuration[k] === r[k]) ||
+      !matchesScope(unit, configuration) || !matchesScope(unit, r) ||
+      !['environment', 'language'].every((k) => configuration[k] === r[k]) ||
       !validRevisions(r) || !status(r.status) || !Array.isArray(r.physical_checks) ||
       !Array.isArray(configuration.modules) || !Array.isArray(r.modules) || configuration.modules.length !== r.modules.length) fail();
   const map = (expected, actual, module) => {
@@ -65,7 +68,7 @@ function mapReview(unit, configuration, result, sources) {
       status: actual.status, checks: checks(actual.checks), catalog_match: actual.catalog_match, variant_id: actual.variant_id };
   };
   const row = { unit_id: unit.id, basis: Object.fromEntries(BASIS.map((k) => [k, unit[k] || ''])),
-    cabinet_id: r.cabinet_id, line_id: r.line_id, catalog_revision: r.catalog_revision,
+    cabinet_id: r.cabinet_id, line_id: r.line_id, spec_revision: r.spec_revision, catalog_revision: r.catalog_revision,
     claim_bundle_revision: r.claim_bundle_revision ?? null, status: r.status, physical_checks: checks(r.physical_checks),
     controller: map(configuration.controller, r.controller, false),
     modules: configuration.modules.map((m) => map(m, r.modules.find((x) => x?.instance_id === m.instance_id), true)) };
@@ -94,7 +97,7 @@ function writeReview(dir, unitId, configuration, result, sources, basis) {
 function equipmentFor(unit, reviews) {
   const [cpu, ...modules] = inventory(unit);
   const fallback = { unit_id: unit.id, cabinet_id: '', line_id: '', cabinet: text(unit.cabinet),
-    catalog_revision: '', claim_bundle_revision: '', controller: cpu, modules };
+    spec_revision: '', catalog_revision: '', claim_bundle_revision: '', controller: cpu, modules };
   const hits = reviews.filter((x) => x?.unit_id === unit.id);
   if (hits.length !== 1) return fallback;
   const raw = hits[0];
@@ -103,7 +106,7 @@ function equipmentFor(unit, reviews) {
   // empty. A changed BOM, cabinet, source, environment or language needs review anew.
   if (!BASIS.every((k) =>
     typeof raw.basis?.[k] === 'string' && raw.basis[k] === (unit[k] || ''))) return fallback;
-  if ((raw.cabinet_id !== '' && !id(raw.cabinet_id)) || (raw.line_id !== '' && !id(raw.line_id))) return fallback;
+  if (!matchesScope(unit, raw)) return fallback;
   if (!Array.isArray(raw.modules) || raw.modules.length > 128 || text(raw.controller?.model) !== cpu.model) return fallback;
   const symbols = new Set();
   const slots = new Set();
@@ -131,7 +134,7 @@ function equipmentFor(unit, reviews) {
     if (idx < 0) return fallback;
     remainder.splice(idx, 1);
   }
-  return { ...fallback, cabinet_id: raw.cabinet_id, line_id: raw.line_id,
+  return { ...fallback, cabinet_id: raw.cabinet_id, line_id: raw.line_id, spec_revision: raw.spec_revision,
     catalog_revision: revision, claim_bundle_revision: revision ? text(raw.claim_bundle_revision) : '',
     controller, modules: reviewed, snapshot_status: revision ? status(raw.status) : '',
     physical_checks: revision ? checks(raw.physical_checks) : [] };

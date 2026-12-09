@@ -260,9 +260,12 @@ that already ran `plc_equipment_review_bom` can pipe a JSON bundle to
 The bundle contains `configuration` (original tool argument's configuration),
 `result` (unaltered MCP tool result with `structuredContent`), `sources` (document
 locators keyed by explicit instance IDs), and `basis` (the unit's `controller`,
-`cabinet`, `src`, `program`, `language` strings captured before calling MCP;
-use empty strings for missing fields). The adapter verifies those inputs against
-`pipeline.json`; it never assigns physical slots from list order.
+`cabinet`, `src`, `program`, `language`, `line_id`, `cabinet_id`, and
+`spec_revision` strings captured before calling MCP). `configuration` and
+`result.structuredContent` must both match the selected pipeline unit’s `unit_id`
+(the unit’s `id`), `line_id`, `cabinet_id`, and `spec_revision` exactly. If the
+current unit lacks a documented scope or the snapshot lacks its revision, the
+card shows unreviewed inventory. The adapter never infers slots from list order.
 
 The version 2 sidecar is a project-local snapshot, not a signed record. Neither
 catalog nor claim-bundle freshness is established by reading it. Cards report
