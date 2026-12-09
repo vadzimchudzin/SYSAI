@@ -101,3 +101,28 @@ class ContractRenderTests(unittest.TestCase):
         inst['contract']['origin']['kind'] = 'donor_candidate'
         with self.assertRaisesRegex(plccontractgen.DraftError, 'donor_unqualified'):
             plccontractgen.render(project)
+
+    def test_direct_role_aliases_and_constants(self):
+        for group in ('stops', 'faults'):
+            inst = _instance('Belt')
+            inst['inputs']['permits']['enable'] = next(iter(inst['inputs'][group].values()))
+            with self.subTest(group=group), self.assertRaisesRegex(plccontractgen.DraftError, 'contradictory'):
+                plccontractgen.render(dict(controllers=[_controller('Cabinet', inst)]))
+        inst = _instance('Belt')
+        project = dict(controllers=[_controller('Cabinet', inst)])
+        inst['inputs']['faults']['trip'] = inst['inputs']['stops']['local']
+        inst['inputs']['stops']['remote'] = inst['inputs']['stops']['local']
+        plccontractgen.render(project)
+        for value in (True, 'TRUE'):
+            inst['inputs']['permits']['enable'] = value
+            with self.subTest(value=value), self.assertRaises(plccontractgen.DraftError):
+                plccontractgen.render(project)
+
+    def test_trace_comparison_requires_fixed_task_period(self):
+        import json
+        project = dict(controllers=[_controller('Cabinet', _instance('Lift', True))])
+        timing = json.loads(plccontractgen.render(project)['Cabinet/draft.json'])['instances'][0]['timing']
+        self.assertEqual(timing, dict(kind='fixed_task_period', duration_ms=10, requires_matching_trace_durations=True))
+        plccontractgen.require_fixed_period([{'duration_ms': 10}, {'duration_ms': 10}], timing['duration_ms'])
+        with self.assertRaisesRegex(plccontractgen.DraftError, 'Scan 1.*10 ms'):
+            plccontractgen.require_fixed_period([{'duration_ms': 10}, {'duration_ms': 9}], timing['duration_ms'])

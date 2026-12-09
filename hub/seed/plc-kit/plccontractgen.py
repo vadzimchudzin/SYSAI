@@ -164,11 +164,39 @@ prevReady := readyNow;
 ''')
 
 
+def require_fixed_period(scans, period_ms):
+    """Reject trace durations outside the draft's fixed-cycle comparison domain.
+
+    This does not replace runtime scan validation or establish target equivalence.
+    """
+    if type(period_ms) is not int or not 1 <= period_ms <= 2147483647:
+        raise DraftError('Invalid cyclic task period')
+    for i, scan in enumerate(_sequence(scans)):
+        duration = scan.get('duration_ms') if type(scan) is dict else None
+        if type(duration) is not int or duration != period_ms:
+            raise DraftError(f'Scan {i}: duration_ms must equal fixed task period {period_ms} ms')
+
+
+def _check_roles(name, inputs, feedback):
+    # Bindings are direct, non-inverted logical values (not channel polarity).
+    # Check whether either start edge can coexist with a healthy scan AND a
+    # preceding ready image. Same-polarity duplicates remain valid.
+    high = set(inputs['permits'].values())
+    low = set(inputs['stops'].values()) | set(inputs['faults'].values()) | {inputs['Reset']}
+    if high & low:
+        raise DraftError(f'{name}: contradictory logical bindings: {", ".join(sorted(high & low))}')
+    if all(inputs[pin] in high | low for pin in ('ManualStart', 'AutoStart')):
+        raise DraftError(f'{name}: neither start edge can coexist with readiness')
+    if feedback and inputs['Feedback'] in low:
+        raise DraftError(f'{name}: asserted feedback contradicts healthy running')
+
+
 def render(project):
     """Render a closed project envelope as relative paths and UTF-8 bytes.
 
     Each instance owns a runtime contract and explicit logical bindings. Task
-    period is the draft scan duration, *not* measured PLC execution time.
+    period_ms is the explicit draft scan duration, *not* measured execution time.
+    Call require_fixed_period before comparing an interpreter trace to this draft.
     No physical hardware, retain-memory configuration, or vendor build is inferred.
     """
     _object(project, 'controllers')
@@ -247,6 +275,7 @@ def render(project):
                     ids = contract['signals'][group]
                     group_bindings = _object(inputs[group], *ids)
                     args[pin] = '(' + op.join(bind(group_bindings[i], 'BOOL') for i in ids) + ')'
+                _check_roles(name, inputs, feedback)
                 p = contract['policy']
                 supported = dict(authority='selected_start_all_stop', startup='fresh_edge_after_ready',
                                  stop='immediate', fault='latch_until_reset', reset='clear_only_when_inactive',
@@ -267,7 +296,8 @@ def render(project):
                 calls.append(f'{name}(' + ', '.join(f'{pin} := {expr}' for pin, expr in args.items()) + ');\n')
                 for pin, typ in _RESULTS.items():
                     calls.append(f'{bind(result[pin], typ, output=True)} := {name}.{pin};\n')
-                audit.append(dict(task=tname, program=program, **inst))
+                audit.append(dict(task=tname, program=program, timing=dict(kind='fixed_task_period',
+                                  duration_ms=period, requires_matching_trace_durations=True), **inst))
             files[f'{cid}/Programs/{program}.st'] = (_MARK + f'PROGRAM {program}\n' + _vars('VAR', locals_) +
                                                     '\n' + ''.join(calls)).encode('utf-8')
         for gvl, declarations in [('ContractInputs', variables), ('ContractOutputs', outputs)]:
