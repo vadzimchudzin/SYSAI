@@ -17,7 +17,7 @@ import plcstage
 import plcunits
 
 STATE = Path('_work/drawing/plc-intake.json')
-VERSION = 2
+VERSION = 3
 
 
 class IntakeError(ValueError):
@@ -69,7 +69,7 @@ def _load(root):
         return None
     except (OSError, ValueError) as exc:
         raise IntakeError('состояние PLC intake не читается') from exc
-    if not isinstance(data, dict) or data.get('version') not in (1, VERSION):
+    if not isinstance(data, dict) or data.get('version') not in (1, 2, VERSION):
         raise IntakeError('неподдерживаемая версия состояния PLC intake')
     return data
 
@@ -297,21 +297,29 @@ def _plan(dig, manifest, base, pipeline, answers=None, picks=None):
     found = plcunits.from_digest(dig, answers, source_bound=True)
     rows = found['units']
     ids = _assign_ids(rows, base, pipeline.get('units', []))
-    revision = _token({'sources': manifest, 'evidence': dig['files'], 'answers': answers})
+    revision = _token({'sources': manifest, 'evidence': dig['files'], 'answers': answers, 'ide_picks': {uid: p['ide'] for uid, p in picks.items() if 'ide' in p}})
     questions = list(found['questions'])
     for row in rows:
         row['revision'] = revision
-        row.update(picks.get(row['id'], {}))
+        row.update({k: v for k, v in picks.get(row['id'], {}).items() if k == 'language'})
     if len(rows) <= plcunits.MAX_UNITS and rows:
         plan = plcunits.plan(rows, pipeline.get('order') or 'parallel')
         cards, facts, problems = plan['units'], plan['facts']['units'], plan['problems']
     else:
         cards, facts, problems = rows, [], ['нет поддерживаемого списка PLC (1–8 шкафов)']
     for card in cards:
+        program = card.get('program', '')
+        config = hwcat.find_controller(card.get('controller', ''))
+        options = [{'ide': program, 'title': card['program_title']}] if config['ok'] and program else []
+        card['ide_options'] = options
+        picked = picks.get(card['id'], {}).get('ide', '')
+        card['ide'] = picked if picked in {o['ide'] for o in options} else ''
+        if options and not card['ide']:
+            questions.append({'key': 'ide', 'unit': card['id'], 'question': 'подтвердите среду разработки PLC'})
         if card.get('languages') and not card.get('language'):
             questions.append({'key': 'language', 'unit': card['id'], 'question': 'выберите язык PLC'})
         card['status'] = 'needs_clarification' if (card.get('intake_questions') or card.get('problems') or
-                                                    not card.get('language')) else 'ready'
+                                                    not card.get('language') or not card['ide']) else 'ready'
     snapshot = _token({'revision': revision, 'picks': picks, 'units': cards, 'questions': questions})
     return {'version': VERSION, 'snapshot': snapshot, 'manifest': manifest, 'digest': dig,
             'status': 'ready' if cards and not questions and not problems else 'needs_clarification',
@@ -376,11 +384,11 @@ def start(project_dir, *, prepared=False):
 def clarify(project_dir, unit, snapshot, answers):
     """Apply one displayed PLC choice or one source-bound cabinet/bus answer.
 
-    Choose `{"language": "st"}` or submit `{"question": key, "answer": ...}`
+    Choose `{"language": "st"}`, `{"ide": "machine_expert"}`, or submit `{"question": key, "answer": ...}`
     for the exact current card. Unsupported questions need corrected documents.
     """
-    if not isinstance(answers, dict) or set(answers) not in ({'language'}, {'question', 'answer'}):
-        raise IntakeError('answers: {"language": "st"} или {"question": "ключ карточки", "answer": ...}')
+    if not isinstance(answers, dict) or set(answers) not in ({'language'}, {'ide'}, {'question', 'answer'}):
+        raise IntakeError('answers: {"language": "st"} или {"ide": "machine_expert"} или {"question": "ключ карточки", "answer": ...}')
     root = _root(project_dir)
     with plcstage.locked(str(root)):
         before = _load(root)
@@ -396,7 +404,12 @@ def clarify(project_dir, unit, snapshot, answers):
             language = answers['language'].strip().lower()
             if language not in {x['language'] for x in card.get('languages', [])}:
                 raise IntakeError(f'{card["id"]}: язык {language!r} недоступен')
-            picks[card['id']] = {'language': language}
+            picks[card['id']] = {**picks.get(card['id'], {}), 'language': language}
+        elif 'ide' in answers:
+            ide = answers['ide']
+            if not isinstance(ide, str) or ide not in {o['ide'] for o in card.get('ide_options', [])}:
+                raise IntakeError(f'{card["id"]}: среда разработки недоступна для этой конфигурации')
+            picks[card['id']] = {**picks.get(card['id'], {}), 'ide': ide}
         else:
             q = next((q for q in card.get('intake_questions', []) if q['key'] == answers['question']), None)
             if q is None:

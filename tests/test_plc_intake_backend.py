@@ -66,6 +66,15 @@ def test_mixed_pdf_start_read_choice_and_source_change(tmp_path):
         plcintake.clarify(tmp_path, b['id'], first['snapshot'], {'language': 'st'})
     selected = plcintake.clarify(tmp_path, a['id'], first['snapshot'], {'language': 'st'})
     assert selected['units'][0]['language'] == 'st'
+    assert selected['status'] == 'needs_clarification'
+    assert {q['unit'] for q in selected['questions'] if q['key'] == 'ide'} == {a['id'], b['id']}
+    assert [o['ide'] for o in b['ide_options']] == ['haiwell_happy']
+    with pytest.raises(plcintake.IntakeError, match='недоступна'):
+        plcintake.clarify(tmp_path, b['id'], selected['snapshot'], {'ide': 'machine_expert'})
+    selected = plcintake.clarify(tmp_path, a['id'], selected['snapshot'], {'ide': 'machine_expert'})
+    assert [u['ide'] for u in selected['units']] == ['machine_expert', '']
+    assert selected == plcintake.read(tmp_path)
+    selected = plcintake.clarify(tmp_path, b['id'], selected['snapshot'], {'ide': 'haiwell_happy'})
     assert selected['status'] == 'ready', selected['questions']
     assert plcstage.checked(str(tmp_path))['facts']['units'][0]['language'] == 'st'
     assert plcintake.start(tmp_path)['snapshot'] == selected['snapshot']
@@ -74,10 +83,11 @@ def test_mixed_pdf_start_read_choice_and_source_change(tmp_path):
     _source(tmp_path, [pages[1], pages[0], *pages[2:]])
     assert plcintake.read(tmp_path)['status'] == 'stale'
     with pytest.raises(plcintake.IntakeError, match='снимок устарел'):
-        plcintake.clarify(tmp_path, a['id'], selected['snapshot'], {'language': 'ld'})
+        plcintake.clarify(tmp_path, a['id'], selected['snapshot'], {'ide': 'machine_expert'})
     again = plcintake.start(tmp_path)
     assert [(r['line_id'], r['id']) for r in again['units']] == [('20', b['id']), ('10', a['id'])]
     assert again['units'][1]['language'] == ''
+    assert all(not row['ide'] for row in again['units'])
     assert not next(r for r in plcstage.checked(str(tmp_path))['facts']['units'] if r['id'] == a['id']).get('language')
     assert again['units'][1]['revision'] != a['revision']
 
