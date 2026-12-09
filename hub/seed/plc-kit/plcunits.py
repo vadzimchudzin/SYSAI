@@ -740,7 +740,10 @@ def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
                 if split_refs:
                     mods = [{'model': s['model'], 'pages': [s['page']]} for s in sheet['module_slots']]
                     if not mods:
-                        rules.append(('module-ownership', 'нет явных пар позиция/артикул для модулей этого контроллера'))
+                        for r in f.get('module_references', {}).get(name, []):
+                            mods.extend({'model': c['model'], 'pages': [r['page']]} for c in r['model_candidates'])
+                        if not mods:
+                            rules.append(('module-ownership', 'нет явных пар позиция/артикул для модулей этого контроллера'))
                 config, bus, problem = _ordered_config(cpu, sheet, mods, known.get(finding), finding)
                 u['controller'] = config
                 result['modules'][src] = mods
@@ -779,6 +782,12 @@ def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
             for q in u['intake_questions']:
                 if q['key'] == key('modules', src):
                     q['allowed_models'] = sorted({m['model'] for m in result['modules'].get(src, [])})
+                    refs = f.get('module_references', {}).get(name, []) if split_refs else []
+                    if refs:
+                        q['allowed_slots'] = [
+                            {'slot': n, 'models': sorted({c['model'] for r in refs if r['slot'] == n
+                                                         for c in r['model_candidates']})}
+                            for n in sorted({r['slot'] for r in refs})]
                 if q['key'] == key('cabinets', src):
                     q['allowed_answers'] = [1]
             result['units'].append(u)

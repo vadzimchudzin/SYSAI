@@ -174,16 +174,24 @@ def _indexed_evidence(f):
         slot_refs.setdefault(owner, []).append({**r, 'page': page, 'slot': int(slot),
                                                 'model_candidates': candidates})
     anchors = list(f.get('controller_anchors', []))
+    explicit = {a['ref'] for a in anchors}
+    clean = {}
     for page, r in observed:
         ref = r['ref']
-        if ref not in slot_refs or any(a['ref'] == ref for a in anchors):
+        if ref in explicit or not any(slot['model_candidates'] for slot in slot_refs.get(ref, [])):
             continue
         candidates = [{'model': model, **loc} for model in cpus for key, hit in f.get('parts', {}).items()
                       if hwcat.norm(model) == hwcat.norm(key) for loc in hit.get('locations', []) if loc['page'] == page]
         models = {c['model'] for c in candidates}
         if len(models) == 1:
-            anchors.append({**r, 'page': page, 'model': next(iter(models)),
-                            'model_candidates': candidates, 'association': 'candidate'})
+            standalone = not any(p == page and rr['ref'].split('.')[0] == ref and '.' in rr['ref']
+                                 for p, rr in observed)
+            clean.setdefault(ref, []).append((standalone and len(candidates) == 1,
+                {**r, 'page': page, 'model': next(iter(models)), 'model_candidates': candidates,
+                 'association': 'candidate'}))
+    for records in clean.values():
+        preferred = [r for direct, r in records if direct]
+        anchors.extend(preferred or [r for _, r in records])
     return {**f, 'controller_anchors': anchors, 'module_references': slot_refs}
 
 
@@ -394,6 +402,10 @@ def clarify(project_dir, unit, snapshot, answers):
             if 'allowed_models' in q:
                 if not isinstance(answer, list) or not all(isinstance(m, str) for m in answer):
                     raise IntakeError('укажите список артикулов в порядке шины ([] — без модулей)')
+                allowed_slots = q.get('allowed_slots')
+                if allowed_slots is not None and (len(answer) != len(allowed_slots) or
+                        any(m not in slot['models'] for m, slot in zip(answer, allowed_slots))):
+                    raise IntakeError('укажите по одному подтверждённому кандидату для каждой позиции')
                 if any(m not in q['allowed_models'] for m in answer):
                     raise IntakeError('артикул отсутствует среди кандидатов из этого шкафа')
                 cpu = hwcat.find_controller(card['controller'])['cpu']['model']
