@@ -20,6 +20,10 @@ WAIT_TRIES, WAIT_STEP = 16, 0.5  # up to eight seconds for the synchronizer to f
 PLC_KEYS = {"plc", "plcs", "plc_host", "plc_hosts", "plc_network"}  # arguments that name a controller or its network
 WRITE_TOKENS = {"write", "save", "delete", "remove", "move", "rename", "create", "put", "edit", "update", "export",
                 "out", "output", "dest", "destination", "target"}
+# These names do not contain a generic write token, but they persist intake state or a drawing index.
+PROJECT_WRITES = {("drawing-kit", "draw_project"), ("plc-kit", "plc_intake_start"),
+                  ("plc-kit", "plc_intake_clarify")}
+PROJECT_READS = {("plc-kit", "plc_intake_read")}
 
 
 def _tokens(name: str) -> set:
@@ -78,7 +82,18 @@ class Guard:
             return f"MCP-сервер {self.name} агенту не разрешён"
         if not R.tool_allowed(rules, self.name, tool):
             return f"инструмент {tool} сервера {self.name} агенту не разрешён"
-        writes = bool(_tokens(tool) & WRITE_TOKENS)
+        project_tool = (self.name, tool)
+        writes = project_tool in PROJECT_WRITES or bool(_tokens(tool) & WRITE_TOKENS)
+        if project_tool in PROJECT_WRITES | PROJECT_READS and isinstance(args, dict) and "project_dir" in args:
+            root = args["project_dir"]
+            if not isinstance(root, str) or not Path(root).is_absolute():
+                return "project_dir: укажите абсолютный путь папки проекта"
+            try:
+                resolved = str(Path(root).resolve())
+            except (OSError, RuntimeError, ValueError):
+                return "project_dir: не удалось определить путь папки проекта"
+            if not R.path_allowed(rules, resolved, write=writes):
+                return "папка проекта не разрешена агенту" + (" на запись" if writes else "")
         for key, value in _strings(args):
             if value.startswith(("http://", "https://")):
                 if not R.site_allowed(rules, value):

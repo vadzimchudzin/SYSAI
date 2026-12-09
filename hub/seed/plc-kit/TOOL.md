@@ -12,6 +12,9 @@ requires: python>=3.11
 
 ## Приём материалов ПЛК
 
+В установленных MCP указывайте абсолютный `project_dir`: для `plc_intake_read` достаточно доступа на чтение,
+а `draw_project`, `plc_intake_start` и `plc_intake_clarify` требуют доступа на запись в папку проекта.
+
 Сначала `drawing-kit: draw_project {project_dir}` по всей папке `materials/`, без параметра `files`.
 Для работы с PDF локальный Python, запускающий **drawing-kit**, должен иметь `pypdfium2`.
 `plc_intake_start {project_dir}` читает полный сохранённый индекс (формат 2 или новее) и проверяет его по SHA-256
