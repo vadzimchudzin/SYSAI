@@ -57,6 +57,10 @@ _MECHANISM_FILES = {
 }
 
 
+# Server modules only. The operator library and evidence registries must never ship.
+_PLC_LIBRARY_RUNTIME = ("deep_evidence.py", "deep-evidence.schema.json", "family_library.py")
+
+
 def _mechanism_files(root: Path, names: tuple[str, ...]) -> dict:
     files = {}
     for name in names:
@@ -76,7 +80,15 @@ def package(name: str):
     if not root.is_dir() or root.is_symlink():
         return None
     if name in _MECHANISM_FILES:
-        files = _mechanism_files(root, _MECHANISM_FILES[name])
+        names = _MECHANISM_FILES[name]
+        if name == "plc-mechanisms":
+            metadata, _ = hub.parse_skill_md(_mechanism_files(root, (hub.TOOL_DOC,))[hub.TOOL_DOC].decode())
+            tools = {tool.strip() for tool in str(metadata.get("tools", "")).split(",")}
+            if "plc_mechanism_family_list" in tools:
+                names += _PLC_LIBRARY_RUNTIME
+            elif "plc_mechanism_observation" in tools:
+                names += _PLC_LIBRARY_RUNTIME[:2]
+        files = _mechanism_files(root, names)
     else:
         files = {}
         for path in root.rglob("*"):

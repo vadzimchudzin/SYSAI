@@ -18,6 +18,7 @@
   <div><h1>SYSAI_Hub</h1>
     <p class="nx-sum"><b>{{ summary.skills }}</b> {{ plural(summary.skills, 'навык', 'навыка', 'навыков') }} · <b>{{ summary.mcp }}</b> {{ plural(summary.mcp, 'MCP-сервер', 'MCP-сервера', 'MCP-серверов') }} · <b>{{ summary.programs }}</b> {{ plural(summary.programs, 'программа', 'программы', 'программ') }}{% if summary.on_demand %} · по запросу <b>{{ summary.on_demand }}</b>{% endif %}{% if summary.review %} · на проверке <b>{{ summary.review }}</b>{% endif %}</p></div>
   <div class="actions">
+    {% if boss %}<a class="btn" href="/hub/plc-library">{{ icon('plug') }} Библиотека ПЛК</a>{% endif %}
     <a class="btn" href="/hub?upload=1" data-nx-open>{{ icon('upload') }} Загрузить архив</a>
     <a class="btn" href="/hub/new?kind=mcp" title="MCP-сервер или программа: TOOL.md">{{ icon('plug') }} Инструмент</a>
     <a class="btn primary" href="/hub/new" title="Навык: SKILL.md">{{ icon('plus') }} Навык</a>

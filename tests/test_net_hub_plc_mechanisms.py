@@ -22,6 +22,13 @@ CONTENTS = {
 }
 
 
+# Keep the expected release layout tied to the advertised tool generation.
+if "plc_mechanism_family_list" in TOOLS:
+    CONTENTS[TOOL].update({"deep_evidence.py", "deep-evidence.schema.json", "family_library.py"})
+elif "plc_mechanism_observation" in TOOLS:
+    CONTENTS[TOOL].update({"deep_evidence.py", "deep-evidence.schema.json"})
+
+
 def test_release_excludes_local_donor_files(tmp_path, monkeypatch):
     for name in CONTENTS:
         seed = tmp_path / name
