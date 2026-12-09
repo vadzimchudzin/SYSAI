@@ -251,3 +251,21 @@ Gateway launchers текущего Hermes root (`gateway-service/*.vbs` и `*.cm
 `tests/test_desktop.py` запускает их тоже и сверяет `lib/rules.js` с `sysai_agent/rules.py` и `hook.py` на одних и тех
 же случаях; `tests/test_hub_seed_ebpro.py` гоняет холст с настоящим ebpro-cmtp. Запуск у себя: `electron <эта папка>`
 с `SYSAI_HOME`, где есть `agent.json`, `desktop/desktop.json` и подписанный `access.json`.
+
+### Local PLC equipment review snapshots
+
+Desktop does not discover, install, or invoke the equipment MCP. A local caller
+that already ran `plc_equipment_review_bom` can pipe a JSON bundle to
+`node lib/equipment.js <project-dir> <unit-id>` (from the Desktop directory).
+The bundle contains `configuration` (original tool argument's configuration),
+`result` (unaltered MCP tool result with `structuredContent`), `sources` (document
+locators keyed by explicit instance IDs), and `basis` (the unit's `controller`,
+`cabinet`, `src`, `program`, `language` strings captured before calling MCP;
+use empty strings for missing fields). The adapter verifies those inputs against
+`pipeline.json`; it never assigns physical slots from list order.
+
+The version 2 sidecar is a project-local snapshot, not a signed record. Neither
+catalog nor claim-bundle freshness is established by reading it. Cards report
+recorded outcomes and blockers, never current compatibility or approval. Without
+a usable snapshot the window shows the first-pass inventory with unconfirmed
+slots and no catalog result. Version 1 files need a fresh review and export.

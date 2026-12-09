@@ -45,19 +45,25 @@ export function plcPicture(m) {
 export function equipmentCards(groups) {
   if (!groups?.length) return h('div', { hidden: true });
   const lookup = { exact: 'точное совпадение', alias: 'алиас', unknown: 'артикул не найден', ambiguous: 'неоднозначный артикул' };
+  const statuses = { needs_evidence: 'не хватает свидетельств', incompatible: 'проверка заблокирована', compatible: 'положительный результат снимка' };
+  const reasons = (checks) => (checks || []).filter((c) => c.status !== 'pass').map((c) =>
+    h('div', { class: 'sub', text: `${c.check} (${c.status}): ${c.reason}${c.claim_ids.length ? ` · ${c.claim_ids.join(', ')}` : ''}` }));
   const row = (r, module) => h('div', { class: 'pj-menu-unit' },
     h('b', { text: `${module ? 'Модуль' : 'Контроллер'}: ${r.model || 'артикул неизвестен'}` }),
     h('div', { class: 'sub', text: `${r.instance_id}${module ? ` · слот: ${r.slot ?? 'не подтверждён'}` : ''}` }),
-    h('div', { class: 'sub', text: `Каталог: ${lookup[r.catalog_match] || 'проверка не выполнена'}${r.variant_id ? ` · ${r.variant_id}` : ''}` }),
-    h('div', { class: 'sub', text: `Источник: ${r.source || 'не указан'} · Совместимость требует инженерной проверки` }));
+    h('div', { class: 'sub', text: `По снимку: ${lookup[r.catalog_match] || 'проверка не выполнена'}${r.variant_id ? ` · ${r.variant_id}` : ''}` }),
+    h('div', { class: 'sub', text: `Источник: ${r.source || 'не указан'} · Совместимость требует инженерной проверки` }),
+    r.snapshot_status ? h('div', { class: 'sub', text: `Проверка по снимку: ${statuses[r.snapshot_status]}` }) : null,
+    ...reasons(r.checks));
   return h('section', { class: 'pj-menu' },
     h('div', { class: 'pj-tree-hd' }, h('span', { text: 'Оборудование ПЛК' })),
     ...groups.map((g) => h('div', { class: 'pj-menu-unit' },
       h('b', { text: `${g.unit_id} · шкаф: ${g.cabinet || g.cabinet_id || 'не подтверждён'} · линия: ${g.line_id || 'не подтверждена'}` }),
       g.cabinet && g.cabinet_id ? h('div', { class: 'sub', text: `ID шкафа: ${g.cabinet_id}` }) : null,
-      h('div', { class: 'sub', text: g.catalog_revision ? `Ревизия каталога: ${g.catalog_revision}` : 'Нет результата проверки по каталогу' }),
-      g.claim_bundle_revision ? h('div', { class: 'sub', text: `Ревизия свидетельств: ${g.claim_bundle_revision}` }) : null,
-      row(g.controller, false), ...g.modules.map((r) => row(r, true)))));
+      h('div', { class: 'sub', text: g.catalog_revision ? `Снимок каталога: ${g.catalog_revision} · актуальность не проверена` : 'Нет результата проверки по каталогу' }),
+      g.claim_bundle_revision ? h('div', { class: 'sub', text: `Снимок свидетельств: ${g.claim_bundle_revision}` }) : null,
+      g.snapshot_status ? h('div', { class: 'sub', text: `Проверка шкафа по снимку: ${statuses[g.snapshot_status]}` }) : null,
+      ...reasons(g.physical_checks), row(g.controller, false), ...g.modules.map((r) => row(r, true)))));
 }
 
 export class ProjectsView {

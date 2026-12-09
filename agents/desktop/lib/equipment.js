@@ -12,7 +12,7 @@ function readReview(dir) {
     const file = path.join(dir, FILE);
     if (fs.statSync(file).size > 1024 * 1024) return [];
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return data?.version === 1 && Array.isArray(data.units) ? data.units : [];
+    return data?.version === 2 && Array.isArray(data.units) ? data.units : [];
   } catch { return []; }
 }
 
@@ -33,6 +33,60 @@ function inventory(unit) {
   return rows;
 }
 
+const BASIS = ['controller', 'cabinet', 'src', 'program', 'language'];
+const status = (v) => ['needs_evidence', 'incompatible', 'compatible'].includes(v) ? v : '';
+const checks = (rows) => Array.isArray(rows) ? rows.slice(0, 500).filter((r) =>
+  text(r?.check) && text(r.reason) && ['unknown', 'conflict', 'incompatible', 'pass'].includes(r.status))
+  .map((r) => ({ check: text(r.check), reason: text(r.reason), status: r.status,
+    claim_ids: Array.isArray(r.claim_ids) ? r.claim_ids.slice(0, 100).map(text).filter(Boolean) : [] })) : [];
+
+// Map the MCP tools/call result, not its text content or agent interpretation.
+function mapReview(unit, configuration, result, sources) {
+  const r = result?.structuredContent;
+  const fail = () => { throw new Error('PLC equipment result does not match documented unit/configuration'); };
+  const env = { machine_expert: 'Machine Expert', haiwell_happy: 'Haiwell Happy' }[unit.program];
+  if (result?.isError || !r || !env || !['ld', 'st'].includes(unit.language) ||
+      configuration.environment !== env || configuration.language !== unit.language.toUpperCase() ||
+      !['line_id', 'cabinet_id'].every((k) => id(configuration[k])) ||
+      !['line_id', 'cabinet_id', 'environment', 'language'].every((k) => configuration[k] === r[k]) ||
+      !text(r.catalog_revision) || !status(r.status) || !Array.isArray(r.physical_checks) ||
+      !Array.isArray(configuration.modules) || !Array.isArray(r.modules) || configuration.modules.length !== r.modules.length) fail();
+  const map = (expected, actual, module) => {
+    const source = Object.hasOwn(sources || {}, expected?.instance_id) ? text(sources[expected.instance_id]) : '';
+    if (!actual || !id(expected?.instance_id) || !text(expected.model) || !source ||
+        !status(actual.status) || !Array.isArray(actual.checks) ||
+        !['instance_id', 'model', 'hardware_revision', 'firmware', 'slot'].every((k) => expected[k] === actual[k]) ||
+        (module && (!Number.isSafeInteger(expected.slot) || expected.slot < 1))) fail();
+    return { instance_id: actual.instance_id, model: actual.model, ...(module ? { slot: actual.slot } : {}), source,
+      status: actual.status, checks: checks(actual.checks), catalog_match: actual.catalog_match, variant_id: actual.variant_id };
+  };
+  const row = { unit_id: unit.id, basis: Object.fromEntries(BASIS.map((k) => [k, unit[k] || ''])),
+    cabinet_id: r.cabinet_id, line_id: r.line_id, catalog_revision: text(r.catalog_revision),
+    claim_bundle_revision: text(r.claim_bundle_revision), status: r.status, physical_checks: checks(r.physical_checks),
+    controller: map(configuration.controller, r.controller, false),
+    modules: configuration.modules.map((m) => map(m, r.modules.find((x) => x?.instance_id === m.instance_id), true)) };
+  if (!equipmentFor(unit, [row]).catalog_revision) fail();
+  return row;
+}
+
+function writeReview(dir, unitId, configuration, result, sources, basis) {
+  const data = JSON.parse(fs.readFileSync(path.join(dir, 'pipeline.json'), 'utf8').replace(/^\uFEFF/, ''));
+  const units = data.facts?.units?.filter((u) => u?.id === unitId);
+  if (data.facts?.scope !== 'plc' || units?.length !== 1 || !BASIS.every((k) => basis?.[k] === (units[0][k] || ''))) throw new Error('Expected one current PLC unit');
+  const row = mapReview(units[0], configuration, result, sources);
+  const file = path.join(dir, FILE);
+  const tmp = `${file}.${require('node:crypto').randomUUID()}.tmp`;
+  const snapshot = { version: 2, units: [...readReview(dir).filter((r) => r?.unit_id !== unitId), row] };
+  const json = `${JSON.stringify(snapshot, null, 2)}\n`;
+  if (Buffer.byteLength(json) > 1024 * 1024) throw new Error('PLC equipment snapshot exceeds display limit');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  try {
+    fs.writeFileSync(tmp, json, { flag: 'wx' });
+    fs.renameSync(tmp, file);
+  } finally { fs.rmSync(tmp, { force: true }); }
+  return row;
+}
+
 function equipmentFor(unit, reviews) {
   const [cpu, ...modules] = inventory(unit);
   const fallback = { unit_id: unit.id, cabinet_id: '', line_id: '', cabinet: text(unit.cabinet),
@@ -42,7 +96,7 @@ function equipmentFor(unit, reviews) {
   const raw = hits[0];
   // Bind to the current first-pass identity and choices. Legacy fields may be
   // empty. A changed BOM, cabinet, source, environment or language needs review anew.
-  if (!['controller', 'cabinet', 'src', 'program', 'language'].every((k) =>
+  if (!BASIS.every((k) =>
     typeof raw.basis?.[k] === 'string' && raw.basis[k] === (unit[k] || ''))) return fallback;
   if ((raw.cabinet_id !== '' && !id(raw.cabinet_id)) || (raw.line_id !== '' && !id(raw.line_id))) return fallback;
   if (!Array.isArray(raw.modules) || raw.modules.length > 128 || text(raw.controller?.model) !== cpu.model) return fallback;
@@ -57,7 +111,8 @@ function equipmentFor(unit, reviews) {
     if (slot !== null) slots.add(slot);
     symbols.add(x.instance_id);
     const match = revision && ['exact', 'alias', 'unknown', 'ambiguous'].includes(x.catalog_match) ? x.catalog_match : '';
-    return { instance_id: x.instance_id, model: text(x.model), slot, source, catalog_match: match,
+    return { instance_id: x.instance_id, model: text(x.model), slot, source, catalog_match: match, snapshot_status: revision ? status(x.status) : '',
+      checks: revision ? checks(x.checks) : [],
       variant_id: ['exact', 'alias'].includes(match) ? text(x.variant_id) : '' };
   };
   const controller = read(raw.controller, false);
@@ -73,7 +128,14 @@ function equipmentFor(unit, reviews) {
   }
   return { ...fallback, cabinet_id: raw.cabinet_id, line_id: raw.line_id,
     catalog_revision: revision, claim_bundle_revision: revision ? text(raw.claim_bundle_revision) : '',
-    controller, modules: reviewed };
+    controller, modules: reviewed, snapshot_status: revision ? status(raw.status) : '',
+    physical_checks: revision ? checks(raw.physical_checks) : [] };
 }
 
-module.exports = { FILE, readReview, equipmentFor };
+module.exports = { FILE, readReview, equipmentFor, mapReview, writeReview };
+
+// Local bridge for callers who already ran tools/call. No invocation or discovery here.
+if (require.main === module) {
+  const bundle = JSON.parse(fs.readFileSync(0, 'utf8'));
+  writeReview(process.argv[2], process.argv[3], bundle.configuration, bundle.result, bundle.sources, bundle.basis);
+}
