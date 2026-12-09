@@ -28,7 +28,7 @@ TOOLS = ["plc_info", "plc_pous", "plc_pou", "plc_variables", "plc_addresses", "p
          "plc_link", "plc_package", "plc_stage_update", "plc_spec_new", "plc_spec_check", "plc_generate", "plc_export_st", "plc_build",
          "plc_formats", "hw_panel", "hw_plc", "plc_channels", "plc_templates", "me_devices", "plc_units", "hw_modules",
          "plc_export", "plc_project_build", "plc_project_template", "plc_io", "plc_io_list", "plc_refs_build", "plc_refs_find",
-         "plc_refs_show", "plc_io_map", "plc_findings"]
+         "plc_refs_show", "plc_io_map", "plc_findings", "plc_mechanism_plan_review", "plc_mechanism_save_draft"]
 
 GVL = """VAR_GLOBAL
 	PUSK AT %MX0.0:BOOL; //ПУСК
@@ -397,7 +397,7 @@ def test_server_reads_checks_and_builds(tmp_path):
         ("plc_info", {"path": str(tmp_path / "x.project")}), ("plc_pou", {"path": exp, "name": "Nope"}),
     ])
     assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.19.1"}
-    assert [t["name"] for t in replies[1]["result"]["tools"]] == ["plc_mechanism_plan_review", "plc_mechanism_save_draft", *TOOLS]
+    assert [t["name"] for t in replies[1]["result"]["tools"]] == ["plc_mechanism_plan_review", "plc_mechanism_save_draft", *TOOLS[:-2]]
     r = [x["result"] for x in replies[2:]]
     assert json.loads(r[0]["content"][0]["text"])["pous"] == 3
     assert [x["name"] for x in json.loads(r[1]["content"][0]["text"])["pous"]] == ["Noria_class", "Main", "BIND"]
