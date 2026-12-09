@@ -458,6 +458,10 @@ def _call(name, args):
                     job[key] = str(args[key])
             out = _run(job, args)
             res = out["result"]
+            # The job's legacy `downloaded` flag follows the login option, not an observed transfer.
+            # Keep it for existing consumers, but never turn it into verified download evidence.
+            download_requested = job["download"] or job["simulation"]
+            res["download_verification"] = "unknown" if download_requested else "not_requested"
             lines = [f"Контроллер {res['controller']}: {res['target']}."]
             if (job["download"] or job["simulation"]) and res.get("build"):
                 blines, res["build"] = _build_text(res["build"])
@@ -465,7 +469,7 @@ def _call(name, args):
                 if res["build"]["verdict"] != "clean":
                     return _text("\n".join(lines + [res.get("note") or ""] + blines + _notes(out) + rec_lines), True, res)
                 lines.extend(blines + rec_lines)
-            lines.append(("Вход выполнен" + (", проект загружен" if res.get("downloaded") else ", без загрузки")
+            lines.append(("Вход выполнен" + (", загрузка запрошена, перенос не подтверждён" if download_requested else ", загрузка не запрошена")
                           + (f", состояние: {res['state']}" if res.get("state") else "") + ".") if res.get("logged_in")
                          else "Вход не выполнен.")
             for title, key in (("Записано", "written"), ("Прочитано", "values")):

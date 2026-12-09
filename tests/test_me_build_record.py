@@ -158,6 +158,10 @@ def test_me_online_clean_build_writes_current_record(tmp_path, online):
     assert not r.get("isError")
     res = r["structuredContent"]
     assert res["logged_in"] and res["downloaded"] and res["build"]["verdict"] == "clean"
+    assert res["download_verification"] == "unknown"
+    assert "connection" not in res and "connection_observation" not in res
+    text = r["content"][0]["text"]
+    assert "перенос не подтверждён" in text and "проект загружен" not in text
     assert res["record"]["written"] is True
     assert res["record"]["sha256"] == _record(project)["sha256"] == _sha(project) != before["sha256"]
 
@@ -171,6 +175,8 @@ def test_me_online_read_only_preserves_current_record(tmp_path):
     assert not r.get("isError")
     res = r["structuredContent"]
     assert res["logged_in"] and not res["downloaded"] and res["values"]["GVL.SP_1"]["ok"]
+    assert res["download_verification"] == "not_requested"
+    assert "connection" not in res and "connection_observation" not in res
     assert "build" not in res and "record" not in res
     assert (sidecar.read_bytes(), sidecar.stat().st_mtime_ns) == before
     assert _record(project)["sha256"] == _sha(project)
@@ -189,6 +195,8 @@ def test_me_online_removes_the_record_when_its_build_is_not_clean(tmp_path, mode
     r = _server(tmp_path, [("me_online", {"file": str(project), "simulation": True})], FAKE_ME_BUILD=mode, **ONE)[0]
     res = r["structuredContent"]
     assert r.get("isError") is True and res["logged_in"] is False
+    assert res["download_verification"] == "unknown"
+    assert "connection" not in res and "connection_observation" not in res
     assert res["build"]["verdict"] == verdict and res["record"]["written"] is False
     assert not path.exists()
 
