@@ -30,9 +30,15 @@ def test_plc_equipment_hub_delivery(client, net_agent, tmp_path, monkeypatch):
         if name == SKILL:
             assert "references/equipment-review.md" in files
         else:
-            assert set(files) == {"TOOL.md", "plc-equipment/server.py", "plc-equipment/equipment.py",
-                                  "plc-equipment/contract.py", "plc-equipment/claim_bundle.py", "plc-kit/catalog/plc_haiwell.json",
-                                  "plc-kit/catalog/plc_schneider.json"}
+            seed = SYNC.parents[1] / "hub" / "seed" / TOOL
+            sources = {f"{TOOL}/{path.relative_to(seed).as_posix()}": path.read_bytes()
+                       for path in seed.rglob("*") if path.is_file()
+                       and not any(part.startswith(".") or part == "__pycache__"
+                                   for part in path.relative_to(seed).parts) and path.suffix != ".pyc"
+                       and path != seed / doc}
+            assert set(files) == set(sources) | {doc, "plc-kit/catalog/plc_haiwell.json",
+                                                  "plc-kit/catalog/plc_schneider.json"}
+            assert all(files[path] == content for path, content in sources.items())
         result = client.post(f"{url}/install", follow_redirects=False)
         assert result.status_code == 303 and "error=" not in result.headers["location"]
 
@@ -55,12 +61,17 @@ def test_plc_equipment_hub_delivery(client, net_agent, tmp_path, monkeypatch):
     folder = home / "tools" / TOOL
     skill_file = home / "hub" / SKILL / "references/equipment-review.md"
 
+    configuration = {"line_id": "L1", "cabinet_id": "C1", "environment": "Machine Expert", "language": "ST",
+                     "controller": {"model": "TM241CE40T", "instance_id": "cpu",
+                                    "hardware_revision": "fixture-r1", "firmware": "fixture-f1"}, "modules": []}
+
     def run_mcp(*extra):
         requests = [
             ("initialize", {"protocolVersion": "2025-06-18"}),
             ("tools/list", {}),
             *[("tools/call", {"name": "plc_equipment_lookup", "arguments": {"model": model}})
               for model in ("TM3DI32K", "AC10S0R")],
+            ("tools/call", {"name": "plc_equipment_review_bom", "arguments": {"configuration": configuration}}),
         ]
         command, *args = shlex.split(tool["spec"]["run"])
         assert command == "python"
@@ -68,7 +79,7 @@ def test_plc_equipment_hub_delivery(client, net_agent, tmp_path, monkeypatch):
                               capture_output=True, text=True,
                               input="".join(json.dumps(dict(jsonrpc="2.0", id=i, method=method, params=params)) + "\n"
                                             for i, (method, params) in enumerate(requests)))
-        hello, listing, schneider, haiwell = [json.loads(line)["result"] for line in proc.stdout.splitlines()]
+        hello, listing, schneider, haiwell, review = [json.loads(line)["result"] for line in proc.stdout.splitlines()]
         assert hello["serverInfo"] == {"name": TOOL, "version": VERSION}
         assert {t["name"] for t in listing["tools"]} == set(tool["spec"]["tools"])
         payload = schneider["structuredContent"]
@@ -80,7 +91,14 @@ def test_plc_equipment_hub_delivery(client, net_agent, tmp_path, monkeypatch):
             assert card["provenance"]["artifact"] == artifact
             assert card["provenance"]["sha256"] == hashlib.sha256((folder / artifact).read_bytes()).hexdigest()
 
-        return payload
+        candidates = payload["card"]["manufacturer_candidates"]
+        assert candidates and not payload["card"]["approved"]
+        assert all(row["status"] == "pending_engineering_review" for row in candidates)
+        review = review["structuredContent"]
+        assert not review["approved"]
+        physical, = review["physical_checks"]
+        assert (physical["check"], physical["status"], physical["basis"]) == ("physical_requirements", "unknown", "computed")
+        return payload, review
 
     def install_and_check():
         report = hubsync.sync(home, downloads, manifest, state)
@@ -89,13 +107,20 @@ def test_plc_equipment_hub_delivery(client, net_agent, tmp_path, monkeypatch):
         assert skill_file.is_file()
         return run_mcp()
 
-    baseline = install_and_check()
+    baseline, review = install_and_check()
+    assert review["controller"]["checks"][0]["status"] == "unknown"
     bundle = tmp_path / "operator snapshot.json"
-    bundle.write_text(json.dumps({"version": 1, "catalog_revision": baseline["catalog_revision"], "claims": []}),
+    claim = dict(claim_id="fixture-1", predicate="electrical", value=True, status="approved",
+                 artifact="synthetic:manual", artifact_sha256="a" * 64, locator="p. 1", document_revision="1",
+                 reviewer="Fixture reviewer", publisher="Fixture publisher", trust="reviewed_primary",
+                 scope=dict(configuration=configuration, instance_id="cpu", catalog_revision=baseline["catalog_revision"]))
+    bundle.write_text(json.dumps({"version": 1, "catalog_revision": baseline["catalog_revision"], "claims": [claim]}),
                       encoding="utf-8")
-    with_bundle = run_mcp("--claim-bundle", str(bundle))
+    with_bundle, reviewed = run_mcp("--claim-bundle", str(bundle))
     assert with_bundle["claim_bundle_revision"] == hashlib.sha256(bundle.read_bytes()).hexdigest()
     assert with_bundle["card"] == baseline["card"]
+    assert reviewed["controller"]["checks"][0]["status"] == "pass"
+    assert reviewed["controller"]["checks"][0]["basis"] == "reviewed_claim"
     removed = hubsync.sync(home, downloads, {}, state)
     assert not removed["errors"] and set(removed["removed"]) == {TOOL, SKILL}
     assert not folder.exists() and not skill_file.exists()
