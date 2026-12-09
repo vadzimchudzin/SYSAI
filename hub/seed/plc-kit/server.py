@@ -1564,6 +1564,10 @@ def _call(name, args):
                 if root and (inferred and unit and inferred.casefold() != unit.casefold()
                              or not inferred and os.path.realpath(file) != os.path.join(root, plcspec.FILE)):
                     raise plcspec.SpecError("путь к спецификации не соответствует выбранному PLC")
+                if root:
+                    binding = plcintake.ownership_revision(root, inferred or None)
+                    if binding is None or (unit and binding["unit"].casefold() != unit.casefold()):
+                        raise plcspec.SpecError("назовите PLC из текущего разбора документов")
                 made = plcspec.new(file, name_of, bool(args.get("overwrite")), decided,
                                    project_dir=root, unit=inferred or None)
                 head = [f"Спецификация → {file}" + (f" (контроллер {decided['controller']})" if decided.get("controller") else "")

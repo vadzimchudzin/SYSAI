@@ -251,6 +251,8 @@ def test_mcp_specs_follow_per_unit_ownership_revision(printed_ownership):
     current = confirm(current, first)
     assert not current["mechanism_ownership"]["questions"]
     unknown = first_file.with_name("Unknown.spec.json")
+    invalid_new = plc("plc_spec_new", unit="Unknown")
+    assert invalid_new.get("isError") and not unknown.exists(), invalid_new
     unknown.write_text("{}", encoding="utf-8")
     rejection = call("plc-kit", "plc_spec_check", file=str(unknown))
     assert rejection.get("isError") and "PLC" in rejection["content"][0]["text"], rejection
