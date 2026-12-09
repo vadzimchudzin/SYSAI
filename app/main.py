@@ -539,6 +539,18 @@ def recording_finish(request: Request, rid: str):
     return recording.finish(recording_owner(request, rid), rid)
 
 
+@app.post("/recordings/{rid}/stop")
+def recording_stop(request: Request, rid: str):
+    from . import recording
+    return recording.request_stop(recording_owner(request, rid), rid)
+
+
+@app.post("/recordings/{rid}/abandon")
+def recording_abandon(request: Request, rid: str):
+    from . import recording
+    return recording.abandon(recording_owner(request, rid), rid)
+
+
 @app.post("/recordings/{rid}/cancel")
 def recording_cancel(request: Request, rid: str):
     from . import recording
@@ -3841,7 +3853,8 @@ def _employees_context(request, edit: int = 0, add: bool = False, voice_msg: str
         visible_voice_samples = {}
         for employee in emps:
             visible_voice_samples[employee.id] = [sample for sample in employee.voice_samples
-                                                  if not sample.access_owner or sample.access_owner in owners]
+                                                  if speaker_id._not_expired(sample)
+                                                  and (not sample.access_owner or sample.access_owner in owners)]
             for membership in employee.department_memberships:
                 _ = membership.department.name if membership.department else ""
             _ = employee.voiceprint.created_at if employee.voiceprint else None

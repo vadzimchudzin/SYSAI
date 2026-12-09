@@ -713,6 +713,58 @@ def match_task_employee(name, task_context, employees):
 _SPEAKER_LABEL = re.compile(r"^\s*(спикер|speaker|говорящий|участник)\s*\d+\s*$", re.IGNORECASE)
 
 
+def _task_context_words(text: str) -> set:
+    words = set()
+    for word in _words(text):
+        words.update(_task_stems(word))
+    return words
+
+
+def recommend_task_employee(task_context: str, employees):
+    """Return an employee only when role/duty evidence is strong and clearly outranks alternatives."""
+    context_words = _task_context_words(task_context)
+    if not context_words:
+        return None
+
+    ranked = []
+    for employee in employees:
+        if getattr(employee, "active", True) is False:
+            continue
+        duty_words, department_words, role_words = set(), set(), set()
+        for field in ("competencies", "responsibilities"):
+            duty_words.update(_task_context_words(getattr(employee, field, "") or ""))
+        role_words.update(_task_context_words(getattr(employee, "position", "") or ""))
+        role_words.update(_task_context_words(getattr(employee, "context", "") or ""))
+
+        for membership in (getattr(employee, "department_memberships", []) or []):
+            department = getattr(membership, "department", None)
+            if department is not None and not getattr(department, "active", True):
+                continue
+            duty_words.update(_task_context_words(getattr(membership, "role", "") or ""))
+            duty_words.update(_task_context_words(getattr(membership, "responsibilities", "") or ""))
+            if department is not None:
+                department_words.update(_task_context_words(getattr(department, "name", "") or ""))
+                department_words.update(_task_context_words(getattr(department, "description", "") or ""))
+
+        # Specific competencies and responsibilities dominate broad department/position labels.
+        matched_duties = context_words & duty_words
+        matched_department = context_words & department_words
+        matched_role = context_words & role_words
+        score = 4 * len(matched_duties) + 2 * len(matched_department) + len(matched_role)
+        if score:
+            ranked.append((score, employee))
+
+    if not ranked:
+        return None
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    best_score, best_employee = ranked[0]
+    next_score = ranked[1][0] if len(ranked) > 1 else 0
+    # A single high-value overlap can resolve a short task; ties and weak evidence remain unassigned.
+    if best_score < 4 or best_score - next_score < 2:
+        return None
+    return best_employee
+
+
 def normalize(r: dict, employees, meeting_date=None, source_segments=None) -> dict:
     ids = {e.id for e in employees}
     employee_by_id = {employee.id: employee for employee in employees}
@@ -785,6 +837,7 @@ def normalize(r: dict, employees, meeting_date=None, source_segments=None) -> di
                 target_id = int(raw_target_id) if raw_target_id is not None else None
             except (TypeError, ValueError):
                 target_id = None
+        allow_recommendation = False
         if executor == "assistant":
             eid = None
             if target_name:
@@ -797,6 +850,13 @@ def normalize(r: dict, employees, meeting_date=None, source_segments=None) -> di
             target_id, target_name = None, ""
             context = " ".join(str(t.get(key) or "") for key in ("title", "description", "quote"))
             spoken_name = (t.get("assignee_name") or "").strip()
+            allow_recommendation = not spoken_name or spoken_name.casefold() in {
+                "-", "—", "null", "none", "n/a", "unknown", "не назначен", "не назначена",
+                "не назначено", "не определен", "не определён", "не указано", "неизвестно",
+            }
+            if allow_recommendation and spoken_name:
+                spoken_name, eid = "", None
+                t = dict(t, assignee_name="")
             if _SPEAKER_LABEL.match(spoken_name):
                 # «Спикер 1» is a diarization label, never a person's name.
                 mapped = speaker_ids.get(spoken_name.lower())
@@ -841,6 +901,12 @@ def normalize(r: dict, employees, meeting_date=None, source_segments=None) -> di
                 doer = employee_by_id.get(routed["employee_id"])
                 t = dict(t, assignee_name=doer.name if doer is not None else (t.get("assignee_name") or ""))
             executor, eid, target_id, target_name = "person", routed["employee_id"], None, ""
+        if executor == "person" and eid is None and allow_recommendation and routed["action_type"] == "do":
+            recommendation = recommend_task_employee(
+                " ".join(str(t.get(k) or "") for k in ("title", "description")), employees)
+            if recommendation is not None:
+                eid = recommendation.id
+                t = dict(t, assignee_name=recommendation.name)
         if routed["routing_note"]:
             routing_notes.append(f"«{str(t.get('title') or '').strip()}»: {routed['routing_note']}.")
         counterparts = [dict(c, has_contact=bool(getattr(employee_by_id.get(c["employee_id"]), "telegram_chat_id", "")))

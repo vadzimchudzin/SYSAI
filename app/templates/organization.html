@@ -26,7 +26,7 @@
       <div class="org-members-heading"><b>Состав отдела</b><span>{{ d.memberships|length }}</span></div>
       <div class="org-member-list">
         {% set visible_count = namespace(value=0) %}
-        {% for membership in d.memberships %}
+        {% for membership in d.memberships|sort(attribute="is_primary", reverse=true) %}
           {% if membership.employee and (not head or membership.employee_id != head.employee_id) %}
             {% set visible_count.value = visible_count.value + 1 %}
             <div class="org-member-row {{ 'is-off' if not membership.employee.active else '' }}" draggable="true" data-org-draggable="true" data-employee-id="{{ membership.employee_id }}" data-source-department-id="{{ d.id }}" title="Перетащите в другой отдел, чтобы перенести сотрудника">

@@ -77,3 +77,29 @@ def test_voice_profile_upload_route_requires_consent_and_saves_audio(client, mon
         assert row.source_kind == "manual" and row.source_meeting_id is None
         assert row.confirmed_by and row.consent_at and row.embedding_status == "pending"
         assert speaker_id.decrypt_sample_audio(row).startswith(b"RIFF")
+
+
+def test_waveform_only_renders_for_visible_unexpired_sample(client, monkeypatch):
+    import datetime as dt
+    from app.db import now
+
+    monkeypatch.setattr(speaker_id, 'embed_pending_sample', lambda session, row: False)
+    with SessionLocal() as session:
+        employee = Employee(name='Waveform fixture')
+        session.add(employee)
+        session.flush()
+        eid = employee.id
+        row = speaker_id.store_manual_sample(session, employee_id=eid, raw_audio=sample_wav(), confirmed_by='admin')
+        row.embedding_status = 'ready'
+        row.waveform_data = [0.5]
+        session.commit()
+        sid = row.id
+    url = f'/employees?edit={eid}&tab=voice'
+    page = client.get(url)
+    assert 'class="emp-sample-waveform"' in page.text and 'height: 14px' in page.text
+    for owner, expiry in [('user:999999', now() + dt.timedelta(days=1)), ('', now() - dt.timedelta(days=1))]:
+        with SessionLocal() as session:
+            row = session.get(EmployeeVoiceSample, sid)
+            row.access_owner, row.expires_at = owner, expiry
+            session.commit()
+        assert 'class="emp-sample-waveform"' not in client.get(url).text

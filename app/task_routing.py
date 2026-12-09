@@ -175,7 +175,13 @@ def route(task: dict, employees) -> dict:
     title, description, quote = (str(task.get(k) or "") for k in ("title", "description", "quote"))
     text = " ".join(x for x in (title, description, quote) if x)
     by_id = {e.id: e for e in employees}
-    action = _action(text)
+    # A follow-up reminder or meeting reference is not the primary technical action.
+    technical_title = bool(re.search(
+        r"\b(?:замен\w*|отремонт\w*|смонтир\w*)\b|"
+        r"\b(?:напис\w*|разработ\w*|реализ\w*)\s+(?:\w+\s+){0,2}(?:программ\w*|код|алгоритм\w*)\b",
+        _clean(title),
+    ))
+    action = "do" if technical_title else _action(text)
     mentions = _mentions(quote, employees) or _mentions(title + ". " + description, employees)
     source_text = quote if _mentions(quote, employees) else title + ". " + description
     doer = _doer(source_text, mentions)
