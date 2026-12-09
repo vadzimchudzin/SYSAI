@@ -17,7 +17,7 @@ import plcstage
 import plcunits
 
 STATE = Path('_work/drawing/plc-intake.json')
-VERSION = 1
+VERSION = 2
 
 
 class IntakeError(ValueError):
@@ -69,7 +69,7 @@ def _load(root):
         return None
     except (OSError, ValueError) as exc:
         raise IntakeError('состояние PLC intake не читается') from exc
-    if not isinstance(data, dict) or data.get('version') != VERSION:
+    if not isinstance(data, dict) or data.get('version') not in (1, VERSION):
         raise IntakeError('неподдерживаемая версия состояния PLC intake')
     return data
 
@@ -277,7 +277,7 @@ def _project(data, stale=False):
     if data is None:
         return {'snapshot': '', 'status': 'not_started', 'units': [], 'questions': [], 'problems': [], 'sources': {}, 'references': []}
     return {**{k: data[k] for k in ('snapshot', 'status', 'units', 'questions', 'problems')},
-            'sources': data['manifest'], 'references': data.get('references', []), **({'status': 'stale'} if stale else {})}
+            'sources': data['manifest'], 'references': data.get('references', []), **({'status': 'stale', **({'units': [], 'snapshot': ''} if data['version'] != VERSION else {})} if stale else {})}
 
 
 def read(project_dir):
@@ -285,7 +285,7 @@ def read(project_dir):
     root = _root(project_dir)
     with plcstage.locked(str(root)):
         data = _load(root)
-        return _project(data, bool(data and _manifest(root) != data['manifest']))
+        return _project(data, bool(data and (data['version'] != VERSION or _manifest(root) != data['manifest'])))
 
 
 def _plan(dig, manifest, base, pipeline, answers=None, picks=None):
@@ -364,7 +364,7 @@ def start(project_dir, *, prepared=False):
         if manifest != _manifest(root) or any(manifest.get(f['file']) != f['sha256'] for f in dig['files']):
             raise IntakeError('документы меняются во время чтения; запустите снова')
         pipe = plcstage.checked(str(root))
-        same = before and before['manifest'] == manifest
+        same = before and before['version'] == VERSION and before['manifest'] == manifest
         state = _plan(dig, manifest, before, pipe['facts'], before['answers'] if same else {}, before['picks'] if same else {})
         _publish(root, pipe, state)
         return _project(state)
@@ -381,7 +381,7 @@ def clarify(project_dir, unit, snapshot, answers):
     root = _root(project_dir)
     with plcstage.locked(str(root)):
         before = _load(root)
-        if not before or snapshot != before['snapshot'] or _manifest(root) != before['manifest']:
+        if not before or before['version'] != VERSION or snapshot != before['snapshot'] or _manifest(root) != before['manifest']:
             raise IntakeError('снимок устарел — перечитайте карточки или запустите разбор снова')
         card = next((c for c in before['units'] if c['id'].lower() == str(unit).lower()), None)
         if card is None:

@@ -581,6 +581,17 @@ def _ordered_config(cpu, f, mods, answer, finding):
     return config, [{**r, 'slot': n, 'device': by_index.get(n, '')} for n, r in enumerate(slots, 1)], ''
 
 
+def _io_group(row):
+    label = str(row.get('channel') or '').upper().lstrip('%')
+    category = str(row.get('group') or '').lower()
+    if category not in _IO_GROUPS:
+        category = next((g for prefix, g in (('IW', 'ai'), ('QW', 'ao'), ('AI', 'ai'), ('AO', 'ao'),
+                                             ('IX', 'di'), ('QX', 'do'), ('DI', 'di'), ('DO', 'do'),
+                                             ('I', 'di'), ('X', 'di'), ('Q', 'do'), ('Y', 'do'))
+                         if re.fullmatch(prefix + r'\d+(?:\.\d+)*', label)), 'unclassified')
+    return category
+
+
 def _attach(unit, f, bus, questions, revision, anchors=()):
     cpu = str(unit.get('controller', '')).split(' + ')[0]
     cpus = _cpus(f)
@@ -601,13 +612,7 @@ def _attach(unit, f, bus, questions, revision, anchors=()):
         unit['cabinet_id'] = unit['cabinet']
     io = {key: [] for key in _IO_GROUPS}
     for row in f.get('channels', []):
-        label = str(row.get('channel') or '').upper().lstrip('%')
-        category = str(row.get('group') or '').lower()
-        if category not in io:
-            category = next((g for prefix, g in (('IW', 'ai'), ('QW', 'ao'), ('AI', 'ai'), ('AO', 'ao'),
-                                                 ('IX', 'di'), ('QX', 'do'), ('DI', 'di'), ('DO', 'do'),
-                                                 ('I', 'di'), ('X', 'di'), ('Q', 'do'), ('Y', 'do'))
-                             if re.fullmatch(prefix + r'\d+(?:\.\d+)*', label)), 'unclassified')
+        category = _io_group(row)
         io[category].append({**row, 'association': 'candidate' if row.get('distance') is not None else 'unverified',
                              'source': _locator(f, [row['page']] if row.get('page') else [])})
     if not any(io.values()):
@@ -749,7 +754,13 @@ def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
                             mods.extend({'model': c['model'], 'pages': [r['page']]} for c in r['model_candidates'])
                         if not mods:
                             rules.append(('module-ownership', 'нет явных пар позиция/артикул для модулей этого контроллера'))
-                config, bus, problem = _ordered_config(cpu, sheet, mods, known.get(finding), finding)
+                refs = f.get('module_references', {}).get(name, []) if split_refs else []
+                # Co-occurrence candidates cannot prove which model occupies a dotted position.
+                answer = None if refs else known.get(finding)
+                config, bus, problem = _ordered_config(cpu, sheet, mods, answer, finding)
+                if refs and {r['slot'] for r in refs} - {r['slot'] for r in bus}:
+                    config, bus = cpu, []
+                    problem = 'сверьте артикулы по точным позициям модулей на схеме'
                 u['controller'] = config
                 result['modules'][src] = mods
                 if problem:
@@ -780,15 +791,20 @@ def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
                 u['evidence']['io_candidates'] = [
                     {**r, 'association': 'candidate', 'source': _locator(f, [r['page']])}
                     for r in f.get('channels', []) if r['page'] in candidate_pages]
+                u['evidence']['io_candidate_groups'] = {g: [] for g in _IO_GROUPS}
+                for observation in u['evidence']['io_candidates']:
+                    u['evidence']['io_candidate_groups'][_io_group(observation)].append(observation)
                 u['evidence']['cabinets_as_drawn'] = cab
                 u['evidence']['unassigned_pages'] = sorted({r['page'] for r in f.get('channels', [])} -
                                                           {r['page'] for s in scoped for r in s[2].get('channels', [])})
             u['intake_questions'] = local + [question(kind, src, msg) for kind, msg in rules]
             for q in u['intake_questions']:
                 if q['key'] == key('modules', src):
-                    q['allowed_models'] = sorted({m['model'] for m in result['modules'].get(src, [])})
                     refs = f.get('module_references', {}).get(name, []) if split_refs else []
+                    if not refs:
+                        q['allowed_models'] = sorted({m['model'] for m in result['modules'].get(src, [])})
                     if refs:
+                        q['requires_source'] = True
                         q['allowed_slots'] = [
                             {'slot': n, 'models': sorted({c['model'] for r in refs if r['slot'] == n
                                                          for c in r['model_candidates']})}
