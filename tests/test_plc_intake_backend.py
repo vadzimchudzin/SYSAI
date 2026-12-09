@@ -197,6 +197,9 @@ def test_prepared_cabinet_line_and_slot_literals(tmp_path, monkeypatch):
     assert digest['files'][0].get('module_slots')
     monkeypatch.setattr(plcintake, '_drawkit', lambda: pytest.fail('prepared mode must not import drawing-kit'))
     state = plcintake.start(tmp_path, prepared=True)
+    monkeypatch.setattr(plcintake, '_drawkit', lambda: dk)
+    monkeypatch.setattr(plcintake, '_supplement', lambda *_: pytest.fail('v2 digest is authoritative'))
+    assert plcintake.start(tmp_path) == state
     a, b = sorted(state['units'], key=lambda u: u['line_id'])
     assert (a['cabinet_id'], a['line_id'], b['cabinet_id'], b['line_id']) == ('CABINET-1', '10', 'CABINET-2', '20')
     assert {r['language'] for r in a['languages']} == {'st', 'ld'}

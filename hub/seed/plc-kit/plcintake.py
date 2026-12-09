@@ -210,7 +210,7 @@ def _digest(root, manifest):
             else:
                 dig = dk.project_digest(str(root), files=supported, cache_dir=str(cache))
             for f in dig['files']:
-                if f.get('kind', 'pdf') == 'pdf':
+                if dk.DIGEST_VERSION < 2 and f.get('kind', 'pdf') == 'pdf':
                     _supplement(dk, root, f, cache)
         except (ImportError, OSError, dk.DrawError) as exc:
             raise IntakeError(f'не удалось прочитать документы локально: {exc}') from exc
