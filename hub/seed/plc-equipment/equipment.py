@@ -122,7 +122,7 @@ class EquipmentCatalog:
         reason = {"conflict": "applicable_evidence_conflicts", "pass": "reviewed_scope_match",
                   "incompatible": "reviewed_constraint_failed", "unknown": "critical_evidence_not_established"}[status]
         return {"check": predicate, "status": status, "reason": reason,
-                "claim_ids": [c["claim_id"] for c in applicable],
+                "basis": "reviewed_claim", "claim_ids": [c["claim_id"] for c in applicable],
                 "evidence": deepcopy([{k: c.get(k) for k in ("claim_id", "artifact", "locator",
                     "publisher", "reviewer", "trust", "status", "value", "artifact_sha256", "document_revision")} for c in applicable])}
 
@@ -171,10 +171,10 @@ class EquipmentCatalog:
             statuses = {c["status"] for c in checks}
             status = ("incompatible" if statuses.intersection({"conflict", "incompatible"}) else
                       "needs_evidence" if "unknown" in statuses else "compatible")
-            results.append({**item, "status": status, "catalog_match": lookup["status"],
+            results.append({**item, "status": status if "requirements" in cfg or status == "incompatible" else "needs_evidence", "catalog_match": lookup["status"],
                             "variant_id": card["variant_id"] if card else None, "card": card, "checks": checks})
         physical_checks = fact_conflicts + [{"check": field, "status": state,
-                            "reason": "computed_physical_check", "claim_ids": []}
+                            "reason": "computed_physical_check", "basis": "computed", "claim_ids": []}
                            for field, state in evaluate(cfg, facts)]
         statuses = {x["status"] for x in results} | {c["status"] for c in physical_checks}
         if "conflict" in statuses:

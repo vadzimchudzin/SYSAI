@@ -165,6 +165,22 @@ class EquipmentTests(unittest.TestCase):
             revised[-2]["value"]["segments"][0]["max_modules"] = 0
             self.assertFalse(EquipmentCatalog(root, claims=revised).compare_substitution(cfg, "io", "SB16")["eligible"])
 
+    def test_four_boolean_claims_cannot_approve_without_requirements(self):
+        cfg = configuration()
+        claims = [dict(claim_id=f"{item['instance_id']}-{field}", predicate=field, value=True,
+                       status="approved", trust="reviewed_primary", artifact="synthetic:manual",
+                       locator="section", publisher="Synthetic", reviewer="Fixture reviewer",
+                       scope=dict(configuration=cfg, instance_id=item["instance_id"],
+                                  catalog_revision=self.catalog.revision))
+                  for item in [cfg["controller"], *cfg["modules"]]
+                  for field in ("electrical", "bus", "power", "safety")]
+        review = EquipmentCatalog(claims=claims).validate_configuration(cfg)
+        self.assertFalse(review["approved"])
+        self.assertEqual(review["status"], "needs_evidence")
+        self.assertEqual(review["controller"]["status"], "needs_evidence")
+        self.assertTrue(all(c["basis"] == "reviewed_claim" for c in review["controller"]["checks"]))
+        self.assertEqual(review["physical_checks"][0]["status"], "unknown")
+
     def test_audit_regressions(self):
         self.assertEqual(self.catalog.get_equipment("B20M0R/T")["reason_code"], "ambiguous_sku")
         for model in ("B20M0T", "H40DI-e", "T60S0P-e", "T60SOP-e"):
