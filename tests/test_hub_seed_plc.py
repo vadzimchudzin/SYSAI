@@ -2,6 +2,7 @@
 
 No customer project is needed: the test writes a small Machine Expert `.export` in the same shape as the real ones
 (entries with MetaObject / Object, TextBlobForSerialisation for the declaration and the ST body, a cyclic task)."""
+import ast
 import json
 import os
 import subprocess
@@ -153,8 +154,17 @@ def test_the_tool_and_the_skill_pass_the_hub_check():
     # XML namespace names are identifiers, not addresses: the check must not report them (the tool opens no connection)
     assert report["warnings"] == []
     assert [t.strip() for t in meta["tools"].split(",")] == TOOLS
-    assert not any(w in src for src in (f.read_text(encoding="utf-8") for f in SEED.glob("*.py"))
-                   for w in ("import socket", "urllib", "http.client", "requests", "subprocess"))
+    for file in SEED.glob("*.py"):
+        imports = set()
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                imports.update(alias.name.split('.')[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imports.add(node.module.split('.')[0])
+        assert not imports.intersection({"socket", "urllib", "http", "requests"}), file.name
+        # The package equipment bridge launches only the installed sibling MCP over local stdio.
+        if file.name != "plcequipmentgate.py":
+            assert "subprocess" not in imports, file.name
     root = SEED.parent / "plc-project"
     files = {str(p.relative_to(root)).replace(os.sep, "/"): p.read_bytes() for p in root.rglob("*") if p.is_file()}
     meta, report = hub.check(files)

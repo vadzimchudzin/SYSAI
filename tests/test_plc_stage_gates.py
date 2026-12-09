@@ -61,7 +61,8 @@ def synthetic_equipment_review(monkeypatch):
     def review(project_dir, *, binding, unit):
         calls.append((project_dir, binding, unit))
         return dict(status='compatible', approved=True, reason='Synthetic fixture',
-                    configuration_sha256='a' * 64, catalog_revision='b' * 64, claim_bundle_revision='c' * 64)
+                    configuration_sha256='a' * 64, catalog_revision='b' * 64, claim_bundle_revision='c' * 64,
+                    engineering_input_sha256='d' * 64, binding_sha256='e' * 64)
 
     bridge = SimpleNamespace(review=review)
     monkeypatch.setitem(sys.modules, 'plcequipmentgate', bridge)
@@ -466,7 +467,7 @@ def test_documented_equipment_identity_round_trips_through_unit_plan(tmp_path):
 
 
 @pytest.mark.parametrize('failure', ['missing_bridge', 'missing_bundle', 'incompatible', 'false_approval',
-                                    'missing_digest', 'exception', 'digest_changed', 'final_incompatible'])
+                                    'missing_digest', 'exception', 'digest_changed', 'final_incompatible', 'mixed_bundles'])
 def test_equipment_delivery_fails_closed(tmp_path, monkeypatch, synthetic_equipment_review, failure):
     update, _ = fixtures(tmp_path, 2)
     for i in (1, 2):
@@ -486,6 +487,8 @@ def test_equipment_delivery_fails_closed(tmp_path, monkeypatch, synthetic_equipm
             return dict(status='incompatible', approved=False, reason='constraint failed')
         if failure == 'false_approval':
             result['approved'] = 1
+        if failure == 'mixed_bundles':
+            result['claim_bundle_revision'] = '9' * 64
         if failure == 'missing_digest':
             result.pop('claim_bundle_revision')
         if failure == 'exception':

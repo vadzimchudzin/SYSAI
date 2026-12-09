@@ -96,7 +96,8 @@ PART_TITLES = {'plc': 'программа ПЛК (plc/: .project, .projectarchiv
                'hmi': 'проект панели (hmi/: .cmtp, .emtp, .cxob или .exob)'}
 
 
-_EQUIPMENT_DIGESTS = ('configuration_sha256', 'catalog_revision', 'claim_bundle_revision')
+_EQUIPMENT_DIGESTS = ('configuration_sha256', 'engineering_input_sha256', 'catalog_revision',
+                      'claim_bundle_revision', 'binding_sha256')
 _PACKAGE_GATES = ('plc_ready', 'plc_evidence_ready', 'hmi_allowed', 'equipment_ready',
                   'equipment_reviews', 'plc_gates')
 
@@ -190,6 +191,10 @@ def check(project_dir: str, pipeline: dict, found: dict | None = None) -> dict:
     equipment_required = 'build' not in skip
     reviews = _equipment_reviews(project_dir, pipeline) if equipment_required else []
     equipment_ready = bool(reviews) and all(r['approved'] for r in reviews) if equipment_required else None
+    if equipment_ready and len({(r['catalog_revision'], r['claim_bundle_revision']) for r in reviews}) != 1:
+        equipment_ready = False
+        issues.append(dict(stage='equipment', title='Совместимость оборудования', state='problem',
+                           note='шкафы проверены по разным снимкам каталога или операторского пакета'))
     if equipment_required and not equipment_ready:
         for row in (r for r in reviews if not r['approved']):
             issues.append(dict(stage='equipment', title='Совместимость оборудования', state='problem',
