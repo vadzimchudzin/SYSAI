@@ -39,7 +39,7 @@ function inventory(unit) {
 
 const SCOPE = ['line_id', 'cabinet_id', 'spec_revision'];
 const BASIS = ['controller', 'cabinet', 'src', 'program', 'language', ...SCOPE];
-const matchesScope = (unit, review) => id(unit.id) && review?.unit_id === unit.id &&
+const matchesScope = (unit, review) => id(unit.id) && review?.unit_id === unit.id && /^[a-f0-9]{64}$/.test(unit.spec_revision || '') &&
   SCOPE.every((key) => typeof unit[key] === 'string' && unit[key].trim() && unit[key] === review[key]);
 const status = (v) => ['needs_evidence', 'incompatible', 'compatible'].includes(v) ? v : '';
 const checks = (rows) => Array.isArray(rows) ? rows.slice(0, 500).filter((r) =>

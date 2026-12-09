@@ -263,7 +263,10 @@ locators keyed by explicit instance IDs), and `basis` (the unit's `controller`,
 `cabinet`, `src`, `program`, `language`, `line_id`, `cabinet_id`, and
 `spec_revision` strings captured before calling MCP). `configuration` and
 `result.structuredContent` must both match the selected pipeline unit’s `unit_id`
-(the unit’s `id`), `line_id`, `cabinet_id`, and `spec_revision` exactly. If the
+(the unit’s `id`), `line_id`, `cabinet_id`, and `spec_revision` exactly.
+`spec_revision` is the lowercase SHA-256 of the current specification file’s raw
+bytes, not a revision label. Desktop compares recorded values; it does not
+re-read specification bytes or establish that the snapshot is fresh. If the
 current unit lacks a documented scope or the snapshot lacks its revision, the
 card shows unreviewed inventory. The adapter never infers slots from list order.
 
@@ -272,3 +275,11 @@ catalog nor claim-bundle freshness is established by reading it. Cards report
 recorded outcomes and blockers, never current compatibility or approval. Without
 a usable snapshot the window shows the first-pass inventory with unconfirmed
 slots and no catalog result. Version 1 files need a fresh review and export.
+
+The stage view’s `plc_ready` covers PLC stage evidence only. The final package
+verdict is authoritative for release: it checks `equipment_ready` using a fresh
+local equipment bridge call and checks the current specification bytes. A cached
+Desktop equipment card cannot grant package approval. For package checks, install
+the packaged `plc-equipment` MCP beside `plc-kit` and configure the operator review
+bundle as described in `hub/seed/plc-kit/EQUIPMENT-GATE.md`. Desktop does not
+install this dependency.
