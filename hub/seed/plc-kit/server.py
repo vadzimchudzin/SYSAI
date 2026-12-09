@@ -38,7 +38,7 @@ import plctpl  # noqa: E402
 import mekit  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.20.0"
+VERSION = "2.21.0"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
@@ -86,10 +86,12 @@ INTAKE_UNIT = {"type": "string", "minLength": 1, "description": "Точный id
 INTAKE_SNAPSHOT = {"type": "string", "minLength": 1, "description": "Точный snapshot текущей карточки приёма"}
 INTAKE_ANSWERS = {
     "type": "object",
-    "description": "Одно решение инженера из текущей карточки: язык или ответ на её открытый вопрос",
+    "description": "Одно решение инженера из текущей карточки: язык, среда разработки или ответ на её открытый вопрос",
     "oneOf": [
         {"properties": {"language": {"type": "string", "enum": ["st", "ld"]}},
          "required": ["language"], "additionalProperties": False},
+        {"properties": {"ide": {"type": "string", "enum": ["machine_expert", "haiwell_happy"]}},
+         "required": ["ide"], "additionalProperties": False},
         {"properties": {"question": {"type": "string", "minLength": 1},
                         "answer": {"type": ["array", "integer"], "items": {"type": "string"}}},
          "required": ["question", "answer"], "additionalProperties": False},
@@ -1188,10 +1190,12 @@ def _call_intake(name, args):
             return _text(f"Нужна непустая строка: {key}.", True)
     if name == "plc_intake_clarify":
         answer = args["answers"]
-        if not isinstance(answer, dict) or set(answer) not in ({"language"}, {"question", "answer"}):
-            return _text('Нужен один ответ инженера: {"language": "st"} или {"question": "ключ", "answer": значение}.', True)
+        if not isinstance(answer, dict) or set(answer) not in ({"language"}, {"ide"}, {"question", "answer"}):
+            return _text('Нужен один ответ инженера: {"language": "st"} или {"ide": "machine_expert"} или {"question": "ключ", "answer": значение}.', True)
         if "language" in answer and answer["language"] not in ("st", "ld"):
             return _text("В answers.language нужен код st или ld из текущей карточки.", True)
+        if "ide" in answer and answer["ide"] not in ("machine_expert", "haiwell_happy"):
+            return _text("В answers.ide нужен код среды из ide_options текущей карточки.", True)
         if "question" in answer:
             value = answer["answer"]
             if (not isinstance(answer["question"], str) or not answer["question"].strip()

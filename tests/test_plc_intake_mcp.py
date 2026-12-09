@@ -112,6 +112,10 @@ class IntakeMcpTests(unittest.TestCase):
                 self.tool_error(call("plc-kit", name), "нужны параметры")
         self.assertEqual(set(listed["plc_intake_clarify"]["inputSchema"]["required"]),
                          {"project_dir", "unit", "snapshot", "answers"})
+        alternatives = listed["plc_intake_clarify"]["inputSchema"]["properties"]["answers"]["oneOf"]
+        ide, = [candidate for candidate in alternatives if candidate["required"] == ["ide"]]
+        self.assertFalse(ide["additionalProperties"])
+        self.assertEqual(ide["properties"]["ide"]["enum"], ["machine_expert", "haiwell_happy"])
         self.tool_error(self.plc("start", facts={"units": []}), "Лишние параметры")
         self.tool_error(call("plc-kit", "plc_intake_read", project_dir=[str(self.project)]), "непустая строка")
         self.tool_error(self.plc("clarify", unit="PLC1", snapshot="stale", answers={"language": "ST"}), "код st или ld")
@@ -188,6 +192,15 @@ class IntakeMcpTests(unittest.TestCase):
         self.assertEqual(line10["controller"], "TM241CE40T + TM3DI16 + TM3DQ16TK")
         self.assertEqual(line20["controller"], "T60S0T + H16DI")
         self.assertEqual((line10["program"], line20["program"]), ("machine_expert", "haiwell_happy"))
+        self.assertEqual([o["ide"] for o in line10["ide_options"]], ["machine_expert"])
+        self.assertEqual([o["ide"] for o in line20["ide_options"]], ["haiwell_happy"])
+        self.assertEqual((line10["ide"], line20["ide"]), ("", ""))
+        self.assertEqual({q["unit"] for q in first["questions"] if q["key"] == "ide"},
+                         {line10["id"], line20["id"]})
+        self.tool_error(self.plc("clarify", unit=line10["id"], snapshot=first["snapshot"],
+                                 answers={"ide": "haiwell_happy"}), "недоступна")
+        self.tool_error(self.plc("clarify", unit=line10["id"], snapshot=first["snapshot"],
+                                 answers={"ide": "invented"}), "ide_options")
         self.assertEqual([m["source"]["pages"] for m in line10["evidence"]["modules"]], [[4], [3]])
         self.assertEqual(line10["evidence"]["controller"]["sha256"], sha)
         self.assertEqual({m["mechanism"] for m in line10["evidence"]["mechanisms"]}, {"10", "11"})
@@ -210,18 +223,32 @@ class IntakeMcpTests(unittest.TestCase):
         pipeline = self.project / "pipeline.json"
         self.assertEqual({u["line_id"]: u["language"] for u in json.loads(pipeline.read_text(encoding="utf-8"))["facts"]["units"]},
                          {"10": "st", "20": "ld"})
-        self.assertEqual(self.payload(self.plc("start")), selected)
+        first_ide = self.payload(self.plc("clarify", unit=line10["id"], snapshot=selected["snapshot"],
+                                          answers={"ide": "machine_expert"}))
+        self.assertNotEqual(first_ide["snapshot"], selected["snapshot"])
+        self.assertEqual({u["line_id"]: u["ide"] for u in first_ide["units"]}, {"10": "machine_expert", "20": ""})
+        self.assertEqual(self.payload(self.plc("read")), first_ide)
+        self.tool_error(self.plc("clarify", unit=line20["id"], snapshot=selected["snapshot"],
+                                 answers={"ide": "haiwell_happy"}), "устарел")
+        confirmed = self.payload(self.plc("clarify", unit=line20["id"], snapshot=first_ide["snapshot"],
+                                          answers={"ide": "haiwell_happy"}))
+        self.assertEqual({u["line_id"]: u["ide"] for u in confirmed["units"]},
+                         {"10": "machine_expert", "20": "haiwell_happy"})
+        self.assertEqual({u["line_id"]: u["language"] for u in confirmed["units"]}, {"10": "st", "20": "ld"})
+        self.assertEqual(self.payload(self.plc("read")), confirmed)
+        self.assertEqual(self.payload(self.plc("start")), confirmed)
 
         # Same path and models, different raw bytes and page order: the old hash and choices are not usable.
         self.pdf([pages[1], pages[0], *pages[2:]])
         self.assertEqual(self.payload(self.plc("read"))["status"], "stale")
-        self.tool_error(self.plc("clarify", unit=line10["id"], snapshot=selected["snapshot"], answers={"language": "ld"}),
+        self.tool_error(self.plc("clarify", unit=line10["id"], snapshot=confirmed["snapshot"], answers={"language": "ld"}),
                   "устарел")
         self.tool_error(self.plc("start"), "устарел")
         self.assertEqual(self.scan()["errors"], [])
         again = self.payload(self.plc("start"))
         self.assertNotEqual(again["sources"], first["sources"])
-        self.assertNotEqual(again["snapshot"], selected["snapshot"])
+        self.assertNotEqual(again["snapshot"], confirmed["snapshot"])
+        self.assertEqual({u["line_id"]: u["ide"] for u in again["units"]}, {"10": "", "20": ""})
         self.assertEqual({u["line_id"]: u["id"] for u in again["units"]}, {k: v["id"] for k, v in units.items()})
         self.assertEqual({u["line_id"]: u["language"] for u in again["units"]}, {"10": "", "20": "ld"})
         facts = json.loads(pipeline.read_text(encoding="utf-8"))["facts"]["units"]
