@@ -15,7 +15,7 @@ from test_net_sync import core, hubsync, pc  # noqa: F401 — shared connected-a
 
 TOOL = "plc-mechanisms"
 SKILL = "plc-mechanism-engineering"
-TOOLS = {f"plc_mechanism_{operation}" for operation in ("search", "detail", "review", "applicability", "observation")}
+TOOLS = {f"plc_mechanism_{operation}" for operation in ("search", "detail", "review", "applicability", "observation", "family_list", "style_detail", "style_review")}
 CONTENTS = {
     TOOL: {"TOOL.md", "server.py", "contracts.py", "inventory.py", "scheme.py", "scheme-coverage.json", "behavior.py", "catalog.json"},
     SKILL: {"SKILL.md", "references/review.md"},

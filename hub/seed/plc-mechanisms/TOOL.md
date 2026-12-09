@@ -5,7 +5,7 @@ description: Read-only PLC mechanism contracts with exact variant and revision s
 version: 1.0.0
 run: python server.py
 platform: any
-tools: plc_mechanism_search, plc_mechanism_detail, plc_mechanism_review, plc_mechanism_applicability, plc_mechanism_observation
+tools: plc_mechanism_search, plc_mechanism_detail, plc_mechanism_review, plc_mechanism_applicability, plc_mechanism_observation, plc_mechanism_family_list, plc_mechanism_style_detail, plc_mechanism_style_review
 requires: python>=3.11
 ---
 # PLC mechanism style library
@@ -165,3 +165,23 @@ The optional legacy inventory links instead contain `family`, `variant`,
 existing exact inventory observation. The legacy `--behavior-evidence` snapshot
 and drawing gates are unchanged. All these are startup snapshots; restart to
 load a new explicitly pinned revision.
+
+## Source-observed family styles
+
+Provision `--family-library "$LIBRARY"` alongside the private evidence registry.
+The JSON root is `{schema_version:"1.0.0", families:[...]}`. Families supply
+`family`, `revision`, `status:"observed_unqualified"` and `variants`. Variants
+supply `id`, `distinguishing_features`, `donors`, `clauses`, `dependencies`,
+`differences`, `gaps` and optionally `targets` and `signals`. Donors supply
+`id`, `project_id`, `mechanism_id`, `artifact_sha256`, `source_locator_sha256`.
+Claims cite `citations:[{donor_id,evidence_ids}]`. Features have `id,value`;
+clauses have `id,phase,guard,effects` (ordered); dependencies and differences
+have `id,description`; gaps are strings. Targets have `environment,language`;
+signals have `id,direction,plc_type,polarity`. `family_library.py` defines the
+validated shapes and accepted values.
+
+Use `plc_mechanism_family_list {}` to list exact keys and
+`plc_mechanism_style_detail {family,revision,variant}` to read a style.
+`plc_mechanism_style_review` adds `environment,language,features,signals`.
+Contradictions block; unknowns and gaps remain questions. A matching input
+cannot establish engineering qualification, and no style authorizes generation.

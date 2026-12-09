@@ -11,6 +11,7 @@ SEED = Path(__file__).resolve().parents[1] / 'hub' / 'seed' / 'plc-mechanisms'
 sys.path.insert(0, str(SEED))
 from contracts import Catalog  # noqa: E402
 from deep_evidence import load_deep_registry as _load_deep_registry  # noqa: E402,F401
+from family_library import FamilyLibrary as _FamilyLibrary  # noqa: E402,F401
 from inventory import canonical_digest  # noqa: E402
 sys.path.remove(str(SEED))
 
@@ -122,3 +123,28 @@ def test_mcp_observation(files):
                               input=json.dumps(rpc), text=True, capture_output=True, check=True)
     result = json.loads(response.stdout)['result']['structuredContent']
     assert result['mechanism']['id'] == 'CV[2]' and result['status'] == 'observed_unqualified'
+
+
+def test_style_review_and_invalid_citation(files):
+    path, registry, _ = files
+    put(path, registry)
+    donor = {k: registry['donors'][0][k] for k in ('project_id', 'mechanism_id', 'artifact_sha256', 'source_locator_sha256')}
+    cites = [dict(donor_id='d', evidence_ids=['e'])]
+    style = dict(id='drive', distinguishing_features=[], donors=[dict(id='d', **donor)],
+                 clauses=[dict(id='stop', phase='stop', guard='unknown', effects=['observed write'], citations=cites)],
+                 dependencies=[], differences=[], gaps=['Unresolved task reachability'])
+    library = path.with_name('styles.json')
+    bundle = dict(schema_version='1.0.0', families=[dict(family='conveyor', revision=2,
+                  status='observed_unqualified', variants=[style])])
+    put(library, bundle)
+    catalog = Catalog(deep_evidence_registry=path, family_library=library)
+    pin = dict(family='conveyor', revision=2, variant='drive')
+    assert catalog.call('family_list', {})['variants'] == [pin]
+    assert catalog.call('style_detail', dict(pin, revision=1))['status'] == 'needs_clarification'
+    review = catalog.call('style_review', dict(pin, environment='Haiwell Happy', language='ST', features=[], signals=[]))
+    assert review['status'] == 'blocked' and not review['generation_allowed']
+    assert 'Unresolved task reachability' in review['questions']
+    cites[0]['evidence_ids'] = ['missing']
+    put(library, bundle)
+    with pytest.raises(ValueError, match='evidence citation'):
+        Catalog(deep_evidence_registry=path, family_library=library)
