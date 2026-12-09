@@ -297,7 +297,7 @@ def _plan(dig, manifest, base, pipeline, answers=None, picks=None):
     found = plcunits.from_digest(dig, answers, source_bound=True)
     rows = found['units']
     ids = _assign_ids(rows, base, pipeline.get('units', []))
-    revision = _token({'sources': manifest, 'digest': dig, 'answers': answers})
+    revision = _token({'sources': manifest, 'evidence': dig['files'], 'answers': answers})
     questions = list(found['questions'])
     for row in rows:
         row['revision'] = revision
