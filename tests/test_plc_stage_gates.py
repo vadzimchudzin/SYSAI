@@ -1,6 +1,8 @@
 """Offline stage and package integration; these fixtures never claim a real vendor run."""
 import hashlib
 import json
+import sys
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -52,6 +54,20 @@ def fixture_verification(root, artifact, spec, unit='', controller='TM241CE40R',
     return receipt
 
 
+@pytest.fixture
+def synthetic_equipment_review(monkeypatch):
+    calls = []
+
+    def review(project_dir, *, binding, unit):
+        calls.append((project_dir, binding, unit))
+        return dict(status='compatible', approved=True, reason='Synthetic fixture',
+                    configuration_sha256='a' * 64, catalog_revision='b' * 64, claim_bundle_revision='c' * 64)
+
+    bridge = SimpleNamespace(review=review)
+    monkeypatch.setitem(sys.modules, 'plcequipmentgate', bridge)
+    return bridge, calls
+
+
 def fixtures(root, size, order='parallel', failed=False):
     models = ['TM241CE40R', 'Haiwell T32S2T', 'TM241CE40T'][:size]
     names = ['plc/Line-PLC1.project', 'hawell/PLC2/Line.gpc', 'plc/Line-PLC3.project'][:size]
@@ -83,7 +99,7 @@ def fixtures(root, size, order='parallel', failed=False):
 
 
 @pytest.mark.parametrize(('size', 'order'), [(2, 'parallel'), (3, 'sequential')])
-def test_all_units_allow_handoff_and_package(tmp_path, size, order):
+def test_all_units_allow_handoff_and_package(tmp_path, size, order, synthetic_equipment_review):
     update, files = fixtures(tmp_path, size, order)
     status = plcstage.update(str(tmp_path))
     assert status['plc_ready'] and status['hmi_allowed'] and status['next'] == 'hmi'
@@ -97,7 +113,11 @@ def test_all_units_allow_handoff_and_package(tmp_path, size, order):
     update('docs', 'work')
     assert update('docs', 'done')['next'] == ''
     got = plcpackage.build(str(tmp_path))
-    assert got['ready'] and got['plc_ready'] and not got['issues']
+    assert got['ready'] and got['plc_ready'] and got['equipment_ready'] and not got['issues']
+    _, calls = synthetic_equipment_review
+    expected = [f'PLC{i}' for i in range(1, size + 1)]
+    assert [u['id'] for _, b, u in calls[-2 * size:]] == expected * 2
+    assert all(b['unit'] == u['id'] for _, b, u in calls)
 
 
 @pytest.mark.parametrize(('failure', 'issue'), [
@@ -184,7 +204,7 @@ def test_scope_change_cannot_turn_failed_plc_into_hmi_only(tmp_path):
     assert plcstage.update(str(tmp_path))['scope'] == 'full'
 
 
-def test_cli_records_supplied_results_and_does_not_run_vendor(tmp_path):
+def test_cli_records_supplied_results_and_does_not_run_vendor(tmp_path, synthetic_equipment_review):
     import subprocess
     import sys
 
@@ -240,7 +260,7 @@ def test_writer_rejects_unbound_or_unattributed_results(tmp_path, invalid):
     assert not list(native.parent.glob('.plc-verification-*'))
 
 
-def test_plc_only_does_not_offer_hmi_and_hmi_only_package_does_not_export_plc(tmp_path):
+def test_plc_only_does_not_offer_hmi_and_hmi_only_package_does_not_export_plc(tmp_path, synthetic_equipment_review):
     old = tmp_path / 'old'
     old.mkdir()
     files = fixture_spec(old)
@@ -268,6 +288,7 @@ def test_plc_only_does_not_offer_hmi_and_hmi_only_package_does_not_export_plc(tm
     assert not result['plc_ready'] and result['hmi_allowed'] and result['plc_gates'] == []
     package = plcpackage.build(str(alone))
     assert package['ready'] and not (alone / package['folder'] / 'plc').exists()
+    assert package['equipment_ready'] is None and package['equipment_reviews'] == []
 
 
 @pytest.mark.parametrize('mutation', ['language', 'style', 'modules', 'cabinet', 'source_reference',
@@ -346,7 +367,7 @@ def test_happy_st_cannot_accept_verification(tmp_path):
     assert not plcstage.update(str(tmp_path))['plc_ready']
 
 
-def test_extra_native_makes_package_draft(tmp_path):
+def test_extra_native_makes_package_draft(tmp_path, synthetic_equipment_review):
     update, _ = fixtures(tmp_path, 2)
     for uid in ('PLC1', 'PLC2'):
         update('hmi', 'done', unit=uid)
@@ -402,7 +423,7 @@ def test_conflicting_spec_hardware_cannot_be_reapproved(tmp_path):
     assert plcstage.record_verification(str(tmp_path), json.loads(receipt.read_bytes()))['plc_ready']
 
 
-def test_package_snapshot_race_clears_exported_ready_flags(tmp_path, monkeypatch):
+def test_package_snapshot_race_clears_exported_ready_flags(tmp_path, monkeypatch, synthetic_equipment_review):
     update, files = fixtures(tmp_path, 2)
     for uid in ('PLC1', 'PLC2'):
         update('hmi', 'done', unit=uid)
@@ -442,3 +463,46 @@ def test_documented_equipment_identity_round_trips_through_unit_plan(tmp_path):
     plcstage.update(str(tmp_path), facts=result['facts'])
     saved = plcstage.read(str(tmp_path))['facts']['units'][0]
     assert {k: saved[k] for k in identity} == identity
+
+
+@pytest.mark.parametrize('failure', ['missing_bridge', 'missing_bundle', 'incompatible', 'false_approval',
+                                    'missing_digest', 'exception', 'digest_changed', 'final_incompatible'])
+def test_equipment_delivery_fails_closed(tmp_path, monkeypatch, synthetic_equipment_review, failure):
+    update, _ = fixtures(tmp_path, 2)
+    for i in (1, 2):
+        uid = f'PLC{i}'
+        update('hmi', 'done', unit=uid)
+    update('docs', 'done')
+    bridge, calls = synthetic_equipment_review
+    original = bridge.review
+
+    def review(project_dir, *, binding, unit):
+        result = original(project_dir, binding=binding, unit=unit)
+        if binding['unit'] != 'PLC2':
+            return result
+        if failure == 'missing_bundle':
+            return dict(status='needs_evidence', approved=False, reason='missing bundle')
+        if failure == 'incompatible' or (failure == 'final_incompatible' and len(calls) > 2):
+            return dict(status='incompatible', approved=False, reason='constraint failed')
+        if failure == 'false_approval':
+            result['approved'] = 1
+        if failure == 'missing_digest':
+            result.pop('claim_bundle_revision')
+        if failure == 'exception':
+            raise ValueError('bad operator bundle')
+        if failure == 'digest_changed' and len(calls) > 2:
+            result['configuration_sha256'] = 'f' * 64
+        return result
+
+    bridge.review = review
+    if failure == 'missing_bridge':
+        monkeypatch.setitem(sys.modules, 'plcequipmentgate', None)
+    result = plcpackage.build(str(tmp_path))
+    manifest = json.loads((tmp_path / result['folder'] / 'manifest.json').read_bytes())
+    assert not result['ready'] and result['status'] == 'черновик'
+    for output in (result, manifest):
+        assert output['plc_evidence_ready'] and not output['equipment_ready']
+        assert not output['plc_ready'] and not output['hmi_allowed']
+        assert any(issue['stage'] == 'equipment' for issue in output['issues'])
+    if failure in ('digest_changed', 'final_incompatible'):
+        assert [binding['unit'] for _, binding, _ in calls] == ['PLC1', 'PLC2', 'PLC1', 'PLC2']

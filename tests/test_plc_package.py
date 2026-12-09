@@ -20,7 +20,7 @@ import plcstage  # noqa: E402
 import plcspec  # noqa: E402
 
 from test_plc_build_evidence import compiled  # noqa: E402
-from test_plc_stage_gates import fixture_verification  # noqa: E402
+from test_plc_stage_gates import fixture_verification, synthetic_equipment_review  # noqa: E402
 
 
 def _project(tmp_path: Path, scope: str = "full") -> Path:
@@ -86,7 +86,7 @@ def test_draft_until_every_stage_done_and_compile_confirmed(tmp_path):
     assert any(i["stage"] == "build" for i in got["issues"])
 
 
-def test_ready_only_when_all_stages_done(tmp_path):
+def test_ready_only_when_all_stages_done(tmp_path, synthetic_equipment_review):
     root = _project(tmp_path)
     _spec(root)
     _mark_all_done(root)
@@ -97,7 +97,7 @@ def test_ready_only_when_all_stages_done(tmp_path):
     assert "Компиляция проекта Machine Expert" in report
 
 
-def test_a_project_file_changed_after_the_compilation_keeps_the_package_a_draft(tmp_path):
+def test_a_project_file_changed_after_the_compilation_keeps_the_package_a_draft(tmp_path, synthetic_equipment_review):
     """pipeline.json still says the build is done; the record was made for other bytes. The package reads the build
     as it stands against the record, so it does not go to the customer as ready, and the record is not packed."""
     root = _project(tmp_path)
@@ -162,7 +162,7 @@ def test_missing_panel_project_keeps_a_full_project_a_draft(tmp_path):
     assert any(i["stage"] == "hmi" and "проект панели" in i["note"] for i in got["issues"])
 
 
-def test_a_plc_project_does_not_need_a_panel(tmp_path):
+def test_a_plc_project_does_not_need_a_panel(tmp_path, synthetic_equipment_review):
     root = _project(tmp_path, scope="plc")
     (root / "hmi" / "Панель.cmtp").unlink()
     _spec(root)

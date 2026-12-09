@@ -4,10 +4,11 @@ The package takes what the project already holds: the program (plc/), the panel 
 the specification and the notes — and writes _package/<name>/ with a manifest (sha256 of every file), PACKAGE.md (what
 is in it, what the machine checked, what the engineer must still check by hand) and <name>.zip. The status is decided
 from the pipeline: «готов к отправке» only when every stage in the scope is done, the compilation in Machine Expert is
-confirmed, and the specification, tests and connection are verified for each PLC; otherwise it is a draft.
+confirmed, and the specification, tests, connection and equipment are verified for each PLC; otherwise it is a draft.
 """
 import datetime
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -95,6 +96,47 @@ PART_TITLES = {'plc': 'программа ПЛК (plc/: .project, .projectarchiv
                'hmi': 'проект панели (hmi/: .cmtp, .emtp, .cxob или .exob)'}
 
 
+_EQUIPMENT_DIGESTS = ('configuration_sha256', 'catalog_revision', 'claim_bundle_revision')
+_PACKAGE_GATES = ('plc_ready', 'plc_evidence_ready', 'hmi_allowed', 'equipment_ready',
+                  'equipment_reviews', 'plc_gates')
+
+
+def _equipment_reviews(project_dir, pipeline):
+    """Run the trusted local bridge, not a cached/caller-supplied verdict."""
+    units = {u['id']: u for u in pipeline['facts'].get('units') or []}
+    reviews = []
+    for gate in pipeline.get('plc_gates', []):
+        uid = gate['unit']
+        raw = {}
+        reason = 'нет актуальной привязки ПЛК для проверки оборудования'
+        if gate.get('ready') and gate.get('binding'):
+            try:
+                bridge = importlib.import_module('plcequipmentgate')
+                raw = bridge.review(project_dir, binding=dict(gate['binding']), unit=dict(units.get(uid, {})))
+                if not isinstance(raw, dict):
+                    raw = {}
+                reason = 'нет действующих подтверждений совместимости оборудования'
+            except Exception:
+                # Missing implementation, operator bundle or failed evaluation never approves delivery.
+                reason = 'локальная проверка оборудования недоступна или завершилась ошибкой'
+        status = raw.get('status')
+        approved = (status == 'compatible' and raw.get('approved') is True and all(
+            isinstance(raw.get(k), str) and re.fullmatch(r'[0-9a-f]{64}', raw[k]) for k in _EQUIPMENT_DIGESTS))
+        if not approved and status != 'incompatible':
+            status = 'needs_evidence'
+        row = dict(unit=uid, status=status, approved=approved, reason=raw.get('reason') or reason)
+        if not isinstance(row['reason'], str):
+            row['reason'] = reason
+        if approved:
+            row.update({key: raw[key] for key in _EQUIPMENT_DIGESTS})
+        reviews.append(row)
+    return reviews
+
+
+def _equipment_snapshot(reviews):
+    return [tuple(r.get(k) for k in ('unit', 'status', 'approved', *_EQUIPMENT_DIGESTS)) for r in reviews]
+
+
 def check(project_dir: str, pipeline: dict, found: dict | None = None) -> dict:
     """The verdict: what is ready, what is open, what only the engineer can confirm."""
     facts = pipeline['facts']
@@ -144,11 +186,24 @@ def check(project_dir: str, pipeline: dict, found: dict | None = None) -> dict:
             if path.lower().endswith(('.project', '.projectarchive', '.gpc')) and path not in bound:
                 issues.append({'stage': 'verification', 'title': GATE_TITLES['verification'], 'state': 'problem',
                                'note': f'файл ПЛК в пакете не привязан к подтверждённому шкафу: {path}'})
-    plc_ready = pipeline.get('plc_ready', False)
-    ready = not issues and ('build' in skip or plc_ready)
+    plc_evidence_ready = pipeline.get('plc_ready', False)
+    equipment_required = 'build' not in skip
+    reviews = _equipment_reviews(project_dir, pipeline) if equipment_required else []
+    equipment_ready = bool(reviews) and all(r['approved'] for r in reviews) if equipment_required else None
+    if equipment_required and not equipment_ready:
+        for row in (r for r in reviews if not r['approved']):
+            issues.append(dict(stage='equipment', title='Совместимость оборудования', state='problem',
+                               unit=row['unit'], note=f'{row["unit"]}: {row["reason"]}' if row['unit'] else row['reason']))
+        if not reviews:
+            issues.append(dict(stage='equipment', title='Совместимость оборудования', state='problem',
+                               note='нет проверок оборудования для шкафов ПЛК'))
+    plc_ready = bool(plc_evidence_ready and equipment_ready)
+    ready = not issues and (not equipment_required or plc_ready)
     return {'ready': ready, 'status': 'готов к отправке' if ready else 'черновик', 'scope': scope,
             'issues': issues, 'manual': manual, 'spec': spec, 'plc_ready': plc_ready,
-            'hmi_allowed': pipeline.get('hmi_allowed', False), 'plc_gates': pipeline.get('plc_gates', [])}
+            'plc_evidence_ready': plc_evidence_ready, 'equipment_ready': equipment_ready, 'equipment_reviews': reviews,
+            'hmi_allowed': pipeline.get('hmi_allowed', False) and (not equipment_required or plc_ready),
+            'plc_gates': pipeline.get('plc_gates', [])}
 
 
 def _report(name: str, verdict: dict, files: list, now: str) -> str:
@@ -227,23 +282,33 @@ def build(project_dir: str, name: str = '') -> dict:
                           and copied.get(g.get('spec_file', '').replace('_work/spec/', 'spec/')) == g.get('spec_sha256')
                           and any(row['path'] == g.get('file') and row['sha256'] == g.get('sha256') for row in audit)
                           for g in verdict['plc_gates'])
-    if verdict['ready'] and verdict['plc_ready']:
+    if verdict['plc_ready']:
+        final_reviews = _equipment_reviews(project_dir, pipeline)
+        if _equipment_snapshot(final_reviews) != _equipment_snapshot(verdict['equipment_reviews']):
+            verdict['issues'].append(dict(stage='equipment', title='Совместимость оборудования', state='problem',
+                                          note='снимок проверки оборудования изменился до выпуска пакета'))
+            verdict.update(ready=False, status='черновик', equipment_ready=False, plc_ready=False, hmi_allowed=False,
+                           equipment_reviews=[dict(r, status='needs_evidence', approved=False) if r['approved'] else r
+                                              for r in final_reviews])
+    if verdict['plc_evidence_ready']:
         current = plcstage.seen(project_dir)
         snapshots_match = (snapshots_match and current['plc_ready'] and
                            current['plc_gates'] == verdict['plc_gates'] and
-                           all(st['state'] == 'done' for key, st in current['stages'].items()
-                               if key not in plcstage.skipped(current['facts'])))
-    if verdict['plc_ready'] and not snapshots_match:
+                           (not verdict['ready'] or all(st['state'] == 'done' for key, st in current['stages'].items()
+                               if key not in plcstage.skipped(current['facts']))))
+    if verdict['plc_evidence_ready'] and not snapshots_match:
         verdict['issues'].append(dict(stage='verification', title=GATE_TITLES['verification'], state='problem',
                                      note='копия или текущие подтверждения проекта не соответствуют проверенным данным'))
-        verdict.update(ready=False, status='черновик', plc_ready=False, hmi_allowed=False,
+        verdict.update(ready=False, status='черновик', plc_ready=False, hmi_allowed=False, plc_evidence_ready=False,
+                       equipment_ready=False, equipment_reviews=[dict(r, status='needs_evidence', approved=False)
+                                                                   for r in verdict['equipment_reviews']],
                        plc_gates=[dict(g, ready=False) for g in verdict['plc_gates']])
     report = _report(pname, verdict, files, now)
     with open(os.path.join(out, 'PACKAGE.md'), 'w', encoding='utf-8', newline='\n') as f:
         f.write(report)
     manifest = {'name': pname, 'built': now, 'status': verdict['status'], 'scope': verdict['scope'],
                 'issues': verdict['issues'], 'manual': verdict['manual'], 'files': files, 'build_evidence': audit,
-                **{k: verdict[k] for k in ('plc_ready', 'hmi_allowed', 'plc_gates')}}
+                **{k: verdict[k] for k in _PACKAGE_GATES}}
     with open(os.path.join(out, 'manifest.json'), 'w', encoding='utf-8', newline='\n') as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
         f.write('\n')
@@ -256,4 +321,4 @@ def build(project_dir: str, name: str = '') -> dict:
                 z.write(full, os.path.join(pname, os.path.relpath(full, out)).replace(os.sep, '/'))
     return {'status': verdict['status'], 'ready': verdict['ready'], 'folder': os.path.join(PACKAGE_DIR, pname),
             'archive': os.path.join(PACKAGE_DIR, pname + '.zip'), 'files': len(files), 'issues': verdict['issues'],
-            'manual': verdict['manual'], **{k: verdict[k] for k in ('plc_ready', 'hmi_allowed', 'plc_gates')}}
+            'manual': verdict['manual'], **{k: verdict[k] for k in _PACKAGE_GATES}}
