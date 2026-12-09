@@ -154,8 +154,11 @@ def _supplement(dk, root, f, cache):
                     channels.append({'page': p, 'channel': label.lstrip('%'), 'x': round(w['x']), 'y': round(w['y']),
                                      'zone': dk.zone(w['x'], page['width'])})
     f['channels'] = channels
-    f['module_slots'] = slots
-    f['controller_anchors'] = anchors
+    exact_slots = f.get('module_slots', [])
+    occupied = {(r.get('owner'), r['slot'], r['page']) for r in exact_slots}
+    f['module_slots'] = [*exact_slots, *(r for r in slots if (r.get('owner'), r['slot'], r['page']) not in occupied)]
+    explicit = {r['ref'] for r in f.get('controller_anchors', [])}
+    f['controller_anchors'] = [*f.get('controller_anchors', []), *(r for r in anchors if r['ref'] not in explicit)]
 
 
 def _indexed_evidence(f):
@@ -294,7 +297,7 @@ def _plan(dig, manifest, base, pipeline, answers=None, picks=None):
     found = plcunits.from_digest(dig, answers, source_bound=True)
     rows = found['units']
     ids = _assign_ids(rows, base, pipeline.get('units', []))
-    revision = _token({'sources': manifest, 'answers': answers})
+    revision = _token({'sources': manifest, 'digest': dig, 'answers': answers})
     questions = list(found['questions'])
     for row in rows:
         row['revision'] = revision
