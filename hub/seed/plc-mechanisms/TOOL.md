@@ -85,3 +85,13 @@ and a matching literal cannot satisfy those gates. The optional structured
 and post-reset rearm. Missing or unknown declarations ask for clarification;
 explicit clearing under a standing fault, issuing a run request at reset or
 resuming a previous run blocks. Declarations never substitute for target tests.
+
+An operator can also pass `--scheme-trace /path/to/stage3-scheme-trace.json`
+with `--inventory`. The trace is pinned to the inventory digest. The drawing,
+native project, input/output binding extract, ST extract and evidence rasters
+are hash-checked; BIND literals, typed pins and pixel bounds are checked locally.
+Linked donor records retain `scheme_trace` in detail, review and applicability.
+Disagreement between the drawing's stop position and the native variable name
+blocks review and applicability. The visual trace is still an observation: the
+server does not independently interpret the drawing raster, establish field
+polarity, resolve ordinary/Z geometry or test the hardwired stop circuit.

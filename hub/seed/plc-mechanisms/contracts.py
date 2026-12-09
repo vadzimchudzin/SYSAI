@@ -135,7 +135,7 @@ def feature_diff(contract, requested):
 
 
 class Catalog:
-    def __init__(self, contracts=None, *, source_files=None, inventory=None):
+    def __init__(self, contracts=None, *, source_files=None, inventory=None, scheme_trace=None):
         """source_files: trusted operator mapping from inventory source ID to local immutable artifact path."""
         if contracts is None:
             bundle = json.loads((HERE / 'catalog.json').read_text(encoding='utf-8'))
@@ -148,6 +148,17 @@ class Catalog:
             from inventory import load_inventory
             self._inventory = load_inventory(inventory)
             contracts = [*contracts, *(v['contract'] for v in self._inventory.values())]
+        if scheme_trace is not None:
+            if inventory is None:
+                raise ValueError('Scheme trace requires its source inventory')
+            from scheme import load_scheme
+            trace = load_scheme(scheme_trace, inventory)
+            refs = set(trace['inventory_refs'])
+            for record in self._inventory.values():
+                if refs.intersection(o['index'] for o in record['source_observations']):
+                    if record['inventory_sha256'] != trace['inventory_sha256']:
+                        raise ValueError('Scheme trace inventory snapshot mismatch')
+                    record['scheme_trace'] = trace
         self._source_files = {i: Path(p) for i, p in (source_files or {}).items()}
         for contract in deepcopy(contracts):
             validate(contract, CONTRACT)
@@ -198,6 +209,12 @@ class Catalog:
         blockers, questions, checks = [], [], []
         if row['status'] != 'reviewed' or not row.get('reviewer') or not row.get('review_reference'):
             questions.append('Obtain a human review of this exact revision with a traceable review reference.')
+        trace = self._inventory.get(key(args), {}).get('scheme_trace')
+        if trace:
+            for conflict in trace['validated_stop_name_conflicts']:
+                blockers.append(f'Drawing/native conflict, page {conflict["page"]}, {conflict["channel"]}: '
+                                f'{conflict["drawing_role"]} vs {conflict["native_variable_name"]}.')
+            questions.extend(gap for sheet in trace['traces'] for gap in sheet['gaps'])
         claims = {}
         hashes = {}
         for evidence in row['evidence']:
@@ -324,4 +341,5 @@ class Catalog:
                 blockers.append(f'Dependency relationship mismatch: {dep}.')
         questions.extend(f'Identify required dependency instance and relationship: {i}.' for i in deps.keys() - seen_deps)
         return self._result(blockers, questions, comparison=diff, contract_status=contract['status'],
-                            evidence_checks=review['evidence_checks'], adapter_verified=False)
+                            evidence_checks=review['evidence_checks'], adapter_verified=False,
+                            **self._observations(args))
