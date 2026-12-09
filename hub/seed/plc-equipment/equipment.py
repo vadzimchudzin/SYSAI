@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from claim_bundle import load_bundle
 from contract import CONFIGURATION, TEXT, check
 
 CATALOG = Path(__file__).resolve().parent.parent / "plc-kit" / "catalog"
@@ -19,7 +20,7 @@ def key(text):
 
 
 class EquipmentCatalog:
-    def __init__(self, catalog_dir=CATALOG, *, claims=()):
+    def __init__(self, catalog_dir=CATALOG, *, claims=(), claim_bundle=None):
         self._models = defaultdict(list)
         self._aliases = defaultdict(list)
         self._families = defaultdict(list)
@@ -52,6 +53,11 @@ class EquipmentCatalog:
                     if row.get("family"):
                         self._families[key(row["family"])].append(card)
         self.revision = hashlib.sha256(":".join(digests).encode()).hexdigest()
+        self.claim_bundle_revision = None
+        if claim_bundle is not None:
+            if self._claims:
+                raise ValueError("Use either a claim bundle or injected claims, not both")
+            self._claims, self.claim_bundle_revision = load_bundle(claim_bundle, self.revision)
 
     def get_equipment(self, model):
         check(model, TEXT, "model")
@@ -62,7 +68,7 @@ class EquipmentCatalog:
         status = ("ambiguous" if len(candidates) > 1 or any(
             c["status"] == "grouped_variant" for c in candidates) else "exact" if cards else
                   "alias" if aliases else "unknown")
-        return {"catalog_revision": self.revision, "status": status, "reason_code": {"unknown": "unknown_sku", "ambiguous": "ambiguous_sku"}.get(status), "card":
+        return {"catalog_revision": self.revision, "claim_bundle_revision": self.claim_bundle_revision, "status": status, "reason_code": {"unknown": "unknown_sku", "ambiguous": "ambiguous_sku"}.get(status), "card":
                 deepcopy(candidates[0]) if status in ("exact", "alias") else None,
                 "candidate_ids": [c["variant_id"] for c in candidates]}
 
@@ -96,7 +102,7 @@ class EquipmentCatalog:
         return {"check": predicate, "status": status, "reason": reason,
                 "claim_ids": [c["claim_id"] for c in applicable],
                 "evidence": deepcopy([{k: c.get(k) for k in ("claim_id", "artifact", "locator",
-                    "publisher", "reviewer", "trust", "status", "value")} for c in applicable])}
+                    "publisher", "reviewer", "trust", "status", "value", "artifact_sha256", "document_revision")} for c in applicable])}
 
     def validate_configuration(self, configuration):
         check(configuration, CONFIGURATION, "configuration")
@@ -137,7 +143,7 @@ class EquipmentCatalog:
         statuses = {x["status"] for x in results}
         status = ("incompatible" if "incompatible" in statuses else
                   "needs_evidence" if "needs_evidence" in statuses else "compatible")
-        return {"catalog_revision": self.revision, "line_id": cfg["line_id"],
+        return {"catalog_revision": self.revision, "claim_bundle_revision": self.claim_bundle_revision, "line_id": cfg["line_id"],
                 "cabinet_id": cfg["cabinet_id"], "environment": cfg["environment"],
                 "language": cfg["language"], "status": status,
                 "approved": status == "compatible", "controller": results[0], "modules": results[1:],
@@ -169,7 +175,7 @@ class EquipmentCatalog:
                     gaps.extend(f"{label}.{item['instance_id']}.{c['check']}" for c in item["checks"]
                                 if c["status"] != "pass")
         eligible = proposed is not None and not gaps
-        return {"catalog_revision": self.revision, "instance_id": instance_id,
+        return {"catalog_revision": self.revision, "claim_bundle_revision": self.claim_bundle_revision, "instance_id": instance_id,
                 "candidate": self.get_equipment(candidate_model), "original_review": original,
                 "proposed_review": proposed, "eligible": eligible,
                 "status": "eligible" if eligible else "blocked", "comparison_checks": comparison_checks,

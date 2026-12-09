@@ -1,16 +1,16 @@
 """The public input contract and its dependency-free runtime validation."""
 
 
-def obj(**properties):
-    return {"type": "object", "properties": properties, "required": list(properties),
+def obj(*, optional=(), **properties):
+    return {"type": "object", "properties": properties, "required": [key for key in properties if key not in optional],
             "additionalProperties": False}
 
 
 TEXT = {"type": "string", "minLength": 1, "maxLength": 128, "pattern": r"\S"}
 LANGUAGE = {"type": "string", "enum": ["LD", "ST"]}
 ENVIRONMENT = {"type": "string", "enum": ["Haiwell Happy", "Machine Expert"]}
-CONTROLLER = obj(instance_id=TEXT, model=TEXT)
-MODULE = obj(instance_id=TEXT, model=TEXT, slot={"type": "integer", "minimum": 1})
+CONTROLLER = obj(optional=("hardware_revision", "firmware"), instance_id=TEXT, model=TEXT, hardware_revision=TEXT, firmware=TEXT)
+MODULE = obj(optional=("hardware_revision", "firmware"), instance_id=TEXT, model=TEXT, hardware_revision=TEXT, firmware=TEXT, slot={"type": "integer", "minimum": 1})
 CONFIGURATION = obj(line_id=TEXT, cabinet_id=TEXT, environment=ENVIRONMENT, language=LANGUAGE,
                     controller=CONTROLLER,
                     modules={"type": "array", "items": MODULE, "maxItems": 128})
@@ -32,8 +32,8 @@ def check(value, schema, path="arguments"):
         raise ValueError(f"{path}: expected one of {schema['enum']}")
     if kind == "object":
         properties = schema["properties"]
-        if set(value) != set(properties):
-            raise ValueError(f"{path}: missing {sorted(set(properties) - set(value))}; "
+        if set(schema["required"]) - set(value) or set(value) - set(properties):
+            raise ValueError(f"{path}: missing {sorted(set(schema["required"]) - set(value))}; "
                              f"unexpected {sorted(set(value) - set(properties))}")
         for key, item in value.items():
             check(item, properties[key], f"{path}.{key}")

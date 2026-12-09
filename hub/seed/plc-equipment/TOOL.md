@@ -75,3 +75,21 @@ unreviewed source, substitution remains blocked and no savings claim is issued.
 Grouped order-code labels are ambiguous, not exact variants; suffixes and
 lookalike characters are never silently rewritten. BOM quantities must be
 represented as explicit instances with slots, not unchecked quantity tokens.
+
+## Local reviewed claims
+
+An operator may start the server with `--claim-bundle /absolute/reviewed.json`.
+It reads the file once, without writing it or following claim artifact URIs.
+Keep the file under operator control and restart after reviewed updates. An
+invalid explicit bundle prevents startup. Bundle format is an object with
+`version: 1`, the exact `catalog_revision` returned by lookup, and `claims`.
+Each record has `claim_id`, `predicate`, `status`, boolean `value`, `scope`,
+`artifact`, `artifact_sha256`, `locator`, `publisher`, `reviewer`,
+`document_revision`, and `trust: "reviewed_primary"`. The digest describes
+an operator-reviewed artifact, not independent verification by the server.
+Scopes contain `catalog_revision`, full `configuration`, and `instance_id`.
+Substitution comparison claims also contain `original_configuration`.
+Both configurations must specify exact `hardware_revision` and `firmware`
+for every instance. Missing or changed versions cannot reuse a claim.
+Responses expose `claim_bundle_revision`, the SHA-256 of the loaded snapshot,
+or null when none was supplied.

@@ -147,6 +147,33 @@ class EquipmentTests(unittest.TestCase):
         self.assertTrue(all(any(c["check"] == "bus" and c["status"] == "unknown" for c in m["checks"])
                             for m in result["modules"]))
 
+    def test_local_bundle_and_exact_firmware_scope(self):
+        from tempfile import TemporaryDirectory
+
+        cfg = configuration()
+        for item in [cfg["controller"], *cfg["modules"]]:
+            item.update(hardware_revision="synthetic-r1", firmware="synthetic-f1")
+        revision = self.catalog.revision
+        claim = dict(claim_id="local-1", predicate="electrical", value=True, status="approved",
+                     artifact="synthetic:manual", artifact_sha256="a" * 64, locator="p. 1",
+                     document_revision="1", reviewer="Reviewer", publisher="Publisher",
+                     trust="reviewed_primary", scope=dict(configuration=cfg, instance_id="cpu",
+                                                           catalog_revision=revision))
+        bundle = dict(version=1, catalog_revision=revision, claims=[claim])
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "reviewed.json"
+            path.write_text(json.dumps(bundle))
+            catalog = EquipmentCatalog(claim_bundle=path)
+            review = catalog.validate_configuration(cfg)
+            self.assertEqual(len(review["claim_bundle_revision"]), 64)
+            self.assertEqual(review["controller"]["checks"][0]["status"], "pass")
+            cfg["controller"]["firmware"] = "changed"
+            self.assertEqual(catalog.validate_configuration(cfg)["controller"]["checks"][0]["status"], "unknown")
+            bundle["claims"].append(claim)
+            path.write_text(json.dumps(bundle))
+            with self.assertRaises(ValueError):
+                EquipmentCatalog(claim_bundle=path)
+
     def test_stdio_discovery_and_calls(self):
         def request(i, method, **params):
             return {"jsonrpc": "2.0", "id": i, "method": method, "params": params}

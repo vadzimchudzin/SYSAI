@@ -1,5 +1,6 @@
 """Read-only PLC equipment MCP over newline-delimited JSON-RPC stdio."""
 
+import argparse
 import json
 import sys
 
@@ -63,7 +64,13 @@ def handle(catalog, msg):
 
 
 def main():
-    catalog = EquipmentCatalog()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--claim-bundle", help="Trusted operator-provisioned v1 JSON snapshot")
+    options = parser.parse_args()
+    try:
+        catalog = EquipmentCatalog(claim_bundle=options.claim_bundle)
+    except (OSError, ValueError) as error:
+        parser.exit(2, f"Cannot load equipment catalog: {error}\n")
     for line in sys.stdin:
         try:
             message = json.loads(line)
