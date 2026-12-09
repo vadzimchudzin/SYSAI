@@ -127,7 +127,7 @@ def test_the_server_answers_in_pages(scheme, tmp_path):
                          capture_output=True, text=True, timeout=120, encoding="utf-8",
                          env={**os.environ, "SYSAI_DRAWING_CACHE": str(tmp_path / "c")}).stdout.splitlines()
     replies = [json.loads(x) for x in out]
-    assert replies[0]["result"]["serverInfo"] == {"name": "drawing-kit", "title": "Схемы и чертежи в PDF", "version": "1.3.0"}
+    assert replies[0]["result"]["serverInfo"] == {"name": "drawing-kit", "title": "Схемы и чертежи в PDF", "version": "1.3.1"}
     assert [t["name"] for t in replies[1]["result"]["tools"]] == TOOLS
     assert len(json.dumps(replies[1]["result"]["tools"], ensure_ascii=False)) < 7000     # the definitions stay small
     data = [json.loads(r["result"]["content"][0]["text"]) for r in replies[2:8]]
@@ -329,3 +329,58 @@ def test_private_bugry_observations_match_ground_truth_without_claiming_cabinets
             assert page in f['parts'][observation['model']]['pages']
             assert observation['ref'] in {r['ref'] for r in f['sheets'][page - 1]['component_refs']}
     assert f['channels'] and f['mechanisms'] and f['inventory_status'] == 'needs_review'
+
+
+def test_mixed_pdf_preserves_explicit_scope_slots_and_sparse_haiwell(tmp_path):
+    def sheet(n, model, io=(), devices=()):
+        return [(900, 790, f'CABINET {n} LINE {n * 10}'), (100, 80, model),
+                (550, 80, 'Electrical equipment installation wiring diagram'), *io, *devices]
+
+    source = tmp_path / 'mixed.pdf'
+    source.write_bytes(_pdf([
+        sheet(1, 'TM241CE40T', [(100, 300, 'I0'), (220, 560, 'Q0')],
+              [(100, 250, '10SQ1'), (220, 610, '10KM1'), (500, 700, '10M1')]),
+        sheet(2, 'T60S0T', [(100, 300, 'X0'), (220, 560, 'Y0')],
+              [(100, 250, '20SQ1'), (220, 610, '20KM1'), (500, 700, '20M1')]),
+        sheet(1, 'Module 2 TM3DQ16TK', [(100, 300, 'Q7')], [(100, 250, '11KM1')]),
+        sheet(1, 'Module 1 TM3DI16', [(100, 300, 'I7')], [(100, 250, '11SQ1'), (500, 700, '11M1')]),
+        sheet(2, 'Module 1 H16DI', [(100, 300, 'X7')], [(100, 250, '21SQ1'), (500, 700, '21M1')]),
+        [(100, 80, 'H16DI'), (100, 300, 'X8')],  # Not scoped by adjacent PDF pages.
+        sheet(1, 'TM3DI16', [(100, 300, 'Y7')]),  # Schneider terminal; no slot label.
+        [(900, 790, 'CABINET 2 LINE 30'), (100, 300, 'X9')],  # Same label, different line.
+    ]))
+    item = drawkit.digest(drawkit.load(str(source)))
+    assert item['sha256'] == drawkit.sha256(str(source))
+    sheets = item['sheets']
+    assert [(s['cabinets'], s['lines']) for s in sheets[:5]] == [
+        ([f'CABINET-{n}'], [str(n * 10)]) for n in (1, 2, 1, 1, 2)]
+    assert (sheets[5]['cabinets'], sheets[5]['lines']) == ([], [])
+    assert [(row['kind'], row['literal'], row['page']) for row in sheets[1]['scope_labels']] == [
+        ('cabinet', 'CABINET 2', 2), ('line', 'LINE 20', 2)]
+    assert [(r['slot'], r['model'], r['page']) for r in item['module_slots']] == [
+        (2, 'TM3DQ16TK', 3), (1, 'TM3DI16', 4), (1, 'H16DI', 5)]
+    assert all(r['literal'] and r['x'] > 0 and r['y'] > 0 for r in item['module_slots'])
+    assert sheets[4]['channel_style_source']['page'] == 2
+    assert {(r['page'], r['channel'], r['device']) for r in item['channels'] if r['channel'].startswith(('X', 'Y'))} == {
+        (2, 'X0', '20SQ1'), (2, 'Y0', '20KM1'), (5, 'X7', '21SQ1')}
+    assert item['inventory_status'] == 'needs_review'
+
+
+def test_conflicting_cpu_conventions_do_not_assign_sparse_terminals(tmp_path):
+    source = tmp_path / 'mixed.pdf'
+    source.write_bytes(_pdf([
+        [(900, 790, 'CABINET 2 LINE 20'), (100, 80, 'T60S0T'), (100, 300, 'X7')],
+        [(900, 790, 'CABINET 2 LINE 20'), (100, 80, 'TM241CE40T'), (100, 300, 'I7')],
+    ]))
+    item = drawkit.digest(drawkit.load(str(source)))
+    assert not any('channel_style_source' in s for s in item['sheets'])
+    assert [(r['page'], r['channel']) for r in item['channels']] == [(2, 'I7')]
+
+
+def test_prior_digest_schema_requires_rescan(scheme):
+    project = scheme.parent.parent
+    digest = drawkit.project_digest(str(project))
+    path = project / drawkit.DIGEST_DIR / drawkit.DIGEST_FILE
+    digest['version'] = drawkit.DIGEST_VERSION - 1
+    path.write_text(json.dumps(digest), encoding='utf-8')
+    assert drawkit.read_digest(str(project)) == {}

@@ -498,16 +498,47 @@ def table(doc: dict, page_no: int) -> list:
 # designator, every channel with what stands on it, every model of hardware named on the sheets — and written into the
 # project (_work/drawing/scheme.json and a table per file). The agent then answers every question of the
 # specification from these files, all kinds of signals at once, and never walks the 60 sheets again.
-DIGEST_VERSION = 2
+DIGEST_VERSION = 3
 DIGEST_DIR = os.path.join('_work', 'drawing')
 DIGEST_FILE = 'scheme.json'
 # a model of hardware as the sheets write it: TM241CE40T, TM3DI32K, T60S0T, H40DI, cMT3072XH, ATV320U15N4B …
 _PART = re.compile(r'^[A-Z]{1,5}\d[A-Z0-9\-/]{2,16}$')
 MAX_PARTS = 300
-_CABINET = re.compile(r"\b(Ш[УКС]|Щ[УС]|ШАУ|ШУН)[ \t\-№]*(\d{1,2}(?:\.\d)?)\b", re.I)
+_CABINET = re.compile(r"\b(?:(CABINET)[ \t\-№:]*(\d+(?:[.-]\d+)*)|"
+                      r"(Ш[УКС]|Щ[УС]|ШАУ|ШУН)[ \t\-№:]*(\d{1,2}(?:\.\d)?))\b(?![.-]\d)", re.I)
+_LINE = re.compile(r"\b(?:LINE|ЛИНИЯ)[ \t\-№:]*(\d+(?:[.-]\d+)*)\b", re.I)
+_SLOT = re.compile(r"\b(?:MODULE|SLOT|МОДУЛЬ|СЛОТ)[ \t\-№:]*(\d+)[ \t:]+([A-Z][A-Z0-9/-]*)\b", re.I)
+# A literal Haiwell CPU model can disambiguate sparse X/Y from terminal names.
+_HAIWELL = re.compile(r"(?:A[BCHLNT]|[CHNT]|KT)\d{2}[SM][02][RT]", re.I)
+_SCHNEIDER = re.compile(r"TM(?:221|241|251|262)[A-Z0-9]+", re.I)
 
-def _cabinets(text):
-    return sorted({f"{m[1].upper()}-{m[2]}" for m in _CABINET.finditer(text)})
+
+def _labels(page, lines):
+    labels = []
+    for row in lines:
+        if row['x'] <= page['width'] * 0.55 or row['y'] <= page['height'] * 0.82:
+            continue
+        for kind, pattern in (('cabinet', _CABINET), ('line', _LINE)):
+            for match in pattern.finditer(row['text']):
+                if kind == 'cabinet':
+                    prefix, number = (match[1], match[2]) if match[1] else (match[3], match[4])
+                    value = f'{prefix.upper()}-{number}'
+                else:
+                    value = match[1]
+                labels.append(dict(kind=kind, value=value, literal=match[0],
+                                   text=row['text'], x=row['x'], y=row['y'], page=page['page']))
+    return labels
+
+
+def _slot_observations(page, lines):
+    for row in lines:
+        for match in _SLOT.finditer(row['text']):
+            slot = int(match[1])
+            model = next(_part_tokens(match[2]), None)
+            if slot > 0 and model:
+                yield dict(slot=slot, model=model, literal=match[0],
+                           x=row['x'], y=row['y'], page=page['page'])
+
 
 def _part_tokens(text):
     for piece in re.split(r'[\s,;()«»"]+', text):
@@ -539,19 +570,47 @@ def digest(doc: dict, rel: str = '') -> dict:
     style = doc.get('style', 'iq')
     channels = []
     observations = []
-    for page, sheet in zip(doc['pages'], sh['sheets']):
-        # A mixed drawing may use different conventions on separate sheets.
-        page_style = 'xy' if style == 'xy' and not any(
-            _CHANNEL.search(w['t'].strip().upper()) for w in page['words']) else channel_style([page])
+    module_slots = []
+    scope_styles = {}
+    contexts = []
+    for page in doc['pages']:
+        lines = lines_of(page, gap=8)
+        labels = _labels(page, lines)
+        cabinets = sorted({r['value'] for r in labels if r['kind'] == 'cabinet'})
+        line_ids = sorted({r['value'] for r in labels if r['kind'] == 'line'})
+        scope = (cabinets[0], tuple(line_ids)) if len(cabinets) == 1 and len(line_ids) <= 1 else None
+        anchors = [(style_id, w) for w in page['words']
+                   for style_id, pattern in (('xy', _HAIWELL), ('iq', _SCHNEIDER))
+                   if pattern.fullmatch(w['t'].strip('():'))]
+        if scope:
+            scope_styles.setdefault(scope, []).extend((page['page'], style_id, w) for style_id, w in anchors)
+        contexts.append((labels, cabinets, line_ids, scope, anchors))
+        module_slots.extend(_slot_observations(page, lines))
+    fallback = style == 'xy' and not any(c[0] for c in contexts)
+    for page, sheet, (labels, cabinets, line_ids, scope, anchors) in zip(doc['pages'], sh['sheets'], contexts):
+        # Sparse labels need evidence. Never transfer the convention across an unlabeled sheet,
+        # or across a cabinet/line boundary, when the file contains explicit scope labels.
+        observed = [(page['page'], style_id, w) for style_id, w in anchors]
+        candidates = scope_styles.get(scope, []) if scope else observed
+        has_iq = any(_CHANNEL.search(w['t'].strip().upper()) for w in page['words'])
+        explicit_styles = {style_id for _, style_id, _ in candidates}
+        support = next(iter(candidates), None) if explicit_styles == {'xy'} and not has_iq else None
+        if explicit_styles == {'iq'} or len(explicit_styles) > 1:
+            page_style = 'iq'
+        else:
+            page_style = 'xy' if support or (fallback and not has_iq) else channel_style([page])
+        if support:
+            source_page, _, word = support
+            sheet['channel_style_source'] = dict(page=source_page, x=word['x'], y=word['y'], literal=word['t'])
+        if labels:
+            sheet['title'] = ' / '.join(dict.fromkeys(filter(None, [sheet['title'], *(r['text'] for r in labels)])))
         pcb = card(page, page_style)
-        title_block = '\n'.join(line['text'] for line in lines_of(page)
-                                if line['x'] > page['width'] * 0.55 and line['y'] > page['height'] * 0.82)
         component_refs = []
         for word in page['words']:
             name = word['t'].strip('()').upper().translate(_LOOKALIKE)
             if re.fullmatch(r'A\d{1,3}(?:\.\d{1,3})?', name):
                 component_refs.append({'ref': name, 'x': word['x'], 'y': word['y']})
-        sheet.update(cabinets=_cabinets(title_block), channel_style=page_style,
+        sheet.update(cabinets=cabinets, lines=line_ids, scope_labels=labels, channel_style=page_style,
                      component_refs=component_refs,
                      channels=len(pcb['channels']), modules=sorted({m['name'] for m in pcb['modules']}))
         for row in channel_map(page, style=page_style):
@@ -564,7 +623,7 @@ def digest(doc: dict, rel: str = '') -> dict:
             'pages': sh['pages'], 'scans': sh['scans'], 'channel_style': style,
             'sheets': sh['sheets'], 'inventory_status': 'needs_review',
             'devices': observations, 'mechanisms': mech, 'with_drive': sum(1 for m in mech if m['drive']),
-            'channels': channels, 'with_device': sum(1 for c in channels if c.get('device')),
+            'channels': channels, 'module_slots': module_slots, 'with_device': sum(1 for c in channels if c.get('device')),
             'modules': sorted({m for r in sh['sheets'] for m in r['modules']}), 'parts': _parts(doc)}
 
 
