@@ -28,10 +28,30 @@ def points(values, size, count):
         raise ValueError('Invalid scheme raster coordinates')
 
 
+def coverage(inventory_digest):
+    """Independent, checked-in operator inventory pin; never derived from a submitted trace."""
+    manifest = _read(Path(__file__).with_name('scheme-coverage.json').read_bytes())
+    if manifest['schema_version'] != 1:
+        raise ValueError('Unsupported scheme coverage manifest')
+    return next((entry for entry in manifest['snapshots'] if entry['inventory_sha256'] == inventory_digest), None)
+
+
 def load_scheme(path, inventory):
     raw = Path(path).read_bytes()
     try:
-        return _load(_read(raw), Path(inventory).read_bytes(), sha256(raw).hexdigest())
+        inventory_raw = Path(inventory).read_bytes()
+        pin = coverage(sha256(inventory_raw).hexdigest())
+        if not pin:
+            raise ValueError('No independent coverage pin for scheme inventory snapshot')
+        result = _load(_read(raw), inventory_raw, sha256(raw).hexdigest())
+        if (sorted(t['page'] for t in result['traces']) != pin['pages'] or
+                result['drawing']['sha256'] != pin['drawing_sha256'] or
+                result['native']['sha256'] != pin['native_sha256'] or
+                result['inventory_refs'] != pin['inventory_refs']):
+            raise ValueError('Scheme coverage does not match required pages, sources and observations')
+        if result['scheme_trace_sha256'] != pin['trace_sha256']:
+            raise ValueError('Scheme trace differs from pinned evidence snapshot')
+        return result
     except (KeyError, TypeError, IndexError, AttributeError, struct.error) as exc:
         raise ValueError(f'Malformed visual trace: {exc}') from exc
 

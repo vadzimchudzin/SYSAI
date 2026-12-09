@@ -95,3 +95,10 @@ Disagreement between the drawing's stop position and the native variable name
 blocks review and applicability. The visual trace is still an observation: the
 server does not independently interpret the drawing raster, establish field
 polarity, resolve ordinary/Z geometry or test the hardwired stop circuit.
+
+`scheme-coverage.json` independently pins the inventory snapshot, native and
+PDF revisions, referenced observations, required drawing pages and exact trace
+SHA-256. A trace cannot declare its own completeness. Omitting a required page
+rejects the trace at startup; omitting the entire trace blocks linked records.
+A new evidence revision requires a separately reviewed coverage manifest update.
+The manifest covers only the named pages, not the entire drawing or project.

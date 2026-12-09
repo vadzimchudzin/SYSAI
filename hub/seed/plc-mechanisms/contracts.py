@@ -148,17 +148,25 @@ class Catalog:
             from inventory import load_inventory
             self._inventory = load_inventory(inventory)
             contracts = [*contracts, *(v['contract'] for v in self._inventory.values())]
-        if scheme_trace is not None:
-            if inventory is None:
-                raise ValueError('Scheme trace requires its source inventory')
-            from scheme import load_scheme
-            trace = load_scheme(scheme_trace, inventory)
-            refs = set(trace['inventory_refs'])
-            for record in self._inventory.values():
-                if refs.intersection(o['index'] for o in record['source_observations']):
-                    if record['inventory_sha256'] != trace['inventory_sha256']:
-                        raise ValueError('Scheme trace inventory snapshot mismatch')
-                    record['scheme_trace'] = trace
+        if scheme_trace is not None and inventory is None:
+            raise ValueError('Scheme trace requires its source inventory')
+        if self._inventory:
+            from scheme import coverage, load_scheme
+            inventory_digest = next(iter(self._inventory.values()))['inventory_sha256']
+            pin = coverage(inventory_digest)
+            trace = load_scheme(scheme_trace, inventory) if scheme_trace is not None else None
+            if pin:
+                refs = set(pin['inventory_refs'])
+                for record in self._inventory.values():
+                    if refs.intersection(o['index'] for o in record['source_observations']):
+                        if trace and inventory_digest != trace['inventory_sha256']:
+                            raise ValueError('Scheme trace inventory snapshot mismatch')
+                        record['scheme_coverage'] = {'status': 'snapshot_matches' if trace else 'required_trace_missing',
+                                                     'required_pages': deepcopy(pin['pages'])}
+                        if trace:
+                            record['scheme_trace'] = trace
+        elif scheme_trace is not None:
+            raise ValueError('Scheme trace requires matching inventory observations')
         self._source_files = {i: Path(p) for i, p in (source_files or {}).items()}
         for contract in deepcopy(contracts):
             validate(contract, CONTRACT)
@@ -209,7 +217,10 @@ class Catalog:
         blockers, questions, checks = [], [], []
         if row['status'] != 'reviewed' or not row.get('reviewer') or not row.get('review_reference'):
             questions.append('Obtain a human review of this exact revision with a traceable review reference.')
-        trace = self._inventory.get(key(args), {}).get('scheme_trace')
+        record = self._inventory.get(key(args), {})
+        trace = record.get('scheme_trace')
+        if record.get('scheme_coverage', {}).get('status') == 'required_trace_missing':
+            blockers.append('Required drawing evidence snapshot is missing; conflicts cannot be excluded.')
         if trace:
             for conflict in trace['validated_stop_name_conflicts']:
                 blockers.append(f'Drawing/native conflict, page {conflict["page"]}, {conflict["channel"]}: '

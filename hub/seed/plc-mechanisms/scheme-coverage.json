@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "snapshots": [
+    {
+      "inventory_sha256": "29a067fd28411075df0fbb9da219a4cbf7b5e1460fbfa550ec4ac787fcda2c11",
+      "inventory_refs": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "trace_sha256": "d1a360134c24a4dd8908c102f626df2288f082c96def9541383eafac96bfdd98",
+      "drawing_sha256": "da47f9abb48b8c48b29114c3731d6e44c13bcf47311292103a5663251dcac058",
+      "native_sha256": "6844562cb48d7da534c645fa435fc9d1ed0e47cdce4b5b0342ced28fd165dc74",
+      "pages": [
+        4,
+        9
+      ]
+    }
+  ]
+}

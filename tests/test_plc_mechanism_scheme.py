@@ -53,7 +53,9 @@ class SchemeTests(unittest.TestCase):
             edits = [('digest mismatch', lambda d: d.update(inventory_sha256='0' * 64)),
                      ('BIND literal mismatch', lambda d: d['traces'][0]['inputs'][0].update(st_literal='false')),
                      ('coordinates', lambda d: d['traces'][0]['inputs'][0].update(channel_px=[-1, 0])),
-                     ('do not cover', lambda d: d.update(contradictions=[]))]
+                     ('do not cover', lambda d: d.update(contradictions=[])),
+                     ('coverage does not match', lambda d: d.update(traces=[d['traces'][1]], contradictions=[])),
+                     ('differs from pinned', lambda d: d.update(scope='Altered narrative'))]
             for message, edit in edits:
                 with self.subTest(message=message):
                     data = json.loads(Path(self.trace).read_bytes())
@@ -61,3 +63,13 @@ class SchemeTests(unittest.TestCase):
                     path.write_text(json.dumps(data))
                     with self.assertRaisesRegex(ValueError, message):
                         load_scheme(path, self.inventory)
+
+    def test_omitting_entire_trace_blocks_linked_donor_record(self):
+        catalog = Catalog(inventory=self.inventory)
+        pin = next({k: c[k] for k in ('family', 'variant', 'revision')}
+                   for c in catalog.call('search', dict(family='noria', features=[]))['candidates']
+                   if c['title'].startswith('Noria_class '))
+        review = catalog.call('review', pin)
+        self.assertEqual(review['status'], 'blocked')
+        self.assertEqual(review['scheme_coverage']['status'], 'required_trace_missing')
+        self.assertIn('conflicts cannot be excluded', ' '.join(review['blockers']))
