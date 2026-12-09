@@ -112,6 +112,42 @@ test('receipt IPC with real stage CLI: isolate units, reject stale hashes and re
   assert.equal(recovered.hmi_allowed, true);
   assert.deepEqual(JSON.parse(fs.readFileSync(stored)), receipt);
   assert.deepEqual(fs.readFileSync(siblingStored), siblingBefore);
+
+  // Desktop hands the entire binding to the stage tool unchanged. Old receipts are not migrated.
+  assert.equal(receipt.binding.version, 2);
+  assert.match(receipt.binding.config_sha256, /^[a-f0-9]{64}$/);
+  assert.ok(Object.hasOwn(receipt.binding, 'style') && Object.hasOwn(receipt.binding, 'language'));
+  const { language, style, config_sha256, ...oldKeys } = receipt.binding;
+  save({ ...receipt, binding: { ...oldKeys, version: 1 } });
+  await assert.rejects(run().invoke('import-plc-verification'), /привязки/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(stored)), receipt);
+
+  const snapshot = path.join(root, 'pipeline.json');
+  const originalPipeline = JSON.parse(fs.readFileSync(snapshot));
+  const change = (fields) => {
+    const draft = structuredClone(originalPipeline);
+    Object.assign(draft.facts.units.find((u) => u.id === receipt.binding.unit), fields);
+    fs.writeFileSync(snapshot, JSON.stringify(draft));
+  };
+  save(receipt);
+  change({ choices: { languages: ['ld'], language_recommended: 'ld', styles: [{ id: 'fixture-inventory-only' }] } });
+  const refreshed = await readStageGates(home, root);
+  assert.deepEqual(refreshed.plc_gates[1].binding, receipt.binding);
+  assert.equal(refreshed.plc_ready, true);
+  assert.equal(await run().invoke('import-plc-verification'), true);
+  const firstReceipt = JSON.parse(siblingBefore);
+  for (const fields of [{ language: firstReceipt.binding.language === 'ld' ? 'st' : 'ld' }, { cabinet: 'renamed cabinet' }]) {
+    const draft = structuredClone(originalPipeline);
+    Object.assign(draft.facts.units.find((u) => u.id === firstReceipt.binding.unit), fields);
+    fs.writeFileSync(snapshot, JSON.stringify(draft));
+    const stale = await readStageGates(home, root);
+    assert.equal(stale.plc_ready, false);
+    assert.deepEqual(stale.plc_gates.map((g) => g.ready), [false, true]);
+    assert.notEqual(stale.plc_gates[0].binding.config_sha256, firstReceipt.binding.config_sha256);
+    save(firstReceipt);
+    await assert.rejects(run().invoke('import-plc-verification'), /привязки/);
+    assert.deepEqual(fs.readFileSync(siblingStored), siblingBefore);
+  }
 });
 
 test('project tidy moves stray files but leaves sibling cabinet verification receipts beside their artifacts', async (t) => {
