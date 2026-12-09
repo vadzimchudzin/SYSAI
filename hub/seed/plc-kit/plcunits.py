@@ -32,7 +32,8 @@ PANEL_PROGRAMS = {'easybuilder': 'EasyBuilder Pro', 'oni': 'ONI Visual Studio'}
 LINK_KINDS = (plclink.OPCUA, plclink.MODBUS_TCP, plclink.MODBUS_RTU)
 ORDERS = ('parallel', 'sequential')   # all units stage by stage, or one unit to the end, then the next
 # `panel` is the model the materials or the engineer named; `panel_program` — the program picked in «Выбор»
-FIELDS = ('id', 'title', 'controller', 'panel', 'language', 'link', 'style', 'cabinet', 'src', 'panel_program')
+FIELDS = ('id', 'title', 'controller', 'panel', 'language', 'link', 'style', 'cabinet', 'src', 'panel_program',
+          'revision', 'line_id', 'cabinet_id', 'spec_revision')
 ID = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,15}$')
 MAX_UNITS = 8
 

@@ -375,7 +375,7 @@ def test_native_path_cannot_name_two_cabinets(tmp_path):
     assert any('другой шкаф' in issue['note'] for issue in status['plc_gates'][0]['issues'])
 
 
-@pytest.mark.parametrize('key', ['revision', 'line_id'])
+@pytest.mark.parametrize('key', ['revision', 'line_id', 'cabinet_id', 'spec_revision'])
 def test_engineering_identifiers_are_retained_and_bound(tmp_path, key):
     update, _ = fixtures(tmp_path, 2)
     status = update('', '', facts={'units': [{'id': 'PLC1', key: 'A2'}]})
@@ -433,3 +433,12 @@ def test_hardware_signature_retains_bus_order_quantity_and_sku_suffix():
     assert signature('TM241CE40R + TM3DQ16T + 2×TM3DI32K') != expected
     assert signature('TM241CE40R + TM3DI32K + TM3DQ16T') != expected
     assert signature('TM241CE40T + 2×TM3DI32K + TM3DQ16T') != expected
+
+
+def test_documented_equipment_identity_round_trips_through_unit_plan(tmp_path):
+    import plcunits
+    identity = dict(line_id='line-1', cabinet_id='cab-A', spec_revision='rev-2')
+    result = plcunits.plan([dict(id='PLC1', controller='TM241CE40R', **identity)])
+    plcstage.update(str(tmp_path), facts=result['facts'])
+    saved = plcstage.read(str(tmp_path))['facts']['units'][0]
+    assert {k: saved[k] for k in identity} == identity

@@ -42,7 +42,7 @@ ORDERS = ('parallel', 'sequential')
 # `panel_program` — the program of the panel picked in the window's menu (the fourth group of «Выбор»); `panel` stays
 # the model the materials or the engineer named.
 UNIT_FIELDS = ('id', 'title', 'controller', 'panel', 'language', 'link', 'style', 'cabinet', 'src', 'program',
-               'panel_program', 'revision', 'line_id')
+               'panel_program', 'revision', 'line_id', 'cabinet_id', 'spec_revision')
 # The scope of a project, chosen when it is created: the whole of it, only the PLC program, only the panel screens.
 # The stages a scope leaves out are skipped: they are not work to do, and a later stage closes without them.
 # No scope written down — the whole project (projects made before the scope existed).
@@ -263,7 +263,7 @@ def _keep_picks(units: list, before: list) -> list:
                     x[k] = was[k]
             if not x.get('choices') and was.get('choices'):
                 x['choices'] = was['choices']
-        for k in ('revision', 'line_id'):
+        for k in ('revision', 'line_id', 'cabinet_id', 'spec_revision'):
             if was and k not in x and k in was:
                 x[k] = was[k]
         # the same processor is the same hardware choice: its modules, found by the schemes on a later pass
@@ -552,7 +552,7 @@ def _verification_config(root, config, identity, multi, ide, controller):
     picked = {key: str(config.get(key) or '').strip() for key in (
         'language', 'style', 'link', 'panel', 'panel_program', 'resolution', 'cabinet', 'src')}
     picked.update(controller=controller, ide=ide)
-    for key in ('revision', 'line_id'):
+    for key in ('revision', 'line_id', 'cabinet_id', 'spec_revision'):
         if config.get(key):
             picked[key] = str(config[key]).strip()
     # An unspecified Machine Expert language remains unselected (projects can contain both ST and LD).
