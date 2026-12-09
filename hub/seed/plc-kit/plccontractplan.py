@@ -19,7 +19,11 @@ active_when: 'active_high' | 'active_low'}. Electrical declarations must
 agree with known point polarity. Active means the policy pin's assertion
 is true: for example, permit means healthy/allowed, stop means stop
 requested, fault means fault present. NC/NO alone does not establish that
-meaning. Physical channel mapping and output polarity remain unresolved.
+meaning. Optional ``binding_semantics`` is a list of closed objects
+{instance, role, assertion: 'active' | 'inactive'}. The exact instance
+and role must bind to an electrical BOOL input above. Absent overrides
+assert on the point's active level. An inactive override asserts on the
+opposite level without changing the point metadata. Physical channel mapping and output polarity remain unresolved.
 
 ``build_draft`` returns qualification_review and a separate draft review
 (issues, purpose and status), plus candidate or None. It never writes files
@@ -83,8 +87,8 @@ def build_draft(plan, executable=None, *, api=None):
 
 def _translate(plan, spec, qualification):
     fields = ('schema_version', 'project_id', 'controllers', 'instances')
-    if isinstance(spec, dict) and 'source_semantics' in spec:
-        fields += ('source_semantics',)
+    if isinstance(spec, dict):
+        fields += tuple(k for k in ('source_semantics', 'binding_semantics') if k in spec)
     gen._object(spec, *fields)
     if type(spec['schema_version']) is not int or spec['schema_version'] != 1 or spec['project_id'] != plan['project_id']:
         raise gen.DraftError('Executable specification must pin this project and schema_version 1')
@@ -113,6 +117,29 @@ def _translate(plan, spec, qualification):
     scopes = {c['controller']: c for c in plan['controllers']}
     controller_ids = {key.lower(): key for key in scopes}
     source = {i['id']: i for i in plan['instances']}
+    overrides = {}
+    if 'binding_semantics' in spec:
+        entries = spec['binding_semantics']
+        if type(entries) is not list:
+            raise gen.DraftError('binding_semantics must be a list')
+        bound = {(i['id'], b['role']): b for i in plan['instances'] for b in i['bindings']}
+        for entry in entries:
+            gen._object(entry, 'instance', 'role', 'assertion')
+            iid, role, assertion = (entry[k] for k in ('instance', 'role', 'assertion'))
+            if not isinstance(iid, str) or not isinstance(role, str) or assertion not in ('active', 'inactive'):
+                raise gen.DraftError('binding_semantics requires exact instance/role strings and active or inactive assertion')
+            key = iid, role
+            if key in overrides:
+                raise gen.DraftError(f'{iid}/{role}: duplicate binding_semantics override')
+            binding = bound.get(key)
+            if binding is None:
+                raise gen.DraftError(f'{iid}/{role}: unknown exact plan binding')
+            point = points[binding['point'].lower()]
+            declaration = (semantics or {}).get(point['id'], {})
+            if (binding['access'], point['direction'], point['plc_type'], declaration.get('kind')) != (
+                    'read', 'input', 'BOOL', 'electrical_level'):
+                raise gen.DraftError(f'{iid}/{role}: binding_semantics requires an electrical BOOL input')
+            overrides[key] = assertion
     project = {'controllers': []}
     controllers, tasks, provenance = {}, {}, {}
     for c in _unique(spec['controllers'], 'id'):
@@ -167,6 +194,7 @@ def _translate(plan, spec, qualification):
             if type(ref) is not dict or ref.keys() not in ({'role'}, {'offline'}):
                 raise gen.DraftError(f'{iid}/{pin}: expected exactly one role or offline reference')
             invert = None
+            use = dict(instance=iid, pin=pin, **ref)
             if 'role' in ref:
                 role = ref['role']
                 b = bindings.get(role)
@@ -198,8 +226,13 @@ def _translate(plan, spec, qualification):
                                  semantics_explicit=declaration is not None,
                                  effective_polarity=declaration['active_when'] if electrical else 'logical_asserted')
                     if electrical:
-                        invert = declaration['active_when'] == 'active_low'
-                    image['inverted'] = invert is True
+                        point_invert = declaration['active_when'] == 'active_low'
+                        assertion = overrides.get((iid, role), 'active')
+                        invert = point_invert ^ (assertion == 'inactive')
+                        use.update(assertion=assertion, assertion_explicit=(iid, role) in overrides,
+                                   effective_polarity='active_low' if invert else 'active_high', inverted=invert)
+                    # Signal-level fields describe the point default, not its uses.
+                    image['inverted'] = electrical and point_invert
                 else:
                     image['polarity_mapping'] = 'not_implemented'
             else:
@@ -213,7 +246,7 @@ def _translate(plan, spec, qualification):
             previous = signals.setdefault(symbol.lower(), dict(**signal, uses=[]))
             if any(previous[k] != v for k, v in signal.items()):
                 raise gen.DraftError(f'{iid}/{pin}: conflicting logical port {symbol}')
-            previous['uses'].append(dict(instance=iid, pin=pin, **ref))
+            previous['uses'].append(use)
             return dict(symbol=symbol, invert=invert) if invert is not None else symbol
 
         fixed = dict(gen._FIXED)

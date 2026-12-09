@@ -128,6 +128,58 @@ class BridgeTests(unittest.TestCase):
         declarations['Belt_Permit'] = dict(kind='electrical_level', active_when='active_low')
         self.blocked('contradictory logical bindings')
 
+    def test_shared_nc_contact_stop_and_healthy_permit(self):
+        declarations = self.explicit_semantics()
+        row = self.plan['instances'][0]
+        row['bindings'][1]['point'] = 'Belt_Permit'
+        point = next(p for p in self.plan['points'] if p['id'] == 'Belt_Permit')
+        point['polarity'] = 'low'
+        for role in self.api[1].roles['Belt']:
+            if role['id'] in ('Stop', 'Permit'):
+                role['polarity'] = 'low'
+        del declarations['Belt_Stop']
+        declarations['Belt_Permit'] = dict(kind='electrical_level', active_when='active_low')
+        override = dict(instance='Belt', role='Permit', assertion='inactive')
+        self.spec['binding_semantics'] = [override]
+        report = self.build()
+        self.assertEqual('draft_candidate', report['review']['status'], report['review']['issues'])
+        candidate = report['candidate']
+        project = candidate['project']
+        inputs = project['controllers'][0]['tasks'][0]['instances'][0]['inputs']
+        stop, permit = inputs['stops']['local'], inputs['permits']['enable']
+        self.assertEqual(stop['symbol'], permit['symbol'])
+        self.assertTrue(stop['invert'])
+        self.assertFalse(permit['invert'])
+        for level in (False, True):
+            self.assertEqual((not level, level), (level ^ stop['invert'], level ^ permit['invert']))
+        text = plccontractgen.render(project)['CtrlA/Programs/Main0.st'].decode()
+        self.assertIn('StopAsserted := (NOT ContractInputs.' + stop['symbol'], text)
+        self.assertIn('Permitted := (ContractInputs.' + permit['symbol'], text)
+        provenance = candidate['provenance']['CtrlA']['signals'][stop['symbol'].lower()]
+        self.assertEqual('unresolved', provenance['physical_mapping'])
+        self.assertEqual([('active_low', False), ('active_high', True)],
+                         [(u['effective_polarity'], u['assertion_explicit']) for u in provenance['uses']])
+        override['assertion'] = 'active'
+        self.blocked('contradictory logical bindings')
+
+    def test_binding_semantics_rejects_invalid_or_ambiguous_overrides(self):
+        declarations = self.explicit_semantics()
+        override = dict(instance='Belt', role='Stop', assertion='inactive')
+        cases = [([override], 'requires an electrical BOOL input'),
+                 ([override | {'instance': 'belt'}], 'unknown exact plan binding'),
+                 ([override | {'role': 'Missing'}], 'unknown exact plan binding'),
+                 ([override | {'role': 'Drive'}], 'requires an electrical BOOL input'),
+                 ([override | {'assertion': 'NC'}], 'active or inactive assertion'),
+                 ([override | {'point': 'Belt_Stop'}], 'Expected exactly these fields'),
+                 ({}, 'must be a list')]
+        for entries, error in cases:
+            with self.subTest(entries=entries):
+                self.spec['binding_semantics'] = entries
+                self.blocked(error)
+        declarations['Belt_Stop'] = dict(kind='electrical_level', active_when='active_high')
+        self.spec['binding_semantics'] = [override, override]
+        self.blocked('duplicate binding_semantics override')
+
     def test_legacy_review_unchanged(self):
         expected = plcmechanisms.review(self.plan, api=self.api)
         report = plccontractplan.build_draft(self.plan, api=self.api)
