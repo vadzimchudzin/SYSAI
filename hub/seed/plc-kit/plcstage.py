@@ -617,6 +617,7 @@ def _readiness(project_dir, data, builds):
             spec_rel = os.path.relpath(spec_path, project_dir).replace(os.sep, '/')
             spec_hash = plcrecord.sha256_of(spec_path)
             spec = plcspec.load(spec_path)
+            plcspec.require_source_ownership(project_dir, identity, spec)
             if not plcspec.check(spec)['summary']['complete']:
                 raise plcspec.SpecError('спецификация неполная')
             if plcrecord.sha256_of(spec_path) != spec_hash:

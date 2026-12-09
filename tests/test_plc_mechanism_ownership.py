@@ -134,3 +134,41 @@ def test_duplicate_locators_do_not_hide_conflicting_roles_or_position():
     assert (found['id'], found['mechanism_id']) == (signal['id'], '')
     q, = conflicted['questions']
     assert q['key'].startswith('signal-label-conflict:') and q['choices'] == []
+
+
+def test_specs_bind_per_unit_and_stay_stale_after_reverting_an_ownership_change(tmp_path):
+    import plcspec
+    from test_plc_intake_backend import _source, _mixed
+    _source(tmp_path, _mixed())
+    digest = plcintake._digest(tmp_path, plcintake._manifest(tmp_path))
+    digest['files'][0]['wiring_rows'] = [_row(caption='Printed system power')]
+    (tmp_path / '_work/drawing/scheme.json').write_text(json.dumps(digest))
+    state = plcintake.start(tmp_path, prepared=True)
+    a, b = (u['id'] for u in state['units'])
+    owner, = state['mechanism_ownership']['questions']
+    state = plcintake.clarify(tmp_path, owner['unit'], state['snapshot'], {'question': owner['key'], 'answer': a})
+    system, = state['mechanism_ownership']['questions']
+    draft = {'mechanisms': [], 'signals': []}
+    def confirm(current):
+        return plcintake.clarify(tmp_path, system['unit'], current['snapshot'],
+                                 {'question': system['key'], 'answer': 'not_mechanism'})
+    state = confirm(state)
+    spec_a = plcspec.stamp_source_ownership(tmp_path, a, draft)
+    spec_b = plcspec.stamp_source_ownership(tmp_path, b, draft)
+    assert 'source_ownership' not in draft
+    with pytest.raises(plcspec.SpecError, match='не соответствует'):
+        plcspec.require_source_ownership(tmp_path, b, spec_a)
+    with pytest.raises(plcspec.SpecError, match='не соответствует'):
+        plcspec.require_source_ownership(tmp_path, a, draft)
+    reopened = plcintake.clarify(tmp_path, a, state['snapshot'], {'question': system['key'], 'answer': None})
+    with pytest.raises(plcspec.SpecError, match='неподтверждённые'):
+        plcspec.require_source_ownership(tmp_path, a, spec_a)
+    new = confirm(reopened)
+    assert new == plcintake.read(tmp_path)
+    assert state['snapshot'] != new['snapshot']
+    with pytest.raises(plcspec.SpecError, match='не соответствует'):
+        plcspec.require_source_ownership(tmp_path, a, spec_a)
+    with pytest.raises(plcspec.SpecError, match='нельзя обновлять'):
+        plcspec.stamp_source_ownership(tmp_path, a, spec_a)
+    plcspec.require_source_ownership(tmp_path, b, spec_b)
+    plcspec.require_source_ownership(tmp_path, a, plcspec.stamp_source_ownership(tmp_path, a, draft))

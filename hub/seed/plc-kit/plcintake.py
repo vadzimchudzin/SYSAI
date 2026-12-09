@@ -293,19 +293,15 @@ def read(project_dir):
         return _project(data, bool(data and (data['version'] != VERSION or _manifest(root) != data['manifest'])))
 
 
-def require_ownership_ready(project_dir, unit=None):
-    """Guard existing intake-owned projects without changing state or acquiring the pipeline lock.
-
-    Legacy projects with no intake state retain their existing stage rules.
-    """
+def _checked_ownership(project_dir, unit):
     root = _root(project_dir)
     data = _load(root)
     if data is None:
-        return
-    uid = str(unit or '').upper()
-    known = {row['id'].upper() for row in data.get('units', [])}
-    if uid and uid not in known:
-        return
+        return []
+    uid = str(unit or '').strip().upper()
+    owned = [row for row in data.get('units', []) if not uid or row['id'].upper() == uid]
+    if uid and not owned:
+        return []
     if data['version'] != VERSION or _manifest(root) != data['manifest']:
         raise IntakeError('источники принадлежности механизмов устарели; повторите разбор документов')
     ownership = data['mechanism_ownership']
@@ -313,6 +309,26 @@ def require_ownership_ready(project_dir, unit=None):
     if any(not uid or q['unit'].upper() in ('', uid) or q['subject'] in unowned
            for q in ownership['questions']):
         raise IntakeError('есть неподтверждённые привязки механизмов или сигналов к PLC')
+    return owned
+
+
+def require_ownership_ready(project_dir, unit=None):
+    """Guard intake-owned projects; legacy projects keep their existing stage rules."""
+    _checked_ownership(project_dir, unit)
+
+
+def ownership_revision(project_dir, unit=None):
+    """Return the current source-owner binding for one ready unit, or None for legacy."""
+    owned = _checked_ownership(project_dir, unit)
+    if not owned:
+        return None
+    if len(owned) != 1:
+        raise IntakeError('укажите PLC для привязки спецификации к источникам')
+    row = owned[0]
+    revision = row.get('evidence', {}).get('mechanism_ownership', {}).get('revision')
+    if not revision:
+        raise IntakeError('нет актуальной ревизии принадлежности; повторите разбор документов')
+    return {'unit': row['id'], 'revision': revision}
 
 
 def _plan(dig, manifest, base, pipeline, answers=None, picks=None, ownership_answers=None):
@@ -326,17 +342,25 @@ def _plan(dig, manifest, base, pipeline, answers=None, picks=None, ownership_ans
     questions = list(found['questions'])
     ownership = plcownership.project(dig['files'], rows, ownership_answers)
     questions.extend(ownership['questions'])
+    previous = {r['id']: r for r in (base or {}).get('units', [])}
     for row in rows:
         uid = row['id']
         local = [q for q in ownership['questions'] if q['unit'] == uid]
         row['intake_questions'].extend({k: q[k] for k in ('key', 'unit', 'question')} for q in local)
         inputs = [s for s in ownership['signals'] if s['unit'] == uid]
+        mechanisms = [m for m in ownership['mechanisms'] if m['unit'] == uid]
+        pick = picks.get(uid, {})
+        fingerprint = _token([manifest, row['evidence']['controller'], pick.get('ownership'),
+                              inputs, mechanisms, [q['key'] for q in local]])
+        prior = previous.get(uid, {}).get('evidence', {}).get('mechanism_ownership', {})
+        # Chain real changes so an old specification cannot become current again after reverting an edit.
+        ownership_revision = (prior['revision'] if prior.get('fingerprint') == fingerprint else
+                              _token([prior.get('revision', ''), fingerprint]))
         row['evidence']['mechanism_ownership'] = {
-            'signal_ids': [s['id'] for s in inputs],
-            'mechanism_ids': [m['id'] for m in ownership['mechanisms'] if m['unit'] == uid],
+            'signal_ids': [s['id'] for s in inputs], 'mechanism_ids': [m['id'] for m in mechanisms],
+            'revision': ownership_revision, 'fingerprint': fingerprint,
         }
-        pick = picks.get(row['id'], {})
-        row['revision'] = _token([revision, pick.get('ide', ''), pick.get('ownership'), inputs, [q['key'] for q in local]])
+        row['revision'] = _token([revision, pick.get('ide', ''), ownership_revision])
         if mapping := pick.get('ownership'):
             row.update(cabinet_id=mapping['cabinet_id'], cabinet=mapping['cabinet_id'], line_id=mapping['line_id'])
             row['evidence']['ownership'] = mapping

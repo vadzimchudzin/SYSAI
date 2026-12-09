@@ -196,6 +196,32 @@ def load(file: str) -> dict:
     return data
 
 
+def _source_binding(project_dir, unit):
+    # Lazy import: intake reads pipeline state, which in turn uses plcspec.
+    import plcintake
+    try:
+        return plcintake.ownership_revision(project_dir, unit)
+    except (plcintake.IntakeError, OSError, KeyError) as exc:
+        raise SpecError(str(exc)) from exc
+
+
+def stamp_source_ownership(project_dir, unit, spec):
+    """Bind a newly authored spec to the current PLC source ownership, without mutating it."""
+    binding = _source_binding(project_dir, unit)
+    if 'source_ownership' in spec and spec['source_ownership'] != binding:
+        raise SpecError('нельзя обновлять отметку устаревшей спецификации; пересоздайте её по текущим источникам')
+    return dict(spec, source_ownership=binding) if binding else dict(spec)
+
+
+def require_source_ownership(project_dir, unit, spec):
+    """Reject unstamped, cross-unit, or stale specifications for intake-owned PLCs."""
+    binding = _source_binding(project_dir, unit)
+    if binding is not None and spec.get('source_ownership') != binding:
+        raise SpecError('спецификация не соответствует текущей ревизии принадлежности механизмов этого PLC')
+    if binding is None and 'source_ownership' in spec:
+        raise SpecError('для отмеченной спецификации отсутствуют данные принадлежности механизмов этого PLC')
+
+
 def _role(item) -> str:
     """The name of a signal of a kind: «level:INT» (a signal that is a number) → «level»."""
     return str(item).partition(':')[0].strip()
