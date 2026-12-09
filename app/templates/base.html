@@ -7,7 +7,7 @@
 {% set nav_cookie = request.cookies.get('sysai_nav') %}
 {% set nav_open = (nav_cookie if nav_cookie else 'work').split('.') %}
 {% set on_work = path.startswith('/meetings') or path.startswith('/progress') or path.startswith('/calendar') or path.startswith('/reminders') or path == '/app/new' %}
-{% set on_company = path.startswith('/employees') or path.startswith('/departments') or path.startswith('/entities') or path.startswith('/documents') or path.startswith('/tables') %}
+{% set on_company = path.startswith('/employees') or path.startswith('/departments') or path.startswith('/organization') or path.startswith('/entities') or path.startswith('/documents') or path.startswith('/tables') %}
 {% set on_ai = path.startswith('/skills') or path.startswith('/memory') or path == '/ai' or (path.startswith('/agents/spend') and not net_on) %}
 {% set on_net = path.startswith('/agents') or path.startswith('/hub') or path.startswith('/files') %}
 {% set on_admin = path.startswith('/admin') or path.startswith('/integrations') or path.startswith('/settings') %}
@@ -17,7 +17,7 @@
       <button type="button" class="nav-head" data-nav-toggle aria-expanded="{{ 'true' if open else 'false' }}">{{ icon('chev') }}<span class="nav-head-t">{{ label }}</span>{% if badge %}<span class="pill red nav-badge" title="Ждут решения">{{ badge }}</span>{% endif %}</button>
       <div class="nav-items">{{ caller() }}</div>
     </div>{% endmacro %}
-<body class="{{ 'org-map-page' if is_org_map else '' }}"><div class="aura soft" aria-hidden="true"><i></i><i></i><i></i></div>
+<body class="{{ 'org-map-page' if is_org_map else '' }} {{ 'org-layout' if path == '/organization' else '' }}"><div class="aura soft" aria-hidden="true"><i></i><i></i><i></i></div>
 <div class="shell {{ 'map-fullscreen-shell' if is_org_map else '' }}">
   <aside class="side" id="side">
     <a href="/app" class="side-logo" title="SYSAI">{{ logo('md') }}</a>
@@ -35,6 +35,7 @@
     {% if boss %}
     {% call group('company', 'Компания', on_company, nav_open) %}
       {{ nav('/employees', 'users', 'Сотрудники', path.startswith('/employees') or path.startswith('/departments')) }}
+      {{ nav('/organization', 'users', 'Оргструктура', path == '/organization') }}
       {{ nav('/entities', 'building', 'Объекты и клиенты', path.startswith('/entities')) }}
       {{ nav('/documents', 'doc', 'Документы', path.startswith('/documents')) }}
       {{ nav('/tables', 'table', 'Таблицы', path.startswith('/tables')) }}

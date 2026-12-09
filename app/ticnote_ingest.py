@@ -61,7 +61,9 @@ def candidates(nodes: list[dict], enabled_at_ms: int) -> list[dict]:
     """Ready device recordings that reached the TicNote cloud after the mode was switched on, oldest first."""
     out = []
     for node in nodes:
-        if str(node.get("fileType") or "") != "recording_file" or not ticnote.is_ready_recording(node):
+        # Keep the importer aligned with the TicNote client: device recordings and
+        # recordings uploaded into TicNote are both audio inputs for this pipeline.
+        if not ticnote.is_ready_recording(node):
             continue
         if not node.get("id"):
             continue

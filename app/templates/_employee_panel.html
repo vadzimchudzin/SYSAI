@@ -93,8 +93,15 @@
     <p class="small muted">Аудио зашифровано в БД. Срок хранения — 180 дней либо до отзыва или удаления совещания. Точность идентификации не калибрована.</p>
     <form method="post" action="/employees/{{ e.id }}/voice-sample/delete" onsubmit="return confirm('Отозвать все образцы и голосовые признаки сотрудника?')"><button class="btn sm danger">Отозвать все образцы и признаки</button></form>
     {% else %}
-    <p class="small muted">Образцов пока нет. Их добавляют со страницы совещания кнопкой «Выбрать образец голоса вручную»: прослушайте фрагмент и подтвердите, кто говорит. Для готового профиля нужны записи минимум с {{ v.need }} разных совещаний.</p>
+    <p class="small muted">Образцов пока нет. Их можно добавить со страницы совещания или загрузить короткую запись ниже. Для надёжного профиля нужны разные записи минимум с {{ v.need }} источников.</p>
     {% endif %}
+    <form method="post" action="/employees/{{ e.id }}/voice-samples/upload" enctype="multipart/form-data" class="voice-profile-form">
+      <label class="small">Загрузить образец голоса (WAV, MP3, M4A, OGG, WEBM; до 25 МБ)
+        <input type="file" name="sample" accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm" required></label>
+      <p class="small muted">Берём первые 30 секунд; нужно хотя бы 5 секунд чистой речи. Зашифрованное аудио хранится до 180 дней. Для признаков оно обрабатывается локально или отправляется подключённому сервису голосов.</p>
+      <label class="small"><input type="checkbox" name="consent" value="yes" required> Сотрудник согласился на хранение и обработку голоса для распознавания.</label>
+      <button class="btn sm" type="submit">Загрузить образец</button>
+    </form>
   </section>
   {% endif %}
   <footer class="emp-panel-foot">
