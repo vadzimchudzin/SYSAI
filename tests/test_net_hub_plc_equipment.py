@@ -115,6 +115,12 @@ def test_plc_equipment_hub_delivery(client, net_agent, tmp_path, monkeypatch):
                  artifact="synthetic:manual", artifact_sha256="a" * 64, locator="p. 1", document_revision="1",
                  reviewer="Fixture reviewer", publisher="Fixture publisher", trust="reviewed_primary",
                  scope=dict(configuration=configuration, instance_id="cpu", catalog_revision=baseline["catalog_revision"]))
+    raw = b"Synthetic manual for installed MCP fixture"
+    digest = hashlib.sha256(raw).hexdigest()
+    claim["artifact_sha256"] = digest
+    store = bundle.with_name(bundle.name + ".artifacts")
+    store.mkdir()
+    (store / digest).write_bytes(raw)
     bundle.write_text(json.dumps({"version": 1, "catalog_revision": baseline["catalog_revision"], "claims": [claim]}),
                       encoding="utf-8")
     with_bundle, reviewed = run_mcp("--claim-bundle", str(bundle))

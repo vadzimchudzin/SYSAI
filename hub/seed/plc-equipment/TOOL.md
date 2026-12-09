@@ -89,8 +89,14 @@ invalid explicit bundle prevents startup. Bundle format is an object with
 `version: 1`, the exact `catalog_revision` returned by lookup, and `claims`.
 Each record has `claim_id`, `predicate`, `status`, typed `value`, `scope`,
 `artifact`, `artifact_sha256`, `locator`, `publisher`, `reviewer`,
-`document_revision`, and `trust: "reviewed_primary"`. The digest describes
-an operator-reviewed artifact, not independent verification by the server.
+`document_revision`, and `trust: "reviewed_primary"`. Provision each reviewed primary artifact next to
+its bundle as `<bundle filename>.artifacts/<lowercase SHA-256>`. The server hashes
+these local bytes at startup (nonempty ordinary files, up to 32 MiB each); it does
+not follow artifact URIs or symlinks. Every passing reviewed predicate, including
+legacy diagnostics and price comparisons, needs matching bytes. Absent or
+mismatched bytes cannot establish evidence. A digest verifies byte integrity,
+not publisher identity, approval authority, or whether the claim is correct.
+Keep the bundle and artifact store independently reviewed and operator-controlled.
 Except for `io_inventory`, scopes contain `catalog_revision`, full
 `configuration`, and `instance_id`.
 Substitution comparison claims also contain `original_configuration`.

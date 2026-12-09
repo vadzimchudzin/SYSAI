@@ -1,5 +1,6 @@
 """Local equipment MCP contract tests, including stdio process discovery."""
 import copy
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -17,6 +18,14 @@ def configuration():
             "controller": {"model": "TM241C24R", "instance_id": "cpu"},
             "modules": [{"model": "TM3DI32K", "instance_id": "m1", "slot": 1},
                         {"model": "TM3DI32K", "instance_id": "m2", "slot": 2}]}
+
+
+def pin_artifact(bundle, raw):
+    store = bundle.with_name(bundle.name + ".artifacts")
+    store.mkdir(exist_ok=True)
+    digest = hashlib.sha256(raw).hexdigest()
+    (store / digest).write_bytes(raw)
+    return digest
 
 
 class EquipmentTests(unittest.TestCase):
@@ -133,7 +142,10 @@ class EquipmentTests(unittest.TestCase):
             draft["modules"][0].update(model="SB16", hardware_revision="candidate-r", firmware="candidate-f")
             revision = EquipmentCatalog(root).revision
             claims = []
-            provenance = dict(artifact="fixture:independent-reviewed-source", artifact_sha256="a" * 64,
+            bundle = root / "reviewed.json"
+            raw = b"Synthetic independently reviewed artifact bytes"
+            digest = pin_artifact(bundle, raw)
+            provenance = dict(artifact="fixture:independent-reviewed-source", artifact_sha256=digest,
                               locator="sheet 1", publisher="Fixture publisher", reviewer="Fixture reviewer",
                               document_revision="1", trust="reviewed_primary")
 
@@ -142,7 +154,6 @@ class EquipmentTests(unittest.TestCase):
                                    status="approved", value=copy.deepcopy(value), scope=copy.deepcopy(scope)))
 
             def catalog(records):
-                bundle = root / "reviewed.json"
                 bundle.write_text(json.dumps(dict(version=1, catalog_revision=revision, claims=records)))
                 return EquipmentCatalog(root, claim_bundle=bundle)
 
@@ -280,9 +291,32 @@ class EquipmentTests(unittest.TestCase):
                                           proposed=dict(currency="EUR", total_minor=7000, timestamp="2026-01-01T00:00:00Z")),
                 comparison_scope)
             self.assertEqual(compare(claims)["cost_comparison"]["delta_minor"], 3000)
+            unpinned_quote = copy.deepcopy(claims)
+            unpinned_quote[-1]["artifact_sha256"] = "b" * 64
+            priced = compare(unpinned_quote)
+            self.assertTrue(priced["eligible"])
+            self.assertEqual(priced["cost_status"], "unknown")
+            self.assertIsNone(priced["cost_comparison"])
             self.assertIsNone(compare(claims)["savings_claim"])
             self.assertEqual(compare(claims, erased)["cost_status"], "unknown")
 
+            for wrong_bytes in (None, b"wrong bytes"):
+                with self.subTest(wrong_artifact=wrong_bytes):
+                    source = bundle.with_name(bundle.name + ".artifacts") / digest
+                    if wrong_bytes is None:
+                        source.unlink()
+                    else:
+                        source.write_bytes(wrong_bytes)
+                    unpinned = compare(claims)
+                    self.assertFalse(unpinned["eligible"])
+                    self.assertEqual(unpinned["cost_status"], "unknown")
+                    self.assertEqual(unpinned["original_review"]["io_completeness"], "unknown")
+                    self.assertEqual(unpinned["original_review"]["status"], "needs_evidence")
+                    self.assertTrue(all(c["status"] == "unknown" for c in unpinned["comparison_checks"]))
+                    self.assertTrue(all(c["status"] == "unknown" for item in (
+                        unpinned["original_review"]["controller"], *unpinned["original_review"]["modules"])
+                        for c in item["checks"]))
+            pin_artifact(bundle, raw)
             add("io_inventory", dict(points=[], reserves=[]), inventory_scope)
             disputed = catalog(claims).validate_configuration(cfg)
             self.assertEqual(disputed["status"], "incompatible")
@@ -303,7 +337,8 @@ class EquipmentTests(unittest.TestCase):
         self.assertFalse(review["approved"])
         self.assertEqual(review["status"], "needs_evidence")
         self.assertEqual(review["controller"]["status"], "needs_evidence")
-        self.assertTrue(all(c["basis"] == "reviewed_claim" for c in review["controller"]["checks"]))
+        self.assertTrue(all(c["basis"] == "reviewed_claim" and c["status"] == "unknown"
+                            for c in review["controller"]["checks"]))
         self.assertEqual(review["physical_checks"][0]["status"], "unknown")
 
     def test_audit_regressions(self):
@@ -338,6 +373,7 @@ class EquipmentTests(unittest.TestCase):
         bundle = dict(version=1, catalog_revision=revision, claims=[claim])
         with TemporaryDirectory() as directory:
             path = Path(directory) / "reviewed.json"
+            claim["artifact_sha256"] = pin_artifact(path, b"Synthetic electrical manual")
             path.write_text(json.dumps(bundle))
             catalog = EquipmentCatalog(claim_bundle=path)
             review = catalog.validate_configuration(cfg)
@@ -408,6 +444,7 @@ class EquipmentTests(unittest.TestCase):
             bundle = Path(directory) / "bundle.json"
             for record in records:
                 with self.subTest(status=record["status"], scope=record["scope"]):
+                    record["artifact_sha256"] = pin_artifact(bundle, b"Synthetic independently scoped spec")
                     bundle.write_text(json.dumps(dict(version=1, catalog_revision=self.catalog.revision, claims=[record])))
                     review = EquipmentCatalog(claim_bundle=bundle).validate_configuration(cfg)
                     self.assertFalse(review["approved"])

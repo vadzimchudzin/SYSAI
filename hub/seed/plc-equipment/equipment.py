@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from physical import evaluate, io_completeness
-from claim_bundle import has_provenance, load_bundle
+from claim_bundle import has_provenance, load_bundle, pinned_digests
 from contract import CONFIGURATION, COVERAGE, IO_INVENTORY, IO_SCOPE_FIELDS, NOT_APPLICABLE, TEXT, check
 
 CATALOG = Path(__file__).resolve().parent.parent / "plc-kit" / "catalog"
@@ -69,10 +69,12 @@ class EquipmentCatalog:
                         self._families[key(row["family"])].append(card)
         self.revision = hashlib.sha256(":".join(digests).encode()).hexdigest()
         self.claim_bundle_revision = None
+        self._pinned_digests = frozenset()
         if claim_bundle is not None:
             if self._claims:
                 raise ValueError("Use either a claim bundle or injected claims, not both")
             self._claims, self.claim_bundle_revision = load_bundle(claim_bundle, self.revision)
+            self._pinned_digests = pinned_digests(claim_bundle, self._claims)
 
     def get_equipment(self, model):
         check(model, TEXT, "model")
@@ -100,23 +102,24 @@ class EquipmentCatalog:
                   "approved": False} for _, c in sorted(by_id.items())]
         return {**result, "status": "family_hint" if hints else "unknown", "hints": hints[:50]}
 
+    def _is_pinned(self, record):
+        return has_provenance(record) and record["artifact_sha256"] in self._pinned_digests
+
     def _facts(self, context, predicate):
         records = [c for c in self._claims if c["scope"] == context and c["predicate"] == predicate
                    and c["status"] in ("approved", "conflicted") and has_provenance(c)]
         values = {json.dumps(c["value"], sort_keys=True) for c in records}
         blocked = any(c["status"] == "conflicted" for c in records) or len(values) > 1
-        return (records[0]["value"] if records and not blocked else None), blocked, [c["claim_id"] for c in records]
+        return (records[0]["value"] if not blocked and any(map(self._is_pinned, records)) else None), blocked, [
+            c["claim_id"] for c in records]
 
-    def _evidence(self, context, predicate, *, require_provenance=False):
+    def _evidence(self, context, predicate):
         # Claims are server-side reviewed records only; the MCP caller supplies no evidence.
         applicable = [c for c in self._claims if c["scope"] == context and c["predicate"] == predicate
                       and c["status"] in ("approved", "conflicted")]
         values = {json.dumps(c["value"], sort_keys=True, allow_nan=False) for c in applicable}
         conflict = len(values) > 1 or any(c["status"] == "conflicted" for c in applicable)
-        reviewed = [c for c in applicable if all(isinstance(c.get(k), str) and c[k].strip()
-                    for k in ("artifact", "locator", "publisher", "reviewer"))
-                    and c.get("trust") == "reviewed_primary"
-                    and (not require_provenance or has_provenance(c))]
+        reviewed = [c for c in applicable if self._is_pinned(c)]
         passed = not conflict and bool(reviewed) and all(c["value"] is True for c in applicable)
         rejected = not conflict and bool(reviewed) and all(c["value"] is False for c in applicable)
         status = "conflict" if conflict else "pass" if passed else "incompatible" if rejected else "unknown"
@@ -238,7 +241,7 @@ class EquipmentCatalog:
             proposed = self.validate_configuration(draft)
             context = {"configuration": draft, "original_configuration": configuration,
                        "instance_id": instance_id, "catalog_revision": self.revision}
-            comparison_checks = [self._evidence(context, predicate, require_provenance=True)
+            comparison_checks = [self._evidence(context, predicate)
                                  for predicate in ("channel_requirements_and_reserve", "wiring_and_address_mapping")]
             gaps.extend(check["check"] for check in comparison_checks if check["status"] != "pass")
             if not configuration.get("requirements"):

@@ -7,6 +7,7 @@ import re
 from contract import CONFIGURATION, COVERAGE, FACTS, NOT_APPLICABLE, QUOTE, IO_INVENTORY, IO_SCOPE, check, obj
 
 LIMIT = 4 * 1024 * 1024
+ARTIFACT_LIMIT = 32 * 1024 * 1024
 PREDICATES = {"electrical", "bus", "power", "safety", "channel_requirements_and_reserve",
               "wiring_and_address_mapping", "physical_facts", "substitution_cost", "io_inventory"}
 PREDICATES.update(COVERAGE)
@@ -80,3 +81,24 @@ def load_bundle(path, catalog_revision):
             if any(not {"hardware_revision", "firmware"} <= i.keys() for i in equipment):
                 raise ValueError("Claims require exact hardware revision and firmware on every instance")
     return bundle["claims"], hashlib.sha256(raw).hexdigest()
+
+
+def pinned_digests(bundle_path, claims):
+    """Check the operator's local immutable artifact store at snapshot load time."""
+    bundle = Path(bundle_path)
+    directory = bundle.with_name(bundle.name + ".artifacts")
+    if directory.is_symlink() or not directory.is_dir():
+        return frozenset()
+    verified = set()
+    for digest in {row["artifact_sha256"] for row in claims if row["status"] in {"approved", "conflicted"}}:
+        source = directory / digest
+        try:
+            if source.is_symlink() or not source.is_file():
+                continue
+            with source.open("rb") as stream:
+                raw = stream.read(ARTIFACT_LIMIT + 1)
+        except OSError:
+            continue
+        if 0 < len(raw) <= ARTIFACT_LIMIT and hashlib.sha256(raw).hexdigest() == digest:
+            verified.add(digest)
+    return frozenset(verified)
