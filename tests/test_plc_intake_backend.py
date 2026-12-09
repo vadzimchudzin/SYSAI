@@ -207,3 +207,52 @@ def test_prepared_cabinet_line_and_slot_literals(tmp_path, monkeypatch):
     assert a['evidence']['line']['locations'] and b['evidence']['cabinet']['locations']
     assert {r['channel'] for r in b['evidence']['io']['di']} == {'X0', 'X7'}
     assert all('x' in r and 'y' in r for r in b['evidence']['io']['di'])
+
+
+def test_dotted_slots_require_exact_records_and_review_cannot_swap(tmp_path):
+    import hashlib
+    source = tmp_path / 'materials' / 'two.pdf'
+    source.parent.mkdir()
+    source.write_bytes(b'managed parser fixture')
+    sha = hashlib.sha256(source.read_bytes()).hexdigest()
+    rel = 'materials/two.pdf'
+    f = {'kind': 'pdf', 'file': rel, 'sha256': sha, 'parts': {
+        'TM241CE40T': {'pages': [1, 2]}, 'TM3DQ16TK': {'pages': [3]}, 'TM3AI4': {'pages': [3]}},
+        'controller_anchors': [{'ref': 'A1', 'model': 'TM241CE40T', 'page': 1},
+                               {'ref': 'A2', 'model': 'TM241CE40T', 'page': 2}],
+        'sheets': [{'page': 3, 'component_refs': [{'ref': 'A2.1', 'x': 10, 'y': 20},
+                                                   {'ref': 'A2.2', 'x': 20, 'y': 20}]}]}
+    path = tmp_path / '_work' / 'drawing' / 'scheme.json'
+    path.parent.mkdir(parents=True)
+
+    def start():
+        path.write_text(json.dumps({'version': 2, 'scope': 'materials', 'files': [f], 'errors': [],
+                                    'sources': [{'file': rel, 'sha256': sha}]}))
+        st = plcintake.start(tmp_path, prepared=True)
+        return st, next(u for u in st['units'] if u['controller_ref'] == 'A2')
+
+    before, card = start()
+    pending = next(q for q in card['intake_questions'] if q.get('requires_source'))
+    with pytest.raises(plcintake.IntakeError, match='не подтверждается'):
+        plcintake.clarify(tmp_path, card['id'], before['snapshot'],
+                          {'question': pending['key'], 'answer': ['TM3AI4', 'TM3DQ16TK']})
+    assert plcintake.read(tmp_path) == before
+    assert not card['evidence']['modules']
+    f['module_slots'] = [{'owner': 'A2', 'slot': i, 'model': m, 'page': 3, 'x': i * 10, 'y': 20,
+                          'literal': f'A2.{i} {m}'} for i, m in enumerate(['TM3DQ16TK', 'TM3AI4'], 1)]
+    f['wiring_rows'] = [{'owner': 'A2', 'page': 3, 'channel': 'IW1', 'x': 10, 'y': 40, 'device': '20B1',
+                         'pin': 'AI1', 'wire': '300'}]
+    after, card = start()
+    q = next(q for q in card['intake_questions'] if 'expected_models' in q)
+    with pytest.raises(plcintake.IntakeError, match='противоречит'):
+        plcintake.clarify(tmp_path, card['id'], after['snapshot'],
+                          {'question': q['key'], 'answer': q['expected_models'][::-1]})
+    reviewed = plcintake.clarify(tmp_path, card['id'], after['snapshot'],
+                                {'question': q['key'], 'answer': q['expected_models']})
+    card = next(u for u in reviewed['units'] if u['controller_ref'] == 'A2')
+    assert card['evidence']['modules_reviewed']
+    assert all(r['source'] == {'file': rel, 'sha256': sha, 'pages': [3]} and r['locations'][0]['literal']
+               for r in card['evidence']['modules'])
+    assert card['evidence']['io']['ai'][0]['association'] == 'printed_table'
+    assert not next(u for u in reviewed['units'] if u['controller_ref'] == 'A1')['evidence']['wiring_rows']
+    assert plcintake.read(tmp_path) == reviewed

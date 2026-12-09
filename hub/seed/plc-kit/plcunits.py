@@ -527,7 +527,8 @@ def _scoped(f, pages):
                                if r['mechanism'] in cross else {})} for r in mechanisms]
     return {**f, 'sheets': sheets, 'parts': parts, 'mechanisms': mechanisms,
             'channels': [r for r in f.get('channels', []) if r.get('page') in pages],
-            'module_slots': [r for r in f.get('module_slots', []) if r.get('page') in pages]}
+            'module_slots': [r for r in f.get('module_slots', []) if r.get('page') in pages],
+            'wiring_rows': [r for r in f.get('wiring_rows', []) if r.get('page') in pages]}
 
 
 def _cpus(f):
@@ -615,6 +616,13 @@ def _attach(unit, f, bus, questions, revision, anchors=()):
         category = _io_group(row)
         io[category].append({**row, 'association': 'candidate' if row.get('distance') is not None else 'unverified',
                              'source': _locator(f, [row['page']] if row.get('page') else [])})
+    wiring = []
+    for row in f.get('wiring_rows', []):
+        if not row.get('page') or row.get('x') is None or row.get('y') is None or not row.get('channel'):
+            continue
+        record = {**row, 'association': 'printed_table', 'source': _locator(f, [row['page']])}
+        wiring.append(record)
+        io[_io_group(row)].append(record)
     if not any(io.values()):
         questions.append(('io', 'каналы PLC не найдены — укажите источник списка входов и выходов'))
     elif io['unclassified'] or any(not r.get('device') and not r.get('caption') for group in io.values() for r in group):
@@ -641,6 +649,7 @@ def _attach(unit, f, bus, questions, revision, anchors=()):
                      {'finding': r.get('finding', MODULES_KEY + unit['src'])}} for r in bus],
         'mechanisms': [{**r, 'source': _locator(f, r.get('sheets', []))} for r in f.get('mechanisms', [])],
         'io': io,
+        'wiring_rows': wiring,
     }
     return unit
 
@@ -699,6 +708,8 @@ def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
                     scope['channels'] = []
                     scope['mechanisms'] = []
                 scope['module_slots'] = slots
+                scope['wiring_rows'] = [r for r in f.get('wiring_rows', [])
+                                        if r.get('owner') == ref or r.get('controller_ref') == ref]
                 scoped.append(('controller', ref, scope))
         elif not cpus:
             # Enclosures, indexes and technology PDFs aren't CPU cards. Preserve the evidence as context.
@@ -761,6 +772,8 @@ def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
                 if refs and {r['slot'] for r in refs} - {r['slot'] for r in bus}:
                     config, bus = cpu, []
                     problem = 'сверьте артикулы по точным позициям модулей на схеме'
+                if split_refs and bus and not known.get(key('module-review', src)):
+                    rules.append(('module-review', 'сверьте порядок модулей с указанными листами схемы'))
                 u['controller'] = config
                 result['modules'][src] = mods
                 if problem:
@@ -783,6 +796,8 @@ def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
                 sheet = {**sheet, 'sheets': []}
             _attach(u, sheet, bus, rules, revision, anchors)
             if split_refs:
+                u['evidence']['module_observations'] = [
+                    {**r, 'source': _locator(f, [r['page']])} for r in sheet['module_slots']]
                 u['evidence']['module_references'] = [
                     {**r, 'source': _locator(f, [r['page']])}
                     for r in f.get('module_references', {}).get(name, [])]
@@ -809,8 +824,12 @@ def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
                             {'slot': n, 'models': sorted({c['model'] for r in refs if r['slot'] == n
                                                          for c in r['model_candidates']})}
                             for n in sorted({r['slot'] for r in refs})]
+                if q['key'] == key('module-review', src):
+                    q['expected_models'] = [m['model'] for m in bus]
                 if q['key'] == key('cabinets', src):
                     q['allowed_answers'] = [1]
+            if split_refs:
+                u['evidence']['modules_reviewed'] = bool(bus and known.get(key('module-review', src)))
             result['units'].append(u)
     if not result['units']:
         question('sources', 'materials', 'контроллер в схемах не подтверждён — уточните лист с PLC и точной моделью')

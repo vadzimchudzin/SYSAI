@@ -399,7 +399,10 @@ def clarify(project_dir, unit, snapshot, answers):
             if q is None:
                 raise IntakeError('этот вопрос не открыт для данного шкафа')
             answer = answers['answer']
-            if 'allowed_models' in q:
+            if 'expected_models' in q:
+                if answer != q['expected_models']:
+                    raise IntakeError('порядок моделей противоречит точным позициям на схеме')
+            elif 'allowed_models' in q:
                 if not isinstance(answer, list) or not all(isinstance(m, str) for m in answer):
                     raise IntakeError('укажите список артикулов в порядке шины ([] — без модулей)')
                 allowed_slots = q.get('allowed_slots')
