@@ -203,6 +203,17 @@ class EquipmentTests(unittest.TestCase):
             self.assertEqual([c["status"] for c in result["comparison_checks"]], ["pass", "pass"])
             self.assertEqual(result["proposed_review"]["modules"][0]["hardware_revision"], "candidate-r")
             self.assertEqual(result["proposed_review"]["modules"][0]["firmware"], "candidate-f")
+            for missing_field in candidate:
+                with self.subTest(missing_candidate_field=missing_field):
+                    supplied = {k: v for k, v in candidate.items() if k != missing_field}
+                    partial = catalog(claims).compare_substitution(cfg, "io", "SB16", **supplied)
+                    self.assertIsNone(partial["proposed_review"])
+                    self.assertEqual(partial["evidence_gaps"], ["exact_candidate_revision_and_firmware_required"])
+            for changed_field in candidate:
+                with self.subTest(changed_candidate_field=changed_field):
+                    stale = compare(claims, **dict(candidate, **{changed_field: "different"}))
+                    self.assertFalse(stale["eligible"])
+                    self.assertEqual([c["status"] for c in stale["comparison_checks"]], ["unknown", "unknown"])
             missing_identity = catalog(claims).compare_substitution(cfg, "io", "SB16")
             self.assertFalse(missing_identity["eligible"])
             self.assertIsNone(missing_identity["proposed_review"])
@@ -338,6 +349,78 @@ class EquipmentTests(unittest.TestCase):
             path.write_text(json.dumps(bundle))
             with self.assertRaises(ValueError):
                 EquipmentCatalog(claim_bundle=path)
+
+    def test_io_inventory_startup_rejects_malformed_or_untrusted_payloads(self):
+        from tempfile import TemporaryDirectory
+
+        revision = self.catalog.revision
+        record = dict(claim_id="inventory", predicate="io_inventory", status="approved",
+                      value=dict(points=[], reserves=[]),
+                      scope=dict(unit_id="U1", line_id="L1", cabinet_id="C1", spec_revision="r2"),
+                      artifact="fixture:drawings", artifact_sha256="a" * 64, locator="sheet 2",
+                      publisher="Fixture publisher", reviewer="Fixture reviewer",
+                      document_revision="r2", trust="reviewed_primary")
+        invalid = {
+            "missing reserves": lambda r: r["value"].pop("reserves"),
+            "non-array points": lambda r: r["value"].update(points=None),
+            "incomplete point": lambda r: r["value"].update(points=[dict(point_id="I1")]),
+            "negative reserve": lambda r: r["value"].update(reserves=[dict(instance_id="cpu", group_id="G", reserve=-1)]),
+            "partial unit scope": lambda r: r["scope"].pop("unit_id"),
+            "BOM copied into scope": lambda r: r["scope"].update(configuration=configuration()),
+            "unreviewed issuer": lambda r: r.update(trust="unreviewed"),
+            "invalid digest": lambda r: r.update(artifact_sha256="z" * 64),
+            "missing reviewer": lambda r: r.update(reviewer="  "),
+        }
+        with TemporaryDirectory() as directory:
+            bundle = Path(directory) / "bundle.json"
+            snapshot = dict(version=1, catalog_revision=revision, claims=[record])
+            for label, mutate in invalid.items():
+                with self.subTest(label=label):
+                    broken = copy.deepcopy(snapshot)
+                    mutate(broken["claims"][0])
+                    bundle.write_text(json.dumps(broken))
+                    with self.assertRaises(ValueError):
+                        EquipmentCatalog(claim_bundle=bundle)
+            bundle.write_text(json.dumps(snapshot).replace('"unit_id": "U1"', '"unit_id": "U0", "unit_id": "U1"'))
+            result = subprocess.run([sys.executable, str(SEED / "server.py"), "--claim-bundle", str(bundle)],
+                                    input="", text=True, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("Duplicate JSON member: unit_id", result.stderr)
+            self.assertEqual(result.stdout, "")
+
+    def test_io_inventory_status_scope_and_argument_boundary(self):
+        from tempfile import TemporaryDirectory
+
+        # Empty actual mappings must not become verified from draft, superseded, or foreign evidence.
+        cfg = configuration()
+        cfg.update(unit_id="U1", spec_revision="r2", io_points=[],
+                   requirements=dict(placements=[], rails=[], segments=[]))
+        cfg["modules"] = []
+        cfg["requirements"]["placements"] = [dict(instance_id="cpu", segment="S", groups=[], safety_class="standard")]
+        scope = {k: cfg[k] for k in ("unit_id", "line_id", "cabinet_id", "spec_revision")}
+        provenance = dict(claim_id="inventory", predicate="io_inventory", status="approved",
+                          value=dict(points=[], reserves=[]), scope=scope, artifact="fixture:drawings",
+                          artifact_sha256="a" * 64, locator="sheet 2", publisher="Fixture publisher",
+                          reviewer="Fixture reviewer", document_revision="r2", trust="reviewed_primary")
+        records = [dict(provenance, status=status) for status in ("draft", "superseded", "conflicted")]
+        records += [dict(provenance, scope=dict(scope, **{key: "other"})) for key in scope]
+        with TemporaryDirectory() as directory:
+            bundle = Path(directory) / "bundle.json"
+            for record in records:
+                with self.subTest(status=record["status"], scope=record["scope"]):
+                    bundle.write_text(json.dumps(dict(version=1, catalog_revision=self.catalog.revision, claims=[record])))
+                    review = EquipmentCatalog(claim_bundle=bundle).validate_configuration(cfg)
+                    self.assertFalse(review["approved"])
+                    self.assertEqual(review["io_completeness"], "unknown")
+                    self.assertEqual(review["physical_checks"][0]["status"],
+                                     "conflict" if record["status"] == "conflicted" else "unknown")
+            request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": "plc_equipment_review_bom", "arguments": {"configuration": dict(cfg, io_inventory=provenance)}}}
+            result = subprocess.run([sys.executable, str(SEED / "server.py")], input=json.dumps(request) + "\n",
+                                    text=True, capture_output=True, timeout=5, check=True)
+            error = json.loads(result.stdout)["result"]
+            self.assertTrue(error["isError"])
+            self.assertIn("unexpected ['io_inventory']", error["content"][0]["text"])
 
     def test_stdio_discovery_and_calls(self):
         def request(i, method, **params):
