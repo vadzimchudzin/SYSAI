@@ -40,7 +40,7 @@ ORDERS = ('parallel', 'sequential')
 # `panel_program` — the program of the panel picked in the window's menu (the fourth group of «Выбор»); `panel` stays
 # the model the materials or the engineer named.
 UNIT_FIELDS = ('id', 'title', 'controller', 'panel', 'language', 'link', 'style', 'cabinet', 'src', 'program',
-               'panel_program')
+               'panel_program', 'revision', 'line_id')
 # The scope of a project, chosen when it is created: the whole of it, only the PLC program, only the panel screens.
 # The stages a scope leaves out are skipped: they are not work to do, and a later stage closes without them.
 # No scope written down — the whole project (projects made before the scope existed).
@@ -261,6 +261,9 @@ def _keep_picks(units: list, before: list) -> list:
                     x[k] = was[k]
             if not x.get('choices') and was.get('choices'):
                 x['choices'] = was['choices']
+        for k in ('revision', 'line_id'):
+            if was and k not in x and k in was:
+                x[k] = was[k]
         # the same processor is the same hardware choice: its modules, found by the schemes on a later pass
         # («TM241CE40T» → «TM241CE40T + 2×TM3DI32K»), do not unpick the language, the link and the style
         if not was or _cpu(was.get('controller')) != _cpu(x.get('controller')):
@@ -542,6 +545,9 @@ def _verification_config(root, config, identity, multi, ide, controller):
     picked = {key: str(config.get(key) or '').strip() for key in (
         'language', 'style', 'link', 'panel', 'panel_program', 'resolution', 'cabinet', 'src')}
     picked.update(controller=controller, ide=ide)
+    for key in ('revision', 'line_id'):
+        if config.get(key):
+            picked[key] = str(config[key]).strip()
     # An unspecified Machine Expert language remains unselected (projects can contain both ST and LD).
     picked['language'] = picked['language'].lower() or ('ld' if ide == 'haiwell_happy' else '')
     st_dir = os.path.join(root, '_work', 'st')
@@ -628,6 +634,9 @@ def _readiness(project_dir, data, builds):
                 if plcrecord.program_of(config) not in ('', ide):
                     raise ValueError('файл не соответствует выбранной среде шкафа')
                 picked, config_hash = _verification_config(root, config, identity, bool(uid), ide, controller)
+                allowed_languages = {'machine_expert': ('', 'st', 'ld'), 'haiwell_happy': ('ld',)}
+                if picked['language'] not in allowed_languages.get(ide, ()):
+                    raise ValueError(f'язык {picked["language"]} несовместим со средой {ide}')
                 binding = dict(version=2, controller=controller, ide=ide, link=picked['link'], unit=identity,
                                language=picked['language'], style=picked['style'], config_sha256=config_hash,
                                file=ev['file'], sha256=receipt['record']['sha256'].strip().lower(), build_sha256=build_hash,
@@ -785,6 +794,12 @@ def _rebuild(data: dict) -> dict:
     if units and not old:
         # one controller became several: the first one keeps what was done for the project so far
         old = {units[0]['id']: {k: dict(data['stages'][k]) for k in UNIT_STAGES}}
+    if not units and old:
+        # On collapse, retain only the surviving controller's state, never the old aggregate.
+        roster = data['facts'].get('units') or []
+        row = old.get(roster[0]['id'], {}) if len(roster) == 1 else {}
+        for key in UNIT_STAGES:
+            data['stages'][key] = dict(row.get(key) or {'state': 'todo', 'note': '', 'updated': ''})
     data['units'] = {}
     for u in units:
         row = old.get(u['id']) or {}

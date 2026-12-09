@@ -138,6 +138,12 @@ def check(project_dir: str, pipeline: dict, found: dict | None = None) -> dict:
             key = issue['stage']
             issues.append(dict(issue, unit=who, title=GATE_TITLES[key],
                                note=f'{who}: {issue["note"]}' if who else issue['note']))
+    if 'build' not in skip:
+        bound = {g['binding']['file'] for g in pipeline.get('plc_gates', []) if g['ready'] and g['binding']}
+        for path in found.get('plc', []):
+            if path.lower().endswith(('.project', '.projectarchive', '.gpc')) and path not in bound:
+                issues.append({'stage': 'verification', 'title': GATE_TITLES['verification'], 'state': 'problem',
+                               'note': f'файл ПЛК в пакете не привязан к подтверждённому шкафу: {path}'})
     plc_ready = pipeline.get('plc_ready', False)
     ready = not issues and ('build' in skip or plc_ready)
     return {'ready': ready, 'status': 'готов к отправке' if ready else 'черновик', 'scope': scope,

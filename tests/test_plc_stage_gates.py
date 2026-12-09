@@ -328,3 +328,52 @@ def test_cosmetic_updates_do_not_invalidate_verified_config(tmp_path):
     update, _ = fixtures(tmp_path, 2)
     status = update('', '', facts={'units': [{'id': 'PLC1', 'title': 'New display title'}], 'order': 'sequential'})
     assert status['plc_ready'] and status['hmi_allowed']
+
+
+def test_happy_st_cannot_accept_verification(tmp_path):
+    update, files = fixtures(tmp_path, 2)
+    update('', '', facts={'units': [{'id': 'PLC2', 'language': 'st'}]})
+    native, spec, _, receipt = files[1]
+    fixture_verification(tmp_path, native, spec, 'PLC2', 'Haiwell T32S2T')
+    with pytest.raises(plcstage.StageError):
+        plcstage.record_verification(str(tmp_path), json.loads(receipt.read_bytes()))
+    assert not plcstage.update(str(tmp_path))['plc_ready']
+
+
+def test_extra_native_makes_package_draft(tmp_path):
+    update, _ = fixtures(tmp_path, 2)
+    for uid in ('PLC1', 'PLC2'):
+        update('hmi', 'done', unit=uid)
+    update('docs', 'done')
+    assert plcpackage.build(str(tmp_path))['ready']
+    (tmp_path / 'plc' / 'Unrelated-PLC9.project').write_bytes(b'OTHER')
+    result = plcpackage.build(str(tmp_path))
+    assert not result['ready']
+    assert any('Unrelated-PLC9.project' in issue['note'] for issue in result['issues'])
+
+
+def test_dropping_failed_unit_retains_surviving_stages(tmp_path):
+    update, _ = fixtures(tmp_path, 2, failed=True)
+    status = update('', '', facts={'drop_units': ['PLC2']})
+    assert plcstage.read(str(tmp_path))['stages']['build']['state'] == 'done'
+    assert status['plc_ready'] and plcstage.update(str(tmp_path))['plc_ready']
+
+
+def test_native_path_cannot_name_two_cabinets(tmp_path):
+    update, files = fixtures(tmp_path, 2)
+    native = files[0][0]
+    ambiguous = native.rename(native.with_name('Line-PLC1-PLC2.project'))
+    compiled(ambiguous)
+    status = plcstage.update(str(tmp_path))
+    assert not status['plc_gates'][0].get('file')
+    assert any('другой шкаф' in issue['note'] for issue in status['plc_gates'][0]['issues'])
+
+
+@pytest.mark.parametrize('key', ['revision', 'line_id'])
+def test_engineering_identifiers_are_retained_and_bound(tmp_path, key):
+    update, _ = fixtures(tmp_path, 2)
+    status = update('', '', facts={'units': [{'id': 'PLC1', key: 'A2'}]})
+    assert plcstage.read(str(tmp_path))['facts']['units'][0][key] == 'A2'
+    assert not status['plc_gates'][0]['ready'] and status['plc_gates'][1]['ready']
+    update('', '', facts={'units': [{'id': 'PLC1', 'title': 'New title'}]})
+    assert plcstage.read(str(tmp_path))['facts']['units'][0][key] == 'A2'
