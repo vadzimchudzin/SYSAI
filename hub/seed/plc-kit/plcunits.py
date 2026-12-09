@@ -751,6 +751,7 @@ def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
                 rules.append(('scan', 'есть листы без читаемого текста; проверьте их вручную'))
             title = f.get('title') or os.path.splitext(os.path.basename(path))[0]
             u, bus = {'title': title, 'controller': ''}, []
+            reviewed_modules = False
             if len(models) == 1:
                 cpu, = models
                 mod_cache = {}
@@ -772,7 +773,8 @@ def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
                 if refs and {r['slot'] for r in refs} - {r['slot'] for r in bus}:
                     config, bus = cpu, []
                     problem = 'сверьте артикулы по точным позициям модулей на схеме'
-                if split_refs and bus and not known.get(key('module-review', src)):
+                reviewed_modules = bool(bus and known.get(key('module-review', src)) == [m['model'] for m in bus])
+                if split_refs and bus and not reviewed_modules:
                     rules.append(('module-review', 'сверьте порядок модулей с указанными листами схемы'))
                 u['controller'] = config
                 result['modules'][src] = mods
@@ -829,7 +831,7 @@ def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
                 if q['key'] == key('cabinets', src):
                     q['allowed_answers'] = [1]
             if split_refs:
-                u['evidence']['modules_reviewed'] = bool(bus and known.get(key('module-review', src)))
+                u['evidence']['modules_reviewed'] = reviewed_modules
             result['units'].append(u)
     if not result['units']:
         question('sources', 'materials', 'контроллер в схемах не подтверждён — уточните лист с PLC и точной моделью')
