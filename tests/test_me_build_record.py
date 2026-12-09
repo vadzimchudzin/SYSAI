@@ -1,0 +1,162 @@
+"""OD-1, item 3, the side of machine-expert: a clean build leaves a record next to the project file.
+
+    plc/Line.project.build.json   {"file", "sha256", "at", "source": "me_build", "verdict": "clean", "errors", "warnings"}
+
+Before, nothing was written about a clean build: the tool said «Отметь этап build», and the stage was closed by the
+word of the agent. Now `me_build`, `me_create` and `me_update` write the record when the verdict is `clean` and remove
+the one that was there when it is not. plc-kit reads it (tests/test_plc_build_evidence.py).
+
+There is no Machine Expert here: `tests/fake_machine_expert.py` stands in for it. These tests prove what the tool
+writes after an answer it took for a clean build, not that Machine Expert leaves the file as the tool hashed it.
+"""
+import hashlib
+import json
+import subprocess
+import sys
+
+import pytest
+
+from tests.test_hub_seed_machine_expert import BAD_MAIN, MAIN, SEED, _env, _server, _src  # puts the tool on sys.path
+import merecord  # noqa: E402
+
+ONE = {"SYSAI_ME_PERSIST": "0"}          # a program per job: every call takes the FAKE_ME_BUILD of its own
+WARN_MAIN = MAIN + "\n// TODO"           # the stand-in calls a line with TODO a warning
+
+
+def _sha(path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _create(tmp_path, main=MAIN, **env):
+    """(the ST folder, the project file, the answer of me_create)."""
+    src = _src(tmp_path, main)
+    project = tmp_path / "out" / "Line.project"
+    made = _server(tmp_path, [("me_create", {"src_dir": str(src), "out_file": str(project)})], **ONE, **env)[0]
+    return src, project, made
+
+
+def _record(project) -> dict:
+    return json.loads((project.parent / (project.name + ".build.json")).read_text(encoding="utf-8"))
+
+
+def test_a_clean_me_create_writes_the_record_of_the_file_it_saved(tmp_path):
+    _, project, made = _create(tmp_path)
+    path = project.parent / "Line.project.build.json"
+    assert merecord.path_of(str(project)) == str(path) and path.is_file()
+    rec = _record(project)
+    assert sorted(rec) == ["at", "errors", "file", "sha256", "source", "verdict", "warnings"]
+    assert (rec["file"], rec["source"], rec["verdict"], rec["errors"], rec["warnings"]) == \
+        ("Line.project", "me_build", "clean", 0, 0)
+    assert rec["sha256"] == _sha(project)                       # the bytes that lie on the disk after the job
+    assert rec["at"][10] == "T" and rec["at"][-6] in "+-"       # local time with its offset
+    text, said = made["content"][0]["text"], made["structuredContent"]["record"]
+    assert f"Запись о чистой сборке сделана: {path}" in text
+    assert "plc_stage_update" not in text.split("Запись о чистой сборке")[0] and "Отметь этап" not in text
+    assert said["written"] is True and said["path"] == str(path) and said["sha256"] == rec["sha256"]
+
+
+def test_me_build_writes_the_record_and_counts_the_warnings(tmp_path):
+    src, project, _ = _create(tmp_path, WARN_MAIN)
+    (project.parent / "Line.project.build.json").unlink()
+    r = _server(tmp_path, [("me_build", {"file": str(project)})], **ONE)[0]          # no ST folder: the file is enough
+    rec = _record(project)
+    assert (rec["verdict"], rec["errors"], rec["warnings"], rec["sha256"]) == ("clean", 0, 1, _sha(project))
+    assert "Запись о чистой сборке сделана" in r["content"][0]["text"] and r["structuredContent"]["record"]["written"]
+
+
+def test_me_build_is_not_marked_read_only(tmp_path):
+    """It writes the round count of the folder and now the record: a tool that writes files is not a read-only one."""
+    lines = [json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+             json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})]
+    out = subprocess.run([sys.executable, str(SEED / "server.py")], input="\n".join(lines) + "\n", env=_env(tmp_path),
+                         capture_output=True, text=True, timeout=60, encoding="utf-8").stdout.splitlines()
+    tools = {t["name"]: t for t in json.loads(out[1])["result"]["tools"]}
+    assert tools["me_build"]["annotations"]["readOnlyHint"] is False
+    assert tools["me_build"]["annotations"]["destructiveHint"] is False
+    assert ".build.json" in tools["me_build"]["description"]
+    assert tools["me_find"]["annotations"]["readOnlyHint"] is True        # the ones that only read stay so
+
+
+def test_a_build_with_errors_removes_the_record_and_the_fixed_one_writes_it_again(tmp_path):
+    src, project, _ = _create(tmp_path)
+    path = project.parent / "Line.project.build.json"
+    first = _record(project)
+    (src / "Main.st").write_text(BAD_MAIN + "\n", encoding="utf-8")
+    update = [("me_update", {"file": str(project), "src_dir": str(src)})]
+    r = _server(tmp_path, update, **ONE)[0]
+    assert r["structuredContent"]["build"]["verdict"] == "errors" and not path.exists()
+    assert "Прежняя запись о чистой сборке удалена" in r["content"][0]["text"]
+    assert r["structuredContent"]["record"] == {"path": str(path), "written": False, "dropped": True}
+    (src / "Main.st").write_text(WARN_MAIN + "\n", encoding="utf-8")
+    r = _server(tmp_path, update, **ONE)[0]
+    rec = _record(project)
+    assert rec["sha256"] == _sha(project) != first["sha256"] and rec["warnings"] == 1      # the file is another one now
+    assert "Запись о чистой сборке сделана" in r["content"][0]["text"]
+
+
+@pytest.mark.parametrize("mode", ["cancelled", "unread"])
+def test_an_unconfirmed_build_removes_the_record_and_writes_none(tmp_path, mode):
+    src, project, _ = _create(tmp_path)
+    path = project.parent / "Line.project.build.json"
+    assert path.is_file()
+    r = _server(tmp_path, [("me_build", {"file": str(project), "src_dir": str(src)})], FAKE_ME_BUILD=mode, **ONE)[0]
+    text = r["content"][0]["text"]
+    assert r["structuredContent"]["build"]["verdict"] == "unconfirmed" and r.get("isError") is True
+    assert not path.exists() and "Запись о чистой сборке сделана" not in text
+    assert "Прежняя запись о чистой сборке удалена" in text
+
+
+def test_a_build_that_is_not_clean_and_had_no_record_says_nothing_about_one(tmp_path):
+    _, project, made = _create(tmp_path, BAD_MAIN)
+    assert not (project.parent / "Line.project.build.json").exists()
+    assert "запись" not in made["content"][0]["text"].lower()
+    assert made["structuredContent"]["record"] == {"path": str(project) + ".build.json", "written": False}
+
+
+def test_a_record_that_could_not_be_written_is_said_and_is_not_there(tmp_path):
+    """The folder does not take the record (here its name is held by a folder that is not empty): the build was
+    clean, the record is not made, and the answer says both — without a record the stage does not close."""
+    held = tmp_path / "out" / "Line.project.build.json"
+    (held / "x").mkdir(parents=True)
+    _, project, made = _create(tmp_path)
+    text, said = made["content"][0]["text"], made["structuredContent"]["record"]
+    assert made["structuredContent"]["build"]["verdict"] == "clean"
+    assert "Сборка чистая, запись не сделана:" in text and "Запись о чистой сборке сделана" not in text
+    assert said["written"] is False and said["error"] and held.is_dir()
+    assert not (tmp_path / "out" / "Line.project.build.json.tmp").exists()
+
+
+def test_a_record_that_could_not_be_removed_is_said(tmp_path):
+    """A record of a clean build left next to a file that did not build is the one thing that may not go by in
+    silence: the stage would close on it."""
+    held = tmp_path / "out" / "Line.project.build.json"
+    (held / "x").mkdir(parents=True)
+    _, project, made = _create(tmp_path, BAD_MAIN)
+    text, said = made["content"][0]["text"], made["structuredContent"]["record"]
+    assert made["structuredContent"]["build"]["verdict"] == "errors"
+    assert "Прежняя запись о чистой сборке не удалилась" in text and str(held) in text
+    assert said["written"] is False and said["dropped"] is False and said["error"]
+
+
+def test_the_record_is_only_of_a_clean_build(tmp_path):
+    project = tmp_path / "Line.project"
+    project.write_bytes(b"x")
+    for build in ({"verdict": "errors"}, {"verdict": "unconfirmed"}, {"ok": True}):
+        with pytest.raises(ValueError):
+            merecord.write(str(project), build)
+    assert not (tmp_path / "Line.project.build.json").exists()
+    assert merecord.drop(str(project)) is False
+
+
+def test_me_online_removes_the_record_when_its_build_is_not_clean(tmp_path):
+    """me_online builds before a download and before a simulation. It is not one of the three that write the record,
+    but a build that was not clean takes the record away whoever ran it."""
+    _, project, _ = _create(tmp_path)
+    path = project.parent / "Line.project.build.json"
+    kept = path.read_bytes()
+    call = [("me_online", {"file": str(project), "simulation": True})]
+    r = _server(tmp_path, call, **ONE)[0]
+    assert r["structuredContent"]["logged_in"] is True and path.read_bytes() == kept       # clean: the record stays
+    r = _server(tmp_path, call, FAKE_ME_BUILD="cancelled", **ONE)[0]
+    assert r.get("isError") is True and r["structuredContent"]["logged_in"] is False
+    assert not path.exists() and "Прежняя запись о чистой сборке удалена" in r["content"][0]["text"]

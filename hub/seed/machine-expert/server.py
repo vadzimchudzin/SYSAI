@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mehost  # noqa: E402
 import mesrc  # noqa: E402
 import mefix  # noqa: E402
+import merecord  # noqa: E402
 
 PROTOCOL = "2025-06-18"
 VERSION = "0.4.0"
@@ -24,7 +25,9 @@ TIMEOUT = {"type": "integer", "minimum": 30, "maximum": 3600,
 INSTRUCTIONS = (
     "EcoStruxure Machine Expert на этом ПК. Проект с нуля: папка ST (plc-kit: plc_check без ошибок) → me_create "
     "(шаблон проекта компании template_file или модель контроллера) → в ответе ошибки компилятора с файлом и строкой → "
-    "исправить файлы .st → me_update → повторять до нуля ошибок. me_build — только компиляция. me_export — достать "
+    "исправить файлы .st → me_update → повторять до нуля ошибок. me_build — только компиляция. Чистая сборка "
+    "оставляет рядом с проектом запись <файл>.build.json: по ней plc-kit закрывает этап «Компиляция»; сборка с "
+    "ошибками или неподтверждённая прежнюю запись удаляет. Сам этот файл не пиши и не правь. me_export — достать "
     "программу из любого .project (и закрытого) в папку ST или PLCopen XML. me_scan — контроллеры в сети; me_online — "
     "вход в контроллер или симуляцию: загрузка, пуск, чтение и запись переменных. Загрузка, пуск, стоп и запись в "
     "настоящий контроллер — только с confirm и только после слов инженера «загружай»: это работающее оборудование. "
@@ -56,24 +59,32 @@ TOOLS = [
         "Новый файл .project из папки ST: объекты (типы, списки переменных, блоки, программы), задачи из project.json, "
         "при связи OPC UA — «Конфигурация символов»; затем компиляция. Основа — template_file (шаблон проекта компании: "
         "контроллер, модули, библиотеки уже настроены — так надёжнее) или controller (модель из репозитория, например "
-        "TM241CE40R или «TM241CE40T + 2×TM3DI32K» — модули TM3 встанут на шину Module_1, Module_2…; без неё берётся controller из project.json). В ответе: что создано и ошибки компилятора с файлом "
-        ".st и строкой.",
+        "TM241CE40R или «TM241CE40T + 2×TM3DI32K» — модули TM3 встанут на шину Module_1, Module_2…; без неё берётся "
+        "controller из project.json). Состав встаёт в проект целиком, иначе ошибка с названием модели и проекта нет: "
+        "модель без устройства в репозитории Machine Expert, модель вне каталога, не Schneider, шина не приняла "
+        "модуль. Файл, который уже лежал в out_file, при ошибке остаётся прежним. Папка с блоком лестницы {LD} — "
+        "отказ: такой шкаф собирает plc_project_build. В ответе: что создано и ошибки компилятора с файлом .st и "
+        "строкой.",
         {"src_dir": SRC, "out_file": {"type": "string", "description": r"Куда записать .project (в разрешённой на запись папке)"},
          "template_file": {"type": "string", "description": "Шаблон: готовый .project с контроллером и модулями"},
          "controller": {"type": "string", "description": "Модель контроллера с модулями по порядку на шине, если шаблона "
                                                           "нет: «TM241CE40T + 2×TM3DI32K + TM3DQ16T» — модули встанут "
-                                                          "Module_1, Module_2…, как их пишет plc_channels"},
+                                                          "Module_1, Module_2…, как их пишет plc_channels. Не встал "
+                                                          "хотя бы один — ошибка, проекта нет"},
          "device_name": {"type": "string", "description": "Имя контроллера в дереве (по умолчанию MyController)"},
          "overwrite": {"type": "boolean", "description": "Заменить файл, если он уже есть"}, "timeout_s": TIMEOUT},
         ("src_dir", "out_file")),
     _rw("me_update", "Обновить проект из папки ST",
         "Записать в существующий .project текущие файлы .st (новые объекты создаются, изменённые получают новый текст; "
         "остальное в проекте — модули, настройки — не трогается), обновить задачи и скомпилировать. Круг исправления "
-        "ошибок: поправил .st → me_update → смотри ошибки.",
+        "ошибок: поправил .st → me_update → смотри ошибки. Папка с блоком лестницы {LD} — отказ с именем файла.",
         {"file": FILE, "src_dir": SRC, "timeout_s": TIMEOUT}, ("file", "src_dir")),
-    _ro("me_build", "Компиляция",
+    # not read-only: it keeps the round count in the ST folder and writes or removes the record of a clean build
+    _rw("me_build", "Компиляция",
         "Скомпилировать проект в Machine Expert и вернуть сообщения компилятора: ошибки и предупреждения с объектом и "
-        "строкой. src_dir — папка ST этого проекта: тогда у сообщений будет файл .st и строка в нём.",
+        "строкой. src_dir — папка ST этого проекта: тогда у сообщений будет файл .st и строка в нём. Пишет файлы: при "
+        "чистой сборке — запись <файл проекта>.build.json рядом с проектом (по ней закрывается этап «Компиляция»), "
+        "при ошибках и при неподтверждённой сборке прежнюю запись удаляет; в папке ST ведёт счёт кругов.",
         {"file": FILE, "src_dir": SRC, "timeout_s": TIMEOUT}, ("file",)),
     _rw("me_export", "Достать программу из .project",
         "Открыть .project в Machine Expert (в том числе закрытый, который не читается как файл) и записать программу: "
@@ -127,9 +138,18 @@ def _json(obj):
     return json.dumps(obj, ensure_ascii=False)
 
 
+# the last line of an answer with an unconfirmed build: what the agent does with a build nobody saw end
+UNCONFIRMED_NEXT = ("Проект скомпилированным не считай. Повтори компиляцию (me_build); если причина та же — передай её "
+                    "инженеру как есть и покажи ему проект (me_open).")
+
+
 def _build_text(build: dict, source=None, src_dir=None) -> tuple:
     """(lines for the agent, the build with files and lines put in). With the folder: under every error its line of the
-    file and what it usually means (mefix), and the round of the loop «error → fix → compile again»."""
+    file and what it usually means (mefix), and the round of the loop «error → fix → compile again».
+
+    The first line says the verdict. A count of errors is told only for a build that was read to the end (`clean`,
+    `errors`); an `unconfirmed` one names its reason instead: «ошибок 0» there would read as a clean build. A result
+    without a verdict this tool knows is unconfirmed too — `ok` alone is the word of a script of the rules before."""
     rows = {"errors": [], "warnings": []}
     for key in rows:
         for m in build.get(key) or []:
@@ -139,8 +159,13 @@ def _build_text(build: dict, source=None, src_dir=None) -> tuple:
                 if said:
                     m["hint"] = said
             rows[key].append(m)
-    c = build.get("counts") or {}
-    lines = [f"Компиляция: ошибок {c.get('error', 0)}, предупреждений {c.get('warning', 0)}."]
+    out = dict(build, **rows)
+    if out.get("verdict") not in ("clean", "errors"):
+        out.update(verdict="unconfirmed", ok=False,
+                   reason=out.get("reason") or "скрипт Machine Expert не назвал вердикт сборки")
+    c = out.get("counts") or {}
+    lines = ([f"Компиляция не подтверждена: {out['reason']}."] if out["verdict"] == "unconfirmed" else
+             [f"Компиляция: ошибок {c.get('error', 0)}, предупреждений {c.get('warning', 0)}."])
     for key, word in (("errors", "ОШИБКА"), ("warnings", "предупреждение")):
         for i, m in enumerate(rows[key][:40 if key == "errors" else 15]):
             at = (f"{m['file']}:{m['file_line']}" if m.get("file_line") else m.get("file") or m.get("object") or "проект")
@@ -150,10 +175,42 @@ def _build_text(build: dict, source=None, src_dir=None) -> tuple:
                 lines += ["    " + x for x in mefix.excerpt(src_dir, m.get("file"), m.get("file_line"))]
                 if m.get("hint"):
                     lines.append(f"    ↳ {m['hint']}")
-    out = dict(build, **rows)
-    if src_dir:
-        out["loop"] = mefix.track(src_dir, out)
+    # what went wrong around a build that still has a verdict; the reason of an unconfirmed one is in the first line
+    lines += [f"Замечание: {n}" for n in out.get("notes") or [] if n not in (out.get("reason") or "")]
+    loop = mefix.track(src_dir, out) if src_dir else None
+    if loop is not None:                                  # an unconfirmed build is not a round of the loop
+        out["loop"] = loop
     return lines, out
+
+
+def _record(project_file: str, build: dict) -> tuple:
+    """(lines for the agent, what became of the record of a clean build of `project_file`).
+
+    A clean build writes the record; any other one removes the record that was there: it would speak of a file that
+    does not build now. Called after the job has ended, so the hash is of the file as the job left it on the disk.
+    A record that was not written or not removed is said in the answer and is not raised: the build itself was read
+    to the end, and plc-kit does not close the stage «Компиляция» without a record that matches the file."""
+    path = merecord.path_of(project_file)
+    said = {"path": path, "written": False}
+    if build.get("verdict") == "clean":
+        try:
+            rec = merecord.write(project_file, build)
+        except OSError as exc:
+            said["error"] = str(exc)
+            return [f"Сборка чистая, запись не сделана: {exc}. Без записи этап «Компиляция» не закрывается: нужен "
+                    "доступ на запись в папку проекта, потом повтори me_build."], said
+        said.update(written=True, sha256=rec["sha256"], at=rec["at"])
+        return [f"Запись о чистой сборке сделана: {path}. По ней plc_stage_update закрывает этап «Компиляция» этого "
+                "шкафа."], said
+    try:
+        if merecord.drop(project_file):
+            said["dropped"] = True
+            return [f"Прежняя запись о чистой сборке удалена: {path}."], said
+    except OSError as exc:
+        said.update(dropped=False, error=str(exc))
+        return [f"Прежняя запись о чистой сборке не удалилась: {path} ({exc}). Она говорит о сборке, которой больше "
+                "нет: этап «Компиляция» по ней не закрывай и удали этот файл."], said
+    return [], said
 
 
 def _run(job: dict, args: dict) -> dict:
@@ -168,22 +225,82 @@ def _notes(out: dict) -> list:
     return [f"Замечание: {w}" for w in out.get("warnings") or []]
 
 
-def _me_tree(controller: str):
-    """«TM241CE40T + 2×TM3DI32K + TM3DQ16T» -> ("TM241CE40T", [{model, type, id, version}] of the TM3 modules by the
-    catalog of plc-kit (ME 2.2 device repository)). Without the catalog or with an unknown module — the controller alone:
-    Machine Expert finds it in its own repository, the modules are added by the engineer."""
+class HardwareError(ValueError):
+    """The hardware named for a new project cannot go into it whole."""
+
+
+NOT_MADE = "Проект не создан"
+NOT_COMPARED = "состав с каталогом не сверен"
+
+
+def _catalog():
+    """The hardware catalog of plc-kit (the folder next to this tool); None on a computer that has no plc-kit."""
     kit = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plc-kit")
     if kit not in sys.path:
         sys.path.append(kit)
     try:
         import hwcat
-        found = hwcat.find_controller(controller)
-        if not found.get("cpu") or found["cpu"].get("vendor") != "Schneider Electric":
-            return controller.split("+")[0].strip(), []
-        tree = hwcat.me_device_tree(found["cpu"]["model"], [m["model"] for m in found["modules"]])
-        return found["cpu"]["model"], tree["io_bus"]
-    except Exception:  # noqa: BLE001 — the controller alone is still a project
-        return controller.split("+")[0].strip(), []
+    except ImportError:
+        return None
+    return hwcat
+
+
+def _me_tree(controller: str):
+    """«TM241CE40T + 2×TM3DI32K + TM3DQ16T» -> ("TM241CE40T", [{model, type, id, version}] of the TM3 modules in the
+    order of the bus, a note for the answer or "") — by the catalog of plc-kit (the ME 2.2 device repository).
+
+    The hardware goes in whole or the call fails with the models named: a model the repository has no device for, a
+    model outside the catalog, not Schneider. A project with a part of what was named reads as a finished one.
+
+    One name outside the catalog with nothing next to it is passed on as it is: Machine Expert looks it up in its own
+    repository (without a template that is the only way to a processor the catalog does not have), and the note says
+    that nobody compared it. The same name with modules is an error: there is nothing to compare the modules with."""
+    name = controller.strip()
+    hwcat = _catalog()
+    if hwcat is None:
+        if any(mark in name for mark in "+,;×"):
+            raise HardwareError(f"{name}: каталога оборудования (plc-kit) на этом ПК нет — состав с модулями не с чем "
+                                f"сверить. {NOT_MADE}: установите plc-kit или дайте шаблон проекта (template_file).")
+        return name, [], (f"{NOT_COMPARED}: каталога оборудования (plc-kit) на этом ПК нет, контроллер {name} поставлен "
+                          f"один, под именем, которое ему дали")
+    found = hwcat.find_controller(controller)
+    cpu, modules, unknown = found["cpu"], [m["model"] for m in found["modules"]], found["unknown"]
+    if cpu is None and not modules and len(unknown) == 1:
+        return unknown[0], [], (f"{NOT_COMPARED}: модели {unknown[0]} в каталоге оборудования нет, в проект она "
+                                f"поставлена одна, как её знает Machine Expert")
+    if cpu is None:
+        raise HardwareError(
+            "процессора из каталога оборудования среди названного нет"
+            + (f"; вне каталога: {', '.join(unknown)}" if unknown else "")
+            + (f"; модули: {', '.join(modules)}" if modules else "")
+            + f". Без процессора из каталога модули не сверить и на шину не поставить. {NOT_MADE}: назовите процессор "
+              f"первым и точно (hw_plc) или дайте шаблон проекта (template_file).")
+    if cpu["vendor"] != "Schneider Electric":
+        raise HardwareError(f"{cpu['model']} — контроллер {cpu['vendor']}, не Schneider Electric: проект Machine Expert "
+                            f"для него не делается. {NOT_MADE}.")
+    if unknown:
+        raise HardwareError(f"{', '.join(unknown)}: в каталоге оборудования такой модели нет. Состав встаёт в проект "
+                            f"целиком или не встаёт вовсе. {NOT_MADE}: назовите модель точно (hw_plc) или дайте шаблон "
+                            f"проекта (template_file), где этот модуль уже стоит.")
+    try:
+        tree = hwcat.me_device_tree(cpu["model"], modules)
+    except hwcat.MeDeviceError as exc:
+        raise HardwareError(f"{exc}. Состав встаёт в проект целиком или не встаёт вовсе. {NOT_MADE}: дайте шаблон "
+                            f"проекта (template_file), где это уже стоит.") from None
+    if found["problems"]:                 # two processors, one half of the bus expansion: the catalog's own objection
+        raise HardwareError(f"{'; '.join(found['problems'])}. {NOT_MADE}.")
+    return cpu["model"], tree["io_bus"], ""
+
+
+def _ladder_refused(src: dict, done: str):
+    """The refusal of a folder with a `{LD}` block, or None. The script creates a block with ST text only: a ladder
+    would lie in the project as the text of its rungs, and a build of that proves nothing about the ladder."""
+    ladder = mesrc.ladder_files(src)
+    if not ladder:
+        return None
+    return _text(f"В папке ST есть блоки на лестнице {{LD}}: {', '.join(ladder)}. Скрипт Machine Expert создаёт блоки "
+                 f"только с текстом ST: лестница легла бы в проект текстом, а не цепями. {done}. Такой шкаф собирает "
+                 f"plc_project_build (plc-kit) по шаблону или набору, а компилирует me_build.", True)
 
 
 def _missing(name, args):
@@ -231,8 +348,12 @@ def _call(name, args):
             return _text(_json(out["result"]), data=out["result"])
         if name in ("me_create", "me_update"):
             src = mesrc.load_dir(args["src_dir"])
+            refused = _ladder_refused(src, NOT_MADE if name == "me_create" else "Проект не изменён")
+            if refused:
+                return refused
             job = {"action": "create" if name == "me_create" else "update", "objects": src["objects"],
                    "tasks": src["tasks"], "link": src["link"]}
+            note = ""
             if name == "me_create":
                 out_file = str(args["out_file"])
                 if not out_file.lower().endswith(".project"):
@@ -244,7 +365,7 @@ def _call(name, args):
                                  "(его пишет plc_generate из project.controller спецификации).", True)
                 model, modules = controller, []
                 if not args.get("template_file"):
-                    model, modules = _me_tree(controller)
+                    model, modules, note = _me_tree(controller)
                 job.update(file=os.path.abspath(out_file), template_file=str(args.get("template_file") or ""),
                            controller=model, modules=modules, device_name=str(args.get("device_name") or ""),
                            overwrite=bool(args.get("overwrite")))
@@ -254,22 +375,34 @@ def _call(name, args):
             res = out["result"]
             lines, build = _build_text(res["build"], src, args["src_dir"])
             res["build"] = build
+            rec_lines, res["record"] = _record(res["file"], build)
             o = res["objects"]
             head = (f"{'Создан' if name == 'me_create' else 'Обновлён'} {res['file']}"
                     + (f" ({res['from']})" if res.get("from") else "") + f": объектов создано {len(o['created'])}, "
                     f"изменено {len(o['updated'])}, без изменений {len(o['same'])}; задачи: {', '.join(res['tasks']) or 'не заданы'}"
                     + (f"; конфигурация символов OPC UA: {res['symbols']}" if res.get("symbols") else "") + ".")
             extra = [f"В проекте есть объекты, которых нет в папке ST: {', '.join(o['extra'][:30])}."] if o.get("extra") else []
-            tail = (["Ошибок нет: проект компилируется. Отметь этап build (plc_stage_update) и покажи файл инженеру (me_open)."]
-                    if build["ok"] else [mefix.advice(build["loop"])])
-            return _text("\n".join([head] + extra + lines + _notes(out) + tail), data=res)
+            if note:
+                res["hardware_note"] = note
+                extra.append(f"Замечание: {note}.")
+            if build["verdict"] == "clean":
+                tail = "Ошибок нет: Machine Expert собрал приложение. Покажи файл инженеру (me_open)."
+            elif build["verdict"] == "errors":
+                tail = mefix.advice(build["loop"])        # src_dir is required here, so a build with errors has a round
+            else:
+                tail = UNCONFIRMED_NEXT
+            return _text("\n".join([head] + extra + lines + _notes(out) + rec_lines + [tail]),
+                         build["verdict"] == "unconfirmed", res)
         if name == "me_build":
             src = mesrc.load_dir(args["src_dir"]) if args.get("src_dir") else None
             out = _run({"action": "build", "file": os.path.abspath(str(args["file"]))}, args)
             lines, build = _build_text(out["result"]["build"], src, args.get("src_dir"))
             out["result"]["build"] = build
-            tail = [mefix.advice(build["loop"])] if build.get("loop") and not build["ok"] else []
-            return _text("\n".join(lines + _notes(out) + tail), data=out["result"])
+            rec_lines, out["result"]["record"] = _record(out["result"]["file"], build)
+            tail = ([UNCONFIRMED_NEXT] if build["verdict"] == "unconfirmed" else
+                    [mefix.advice(build["loop"])] if build.get("loop") and build["verdict"] == "errors" else [])
+            return _text("\n".join(lines + _notes(out) + rec_lines + tail), build["verdict"] == "unconfirmed",
+                         out["result"])
         if name == "me_export":
             if bool(args.get("out_dir")) == bool(args.get("out_file")):
                 return _text("Назови одно: out_dir (папка файлов .st) или out_file (PLCopen .xml).", True)
@@ -313,9 +446,11 @@ def _call(name, args):
             out = _run(job, args)
             res = out["result"]
             lines = [f"Контроллер {res['controller']}: {res['target']}."]
-            if res.get("build") and not res["build"]["ok"]:
+            if res.get("build"):                          # built before a download or a simulation: in only on `clean`
                 blines, res["build"] = _build_text(res["build"])
-                return _text("\n".join(lines + [res.get("note") or ""] + blines + _notes(out)), True, res)
+                if res["build"]["verdict"] != "clean":    # the record of a clean build of this file goes as well
+                    rec_lines, res["record"] = _record(job["file"], res["build"])
+                    return _text("\n".join(lines + [res.get("note") or ""] + blines + _notes(out) + rec_lines), True, res)
             lines.append(("Вход выполнен" + (", проект загружен" if res.get("downloaded") else ", без загрузки")
                           + (f", состояние: {res['state']}" if res.get("state") else "") + ".") if res.get("logged_in")
                          else "Вход не выполнен.")
@@ -344,7 +479,7 @@ def _call(name, args):
             how = mehost.open_in_program(os.path.abspath(str(args["file"])))
             return _text(f"Открыто в Machine Expert: {args['file']} ({how}).")
         return _text(f"нет инструмента {name}", True)
-    except (mehost.HostError, mesrc.SourceError) as exc:
+    except (mehost.HostError, mesrc.SourceError, HardwareError) as exc:
         return _text(str(exc), True)
     except KeyError as exc:
         return _text(f"не хватает поля {exc}", True)

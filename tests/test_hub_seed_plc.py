@@ -209,6 +209,8 @@ def test_the_scope_of_a_project_skips_the_stages_it_leaves_out(tmp_path):
     assert v["next"] == "docs"
     plc = tmp_path / "plc"
     plc.mkdir()
+    from test_plc_build_evidence import _project, compiled
+    compiled(_project(plc))     # the build closes by the record of a clean build of the project file, not by a word
     for stage in ("materials", "decisions", "plc", "build"):
         v = plcstage.update(str(plc), stage, "done", facts={"scope": "plc"} if stage == "materials" else None)
     assert v["next"] == "docs" and [r["stage"] for r in v["stages"] if r["skipped"]] == ["hmi"]

@@ -27,6 +27,10 @@ except Exception:                       # noqa: BLE001
 
 WARNINGS = []
 BUILD_CATEGORY = '{97F48D64-A2A3-4856-B640-75C046E37EA9}'
+# The rules this script answers by. The tool reads the number from this file, the hidden Machine Expert tells the
+# number it was started with (listener.json): a program started by an older script is closed and started again, so a
+# build is never judged by the rules of yesterday. Raise it when the meaning of a result changes.
+JOB_API = 2
 
 
 class JobError(Exception):
@@ -149,27 +153,73 @@ def repository_devices(model):
         try:
             info, did = d.device_info, d.device_id
             name = text_of(info.name)
-            if low and low not in name.lower():
+            order = text_of(getattr(info, 'order_number', '') or '')
+            if low and low not in name.lower() and low not in order.lower():
                 continue
             out.append({'name': name, 'vendor': text_of(getattr(info, 'vendor', '')), 'type': int(did.type),
-                        'id': text_of(did.id), 'version': text_of(did.version),
-                        'order_number': text_of(getattr(info, 'order_number', '') or '')})
+                        'id': text_of(did.id), 'version': text_of(did.version), 'order_number': order})
         except Exception:               # noqa: BLE001
             continue
     return out
 
 
+def models_of(name):
+    """The models a name of the repository stands for, lower case: «TM241CE24T/U» is TM241CE24T and TM241CE24U — the
+    part after the slash replaces the end of the first (the catalog of plc-kit reads such names the same way)."""
+    low = text_of(name).strip().lower()
+    parts = [p.strip() for p in low.split('/')]
+    out = [low, parts[0]]
+    for tail in parts[1:]:
+        if tail:
+            out.append(parts[0][:max(0, len(parts[0]) - len(tail))] + tail)
+    return out
+
+
+def exact_devices(model):
+    """(devices of the repository named exactly `model` — by the name or the order number, the devices whose name
+    only looks like it). The repository answers a question by the name, so it is asked up to three times: the model;
+    the model without its last letter («TM241CE24U» is kept there as «TM241CE24T/U»); everything — a device may carry
+    the model only as its order number. The last question is the whole repository and is asked only on a miss."""
+    model = text_of(model).strip()
+    low = model.lower()
+    seen, exact, near = set(), [], []
+    for ask in [model] + ([model[:-1]] if len(model) > 1 else []) + [u'']:
+        if exact:
+            break
+        for d in repository_devices(ask):
+            key = (d['name'].lower(), d['type'], d['id'], d['version'])
+            if key in seen:
+                continue
+            seen.add(key)
+            if low in models_of(d['name']) or (d['order_number'] and low in models_of(d['order_number'])):
+                exact.append(d)
+            elif ask:                   # of the whole repository nothing «looks like» the model
+                near.append(d)
+    return exact, near
+
+
 def add_controller(proj, model, device_name):
-    found = repository_devices(model)
-    exact = [d for d in found if d['name'].lower() == model.lower() or d['order_number'].lower() == model.lower()]
-    pool = exact or found
+    """The controller named exactly as the repository of Machine Expert names it (the name or the order number). A
+    piece of a name is not taken for a model and nothing is picked out of several devices: the engineer would get a
+    project for a controller nobody named. Several versions of one device are one device — the newest goes in."""
+    exact, near = exact_devices(model)
     # a controller is a device of type 4096 (PLC); others (modules, fieldbus) are not put at the top of a project
-    plcs = [d for d in pool if d['type'] == 4096] or pool
+    plcs = [d for d in exact if d['type'] == 4096] or exact
     if not plcs:
-        raise JobError(u'контроллера «%s» нет в репозитории устройств Machine Expert: проверьте модель (me_devices) '
-                       u'или дайте шаблон проекта (template_file)' % model)
-    plcs.sort(key=lambda d: version_key(d['version']))
-    d = plcs[-1]
+        names = sorted(set(d['name'] for d in near))
+        raise JobError(u'контроллера «%s» нет в репозитории устройств Machine Expert под этим именем%s. Назовите '
+                       u'модель точно (me_devices) или дайте шаблон проекта (template_file)' %
+                       (model, (u'; похожие: ' + u', '.join(names[:20])) if names else u''))
+    kinds = {}
+    for d in plcs:
+        kinds.setdefault((d['name'].lower(), d['type'], d['id']), []).append(d)
+    if len(kinds) > 1:
+        rows = sorted(u'%s (идентификатор %s)' % (v[0]['name'], v[0]['id']) for v in kinds.values())
+        raise JobError(u'под именем «%s» в репозитории Machine Expert несколько устройств: %s. Какое из них нужно, '
+                       u'скрипт не выбирает: дайте шаблон проекта (template_file) с нужным контроллером' %
+                       (model, u'; '.join(rows)))
+    versions = sorted(list(kinds.values())[0], key=lambda d: version_key(d['version']))
+    d = versions[-1]
     try:
         proj.add(device_name, d['type'], d['id'], d['version'])
     except Exception as exc:            # noqa: BLE001
@@ -179,10 +229,12 @@ def add_controller(proj, model, device_name):
 
 def add_modules(proj, modules):
     """TM3 modules on the IO_Bus of the controller, in the order of the bus, named Module_1, Module_2 … — the names
-    Machine Expert gives them itself and plc_channels writes in the specification. A module that does not go in is a
-    warning: the engineer adds it in Machine Expert."""
+    Machine Expert gives them itself and plc_channels writes in the specification. The modules go in whole or the job
+    fails: no bus, a module the bus refused, a bus that holds something else after the adding — each is an error with
+    the model named. A project with a part of its modules reads as a finished one and is not."""
     if not modules:
         return []
+    said = u', '.join(m['model'] for m in modules)
     ctrl = find_device(proj)
     bus = None
     for obj in children(ctrl, True) if ctrl is not None else []:
@@ -190,19 +242,23 @@ def add_modules(proj, modules):
             bus = obj
             break
     if bus is None:
-        warn(u'у контроллера нет шины IO_Bus: модули TM3 (%s) добавьте в Machine Expert' %
-             u', '.join(m['model'] for m in modules))
-        return []
-    added = []
+        raise JobError(u'у контроллера %s нет шины IO_Bus: модули TM3 (%s) не поставить. Проект не создан: возьмите '
+                       u'шаблон проекта (template_file), где модули уже стоят' %
+                       (name_of(ctrl) if ctrl is not None else u'', said))
+    want = []
     for n, m in enumerate(modules, 1):
         name = u'Module_%d' % n
         try:
             bus.add(name, int(m['type']), m['id'], m['version'])
-            added.append(u'%s (%s)' % (name, m['model']))
         except Exception as exc:        # noqa: BLE001
-            warn(u'модуль %s (%s) не добавился на шину: %s — добавьте его в Machine Expert под этим именем' %
-                 (name, m['model'], text_of(exc)))
-    return added
+            raise JobError(u'модуль %s (%s) не встал на шину IO_Bus: %s. Проект не создан' %
+                           (name, m['model'], text_of(exc)))
+        want.append(name)
+    have = [name_of(o) for o in children(bus, False)]
+    if have != want:
+        raise JobError(u'на шине IO_Bus после добавления стоит не то, что названо (%s): нужно %s, стоит %s. Проект не '
+                       u'создан' % (said, u', '.join(want), u', '.join(have) or u'ничего'))
+    return [u'%s (%s)' % (name, m['model']) for name, m in zip(want, modules)]
 
 
 # ------------------------------------------------------------------------------------------------ objects and text
@@ -358,11 +414,13 @@ def ensure_symbols(app):
 
 # ------------------------------------------------------------------------------------------------ build and messages
 def severity_name(sev):
+    """error | warning | info — or '' for a severity this script does not know. Such a message is not taken for
+    «not an error»: the build that holds it is not confirmed (see `build`)."""
     s = text_of(sev).lower()
     for key, name in (('fatal', 'error'), ('error', 'error'), ('warn', 'warning'), ('info', 'info'), ('text', 'info')):
         if key in s:
             return name
-    return {1: 'error', 2: 'error', 4: 'warning', 8: 'info', 16: 'info'}.get(sev if isinstance(sev, int) else -1, 'info')
+    return {1: 'error', 2: 'error', 4: 'warning', 8: 'info', 16: 'info'}.get(sev if isinstance(sev, int) else -1, '')
 
 
 def line_of(position_text):
@@ -376,26 +434,46 @@ def part_of(position_text):
 
 
 def clear_messages():
+    """-> '' or why the messages of the builds before were not cleared. Old messages can only add errors to the
+    build that follows, never hide one, so this is told and does not decide the verdict."""
     system = g('system')
     try:
         for cat in list(system.get_message_categories(True)):
             system.clear_messages(cat)
-    except Exception:                   # noqa: BLE001
-        pass
+    except Exception as exc:            # noqa: BLE001
+        return u'сообщения прошлых сборок не очищены (%s): в списке могут быть старые' % text_of(exc)
+    return u''
+
+
+def is_build_category(cat):
+    return text_of(cat).strip('{}').lower() == BUILD_CATEGORY.strip('{}').lower()
+
+
+def category_name(cat):
+    return u'Build' if is_build_category(cat) else text_of(cat)
 
 
 def collect_messages():
+    """(the messages, what was not read, how many categories were read). A list of categories or a category that
+    did not read is named and never passes for «no messages». The build category is read in any case: when the list
+    does not name it (or did not read), it is asked for by its own identifier — a build is called clean only by
+    someone who has read where its errors would be."""
     system = g('system')
-    out, seen = [], set()
+    out, seen, unread, read = [], set(), [], 0
     try:
         cats = list(system.get_message_categories(True))
-    except Exception:                   # noqa: BLE001
-        cats = [BUILD_CATEGORY]
+    except Exception as exc:            # noqa: BLE001
+        unread.append(u'список категорий сообщений не прочитан (%s)' % text_of(exc))
+        cats = []
+    if not any(is_build_category(c) for c in cats):
+        cats.append(BUILD_CATEGORY)
     for cat in cats:
         try:
             msgs = list(system.get_message_objects(cat))
-        except Exception:               # noqa: BLE001
+        except Exception as exc:        # noqa: BLE001
+            unread.append(u'сообщения категории «%s» не прочитаны (%s)' % (category_name(cat), text_of(exc)))
             continue
+        read += 1
         for m in msgs:
             level = severity_name(getattr(m, 'severity', ''))
             obj = getattr(m, 'object', None)
@@ -407,23 +485,42 @@ def collect_messages():
             if key not in seen:
                 seen.add(key)
                 out.append(row)
-    return out
+    return out, unread, read
 
 
 def build(app, code=False):
-    clear_messages()
+    """Compile and say one of three things, never two:
+
+        clean         the call of the build came back, the list of categories and every category were read, no
+                      message is an error and no message has a severity this script does not know;
+        errors        at least one error was read (whatever else went wrong: an error seen is an error);
+        unconfirmed   anything else — the build threw, messages were not read, a severity is unknown. `reason`
+                      says which. It is not «no errors»: nobody saw the build end.
+
+    `ok` is `verdict == 'clean'`, so every place that reads `ok` is as strict as the verdict."""
+    notes, why = [], []
+    stale = clear_messages()
+    if stale:
+        notes.append(stale)
     try:
         if code:
             app.generate_code()
         else:
             app.build()
     except Exception as exc:            # noqa: BLE001
-        warn(u'компиляция прервалась: %s' % text_of(exc))
-    msgs = collect_messages()
+        why.append(u'компиляция прервалась: %s' % text_of(exc))
+    msgs, unread, read = collect_messages()
+    why += unread
     errors = [m for m in msgs if m['level'] == 'error']
     warnings = [m for m in msgs if m['level'] == 'warning']
-    return {'ok': not errors, 'errors': errors[:300], 'warnings': warnings[:300],
-            'counts': {'error': len(errors), 'warning': len(warnings)}}
+    odd = [m for m in msgs if not m['level']]
+    if odd:
+        why.append(u'у сообщений (%d) важность, которой скрипт не знает: «%s»' % (len(odd), odd[0]['text'][:200]))
+    verdict = 'errors' if errors else 'unconfirmed' if why else 'clean'
+    return {'verdict': verdict, 'ok': verdict == 'clean', 'reason': u'; '.join(why) if verdict == 'unconfirmed' else u'',
+            'errors': errors[:300], 'warnings': warnings[:300], 'notes': notes + why,
+            'counts': {'error': len(errors), 'warning': len(warnings)},
+            'read': {'categories': read, 'messages': len(msgs)}}
 
 
 # ------------------------------------------------------------------------------------------------ jobs
@@ -433,35 +530,118 @@ def job_devices(job):
     return {'count': len(rows), 'devices': rows[:400]}
 
 
+def stage_of(out_file):
+    """(the folder, the file) where a new project is put together before it takes the place of `out_file`: a folder
+    of its own next to it, the file under its own name — Machine Expert names a project by its file. The window of
+    the agent and the package of the project skip `.sysai`, so a half-made project is never shown as a cabinet's."""
+    folder = os.path.join(os.path.dirname(out_file), '.sysai', 'new')
+    return folder, os.path.join(folder, os.path.basename(out_file))
+
+
+def clear_stage(folder):
+    """Remove what a job left in the staging folder: the project and the files Machine Expert keeps next to it. What
+    does not go stays for the next job to remove — nothing reads this folder, and `job_apply` checks the one file
+    that matters before it starts."""
+    if not os.path.isdir(folder):
+        return
+    for name in os.listdir(folder):
+        try:
+            os.remove(os.path.join(folder, name))
+        except OSError:
+            pass
+    for path in (folder, os.path.dirname(folder)):          # .sysai goes too when this job was all it held
+        try:
+            os.rmdir(path)
+        except OSError:
+            break
+
+
+def swap_in(staged, out_file):
+    """The finished project takes the place of the old file. The old file is moved aside first and comes back when
+    the new one does not get there: after a failure `out_file` is what it was, byte for byte. It waits next to
+    `out_file`, not in the staging folder: that folder is emptied when the job ends, whatever its end was."""
+    aside = out_file + '.sysai-old'
+    had = os.path.exists(out_file)
+    try:
+        if os.path.exists(aside):
+            os.remove(aside)
+        if had:
+            os.rename(out_file, aside)
+    except OSError as exc:
+        raise JobError(u'прежний файл %s не освободился (открыт в Machine Expert?): %s. Он остался как был' %
+                       (out_file, text_of(exc)))
+    try:
+        os.rename(staged, out_file)
+    except OSError as exc:
+        if had:
+            try:
+                os.rename(aside, out_file)
+            except OSError as back:
+                raise JobError(u'новый проект не встал на место %s (%s), и прежний файл не вернулся (%s): он лежит в %s'
+                               % (out_file, text_of(exc), text_of(back), aside))
+        raise JobError(u'новый проект не встал на место %s: %s.%s' %
+                       (out_file, text_of(exc), u' Прежний файл остался как был' if had else u''))
+    if had:
+        try:
+            os.remove(aside)
+        except OSError as exc:
+            warn(u'копия прежнего файла не удалилась: %s (%s)' % (aside, text_of(exc)))
+
+
 def job_apply(job):
     """`create` (a new project from a template or from a controller model) and `update` (an existing project):
-    write the ST objects, the tasks and the symbol configuration, save, build."""
+    write the ST objects, the tasks and the symbol configuration, save, build.
+
+    A new project is put together in a file of its own (`stage_of`) and takes the place of `out_file` only when it
+    is whole: the controller found, every module on the bus, the objects written, the file saved. Until then the
+    file that was there is not touched. Compiler errors do not stop it — they are what `me_update` then works on."""
     out_file = job['file']
-    created_from = ''
-    if job['action'] == 'create':
-        if os.path.exists(out_file) and not job.get('overwrite'):
-            raise JobError(u'файл %s уже есть: назовите другой или overwrite' % out_file)
-        folder = os.path.dirname(out_file)
-        if folder and not os.path.isdir(folder):
-            os.makedirs(folder)
-        close_all()
+    if job['action'] != 'create':
+        return put_in(open_project(out_file), job, out_file, u'')
+    if os.path.exists(out_file) and not job.get('overwrite'):
+        raise JobError(u'файл %s уже есть: назовите другой или overwrite' % out_file)
+    folder = os.path.dirname(out_file)
+    if folder and not os.path.isdir(folder):
+        os.makedirs(folder)
+    close_all()
+    stage, staged = stage_of(out_file)
+    clear_stage(stage)
+    if os.path.exists(staged):
+        raise JobError(u'недособранный проект прошлого раза не удаляется: %s. Закройте его в Machine Expert' % staged)
+    if not os.path.isdir(stage):
+        os.makedirs(stage)
+    whole = False
+    try:
         if job.get('template_file'):
             proj = open_project(job['template_file'])
-            if os.path.exists(out_file):
-                os.remove(out_file)
-            proj.save_as(out_file)
+            try:
+                proj.save_as(staged)
+            except Exception as exc:    # noqa: BLE001
+                raise JobError(u'шаблон %s не сохранился новым проектом: %s' % (job['template_file'], text_of(exc)))
             created_from = u'шаблон %s' % job['template_file']
         else:
-            if os.path.exists(out_file):
-                os.remove(out_file)
-            proj = g('projects').create(out_file, True)
+            try:
+                proj = g('projects').create(staged, True)
+            except Exception as exc:    # noqa: BLE001
+                raise JobError(u'Machine Expert не создал проект: %s' % text_of(exc))
             d = add_controller(proj, job.get('controller') or '', job.get('device_name') or 'MyController')
             created_from = u'контроллер %s, версия %s' % (d['name'], d['version'])
             added = add_modules(proj, job.get('modules') or [])
             if added:
                 created_from += u'; модули: ' + u', '.join(added)
-    else:
-        proj = open_project(out_file)
+        result = put_in(proj, job, out_file, created_from)
+        close_all()                     # an open project holds its file: it would not move
+        swap_in(staged, out_file)
+        whole = True
+    finally:                            # `finally`, not `except: raise` — Python 2 would re-raise the wrong error
+        if not whole:
+            close_all()
+        clear_stage(stage)
+    return result
+
+
+def put_in(proj, job, out_file, created_from):
+    """The objects, the tasks and the symbol configuration into the open project; save; build."""
     app = find_application(proj)
     result = {'file': out_file, 'from': created_from, 'application': name_of(app)}
     dev = find_device(proj, app)
@@ -648,9 +828,10 @@ def job_online(job):
     if download:
         b = build(app)
         result['build'] = b
-        if not b['ok']:
+        if b['verdict'] != 'clean':     # errors — and a build nobody saw end: neither goes into a controller
             result['logged_in'] = False
-            result['note'] = u'проект не компилируется: в контроллер не загружен'
+            result['note'] = (u'проект не компилируется: в контроллер не загружен' if b['verdict'] == 'errors' else
+                              u'компиляция не подтверждена (%s): в контроллер не загружен' % b['reason'])
             return result
     online = g('online')
     if job.get('user'):
@@ -763,7 +944,7 @@ def listen(folder):
     stop = os.path.join(folder, 'stop')
     while True:
         _write_json(beat_file, {'pid': os.getpid(), 'started': started, 'beat': time.time(), 'jobs': done,
-                                'job': current})
+                                'job': current, 'api': JOB_API})
         if os.path.exists(stop):
             break
         tickets = sorted(n for n in os.listdir(inbox) if n.endswith('.ticket'))
@@ -782,7 +963,7 @@ def listen(folder):
             continue
         current = job_file
         _write_json(beat_file, {'pid': os.getpid(), 'started': started, 'beat': time.time(), 'jobs': done,
-                                'job': current})
+                                'job': current, 'api': JOB_API})
         del WARNINGS[:]
         if os.path.isfile(job_file):
             do_job(job_file)
@@ -826,6 +1007,7 @@ def do_job(job_file):
     except Exception as exc:            # noqa: BLE001 — everything goes into the result: nobody watches the console
         out = {'ok': False, 'error': u'%s: %s' % (type(exc).__name__, text_of(exc)), 'trace': traceback.format_exc()[-3000:]}
     out['warnings'] = list(WARNINGS)
+    out['api'] = JOB_API
     close_all()
     _write_json(result_file, out)
     return 0 if out.get('ok') else 1

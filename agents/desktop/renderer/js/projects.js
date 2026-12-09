@@ -8,7 +8,7 @@
 import { choiceText } from './autotext.mjs';
 import { h, icon, clear, size, when, basename, kindIcon } from './dom.js';
 import { openMenu, toast } from './ui.js';
-import { decisions, compileCards, workBeforeDocs, uploadCard, finishCard, pipelineViewStamp } from './decisions.mjs';
+import { decisions, compileCards, workBeforeDocs, uploadCard, finishCard, pipelineViewStamp, compiledAnswer, stageSaid } from './decisions.mjs';
 
 const api = window.sysai;
 const STATE_TEXT = { todo: 'не начат', work: 'идёт', done: 'готов', problem: 'нужен инженер' };
@@ -365,7 +365,7 @@ export class ProjectsView {
       (info.prompts.unitStages && unit && info.prompts.unitStages[unit] && info.prompts.unitStages[unit][stage]) || info.prompts.stages[stage],
       { name: info.name, path: info.path, label });
     const marks = (s) => (s.units && s.units.length ? h('span', { class: 'pj-units' }, ...s.units.map((u) => h('i', {
-      class: `pj-unit ${u.state}`, title: `${u.title}${u.name ? ` · ${u.name}` : ''}: ${STATE_TEXT[u.state]}${u.note ? `\n${u.note}` : ''}`,
+      class: `pj-unit ${u.state}`, title: `${u.title}${u.name ? ` · ${u.name}` : ''}: ${STATE_TEXT[u.state]}${stageSaid(u) ? `\n${stageSaid(u)}` : ''}`,
     }))) : null);
     let n = 0;
     const steps = h('div', { class: 'pj-steps' }, ...all.map((s) => {
@@ -379,9 +379,9 @@ export class ProjectsView {
       const part = unitStep ? (s.parts.find((p) => !p.skipped && p.state !== 'done') || s.parts.find((p) => !p.skipped) || s.parts[0]) : null;
       const hint = unitStep
         ? `${s.title}${s.goal ? ` · ${s.goal}` : ''}: ${STATE_TEXT[s.state]}.\n`
-          + s.parts.map((p) => `${p.title}: ${p.skipped ? 'не делаем' : STATE_TEXT[p.state]}${p.note ? ` — ${p.note}` : ''}`).join('\n')
+          + s.parts.map((p) => `${p.title}: ${p.skipped ? 'не делаем' : STATE_TEXT[p.state]}${stageSaid(p) ? ` — ${stageSaid(p)}` : ''}`).join('\n')
           + `\nНажмите — поручить агенту: «${part.title}» для ${s.title}.`
-        : `${s.title}: ${STATE_TEXT[s.state]}. ${s.goal}.${s.note ? `\n${s.note}` : ''}\nНажмите — поручить этот этап агенту.`;
+        : `${s.title}: ${STATE_TEXT[s.state]}. ${s.goal}.${stageSaid(s) ? `\n${stageSaid(s)}` : ''}\nНажмите — поручить этот этап агенту.`;
       return h('button', {
         class: `pj-step ${s.state}${current && current === s ? ' cur' : ''}${unitStep ? ' unit' : ''}`,
         title: hint,
@@ -430,7 +430,8 @@ export class ProjectsView {
   // «Компиляция»: the window does not compile. It opens the program of the controller with our project and asks the
   // person how it went; the answer goes to the agent — «да, окей», the next stage; errors, it goes through them.
   // Два шкафа и больше — карточка на каждый: лого его среды, его файл, и ответ называет шкаф (unit), иначе агент
-  // гадал бы, какой шкаф скомпилирован (04.12).
+  // гадал бы, какой шкаф скомпилирован (04.12). «Скомпилировалось» сначала пишет запись о чистой сборке рядом с
+  // файлом проекта шкафа (источник — инженер), потом говорит агенту: этап закрывает запись, а не слово.
   _compile(info, planned) {
     const box = h('div', { class: 'pj-compile', hidden: true });
     planned.then((plan) => {
@@ -452,13 +453,20 @@ export class ProjectsView {
       if (!unitAsk[what] || !this.hooks.ask) return;
       this.hooks.ask(unitAsk[what], { name: info.name, path: info.path, label: `${card.title}: ${label}` });
     };
+    // the record first, the request after it; the record did not get written — nothing goes to the agent
+    const compiled = () => compiledAnswer(
+      () => api.projects.confirmBuild(info.name, card.unit),
+      () => send('compiled', 'скомпилировано без ошибок'),
+      (err) => toast(`Запись о сборке не сделана: ${err.message}. Агенту ничего не отправлено.`, 'err', 9000));
     const logo = card.id ? h('img', { class: 'pj-compile-logo', src: `img/format-${card.id}.svg`, alt: card.program }) : icon('code', 'sm');
     const head = card.unit
       ? (card.state === 'problem' ? `${card.title}: компиляция не прошла` : `${card.title}: компиляция в ${card.program}`)
       : (card.state === 'problem' ? 'Компиляция не прошла' : `Компиляция в ${card.program}`);
-    const hint = !card.open ? 'Файла проекта ещё нет: агент соберёт его, потом — компиляция в среде.'
+    const how = !card.open ? 'Файла проекта ещё нет: агент соберёт его, потом — компиляция в среде.'
       : card.id === 'hawell' ? 'Откройте проект в Haiwell Happy, скомпилируйте и скажите агенту, что вышло.'
         : 'Откройте среду, скомпилируйте и скажите агенту, что вышло.';
+    // marked done before, and the record of the clean build does not stand now: the card says why it is back
+    const hint = card.why ? `Компиляция не подтверждена: ${card.why}. ${how}` : how;
     return h('div', { class: `pj-compile-unit${card.unit ? ' multi' : ''}` },
       h('div', { class: 'pj-compile-q' },
         card.open ? h('button', { class: 'logo-btn', type: 'button', title: `Открыть в ${card.open.title}`, onclick: () => this.openIn(card.open) }, logo) : logo,
@@ -469,7 +477,8 @@ export class ProjectsView {
           h('img', { src: `img/format-${card.open.id}.svg`, alt: '' }), h('span', { text: `Открыть ${card.open.title}` })) : null,
         unitAsk && unitAsk.compileHere ? h('button', { class: 'btn sm', onclick: () => send('compileHere', 'скомпилировать здесь') },
           icon('play', 'sm'), h('span', { text: 'Скомпилировать здесь' })) : null,
-        h('button', { class: 'btn sm ok', onclick: () => send('compiled', 'скомпилировано без ошибок') }, icon('check', 'sm'), h('span', { text: 'Скомпилировалось' })),
+        h('button', { class: 'btn sm ok', title: 'Записать рядом с файлом проекта, что он скомпилирован без ошибок (подтвердил инженер), и сказать агенту',
+          onclick: compiled }, icon('check', 'sm'), h('span', { text: 'Скомпилировалось' })),
         h('button', { class: 'btn sm warn', onclick: () => send('compileErrors', 'ошибки компиляции') }, icon('alert', 'sm'), h('span', { text: 'Есть ошибки' }))));
   }
 

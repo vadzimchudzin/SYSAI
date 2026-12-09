@@ -6,7 +6,7 @@ import { Conversation } from './chat.js';
 import { Preview } from './preview.js';
 import { Explorer, StorageView } from './explorer.js';
 import { ProjectsView } from './projects.js';
-import { compileCards } from './decisions.mjs';
+import { compileCards, compiledAnswer, traceSeen } from './decisions.mjs';
 import { SignalCheckView } from './signalcheck.js';
 import { CanvasView, isProject } from './canvas.js';
 import { Composer } from './composer.js';
@@ -337,6 +337,8 @@ async function tellProject(text, project) {
 
 // Агент собрал файл проекта — в диалоге, под вызовом, плашка компиляции: лого среды из решений проекта, «Открыть в …»
 // (pane.projects.openIn — как на странице проекта), «Скомпилировалось» / «Есть ошибки» уходят агенту плашкой сразу.
+// «Скомпилировалось» о программе шкафа сначала пишет запись о чистой сборке рядом с его файлом проекта (источник —
+// инженер), потом говорит агенту: этап закрывает запись. След компиляции (.compileinfo) только подсказывает.
 // Этап «Компиляция» уже закрыт (разговор поднят из истории) — плашки нет.
 const COMPILE_LOGO = { me: 'Machine Expert', hawell: 'Haiwell Happy', easybuilder: 'EasyBuilder Pro', oni: 'ONI Visual Studio' };
 function compileInChat(conv, kind) {
@@ -350,8 +352,8 @@ function compileInChat(conv, kind) {
   };
   const hmi = kind === 'hmi';
   const outer = h('div', { class: 'chat-compile-units', hidden: true });
-  // одна карточка: side — среда и файл, ask(what) — текст агенту, title — шкаф («ПЛК 1») или ''
-  const card = (info, side, ask, title, name) => {
+  // одна карточка: side — среда и файл, ask(what) — текст агенту, title — шкаф («ПЛК 1») или '', unit — его id или ''
+  const card = (info, side, ask, title, name, unit = '') => {
     const box = h('div', { class: 'pj-compile-q chat-compile' });
     const open = side.ready && side.id ? { id: side.id, title: side.program, file: side.file } : null;
     const program = side.program || COMPILE_LOGO[side.id] || (hmi ? 'среде панели' : 'среде контроллера');
@@ -361,18 +363,26 @@ function compileInChat(conv, kind) {
       for (const b of box.querySelectorAll('button')) b.disabled = true;
       send({ text: wrap([{ label: `${info.name} · ${title ? `${title}: ` : ''}${label}`, text }], ''), files: [] }, conv);
     };
+    // программа шкафа: сначала запись о чистой сборке, потом поручение; запись не сделана — агенту ничего не уходит.
+    // Экраны записи о сборке не имеют (порог стоит перед ними, а не за ними) — их ответ уходит как раньше.
+    const compiled = () => (hmi ? say('hmiCompiled', 'экраны скомпилированы') : compiledAnswer(
+      () => api.projects.confirmBuild(info.name, unit),
+      () => say('compiled', 'скомпилировано без ошибок'),
+      (err) => toast(`Запись о сборке не сделана: ${err.message}. Агенту ничего не отправлено.`, 'err', 9000)));
     const openApp = () => pane.projects.openIn(open);
-    // лого — тоже кнопка «открыть в программе»; скомпилировали там — окно увидит след компиляции и скажет агенту само
+    // лого — тоже кнопка «открыть в программе»; скомпилировали там — окно увидит след компиляции. След программы ПЛК
+    // (.compileinfo) — подсказка, а не слово инженера: карточка пишет «похоже, скомпилировано» и ждёт кнопку.
     const seen = h('span', { class: 'compile-seen', hidden: true });
     if (open && api.apps.onCompiled) {
       const off = api.apps.onCompiled((ev) => {
         // тот же формат — ещё не тот проект: у двух проектов (и у двух шкафов) может быть одна программа
         if (!ev || ev.id !== open.id || !box.isConnected || !sameFile(ev.file, open.file)) return;
         if (off) off();
-        const at = new Date(ev.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-        seen.textContent = `${open.title}: скомпилировано в ${at} — сообщаю агенту`;
+        const trace = traceSeen(hmi, open.title, ev.at);
+        seen.textContent = trace.text;
+        seen.classList.toggle('hint', !trace.send);
         seen.hidden = false;
-        say(hmi ? 'hmiCompiled' : 'compiled', `скомпилировано в ${open.title}`);
+        if (trace.send) say(trace.send, trace.label);
       });
     }
     const what = hmi ? `Экраны собраны — скомпилируйте в ${program}`
@@ -384,7 +394,7 @@ function compileInChat(conv, kind) {
     h('div', {}, h('b', { text: what }), name ? h('span', { text: name }) : null,
       h('span', { text: !open ? 'Файл для среды не найден в проекте: откройте его вручную и скажите, что вышло.'
         : hmi ? 'Откройте, скомпилируйте и скажите, что вышло. Загрузить на панель можно прямо из среды.'
-          : open.id === 'me' ? 'Скомпилируйте здесь — или откройте (лого) и скомпилируйте в Machine Expert: окно увидит это само.'
+          : open.id === 'me' ? 'Скомпилируйте здесь — или откройте (лого), скомпилируйте в Machine Expert и нажмите «Скомпилировалось».'
             : 'Откройте, скомпилируйте и скажите, что вышло. Подключиться к контроллеру можно прямо из среды.' }), seen),
     h('div', { class: 'pj-compile-acts' },
       here ? h('button', { class: 'btn sm', onclick: () => say('compileHere', 'скомпилировать здесь') },
@@ -393,7 +403,7 @@ function compileInChat(conv, kind) {
         h('img', { src: `img/format-${open.id}.svg`, alt: '' }), h('span', { text: `Открыть в ${open.title}` })) : null,
       !hmi && !title ? h('button', { class: 'btn sm', onclick: () => say('connect', 'подключиться к контроллеру') },
         icon('globe', 'sm'), h('span', { text: 'Подключиться к контроллеру' })) : null,
-      h('button', { class: 'btn sm ok', onclick: () => say(hmi ? 'hmiCompiled' : 'compiled', hmi ? 'экраны скомпилированы' : 'скомпилировано без ошибок') }, icon('check', 'sm'), h('span', { text: 'Скомпилировалось' })),
+      h('button', { class: 'btn sm ok', onclick: compiled }, icon('check', 'sm'), h('span', { text: 'Скомпилировалось' })),
       h('button', { class: 'btn sm warn', onclick: () => say(hmi ? 'hmiCompileErrors' : 'compileErrors', 'ошибки компиляции') }, icon('alert', 'sm'), h('span', { text: 'Есть ошибки' }))));
     return box;
   };
@@ -412,7 +422,7 @@ function compileInChat(conv, kind) {
       for (const c of compileCards(pl, env)) {
         const asks = (info.prompts.units || {})[c.unit] || {};
         outer.append(card(info, { id: c.id, program: c.program, ready: Boolean(c.open), file: c.open ? c.open.file : '' },
-          (what) => asks[what] || '', c.title, c.name));
+          (what) => asks[what] || '', c.title, c.name, c.unit));
       }
       if (!outer.childElementCount) { outer.remove(); return; }
     } else {

@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const buildrecord = require('./buildrecord');
 
 const PARTS = ['materials', 'plc', 'hmi', 'docs', '_work'];
 const WORK = '_work';
@@ -20,8 +21,8 @@ const RESULTS = { plc: ['.project', '.projectarchive'], hmi: ['.cmtp', '.emtp', 
 
 // What Machine Expert and EasyBuilder keep next to a project themselves (the lock of an open project, the options of
 // the user, the caches of a compilation, backups) — the same as plcstage.py SERVICE: not a result and not a draft, it
-// stays where the program put it.
-const SERVICE = ['.~u', '.opt', '.precompilecache', '.bootinfo', '.bootinfo_guids', '.compileinfo', '.map', '.settings.conf', '.backup', '.bak'];
+// stays where the program put it. `.build.json` — the record of a clean build: it is read next to the project file.
+const SERVICE = ['.~u', '.opt', '.precompilecache', '.bootinfo', '.bootinfo_guids', '.compileinfo', '.map', '.settings.conf', '.backup', '.bak', '.build.json'];
 
 function isResult(rel) {
   const part = rel.split('/')[0];
@@ -287,6 +288,19 @@ function pipeline(dir) {
     const row = saved[u.id] && typeof saved[u.id] === 'object' ? saved[u.id] : {};
     per[u.id] = Object.fromEntries(UNIT_STAGES.map((k) => [k, one(row[k])]));
   }
+  // «Компиляция» written as done is done only while the record of a clean build of the cabinet's project file stands
+  // (lib/buildrecord.js; the same rule as plcstage.seen of plc-kit): without a fresh one — the file was changed after
+  // the compilation, the record is gone — it is shown as not begun, the reason in its note. A confirmed one carries
+  // who confirmed it and when (`evidence`). Nothing is written back: the state is computed when read.
+  if (!SKIP[scope].includes('build')) {
+    const rows = multi.length ? multi.map((u) => [u.id, per[u.id].build]) : [['', stages.find((s) => s.stage === 'build')]];
+    for (const [uid, row] of rows) {
+      if (row.state !== 'done') continue;
+      const ev = buildrecord.evidence(dir, f, uid);
+      if (ev.fresh) row.evidence = { state: 'fresh', file: ev.file, source: ev.source, source_title: ev.source_title, at: ev.at };
+      else Object.assign(row, { state: 'todo', note: ev.short, evidence: { state: ev.state, file: ev.file, reason: ev.reason } });
+    }
+  }
   const together = (rows) => {
     const states = rows.map((r) => r.state);
     const state = states.every((x) => x === 'done') ? 'done' : states.includes('problem') ? 'problem'
@@ -462,6 +476,27 @@ class Projects {
       package: files.filter((f) => /^_package\/[^/]+\.zip$/i.test(f.rel)),
       other: files.filter((f) => !/^(materials|plc|hmi|docs|_work|_package)\//.test(f.rel) && !/^(project\.md|style\.md|pipeline\.json)$/.test(f.rel)),
       truncated: files.length >= MAX_FILES };
+  }
+
+  // «Скомпилировалось»: the engineer compiled the program of the cabinet in the vendor's program and says there are
+  // no errors. The window writes the record of a clean build next to the project file of that cabinet (source
+  // `engineer`, the hash of the file as it lies now) — before the request goes to the agent: the stage is closed by
+  // the record, the agent only marks it. No file of the cabinet, or several fitting — refused with the reason, and
+  // nothing is sent. -> {file, sha256, at, source, project, path}
+  async confirmBuild(name, unit) {
+    const dir = this.dir(name);
+    let facts = {};
+    try {
+      const data = JSON.parse((await fsp.readFile(path.join(dir, 'pipeline.json'), 'utf8')).replace(/^\uFEFF/, ''));
+      if (data && typeof data.facts === 'object' && data.facts) facts = data.facts;
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw new ProjectsError(`pipeline.json проекта не читается: ${err.message}`);
+    }
+    try {
+      return buildrecord.confirm(dir, facts, String(unit || ''));
+    } catch (err) {
+      throw new ProjectsError(err instanceof buildrecord.RecordError ? err.message : `запись о сборке не записалась: ${err.message}`);
+    }
   }
 
   // A choice from the menu of the window (menuOf): the language or the link of one controller goes into

@@ -239,7 +239,7 @@ def test_hints_excerpts_and_the_round_limit(tmp_path):
     for n in range(mefix.MAX_ROUNDS):     # every build a different error: the loop still ends after MAX_ROUNDS
         loop = mefix.track(str(tmp_path), {"errors": [{"object": "Main", "code": "C0046", "text": f"x{n}"}]})
     assert loop["round"] == mefix.MAX_ROUNDS and loop["stop"] and not loop["same"] and "Остановись" in mefix.advice(loop)
-    assert mefix.track(str(tmp_path), {"errors": []})["now"] == 0 and not (tmp_path / mefix.STATE).exists()
+    assert mefix.track(str(tmp_path), {"verdict": "clean", "errors": []})["now"] == 0 and not (tmp_path / mefix.STATE).exists()
 
 
 def test_template_keeps_what_the_engineer_configured(tmp_path):

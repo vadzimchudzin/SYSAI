@@ -179,7 +179,13 @@ TOOLS = [
     _rw("plc_stage_update", "Отметить этап проекта",
         "Ход проекта «под ключ» в pipeline.json папки проекта — его показывает окно «Агент SYSAI» полосой этапов: "
         "materials, decisions, plc, build, hmi, docs. state: work (начал), done (готов), problem (нужен инженер — в "
-        "note что именно), todo. facts — решения и итоги: scope, controller, panel, resolution, link, language, style, "
+        "note что именно), todo. Этап build словом не закрывается: done принимается, только пока рядом с файлом "
+        "проекта шкафа лежит запись о чистой сборке именно этого файла — <файл проекта>.build.json; её пишет me_build, "
+        "me_create или me_update при чистой сборке либо окно по кнопке инженера «Скомпилировалось». Записи нет, она не "
+        "о чистой сборке или файл изменён после неё — отказ с названием файла. Аргумента, которым запись можно "
+        "создать, у этого инструмента нет; сами файл записи не пишите. В ответе у build — evidence: состояние записи, "
+        "файл, источник (проверил инструмент / подтвердил инженер) и время; файл проекта изменён после компиляции — "
+        "этап показан как todo, что бы ни стояло в pipeline.json. facts — решения и итоги: scope, controller, panel, resolution, link, language, style, "
         "machine_expert, project_file, hmi_file, doc_file. scope — объём проекта, его выбирает человек при создании: "
         "full (полностью), plc (только ПЛК — этап hmi пропущен), hmi (только экраны — пропущены plc и build); "
         "пропущенный этап (skipped) не мешает закрыть следующие и не бывает next. language — st или ld. "
@@ -516,7 +522,7 @@ def _stage_model(project_dir: str, view: dict) -> dict:
 def _model_stale(project_dir: str) -> str:
     """The specification as it is now asks for another level of the model than pipeline.json holds: what the agent
     does about it; '' — the written level holds. Nothing is written here: plc_spec_check only reads."""
-    view = plcstage.view(plcstage.read(project_dir))
+    view = plcstage.view(plcstage.seen(project_dir))   # the next stage as it stands against the records of the builds
     models = plcmodel.models_now()
     return plcmodel.stale_note(view.get("model") or {}, plcmodel.choose(project_dir, view, models), models)
 

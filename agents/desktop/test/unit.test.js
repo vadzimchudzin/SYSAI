@@ -18,6 +18,7 @@ const rules = require('../lib/rules');
 const { AutoApprove, MAX_PER_HOUR } = require('../lib/autoapprove');
 const storage = require('../lib/storage');
 const apps = require('../lib/apps');
+const buildrecord = require('../lib/buildrecord');
 const chats = require('../lib/chats');
 const swarmLib = require('../lib/swarm');
 const relaunchLib = require('../lib/relaunch');
@@ -1963,8 +1964,14 @@ test('the decisions tree shows what was chosen and what follows, and never makes
 
     // the compilation card: there while the build is the stage in hand, with the program of the controller to open
     assert.deepEqual(compileCard(pl, env), { state: 'todo', program: 'EcoStruxure Machine Expert',
-      open: { id: 'me', title: 'EcoStruxure Machine Expert', file: 'plc/E.project' } });
+      open: { id: 'me', title: 'EcoStruxure Machine Expert', file: 'plc/E.project' }, why: '' });
     write({ materials: { state: 'done' }, decisions: { state: 'done' }, plc: { state: 'done' }, build: { state: 'done' } }, { scope: 'full' });
+    // «готово» словом — не готово: без записи о чистой сборке файла проекта карточка возвращается и говорит почему
+    assert.equal(compileCard(projectPipeline(dir), env).why, 'нет файла проекта');
+    fs.mkdirSync(path.join(dir, 'plc'));
+    fs.writeFileSync(path.join(dir, 'plc', 'E.project'), 'PROJECT-BYTES');
+    assert.equal(compileCard(projectPipeline(dir), env).why, 'нет записи о чистой сборке');
+    buildrecord.confirm(dir, { scope: 'full' });
     assert.equal(compileCard(projectPipeline(dir), env), null, 'скомпилировано — карточки нет');
     write({ materials: { state: 'done' } }, { scope: 'full' });
     assert.equal(compileCard(projectPipeline(dir), env), null, 'до программы — рано');
@@ -1975,7 +1982,7 @@ test('the decisions tree shows what was chosen and what follows, and never makes
     assert.deepEqual(tree.children.map((r) => r.key), ['controller', 'panel', 'link', 'docs']);
     assert.deepEqual(by(tree, 'controller').children.map((r) => r.key), ['plc_program'], 'без ПЛК — без языка и стиля');
     const failing = { ...pl, stages: pl.stages.map((s) => (s.stage === 'build' ? { ...s, skipped: false, state: 'problem' } : s)) };
-    assert.deepEqual(compileCard(failing, {}), { state: 'problem', program: 'среда контроллера', open: null }, 'файла нет — открывать нечего');
+    assert.deepEqual(compileCard(failing, {}), { state: 'problem', program: 'среда контроллера', open: null, why: '' }, 'файла нет — открывать нечего');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -2493,7 +2500,9 @@ test('плашка компиляции в диалоге — после сбо�
   assert.equal(builtProject({ status: 'completed', title: 'mcp__plc_kit__plc_project_build',
     content: [{ type: 'content', content: { type: 'text', text: 'ОШИБКА (plc-kit/plc_project_build): нет шаблона' } }] }), '');
   const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'app.js'), 'utf8');
-  assert.ok(app.includes('compileCard: (kind) => compileInChat(conv, kind)') && app.includes("'hmiCompiled' : 'compiled'"));
+  // экраны отвечают своим поручением сразу; программа шкафа — через запись о чистой сборке (compiledAnswer)
+  assert.ok(app.includes('compileCard: (kind) => compileInChat(conv, kind)') && app.includes("say('hmiCompiled', 'экраны скомпилированы')"));
+  assert.ok(app.includes("() => say('compiled', 'скомпилировано без ошибок'),"));
   const lib = require('../lib/projects');
   assert.ok(typeof lib === 'object');
   const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'projects.js'), 'utf8');
@@ -3997,6 +4006,10 @@ test('two cabinets get a compile card each, with their own program, file and ans
     fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({
       stages: { materials: { state: 'done' }, decisions: { state: 'done' } }, facts: { scope: 'plc', units },
       units: { PLC1: { plc: { state: 'done' }, build: { state: 'done' } }, PLC2: { plc: { state: 'work' } } } }));
+    // «готово» шкафа держится на записи о чистой сборке его файла: без неё карточка возвращается и говорит почему
+    assert.deepEqual(compileCards(projectPipeline(dir), { units: seen }).map((c) => [c.unit, c.state, c.why]),
+      [['PLC1', 'todo', 'нет записи о чистой сборке']]);
+    buildrecord.confirm(dir, { units }, 'PLC1');
     const later = projectPipeline(dir);
     assert.deepEqual(compileCards(later, { units: seen }).map((c) => c.unit), [], 'PLC2 ещё пишет программу — рано');
     // ответы — свои у каждого шкафа: его папка, его файл и unit в plc_stage_update
@@ -4173,4 +4186,226 @@ test('stage model is wired into the window: set before a message, the turn hande
   assert.match(app, /if \(!conv \|\| !conv\.running\) return;\n  conv\.modelHandoff = '';/);
   // the list under the message field and the stage level change the model the same way
   assert.match(app, /await requestConfig\(conv, configId, value\);/);
+});
+
+// ------------------------------------------------------------------------------------------------ OD-1, пункт 3
+// «Готово» у компиляции — запись о чистой сборке именно этого файла именно этого шкафа (lib/buildrecord.js): файл
+// `<проект>.build.json` рядом с файлом проекта. Её пишет machine-expert после сборки без ошибок или окно по кнопке
+// инженера «Скомпилировалось». Здесь запись пишет тест или само окно: ни один из этих тестов не говорит, что проект
+// компилируется, — они доказывают, что окно принимает за свидетельство компиляции и что оно показывает.
+const BR_AT = '2026-12-08T14:20:11+03:00';
+const brSha = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+// the record as machine-expert writes it after a clean build (hub/seed/machine-expert/merecord.py)
+const brRecord = (file, over = {}) => fs.writeFileSync(`${file}.build.json`, `${JSON.stringify({ file: path.basename(file),
+  sha256: brSha(file), at: BR_AT, source: 'me_build', verdict: 'clean', errors: 0, warnings: 3, ...over }, null, 2)}\n`);
+const brBuild = (pl) => pl.stages.find((s) => s.stage === 'build');
+const BR_DONE = { materials: { state: 'done' }, decisions: { state: 'done' }, plc: { state: 'done' } };
+
+test('«Скомпилировалось» writes the record of a clean build before the request goes to the agent', async () => {
+  const { compiledAnswer } = await import('../renderer/js/decisions.mjs');
+  const root = tmp();
+  try {
+    const pj = new Projects(path.join(root, 'Проекты'));
+    const info = await pj.create('Элеватор');
+    const file = path.join(info.path, 'plc', 'Line.project');
+    const record = `${file}.build.json`;
+    // no project file of the controller: refused with the reason, nothing is written and nothing is sent
+    const said = [];
+    const answer = () => compiledAnswer(() => pj.confirmBuild('Элеватор', ''),
+      () => said.push(['request', fs.existsSync(record)]), (err) => said.push(['refused', err.message]));
+    assert.equal(await answer(), false);
+    assert.deepEqual(said.map((x) => x[0]), ['refused']);
+    assert.match(said[0][1], /в папке проекта нет файла проекта контроллера/);
+
+    fs.writeFileSync(file, 'PROJECT-BYTES');
+    said.length = 0;
+    assert.equal(await answer(), true);
+    assert.deepEqual(said, [['request', true]], 'запись лежит на диске раньше, чем поручение ушло агенту');
+    const stored = JSON.parse(fs.readFileSync(record, 'utf8'));
+    assert.deepEqual(Object.keys(stored), ['file', 'sha256', 'at', 'source', 'verdict', 'errors', 'warnings']);
+    assert.deepEqual([stored.file, stored.sha256, stored.source, stored.verdict], ['Line.project', brSha(file), 'engineer', 'clean']);
+    // the window did not see the messages of the compiler: no errors is the word of the engineer, warnings are not known
+    assert.deepEqual([stored.errors, stored.warnings], [0, null]);
+    assert.match(stored.at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$/);
+    assert.equal(buildrecord.check(file).state, 'fresh');
+    // the record is a service file next to the project: neither a result nor something to tidy away
+    const now = await pj.info('Элеватор');
+    assert.deepEqual(now.results.map((f) => f.rel), ['plc/Line.project']);
+    assert.deepEqual(now.extra.map((f) => f.rel), []);
+
+    // the record did not get written (the disk refused): the engineer is told why, the agent is told nothing
+    fs.rmSync(record);
+    fs.mkdirSync(record);
+    fs.writeFileSync(path.join(record, 'in the way'), '');
+    said.length = 0;
+    assert.equal(await answer(), false);
+    assert.deepEqual(said.map((x) => x[0]), ['refused']);
+    assert.match(said[0][1], /^запись о сборке не записалась: /);
+    assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.endsWith('.tmp')), [], 'половины записи не остаётся');
+    assert.equal(buildrecord.check(file).state, 'broken');
+
+    // two cabinets: the record goes next to the file of the cabinet the button belongs to, and to no other
+    const two = await pj.create('Линия');
+    const units = [{ id: 'PLC1', controller: 'TM241CE40R' }, { id: 'PLC2', controller: 'T60S0T' }];
+    fs.writeFileSync(path.join(two.path, 'pipeline.json'), JSON.stringify({ stages: {}, facts: { scope: 'full', units } }));
+    fs.mkdirSync(path.join(two.path, 'hawell', 'PLC2'), { recursive: true });
+    fs.writeFileSync(path.join(two.path, 'plc', 'Line-PLC1.project'), 'ONE');
+    fs.writeFileSync(path.join(two.path, 'plc', 'Line-PLC10.project'), 'TEN');
+    fs.writeFileSync(path.join(two.path, 'hawell', 'PLC2', 'Line.gpc'), 'TWO');
+    const rec = await pj.confirmBuild('Линия', 'PLC2');
+    assert.deepEqual([rec.project, rec.path, rec.file], ['hawell/PLC2/Line.gpc', 'hawell/PLC2/Line.gpc.build.json', 'Line.gpc']);
+    assert.deepEqual(fs.readdirSync(path.join(two.path, 'plc')).sort(), ['Line-PLC1.project', 'Line-PLC10.project']);
+    await assert.rejects(pj.confirmBuild('Линия', 'PLC3'), /в проекте нет шкафа «PLC3»: шкафы — PLC1, PLC2/);
+    fs.writeFileSync(path.join(two.path, 'plc', 'old_PLC1.project'), 'OLD');
+    await assert.rejects(pj.confirmBuild('Линия', 'PLC1'), /файлов проекта шкафа PLC1 несколько: plc\/Line-PLC1\.project, plc\/old_PLC1\.project/);
+    // a pipeline.json that does not read is said, not taken for «one controller, any file»
+    fs.writeFileSync(path.join(two.path, 'pipeline.json'), '{not json');
+    await assert.rejects(pj.confirmBuild('Линия', 'PLC2'), /pipeline\.json проекта не читается/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  // both cards — of the project pane and of the chat — answer through the record, and the main process writes it
+  const pane = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'projects.js'), 'utf8');
+  const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'app.js'), 'utf8');
+  assert.ok(pane.includes('() => api.projects.confirmBuild(info.name, card.unit),'));
+  assert.ok(app.includes('() => api.projects.confirmBuild(info.name, unit),'));
+  assert.doesNotMatch(pane, /onclick: \(\) => send\('compiled'/, 'кнопка не шлёт поручение мимо записи');
+  assert.doesNotMatch(app, /onclick: \(\) => say\([^)]*'compiled'/);
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  assert.ok(main.includes("handle('projects:confirm-build', (name, unit) => projects.confirmBuild("));
+  const preload = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8');
+  assert.ok(preload.includes("confirmBuild: (name, unit) => call('projects:confirm-build', name, unit)"));
+});
+
+test('the trace of a compilation is a hint: the card waits for the button and sends nothing', async () => {
+  const { traceSeen } = await import('../renderer/js/decisions.mjs');
+  const at = new Date(2026, 11, 8, 14, 20, 11).getTime();
+  const plc = traceSeen(false, 'EcoStruxure Machine Expert', at);
+  assert.equal(plc.send, '', 'след .compileinfo поручение не отправляет');
+  assert.equal(plc.text, 'EcoStruxure Machine Expert: похоже, скомпилировано в 14:20. Если ошибок нет — нажмите «Скомпилировалось».');
+  // the screens of a panel have no record of a build (the threshold stands before them): their trace answers as before
+  assert.deepEqual(traceSeen(true, 'EasyBuilder Pro', at),
+    { text: 'EasyBuilder Pro: скомпилировано в 14:20 — сообщаю агенту', send: 'hmiCompiled', label: 'скомпилировано в EasyBuilder Pro' });
+  const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'app.js'), 'utf8');
+  assert.ok(app.includes('const trace = traceSeen(hmi, open.title, ev.at);'));
+  assert.ok(app.includes('if (trace.send) say(trace.send, trace.label);'), 'по следу уходит только то, что назвал traceSeen');
+  assert.doesNotMatch(app, /say\(hmi \? 'hmiCompiled' : 'compiled', `скомпилировано в/, 'прежнее «я скомпилировал» от имени инженера');
+  assert.doesNotMatch(app, /окно увидит это само/);
+  const css = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'style.css'), 'utf8');
+  assert.match(css, /\.chat-compile \.compile-seen\.hint \{ color: var\(--amber\)/, 'подсказка не носит зелёный цвет «готово»');
+});
+
+test('«Компиляция» is done only while the record stands: the window shows who confirmed it and when, or why not', async () => {
+  const { decisions, evidenceText, stageSaid, recordTime, pipelineViewStamp } = await import('../renderer/js/decisions.mjs');
+  assert.equal(recordTime(BR_AT), '08.12.2026 14:20', 'время записи — как в записи, без перевода в другой пояс');
+  assert.equal(recordTime('вчера'), '');
+  const root = tmp();
+  try {
+    const dir = path.join(root, 'p');
+    fs.mkdirSync(path.join(dir, 'plc'), { recursive: true });
+    const file = path.join(dir, 'plc', 'Line.project');
+    fs.writeFileSync(file, 'PROJECT-BYTES');
+    const facts = { scope: 'full', controller: 'TM241CE40R' };
+    const pipelineFile = path.join(dir, 'pipeline.json');
+    fs.writeFileSync(pipelineFile, JSON.stringify({ stages: { ...BR_DONE, build: { state: 'done', note: 'ошибок 0' } }, facts }));
+    const written = fs.readFileSync(pipelineFile, 'utf8');
+    const openers = [{ id: 'me', title: 'EcoStruxure Machine Expert', kind: 'plc', file: 'plc/Line.project' }];
+    const flat = (r) => [r, ...r.children.flatMap(flat)];
+    const tile = (pl, key) => flat(decisions(pl, apps.environment(pl.facts, openers))).find((x) => x.key === key);
+
+    // closed by a word: pipeline.json says done, nothing stands behind it
+    let pl = projectPipeline(dir);
+    assert.deepEqual([brBuild(pl).state, brBuild(pl).note, pl.next], ['todo', 'нет записи о чистой сборке', 'build']);
+    assert.deepEqual(brBuild(pl).evidence, { state: 'missing', file: 'plc/Line.project', reason: 'plc/Line.project: нет записи о чистой сборке' });
+    assert.deepEqual([tile(pl, 'build').value, tile(pl, 'build').why], ['не начата', 'нет записи о чистой сборке']);
+
+    // the tool saw a clean build of this file
+    brRecord(file);
+    pl = projectPipeline(dir);
+    assert.deepEqual(brBuild(pl).evidence,
+      { state: 'fresh', file: 'plc/Line.project', source: 'me_build', source_title: 'проверил инструмент', at: BR_AT });
+    assert.deepEqual([brBuild(pl).state, pl.next], ['done', 'hmi']);
+    assert.equal(evidenceText(brBuild(pl)), 'проверил инструмент · 08.12.2026 14:20');
+    assert.equal(stageSaid(brBuild(pl)), 'проверил инструмент · 08.12.2026 14:20. ошибок 0');
+    assert.deepEqual([tile(pl, 'build').value, tile(pl, 'build').why], ['готова', 'проверил инструмент · 08.12.2026 14:20']);
+
+    // the engineer pressed «Скомпилировалось»: the same «готова», signed otherwise
+    buildrecord.confirm(dir, facts, '', new Date(2026, 11, 8, 15, 5, 9));
+    pl = projectPipeline(dir);
+    assert.equal(evidenceText(brBuild(pl)), 'подтвердил инженер · 08.12.2026 15:05');
+    assert.equal(tile(pl, 'build').why, 'подтвердил инженер · 08.12.2026 15:05');
+    const confirmed = pipelineViewStamp(pl);
+
+    // the project file was changed after the record: not compiled, whatever pipeline.json says
+    fs.writeFileSync(file, 'PROJECT-BYTES-EDITED');
+    pl = projectPipeline(dir);
+    assert.deepEqual([brBuild(pl).state, brBuild(pl).note, brBuild(pl).evidence.state, pl.next],
+      ['todo', 'файл проекта изменён после компиляции', 'stale', 'build']);
+    assert.deepEqual([tile(pl, 'build').value, tile(pl, 'build').why], ['не начата', 'файл проекта изменён после компиляции']);
+    assert.equal(stageSaid(brBuild(pl)), 'файл проекта изменён после компиляции');
+    assert.notEqual(pipelineViewStamp(pl), confirmed, 'вкладка проекта перерисует этап');
+    assert.equal(fs.readFileSync(pipelineFile, 'utf8'), written, 'состояние вычисляется при чтении, pipeline.json не переписывается');
+
+    // a record that is not of a clean build of this file confirms nothing
+    for (const [over, state, note] of [
+      [{ verdict: 'errors' }, 'not_clean', 'сборка не была чистой'],
+      [{ verdict: 'unconfirmed' }, 'not_clean', 'сборка не была чистой'],
+      [{ file: 'Other.project' }, 'other', 'запись о сборке — другого файла'],
+      [{ source: 'agent' }, 'broken', 'запись о сборке не читается'],
+      [{ sha256: null }, 'broken', 'запись о сборке не читается'],
+    ]) {
+      brRecord(file, over);
+      pl = projectPipeline(dir);
+      assert.deepEqual([brBuild(pl).state, brBuild(pl).note, brBuild(pl).evidence.state], ['todo', note, state], JSON.stringify(over));
+    }
+    fs.writeFileSync(`${file}.build.json`, '{not json');
+    assert.equal(brBuild(projectPipeline(dir)).evidence.state, 'broken');
+    // a record put into pipeline.json by hand is not one
+    fs.rmSync(`${file}.build.json`);
+    fs.writeFileSync(pipelineFile, JSON.stringify({ facts, stages: { ...BR_DONE,
+      build: { state: 'done', evidence: { state: 'fresh', file: 'plc/Line.project', source: 'me_build' } } } }));
+    assert.deepEqual([brBuild(projectPipeline(dir)).state, brBuild(projectPipeline(dir)).evidence.state], ['todo', 'missing']);
+    // a state other than done is still a word: the agent says where the work is
+    fs.writeFileSync(pipelineFile, JSON.stringify({ facts, stages: { ...BR_DONE, build: { state: 'problem', note: 'нет Machine Expert' } } }));
+    assert.deepEqual([brBuild(projectPipeline(dir)).state, brBuild(projectPipeline(dir)).evidence], ['problem', undefined]);
+    // «только экраны»: no compilation in the scope — nothing to confirm
+    fs.writeFileSync(pipelineFile, JSON.stringify({ facts: { scope: 'hmi' }, stages: { ...BR_DONE, build: { state: 'done' } } }));
+    assert.deepEqual([brBuild(projectPipeline(dir)).skipped, brBuild(projectPipeline(dir)).evidence], [true, undefined]);
+
+    // two cabinets: each stands on the record of its own file
+    const units = [{ id: 'PLC1', controller: 'TM241CE40R' }, { id: 'PLC2', controller: 'T60S0T' }];
+    const one = path.join(dir, 'plc', 'Line-PLC1.project');
+    const two = path.join(dir, 'hawell', 'PLC2', 'Line.gpc');
+    fs.rmSync(file);
+    fs.mkdirSync(path.dirname(two), { recursive: true });
+    fs.writeFileSync(one, 'ONE');
+    fs.writeFileSync(two, 'TWO');
+    const cabinet = { plc: { state: 'done' }, build: { state: 'done' } };
+    fs.writeFileSync(pipelineFile, JSON.stringify({ stages: { materials: { state: 'done' }, decisions: { state: 'done' } },
+      facts: { scope: 'full', units }, units: { PLC1: cabinet, PLC2: cabinet } }));
+    brRecord(one);
+    const rows = (p) => Object.fromEntries(brBuild(p).units.map((u) => [u.unit, u]));
+    pl = projectPipeline(dir);
+    assert.deepEqual([rows(pl).PLC1.state, rows(pl).PLC2.state, brBuild(pl).state], ['done', 'todo', 'work']);
+    assert.deepEqual([rows(pl).PLC2.evidence.state, rows(pl).PLC2.evidence.file], ['missing', 'hawell/PLC2/Line.gpc'],
+      'запись PLC1 — не запись PLC2');
+    assert.deepEqual([pl.next, pl.next_unit], ['build', 'PLC2']);
+    buildrecord.confirm(dir, { units }, 'PLC2', new Date(2026, 11, 8, 15, 5, 9));
+    pl = projectPipeline(dir);
+    assert.deepEqual([rows(pl).PLC1.evidence.source, rows(pl).PLC2.evidence.source, brBuild(pl).state], ['me_build', 'engineer', 'done']);
+    assert.deepEqual(tile(pl, 'build').children.map((r) => [r.key, r.value, r.why]), [
+      ['unit_PLC1_build', 'готова', 'проверил инструмент · 08.12.2026 14:20'],
+      ['unit_PLC2_build', 'готова', 'подтвердил инженер · 08.12.2026 15:05']]);
+    fs.writeFileSync(one, 'ONE-EDITED');                        // one cabinet goes stale, the other stands
+    pl = projectPipeline(dir);
+    assert.deepEqual([rows(pl).PLC1.state, rows(pl).PLC2.state, brBuild(pl).state], ['todo', 'done', 'work']);
+    assert.deepEqual(tile(pl, 'build').children.map((r) => [r.value, r.why]),
+      [['не начата', 'файл проекта изменён после компиляции'], ['готова', 'подтвердил инженер · 08.12.2026 15:05']]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  // the strip of the stages says it in its hints: who confirmed goes before what the agent wrote down
+  const pane = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'projects.js'), 'utf8');
+  assert.equal((pane.match(/stageSaid\(/g) || []).length, 6);
+  assert.ok(pane.includes('`Компиляция не подтверждена: ${card.why}. ${how}`'));
 });

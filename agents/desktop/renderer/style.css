@@ -628,6 +628,8 @@ html[data-theme="light"] .upd-text span { color: var(--muted); }
 .chat-compile > .logo-btn:hover { box-shadow: inset 0 0 0 1px var(--line2); background: var(--card2); }
 .chat-compile > .logo-btn .logo { display: block; width: 30px; height: 30px; border-radius: 6px; }
 .chat-compile .compile-seen { color: var(--green) !important; font-weight: 600; }
+/* the trace of a compilation is a hint, not a confirmation: it does not wear the green of «готово» */
+.chat-compile .compile-seen.hint { color: var(--amber) !important; font-weight: 500; }
 /* `.pj-compile-q > div` stacks its children in a column: the row of buttons is a row */
 .chat-compile > .pj-compile-acts { flex-direction: row; flex-wrap: wrap; justify-content: flex-start; align-items: center; padding-left: 39px; }
 .chat-compile > div:first-of-type { flex: 1 1 220px; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }

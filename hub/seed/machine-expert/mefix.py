@@ -7,12 +7,14 @@ puts it on the file and the line of the folder. Here the message gets what the a
     hint(...)      what the message usually means in the ST the agent writes, and what to change;
     track(...)     the round of the loop for this folder: how many builds, whether the errors went down, whether the
                    last fix changed nothing — the agent stops and asks the engineer instead of going round forever.
+                   Only a build with the verdict `clean` ends the loop; an `unconfirmed` one is not a round at all.
 
 The round is kept next to the ST files in `.sysai-build.json` (the folder reader takes only `.st` and project.json)."""
 import hashlib
 import json
 import os
 import re
+from typing import Optional
 
 STATE = '.sysai-build.json'
 MAX_ROUNDS = 6            # builds with errors in a row; after that the engineer looks
@@ -81,9 +83,15 @@ def _signature(build: dict) -> str:
     return hashlib.sha256('\n'.join(rows).encode('utf-8')).hexdigest()[:16]
 
 
-def track(src_dir: str, build: dict) -> dict:
-    """{'round', 'before', 'now', 'same', 'stop'}: the round of the loop for the folder. A clean build ends the loop."""
+def track(src_dir: str, build: dict) -> Optional[dict]:
+    """{'round', 'before', 'now', 'same', 'stop'}: the round of the loop for the folder. A clean build ends the loop.
+
+    None for a build that has no errors and is not `clean` (the verdict `unconfirmed`, or no verdict): nobody saw it
+    end, so it neither ends the loop nor counts as a round, and the file of the count stays as it was. Before, such a
+    build wiped the count, and the limit of MAX_ROUNDS started over after every build that was cut off."""
     now = len(build.get('errors') or [])
+    if not now and build.get('verdict') != 'clean':
+        return None
     path = os.path.join(src_dir, STATE) if src_dir else ''
     old = {}
     if path and os.path.isfile(path):
