@@ -1031,3 +1031,6 @@ html[data-theme="light"] .conv > .tools .tool { background: transparent; }
 
 .pj-intake-ownership label { display: grid; gap: 4px; flex: 1 1 140px; min-width: 0; }
 .pj-intake-ownership input { width: 100%; }
+
+.pj-mechanism-review { padding-inline: 0; }
+.pj-mechanism-select { max-width: 100%; min-width: 0; }

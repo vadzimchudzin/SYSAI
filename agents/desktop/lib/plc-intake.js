@@ -70,9 +70,17 @@ function clarifyArgs(request) {
     return own(answers, key) && typeof value === 'string' && value.length <= 480 && !/\p{C}/u.test(value)
       && [...value.normalize('NFKC').trim().replace(/\s+/gu, ' ')].length <= 120 && !!value.trim();
   });
+  const k = answers.question;
+  const v = answers.answer;
+  const ownershipQuestion = typeof k === 'string' && /^signal-/.test(k);
+  const ownershipChoice = ownershipQuestion && /^signal-(unit|mechanism|role):signal:[a-f0-9]{24}$/.test(k)
+    && (v === null || (typeof v === 'string' && (
+      (k.startsWith('signal-unit:') && /^[A-Za-z0-9_]{1,16}$/.test(v))
+      || (k.startsWith('signal-mechanism:') && /^(?:mechanism:[a-f0-9]{24}|not_mechanism)$/.test(v))
+      || (k.startsWith('signal-role:') && /^[a-z_]{1,32}$/.test(v)))));
   const clarification = n === 2 && own(answers, 'answer') && typeof answers.question === 'string'
     && answers.question.length > 0 && answers.question.length <= 4096
-    && ((answers.question.startsWith('cpu-binding:') && typeof answers.answer === 'string'
+    && (ownershipQuestion ? ownershipChoice : (answers.question.startsWith('cpu-binding:') && typeof answers.answer === 'string'
       && /^[A-Z0-9][A-Z0-9_.-]{0,63}$/i.test(answers.answer)) || Number.isSafeInteger(answers.answer) || (Array.isArray(answers.answer) && answers.answer.length <= 64
       && answers.answer.every((a) => typeof a === 'string' && a.length > 0 && a.length <= 128)));
   if (!language && !ide && !ownership && !clarification) throw Error('Выберите язык, среду разработки, шкаф и линию или ответ из карточки ПЛК.');

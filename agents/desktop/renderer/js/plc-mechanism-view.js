@@ -1,0 +1,97 @@
+import { h } from './dom.js';
+
+const roles = { local_start: 'Местный пуск', local_stop: 'Местный стоп', emergency_stop: 'Аварийный стоп',
+  mode: 'Режим', speed_feedback: 'Контроль скорости', position_feedback: 'Контроль положения',
+  fault_feedback: 'Сигнал аварии', run_feedback: 'Подтверждение работы', run_command: 'Команда пуска',
+  other_documented: 'Другое назначение по документу', reserve: 'Резерв', not_mechanism: 'Системный сигнал' };
+const join = (...values) => values.filter(Boolean).join(' · ');
+const signalLabel = (s) => join(s.caption, s.device, s.pin || s.channel, s.wire && `провод ${s.wire}`, s.group?.toUpperCase()) || 'Сигнал без подписи';
+const mechanismLabel = (m) => join(`${m.kind === 'device_group_observation' ? 'Группа устройств' : 'Позиция'} ${m.position}`, m.family, m.variant);
+function sources(item) {
+  const rows = item?.sources || [];
+  return h('details', { class: 'pj-intake-evidence' }, h('summary', { text: `Источники · ${rows.length}` }),
+    h('ul', {}, rows.map((r) => h('li', { text: join(r.file, (r.pages?.length || r.page) && `л. ${r.pages?.join(', ') || r.page}`,
+      r.sha256 && `SHA-256: ${r.sha256}`, r.literal) }))));
+}
+function group(title, values, render) {
+  const details = h('details', { class: 'pj-intake-evidence' }, h('summary', { text: `${title} · ${values.length}` }));
+  // Large drawings can contain thousands of rows and candidate choices. Build only the disclosure the user opens.
+  const fill = () => {
+    if (!details.open) return;
+    details.removeEventListener('toggle', fill);
+    details.append(values.length ? h('ul', {}, values.map((value) => h('li', {}, render(value))))
+      : h('p', { class: 'sub', text: 'Нет подтверждённых записей в текущих источниках.' }));
+  };
+  details.addEventListener('toggle', fill);
+  return details;
+}
+export function mechanismOwnership(view) {
+  const graph = view.mechanism_ownership;
+  if (!Array.isArray(graph?.signals) || !Array.isArray(graph.mechanisms)) return null;
+  const signals = new Map(graph.signals.map((s) => [s.id, s]));
+  const mechanisms = new Map(graph.mechanisms.map((m) => [m.id, m]));
+  const units = new Map((view.units || []).map((u) => [u.id, u]));
+  const questionKeys = new Set((graph.questions || []).map((q) => q.key));
+  const isQuestion = (q) => questionKeys.has(q.key);
+  const signalItem = (s) => h('div', {}, h('span', { text: signalLabel(s) }), h('p', { class: 'sub', text: join(
+    s.unit_basis === 'engineer_confirmation' ? 'PLC подтверждён инженером' : s.unit_basis === 'printed_owner' ? 'PLC указан в таблице схемы' : 'PLC не подтверждён',
+    s.mechanism_id ? mechanismLabel(mechanisms.get(s.mechanism_id) || { position: 'неизвестна' })
+      : ['reserve', 'not_mechanism'].includes(s.role) ? '' : 'связь с механизмом не подтверждена',
+    s.role ? roles[s.role] || s.role : 'назначение не уточнено',
+    [s.mechanism_basis, s.role_basis].includes('engineer_confirmation') ? 'связь или назначение подтверждены инженером' : '') }), sources(s));
+  const mechanismItem = (m) => h('div', {}, h('b', { text: mechanismLabel(m) }), sources(m),
+    group('Связанные сигналы', (m.signal_ids || []).map((id) => signals.get(id)).filter(Boolean), signalItem));
+  const choiceLabel = (c) => {
+    const u = units.get(c.id);
+    if (u) return join(u.id, u.controller_ref, u.cabinet_id);
+    const m = mechanisms.get(c.id);
+    const origin = m?.sources?.[0];
+    return join(roles[c.id] || c.label, origin?.file, (origin?.pages?.length || origin?.page) && `л. ${origin.pages?.join(', ') || origin.page}`);
+  };
+  function review(q, choose, disabled) {
+    const signal = signals.get(q.subject);
+    const mechanism = mechanisms.get(q.subject);
+    const subject = signal ? signalLabel(signal) : mechanism ? mechanismLabel(mechanism) : '';
+    const title = h('b', { text: q.question });
+    const item = h('div', { class: 'pj-intake-question pj-mechanism-review', dataset: { review: q.key } }, title,
+      subject ? h('p', { text: subject }) : null, subject ? sources(signal || mechanism) : null);
+    if (!q.choices?.length) {
+      item.append(h('p', { class: 'sub', text: 'Разрешить выбором нельзя: уточните документы и повторите разбор.' }));
+      return item;
+    }
+    const set = (answer, label) => choose({ question: q.key, answer }, join(subject, label));
+    const choices = h('select', { class: 'pj-mechanism-select', disabled, 'aria-label': `${q.question}: ${subject}` },
+      h('option', { value: '', text: 'Выберите вариант' }), q.choices.map((c) => h('option', { value: c.id, text: choiceLabel(c) })));
+    choices.value = q.answer || '';
+    const save = h('button', { class: 'btn sm primary', type: 'button', disabled: true,
+      text: q.answer ? 'Изменить подтверждение' : 'Подтвердить связь',
+      onclick: () => set(choices.value, choices.selectedOptions[0].textContent) });
+    choices.addEventListener('change', () => { save.disabled = disabled || !choices.value || choices.value === q.answer; });
+    item.append(q.answer ? h('p', { class: 'sub', text: `Подтверждено инженером: ${choiceLabel(q.choices.find((c) => c.id === q.answer) || { id: q.answer, label: q.answer })}` }) : null,
+      h('div', { class: 'pj-intake-controls' }, choices, save, q.answer ? h('button', { class: 'btn sm', type: 'button', disabled,
+        text: 'Снять подтверждение', onclick: () => set(null, 'снять подтверждение') }) : null));
+    return item;
+  }
+  return {
+    isQuestion,
+    card(unit, choose, disabled) {
+      const ownedMechanisms = graph.mechanisms.filter((m) => m.unit === unit.id);
+      const ownedSignals = graph.signals.filter((s) => s.unit === unit.id);
+      const onCard = (q) => q.unit === unit.id;
+      const open = (graph.questions || []).filter(onCard);
+      const saved = (graph.reviews || []).filter(onCard);
+      return h('div', { class: 'pj-intake-details pj-mechanism-ownership' },
+        group('Механизмы этого PLC', ownedMechanisms, mechanismItem), group('Сигналы этого PLC', ownedSignals, signalItem),
+        group('Неуточнённые связи', open, (q) => review(q, choose, disabled)),
+        group('Подтверждённые связи', saved, (q) => review(q, choose, disabled)));
+    },
+    unresolved() {
+      return h('div', { class: 'pj-intake-details pj-mechanism-ownership' },
+        group('Механизмы без подтверждённого PLC', graph.mechanisms.filter((m) => !m.unit), mechanismItem),
+        group('Сигналы без подтверждённого PLC', graph.signals.filter((s) => !s.unit), signalItem),
+        (graph.questions || []).some((q) => !units.has(q.unit))
+          ? group('Связи без доступной карточки PLC', graph.questions.filter((q) => !units.has(q.unit)),
+            (q) => review({ ...q, choices: [] }, () => {}, true)) : null);
+    },
+  };
+}

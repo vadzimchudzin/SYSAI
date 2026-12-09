@@ -242,7 +242,7 @@ export class ProjectsView {
       this.el.append(intakePanel(intake, {
         hasMaterials: !!info.materials.length, busy: this.intakeBusy.has(info.name), header: (u) => unitHeader(u, false),
         picture: (language) => `img/pick/lang-${language}.svg`,
-        start: () => this._runIntake(info), choose: (unit, answers) => this._runIntake(info, unit, answers),
+        start: () => this._runIntake(info), choose: (unit, answers, summary) => this._runIntake(info, unit, answers, summary),
       }));
     } else {
       const plan = api.apps.plan(info.path, info.pipeline.facts || {}).catch((err) => {
@@ -539,12 +539,12 @@ export class ProjectsView {
   // «Выбор»: the menu of every controller, built by the window from the first pass (plc_units → facts.units choices):
   // the languages its program accepts and the links both devices can do, «рекомендую» on the one to take. What cannot
   // be picked is shown greyed out with the reason (Haiwell Happy — ST), and the main process refuses it too.
-  async _runIntake(info, unit, answers) {
+  async _runIntake(info, unit, answers, summary) {
     const { name } = info;
     if (this.name !== name || this.intakeBusy.has(name)) return;
     if ((unit && (unit.language || answers.ide || answers.cabinet_id || answers.question)) || (!unit && ['needs_clarification', 'ready'].includes(info.intake.status))) {
       const title = unit ? 'Подтвердить выбор для шкафа' : 'Повторить разбор';
-      const message = unit ? `${unit.title || unit.cabinet} · ${unit.id}: ${answers.language?.toUpperCase()
+      const message = unit ? `${unit.title || unit.cabinet} · ${unit.id}: ${summary || answers.language?.toUpperCase()
         || (answers.cabinet_id ? `Шкаф: ${answers.cabinet_id} · Линия: ${answers.line_id}` : '')
         || unit.ide_options?.find((o) => o.ide === answers.ide)?.title
         || (Array.isArray(answers.answer) ? answers.answer.join(' → ') || 'нет модулей' : answers.answer)}`
@@ -558,7 +558,7 @@ export class ProjectsView {
     const panel = this.el.querySelector('.pj-intake');
     if (panel) {
       panel.querySelector('[role=status]').textContent = unit ? 'Сохраняем выбор…' : 'Читаем документы…';
-      for (const button of panel.querySelectorAll('button, input')) button.disabled = true;
+      for (const button of panel.querySelectorAll('button, input, select')) button.disabled = true;
     }
     try {
       if (unit) await api.projects.intakeClarify(name, { unit: unit.id, snapshot: info.intake.snapshot, answers });

@@ -1,4 +1,5 @@
 import { h } from './dom.js';
+import { mechanismOwnership } from './plc-mechanism-view.js';
 
 export function choiceTile(o, { picture, note, pick, panel = false, locked = false }) {
   return h('button', {
@@ -121,7 +122,7 @@ export function intakePanel(view, { hasMaterials, start, choose, picture, header
   const labels = {
     not_started: hasMaterials ? 'Документы загружены. Начните локальный разбор.' : 'Добавьте схемы, ТЗ и таблицы сигналов.',
     working: 'Читаем документы…', stale: 'Материалы изменились. Повторите разбор, чтобы получить актуальные карточки.',
-    needs_clarification: 'Уточните данные, среду разработки и язык для каждого шкафа. Неподтверждённые данные не считаются готовыми.',
+    needs_clarification: 'Уточните данные, среду разработки и язык для каждого шкафа. Неподтверждённые данные не считаются готовыми. Это не подтверждение готовности программы или оборудования.',
     ready: 'Первичный разбор завершён. Это не подтверждение готовности программы или оборудования.',
     error: view.error || 'Не удалось прочитать разбор ПЛК.',
   };
@@ -133,6 +134,7 @@ export function intakePanel(view, { hasMaterials, start, choose, picture, header
   // A stale projection is useful to detect change, never to present old facts as current.
   if (!current) return box;
   const units = view.units || [];
+  const ownershipView = mechanismOwnership(view);
   if (units.length) box.append(h('p', { class: 'sub pj-intake-source',
     text: 'Показаны только найденные записи. Пустые разделы не означают, что таких устройств или сигналов нет.' }));
   if (units.length) box.append(h('div', { class: 'pj-tree-hd' }, h('span', { text: `Карточки контроллеров · ${units.length}` }),
@@ -141,7 +143,7 @@ export function intakePanel(view, { hasMaterials, start, choose, picture, header
     const questions = u.intake_questions || [];
     const ownership = u.evidence?.ownership?.kind === 'engineer_confirmation';
     const ownershipQuestion = questions.find((q) => q.accepts_ownership);
-    const chooseUnit = (answers) => choose(u, answers);
+    const chooseUnit = (answers, summary) => choose(u, answers, summary);
     const languages = (u.languages || []).filter((o) => ['st', 'ld'].includes(o.language));
     const options = languages.map((o) => ({ ...o, available: true, chosen: u.language === o.language,
       badge: languages.length === 1 ? 'единственный вариант' : '' }));
@@ -162,10 +164,11 @@ export function intakePanel(view, { hasMaterials, start, choose, picture, header
         ...options.map((o) => choiceTile(o, { picture: picture(o.language), note: o.language === 'st' ? 'структурный текст' : 'релейные схемы', locked,
           pick: () => !o.chosen && o.available && chooseUnit({ language: o.language }) })))) : h('p', { class: 'sub', text: 'Язык не подтверждён документами.' }),
       u.evidence?.modules_reviewed === true ? h('p', { class: 'sub', text: 'Порядок модулей сверен со схемой.' }) : null,
-      ...questions.filter((q) => !q.accepts_ownership).map((q) => questionRow(q, chooseUnit, locked)), cardEvidence(u.evidence)));
+      ...questions.filter((q) => !q.accepts_ownership && !ownershipView?.isQuestion(q)).map((q) => questionRow(q, chooseUnit, locked)), cardEvidence(u.evidence), ownershipView?.card(u, chooseUnit, locked)));
   }
+  if (ownershipView) box.append(ownershipView.unresolved());
   const onCards = new Set(units.flatMap((u) => (u.intake_questions || []).map((q) => q.key)));
-  const projectQuestions = (view.questions || []).filter((q) => !q.unit && !onCards.has(q.key));
+  const projectQuestions = (view.questions || []).filter((q) => !q.unit && !onCards.has(q.key) && !ownershipView?.isQuestion(q));
   const shown = new Set([...projectQuestions, ...units.flatMap((u) => u.intake_questions || [])].map((q) => q.question));
   const notes = [...new Set((view.problems || []).filter((p) => typeof p === 'string' && !shown.has(p)))];
   if (!units.length || projectQuestions.length || notes.length) box.append(h('div', { class: 'pj-intake-question' },

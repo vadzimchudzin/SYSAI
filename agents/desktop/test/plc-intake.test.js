@@ -74,12 +74,12 @@ const browserModule = process.env.SYSAI_INTAKE_TEST_PLAYWRIGHT;
 const backend = existsSync(path.join(kitPath, 'plc-kit', 'plcintake.py'));
 
 // The fixture is an original five-page text PDF, not a mock of the extraction response.
-function pdf(sheets) {
+function pdf(sheets, strokes = []) {
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
   const children = [];
   for (const words of sheets) {
     const ops = words.map(([x, y, s]) => `1 0 0 1 ${x} ${842 - y} Tm (${s}) Tj`);
-    const stream = ['BT /F1 8 Tf', ...ops, 'ET'].join('\n');
+    const stream = [...strokes.map(([x1, y1, x2, y2]) => `${x1} ${842 - y1} m ${x2} ${842 - y2} l S`), 'BT /F1 8 Tf', ...ops, 'ET'].join('\n');
     objects.push(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
     objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1191 842] /Contents ${objects.length} 0 R /Resources << /Font << /F1 3 0 R >> >> >>`);
     children.push(`${objects.length} 0 R`);
@@ -384,6 +384,10 @@ test('rendered upload → start → cards; cancel, repeat labels, stale sources,
 });
 
 const bugryManifest = process.env.SYSAI_INTAKE_TEST_BUGRY_MANIFEST;
+async function readyAfterWrite(page) {
+  await page.locator('.pj-intake:has(button:text-is("Повторить разбор"):enabled)').waitFor();
+}
+
 test('real Bugry drawings render exact slots, printed wiring and isolated reviews and languages', {
   skip: (!backend || !browserModule || !bugryManifest) && 'Set the joined seed, Chromium and local Bugry manifest',
 }, async (t) => {
@@ -525,8 +529,26 @@ test('real Bugry drawings render exact slots, printed wiring and isolated review
       await button.waitFor({ state: 'detached' });
     }
   }
-  const ready = page.locator('.pj-intake[data-status="ready"]');
+  await readyAfterWrite(page);
+  const hardwareReviewed = (await a.info(name)).intake;
+  const graph = hardwareReviewed.mechanism_ownership;
+  const expectedStatus = graph?.questions.length ? 'needs_clarification' : 'ready';
+  const ready = page.locator(`.pj-intake[data-status="${expectedStatus}"]`);
   await ready.waitFor();
+  if (graph) {
+    for (const unit of [a1, a2]) {
+      const owned = graph.signals.filter((s) => s.unit === unit.id);
+      assert.ok(owned.length, `No source-owned signals rendered for ${unit.id}`);
+      // Scope to the exact section, not its enclosing card.
+      const section = card(unit.id).getByText(/^Сигналы этого PLC · /).locator('..');
+      await section.locator('summary').first().click();
+      await section.locator('li').first().locator('summary').click();
+      const first = owned[0].sources[0];
+      assert.match(first.sha256, /^[a-f0-9]{64}$/);
+      assert.ok(first.page || first.pages?.length);
+      await section.getByText(new RegExp(first.sha256)).first().waitFor();
+    }
+  }
   await ready.getByText(/Это не подтверждение готовности программы или оборудования/).waitFor();
   await ready.getByText(/Показаны только найденные записи/).waitFor();
   await page.getByTitle('К списку проектов').click();
@@ -536,8 +558,8 @@ test('real Bugry drawings render exact slots, printed wiring and isolated review
   await a2Mapping.waitFor();
   await confirmedCpu.waitFor();
   const mapped = (await a.info(name)).intake;
-  assert.equal(mapped.status, 'ready');
-  assert.deepEqual(mapped.questions, []);
+  assert.equal(mapped.status, expectedStatus);
+  assert.ok(mapped.questions.every((q) => q.kind === 'mechanism_ownership'));
   assert.deepEqual(mapped.units.map((u) => [u.cabinet_id, u.line_id, u.ide, u.language]),
     [['QA <Шкаф A>', 'Тестовая линия A', 'machine_expert', 'st'], ['QA Шкаф B', 'Тестовая линия B', 'machine_expert', 'ld']]);
   if (process.env.SYSAI_INTAKE_TEST_SCREENSHOT) await page.screenshot({ path: process.env.SYSAI_INTAKE_TEST_SCREENSHOT, fullPage: true });
@@ -547,5 +569,85 @@ test('real Bugry drawings render exact slots, printed wiring and isolated review
   assert.equal(await page.locator('[data-unit]').count(), 0);
   await assert.rejects(a.clarify(name, { unit: a1.id, snapshot: mapped.snapshot,
     answers: { cabinet_id: 'Other cabinet', line_id: 'Other line' } }), /устарел/);
+  assert.deepEqual(errors, []);
+});
+
+test('source-bound signal choices use actual IPC and render separately on repeated-label PLC cards', {
+  skip: (!backend || !existsSync(path.join(kitPath, 'plc-kit', 'plcownership.py')) || !browserModule) && 'Requires joined ownership seed and local Chromium',
+}, async (t) => {
+  const a = await installed(t);
+  const { page, sent, uploads, errors } = await renderer(t, a);
+  const name = 'Repeated signal labels';
+  const lines = [100, 132, 152, 172].map((y) => [100, y, 400, y]).concat([100, 153, 212, 400].map((x) => [x, 100, x, 172]));
+  const file = path.join(a.tmp, 'Two PLCs.pdf');
+  const sheets = ['A1', 'A2'].map((ref) => [[111, 94, `${ref}.1`], [108, 119, 'Pin'], [163, 119, 'Wire'], [224, 119, 'Comment'],
+      [115, 148, 'I0'], [160, 148, '2-1X0'], [225, 148, 'Local stop position 101'],
+      [115, 168, 'I1'], [160, 168, '2-1X1'], [225, 168, 'Sensor'], [560, 200, ref], [565, 217, ref === 'A1' ? 'TM241CE40T' : 'T60S0T'],
+      [550, 80, 'Electrical equipment installation wiring diagram'], [900, 790, ref === 'A1' ? 'CABINET 1 LINE 10' : 'CABINET 2 LINE 20']]);
+  await fs.writeFile(file, pdf(sheets, lines));
+  await newPlc(page, name);
+  uploads.push([file]);
+  await page.getByTitle('Добавить файлы в материалы').click();
+  await page.getByText('Two PLCs.pdf', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Начать', exact: true }).click();
+  await page.locator('.pj-intake[data-status="needs_clarification"]').waitFor();
+  const read = async () => (await a.info(name)).intake;
+  const initial = await read();
+  assert.equal(initial.units.length, 2);
+  const graph = initial.mechanism_ownership;
+  const repeated = graph.signals.filter((s) => s.caption === 'Sensor');
+  assert.equal(repeated.length, 2);
+  assert.notEqual(repeated[0].id, repeated[1].id);
+  const q = graph.questions.find((x) => x.key.startsWith('signal-unit:') && x.subject === repeated[0].id);
+  assert.ok(q, JSON.stringify(graph.questions));
+  const chosen = q.choices.find((x) => x.id === initial.units[0].id);
+  assert.ok(chosen);
+  const card = (unit) => page.locator(`[data-unit="${unit}"]`);
+  const item = card(q.unit).locator(`[data-review="${q.key}"]`);
+  const open = async (label) => {
+    const summary = card(q.unit).getByText(new RegExp(`^${label} · `));
+    if (!(await summary.evaluate((el) => el.parentElement.open))) await summary.click();
+  };
+  const writes = () => sent.filter((method) => method === 'projects:intake-clarify').length;
+  await open('Неуточнённые связи');
+  const confirm = item.getByRole('button', { name: 'Подтвердить связь' });
+  assert.ok(await confirm.isDisabled());
+  await item.locator('select').selectOption(chosen.id);
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.dismiss()), confirm.click()]);
+  assert.equal(writes(), 0);
+  assert.equal((await read()).snapshot, initial.snapshot);
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.accept()), confirm.click()]);
+  await confirm.waitFor({ state: 'detached' });
+  let current = await read();
+  assert.ok(current.mechanism_ownership.reviews.some((r) => r.key === q.key && r.answer === chosen.id));
+  assert.deepEqual(current.mechanism_ownership.signals.find((s) => s.id === repeated[1].id), repeated[1]);
+  const other = initial.units.find((u) => u.id !== q.unit).id;
+  await assert.rejects(a.clarify(name, { unit: other, snapshot: current.snapshot, answers: { question: q.key, answer: null } }), /другому/);
+  await assert.rejects(a.clarify(name, { unit: q.unit, snapshot: current.snapshot, answers: { question: q.key, answer: 'PLC99' } }), /допустимый/);
+  assert.throws(() => a.clarify(name, { unit: q.unit, snapshot: current.snapshot, answers: { question: q.key, answer: 17 } }), /ответ из карточки/);
+  assert.equal((await read()).snapshot, current.snapshot);
+  await assert.rejects(a.clarify(name, { unit: q.unit, snapshot: initial.snapshot, answers: { question: q.key, answer: null } }), /устарел/);
+  await page.getByTitle('К списку проектов').click();
+  await page.getByText(name, { exact: true }).click();
+  await open('Подтверждённые связи');
+  await item.getByText(/Подтверждено инженером/).waitFor();
+  const alternative = q.choices.find((c) => c.id !== chosen.id);
+  assert.ok(alternative, 'Expected a second eligible PLC from the same source');
+  {
+    await item.locator('select').selectOption(alternative.id);
+    await Promise.all([page.waitForEvent('dialog').then((d) => d.accept()), item.getByRole('button', { name: 'Изменить подтверждение' }).click()]);
+    await item.getByText(/Подтверждено инженером/).waitFor({ state: 'hidden' });
+    assert.ok((await read()).mechanism_ownership.reviews.some((r) => r.key === q.key && r.answer === alternative.id));
+    await open('Подтверждённые связи');
+  }
+  const remove = item.getByRole('button', { name: 'Снять подтверждение' });
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.accept()), remove.click()]);
+  await remove.waitFor({ state: 'detached' });
+  current = await read();
+  assert.ok(current.mechanism_ownership.questions.some((r) => r.key === q.key));
+  await fs.appendFile(path.join(a.projects.dir(name), 'materials', 'Two PLCs.pdf'), '\n');
+  await page.getByTitle('Обновить', { exact: true }).click();
+  await page.locator('.pj-intake[data-status="stale"]').waitFor();
+  assert.equal(await page.locator('[data-review]').count(), 0);
   assert.deepEqual(errors, []);
 });
