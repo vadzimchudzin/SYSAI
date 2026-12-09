@@ -89,6 +89,8 @@ def test_atomic_snapshot_no_clobber_and_no_partial_file(tmp_path, monkeypatch):
     class TraceCatalog:
         def call(self, operation, pin):
             result = base.call(operation, pin)
+            if operation == 'detail':
+                result['behavior_evidence'] = dict(behavior_evidence_sha256='c' * 64, status='observed_unqualified')
             if operation == 'review':
                 result['scheme_trace'] = dict(scheme_trace_sha256='a' * 64, inventory_sha256='b' * 64)
             return result
@@ -100,6 +102,8 @@ def test_atomic_snapshot_no_clobber_and_no_partial_file(tmp_path, monkeypatch):
     assert content.pop('snapshot_sha256') == result['snapshot_sha256'] == binding._hash(content)
     assert content['review']['plan_sha256'] == binding._hash(p)
     assert content['review']['generation_allowed'] is False
+    assert content['review']['instances'][0]['behavior_evidence_sha256'] == 'c' * 64
+    assert content['review']['instances'][0]['behavior_evidence_status'] == 'observed_unqualified'
     with pytest.raises(binding.BindingError):
         binding.save_draft(p, str(dest), api=api)
     assert dest.read_bytes() == original
@@ -175,6 +179,9 @@ def test_provisioned_visual_conflict_blocks_review_save_and_check(tmp_path, monk
     (tmp_path / 'IO.st').write_text('VAR_GLOBAL\n Sensor AT %IX1.0 : BOOL;\nEND_VAR\n')
     source_map = tmp_path / 'source-map.json'
     source_map.write_text('{}')
+    behavior = os.environ.get('SYSAI_MECHANISM_BEHAVIOR_TEST')
+    if behavior:
+        monkeypatch.setenv(prefix + 'BEHAVIOR_EVIDENCE', behavior)
     monkeypatch.setenv(prefix + 'PROJECT_ID', p['project_id'])
     monkeypatch.setenv(prefix + 'INVENTORY', inventory)
     monkeypatch.setenv(prefix + 'SCHEME_TRACE', trace)
@@ -194,6 +201,9 @@ def test_provisioned_visual_conflict_blocks_review_save_and_check(tmp_path, monk
     row, = review['instances']
     assert row['inventory_sha256'] == sha256(Path(inventory).read_bytes()).hexdigest()
     assert row['scheme_trace_sha256'] == sha256(Path(trace).read_bytes()).hexdigest()
+    if behavior:
+        assert row['behavior_evidence_sha256'] == sha256(Path(behavior).read_bytes()).hexdigest()
+        assert row['behavior_evidence_status'] == 'observed_unqualified'
     assert row['contract_sha256'] == binding._hash(catalog.call('detail', row['pin'])['contract'])
     for channel in ('I16', 'I17'):
         assert any(i['code'] == 'contract_blocker' and channel in i['message'] for i in review['issues'])
@@ -208,3 +218,21 @@ def test_provisioned_visual_conflict_blocks_review_save_and_check(tmp_path, monk
     assert default['instances'][0]['project_evidence'] == 'unverified'
     assert any(i['code'] == 'project_evidence_unverified' for i in default['issues'])
     assert not any(i['code'] == 'contract_blocker' for i in default['issues'])
+
+
+def test_behavior_loader_imports_real_sibling_and_rejects_unpinned_artifact(tmp_path, monkeypatch):
+    evidence = tmp_path / 'untrusted.json'
+    evidence.write_text('{}')
+    monkeypatch.setenv('SYSAI_PLC_MECHANISM_PROJECT_ID', 'mill')
+    monkeypatch.setenv('SYSAI_PLC_MECHANISM_BEHAVIOR_EVIDENCE', str(evidence))
+    # The upstream digest error proves the real sibling loader ran.
+    import os
+    inventory = os.environ.get('SYSAI_MECHANISM_INVENTORY_TEST')
+    if not inventory:
+        pytest.skip('Provision local operator inventory fixture')
+    monkeypatch.setenv('SYSAI_PLC_MECHANISM_INVENTORY', inventory)
+    with pytest.raises(binding.BindingError) as exc:
+        binding._api(project_id='mill')
+    assert isinstance(exc.value.__cause__, ValueError)
+    assert 'pinned' in str(exc.value.__cause__).lower()
+    binding._api(project_id='different-project')

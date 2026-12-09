@@ -8,7 +8,8 @@ provided by a tool caller. If unavailable, opted-in checks fail closed.
 
 Operator environment: SYSAI_PLC_MECHANISM_PROJECT_ID selects the project;
 SYSAI_PLC_MECHANISM_INVENTORY, SYSAI_PLC_MECHANISM_SCHEME_TRACE and optional
-SYSAI_PLC_MECHANISM_SOURCE_MAP are absolute paths. The map is a JSON object
+SYSAI_PLC_MECHANISM_SOURCE_MAP and SYSAI_PLC_MECHANISM_BEHAVIOR_EVIDENCE
+are absolute paths. Behavior observations are never approval. The map is a JSON object
 from source IDs to absolute artifact paths. Keep these files immutable during
 review. Tool arguments cannot select or override the trusted paths.
 """
@@ -79,7 +80,7 @@ def _api(*, project_id=None):
     def sibling_import(name, globals=None, locals=None, fromlist=(), level=0):
         # Upstream standalone modules use absolute imports. Resolve just their
         # local dependencies without mutating sys.path or sys.modules.
-        if not level and name in {'contracts', 'inventory', 'scheme'}:
+        if not level and name in {'contracts', 'inventory', 'scheme', 'behavior'}:
             return load(name)
         return builtins.__import__(name, globals, locals, fromlist, level)
 
@@ -88,7 +89,7 @@ def _api(*, project_id=None):
         env = 'SYSAI_PLC_MECHANISM_'
         configured_project = os.environ.get(env + 'PROJECT_ID')
         paths = {name: os.environ.get(env + name.upper())
-                 for name in ('inventory', 'scheme_trace', 'source_map')}
+                 for name in ('inventory', 'scheme_trace', 'source_map', 'behavior_evidence')}
         if project_id is None or not configured_project or configured_project != project_id:
             return module, module.Catalog()
         if any(path is not None and not Path(path).is_absolute() for path in paths.values()):
@@ -97,7 +98,7 @@ def _api(*, project_id=None):
         if not isinstance(sources, dict) or any(not isinstance(p, str) or not Path(p).is_absolute()
                                                 for p in sources.values()):
             raise ValueError('Expected source IDs mapped to absolute artifact paths')
-        kwargs = {k: Path(paths[k]) for k in ('inventory', 'scheme_trace') if paths[k]}
+        kwargs = {k: Path(paths[k]) for k in ('inventory', 'scheme_trace', 'behavior_evidence') if paths[k]}
         return module, module.Catalog(source_files=sources, **kwargs)
     except (OSError, ImportError, ValueError, TypeError, KeyError, AttributeError) as exc:
         raise BindingError('Cannot load the local plc-mechanisms bundle or operator-provisioned evidence.') from exc
@@ -197,6 +198,7 @@ def review(plan, *, api=None):
             cache[version] = detail, catalog.call('review', pin)
         detail, result = cache[version]
         contract = detail.get('contract')
+        behavior = detail.get('behavior_evidence') or {}
         trace = result.get('scheme_trace') or {}
         trace_hash = trace.get('scheme_trace_sha256')
         inventory_hash = trace.get('inventory_sha256')
@@ -204,6 +206,8 @@ def review(plan, *, api=None):
             issue('project_evidence_unverified', key, 'Provision matching inventory and drawing evidence for this exact contract revision; project review is blocked.')
         details.append(dict(instance=key, pin=pin, naming_profile=row.get('naming_profile'),
                             contract_sha256=_hash(contract) if contract else None,
+                            behavior_evidence_sha256=behavior.get('behavior_evidence_sha256'),
+                            behavior_evidence_status=behavior.get('status'),
                             scheme_trace_sha256=trace_hash, inventory_sha256=inventory_hash,
                             project_evidence='trace_loaded' if trace_hash and inventory_hash else 'unverified',
                             review_status=result.get('structural_status', result['status'])))
