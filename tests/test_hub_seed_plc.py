@@ -209,6 +209,8 @@ def test_the_scope_of_a_project_skips_the_stages_it_leaves_out(tmp_path):
     assert v["next"] == "docs"
     plc = tmp_path / "plc"
     plc.mkdir()
+    from test_plc_build_evidence import _project, compiled
+    compiled(_project(plc))     # the build closes by the record of a clean build of the project file, not by a word
     for stage in ("materials", "decisions", "plc", "build"):
         v = plcstage.update(str(plc), stage, "done", facts={"scope": "plc"} if stage == "materials" else None)
     assert v["next"] == "docs" and [r["stage"] for r in v["stages"] if r["skipped"]] == ["hmi"]
@@ -394,7 +396,7 @@ def test_server_reads_checks_and_builds(tmp_path):
         ("plc_build", {"src_dir": str(out / "st"), "out_file": str(out / "plc.xml")}), ("plc_info", {"path": str(out / "st")}),
         ("plc_info", {"path": str(tmp_path / "x.project")}), ("plc_pou", {"path": exp, "name": "Nope"}),
     ])
-    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.17.0"}
+    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.19.1"}
     assert [t["name"] for t in replies[1]["result"]["tools"]] == TOOLS
     r = [x["result"] for x in replies[2:]]
     assert json.loads(r[0]["content"][0]["text"])["pous"] == 3

@@ -207,6 +207,17 @@ def persistent() -> bool:
     return (os.environ.get('SYSAI_ME_PERSIST') or '1').strip().lower() not in ('0', 'no', 'false', 'нет')
 
 
+def job_api() -> int:
+    """The number of the rules `me_job.py` answers by (its JOB_API), read from the file as text: the script is written
+    for the Python inside Machine Expert and is not imported here. 0 when the file does not say."""
+    try:
+        with open(SCRIPT, encoding='utf-8') as f:
+            m = re.search(r'^JOB_API\s*=\s*(\d+)', f.read(), re.M)
+    except OSError:
+        return 0
+    return int(m.group(1)) if m else 0
+
+
 def listener_dir() -> str:
     folder = os.path.join(work_dir(), 'listener')
     os.makedirs(os.path.join(folder, 'inbox'), exist_ok=True)
@@ -222,7 +233,23 @@ def listener() -> dict:
         return {'alive': False}
     alive = time.time() - float(beat.get('beat') or 0) < BEAT_FRESH
     return {'alive': alive, 'pid': beat.get('pid'), 'jobs': beat.get('jobs', 0), 'job': beat.get('job') or '',
-            'since': beat.get('started')}
+            'since': beat.get('started'), 'api': beat.get('api')}
+
+
+def _drop_listener(wait: float = 30) -> None:
+    """The hidden Machine Expert is closed for good: asked first, killed when it does not go."""
+    if stop_listener(wait):
+        return
+    try:
+        pid = int(listener().get('pid') or 0)
+    except (ValueError, TypeError):
+        return
+    if pid <= 0:          # no process is named; `kill(0)` would be this very process and its group
+        return
+    try:
+        os.kill(pid, 9 if os.name != 'nt' else 1)
+    except OSError:
+        pass
 
 
 def stop_listener(wait: float = 30) -> bool:
@@ -281,7 +308,12 @@ def _through_listener(todo, job_file, result_file, timeout, tried, started):
     """The job through the hidden Machine Expert. -> the result, or None to do it the old way."""
     with _Lock():
         state = listener()
-        fresh = not state['alive']
+        # A program started by an older me_job.py answers by the rules of that script (a build without a verdict):
+        # it is closed and started again with the script of today.
+        old = state['alive'] and state.get('api') != job_api()
+        if old:
+            _drop_listener()
+        fresh = old or not state['alive']
         if fresh and not _start_listener(todo, tried):
             return None
         ticket = os.path.join(listener_dir(), 'inbox', time.strftime('%Y%m%d-%H%M%S-') + uuid.uuid4().hex[:6] + '.ticket')
@@ -297,7 +329,8 @@ def _through_listener(todo, job_file, result_file, timeout, tried, started):
                 except ValueError:        # being written
                     time.sleep(0.2)
                     continue
-                result['how'] = 'Machine Expert в фоне' + (' (запущен)' if fresh else '')
+                result['how'] = 'Machine Expert в фоне' + (' (запущен заново: работал со скриптом прежней версии)'
+                                                           if old else ' (запущен)' if fresh else '')
                 result['seconds'] = round(time.monotonic() - started, 1)
                 result['job_dir'] = os.path.dirname(job_file)
                 result['listener'] = listener()
@@ -312,11 +345,7 @@ def _through_listener(todo, job_file, result_file, timeout, tried, started):
             os.remove(ticket)
         except OSError:
             pass
-        if not stop_listener(5):          # stuck on the job: closed, so the job done the old way does not meet it
-            try:
-                os.kill(int(listener().get('pid') or 0), 9 if os.name != 'nt' else 1)
-            except (OSError, ValueError, TypeError):
-                pass
+        _drop_listener(5)                 # stuck on the job: closed, so the job done the old way does not meet it
         return None
 
 

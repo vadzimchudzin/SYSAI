@@ -1,6 +1,6 @@
 """Именованные стили проекта ПЛК: то, что инженер переносит в следующий проект.
 
-Стиль — это профиль `plcme.Project.style()` готового проекта, сохранённый под именем (Vendor, Достоево) и
+Стиль — это профиль `plcme.Project.style()` готового проекта, сохранённый под именем (Vendor, OPO_TM241_ST) и
 использованный снова: `plc_generate(style=...)` пишет следующую программу в той же манере — тот же регистр имён,
 тот же суффикс классов, те же группы глобального списка, та же плотность и язык комментариев.
 
@@ -9,6 +9,8 @@
 import json
 import os
 import re
+
+import plcstage
 
 MARK = 'sysai-style'
 DEFAULT_DIR = os.path.join(os.path.expanduser('~'), '.sysai', 'styles')
@@ -19,6 +21,16 @@ class StyleError(Exception):
     pass
 
 
+# The name of a saved style is its number in the menu «Выбор»: plcstage and the window keep only such names
+# (plcstage.STYLE_ID), so a style saved under another name never became a card and nobody was told.
+NAME_RULE = 'латинские буквы, цифры, точка, дефис и подчёркивание, от 1 до 40 знаков (Vendor, OPO_TM241_ST)'
+
+
+def in_menu(name: str) -> bool:
+    """Whether a style of this name can be a card of the menu «Выбор»."""
+    return bool(plcstage.STYLE_ID.fullmatch(str(name or '')))
+
+
 def folder(path: str = '') -> str:
     """Где лежат стили: папка из аргумента, из SYSAI_STYLES или ~/.sysai/styles."""
     return path or os.environ.get('SYSAI_STYLES') or DEFAULT_DIR
@@ -27,7 +39,7 @@ def folder(path: str = '') -> str:
 def _slug(name: str) -> str:
     s = re.sub(r'[^\w.-]+', '-', str(name or '').strip(), flags=re.UNICODE).strip('-')
     if not s:
-        raise StyleError('у стиля должно быть имя: назовите его так, как будете выбирать (Vendor, Достоево)')
+        raise StyleError('у стиля должно быть имя: назовите его так, как будете выбирать (Vendor, OPO_TM241_ST)')
     return s[:80]
 
 
@@ -39,7 +51,13 @@ def save(profile: dict, name: str, note: str = '', path: str = '') -> dict:
     """Записать профиль проекта как именованный стиль. -> {name, file, style}"""
     if not isinstance(profile, dict) or not profile.get('project'):
         raise StyleError('профиль пуст: сначала plc_style на готовом проекте, потом сохранять')
-    data = {'mark': MARK, 'name': str(name), 'note': str(note or ''), 'style': profile}
+    name = str(name or '').strip()
+    if not name:
+        raise StyleError('у стиля должно быть имя: назовите его так, как будете выбирать (Vendor, OPO_TM241_ST)')
+    if not in_menu(name):
+        raise StyleError(f'имя стиля «{name}» не подходит: в меню «Выбор» попадают только имена из знаков — '
+                         f'{NAME_RULE}. Назовите стиль так и сохраните ещё раз')
+    data = {'mark': MARK, 'name': name, 'note': str(note or ''), 'style': profile}
     f = _file(name, path)
     os.makedirs(os.path.dirname(f), exist_ok=True)
     with open(f, 'w', encoding='utf-8', newline='\n') as fh:
@@ -71,7 +89,8 @@ def listing(path: str = '') -> list:
             continue
         st = data.get('style') if isinstance(data.get('style'), dict) else {}
         naming = st.get('naming') if isinstance(st.get('naming'), dict) else {}
-        out.append({'name': data.get('name') or fn[:-5], 'note': data.get('note') or '',
+        name = str(data.get('name') or fn[:-5])
+        out.append({'name': name, 'note': data.get('note') or '', 'in_menu': in_menu(name),
                     'from': st.get('project') or '', 'controller': st.get('controller') or '',
                     'programs': len(st.get('programs') or []), 'classes': len(st.get('classes') or []),
                     'case': naming.get('case') or '', 'class_suffix': naming.get('class_suffix') or '',

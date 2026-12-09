@@ -671,8 +671,9 @@ async function openInApp(id, file) {
   return { id, exe, file: p, clipboard: false, auto: true };
 }
 
-// Проект открыт в программе — окно смотрит, не появился ли рядом след удачной компиляции (apps.COMPILED), и говорит
-// об этом странице: карточка компиляции сама сообщает агенту «скомпилировано». Смотрим 3 часа, раз в 4 секунды.
+// Проект открыт в программе — окно смотрит, не появился ли рядом след компиляции (apps.COMPILED), и говорит об этом
+// странице. След только подсказывает: карточка пишет «похоже, скомпилировано в 14:20» и ждёт кнопку инженера —
+// поручение агенту от имени инженера по следу не уходит. Смотрим 3 часа, раз в 4 секунды.
 const compileWatch = new Map();
 function watchCompile(opened) {
   if (!opened || !opened.file || !apps.COMPILED[opened.id]) return;
@@ -688,7 +689,7 @@ function watchCompile(opened) {
       compileWatch.delete(key);
     }
     if (seen) {
-      log(`${apps.format(opened.id).title}: скомпилировано (${path.basename(seen.file)})`);
+      log(`${apps.format(opened.id).title}: след компиляции (${path.basename(seen.file)})`);
       send('apps:compiled', { id: opened.id, file: opened.file, marker: seen.file, at: seen.mtime });
     }
   }, 4000);
@@ -1186,6 +1187,8 @@ function ipc() {
   handle('projects:tidy', (name) => projects.tidy(String(name || '')));
   // the menu of the window: a language or a link of one controller, only what the menu offers (lib/projects.js choose)
   handle('projects:choose', (name, unit, key, value) => projects.choose(String(name || ''), String(unit || ''), String(key || ''), String(value || '')));
+  // «Скомпилировалось»: the record of a clean build next to the project file of the cabinet, before the agent is told
+  handle('projects:confirm-build', (name, unit) => projects.confirmBuild(String(name || ''), String(unit || '')));
   handle('projects:dialog', (name, dialog) => projects.noteDialog(String(name || ''), dialog || {}));
   // чат проекта: куда «Продолжить», этапы и «Документация» пишут поручение (один разговор на проект)
   handle('projects:chat', (name) => projects.chat(String(name || '')));

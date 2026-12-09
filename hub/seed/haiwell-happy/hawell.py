@@ -254,6 +254,7 @@ def build(spec: dict) -> dict:
         notes.append(f"контроллер «{said}» не найден в справочнике Haiwell — проект собран под шаблон AC10S0R, "
                      "модель надо выбрать в Happy" if said else
                      "в project.controller не указан контроллер — проект собран под шаблон AC10S0R")
+    notes.extend(_hw_notes(modules))
     # Каналы, указанные в спецификации, занимаются первыми: остальные адреса выдаются мимо них.
     for m in mechs:
         for side, area in (("in", "X"), ("out", "Y")):
@@ -612,15 +613,41 @@ def comments_text(prog: dict) -> str:
     return "\n".join(lines) + ("\n" if lines else "")
 
 
+def _twin_said(cpu: str, twin: str) -> str:
+    return (f"секция конфигурации процессора {cpu} взята с {twin}: в справочнике Happy их строки совпадают во "
+            f"всём, кроме названия, своего проекта на {cpu} нет. В Haiwell Happy это не проверялось — после "
+            f"открытия сверьте модель и порты в Hardware configuration")
+
+
+def _hw_notes(modules: list) -> list:
+    """Что сказать о контроллере до записи: чего .gpc не примет и что в нём взято с похожего процессора."""
+    if not modules:
+        return []
+    why = gpchw.unsupported(modules)
+    if why:
+        return ["проект .gpc под этот контроллер не запишется — hawell_export остановится: " + "; ".join(why)]
+    twin = gpchw.cpu_twin(modules[0]["name"])
+    return [_twin_said(modules[0]["name"], twin)] if twin else []
+
+
+def _hardware(modules: list):
+    """Секция конфигурации под контроллер объекта. Контроллер, для которого её нечем записать, — одна ошибка со
+    списком моделей, а не проект под другой процессор."""
+    try:
+        return gpchw.build_s1(modules)
+    except gpchw.HardwareError as exc:
+        raise HawellError(str(exc)) from exc
+
+
 def _hw_said(prog: dict) -> str:
     mods = prog.get("modules") or []
     if not mods:
         return "выбрать контроллер и модули, которые стоят на объекте (в файле — шаблон AC10S0R)."
     cpu = mods[0]["name"]
-    head = (f"контроллер {cpu} уже в проекте" if gpchw.cpu_s1(cpu) else
-            f"выбрать контроллер {cpu} (в файле — шаблон AC10S0R)")
+    twin = gpchw.cpu_twin(cpu)
     rest = ", ".join(f"{m['name']} (X{m['first_x']}…, Y{m['first_y']}…)" for m in mods[1:])
-    return head + (f"; добавить модули по порядку: {rest}." if rest else ".")
+    return (f"контроллер {cpu} уже в проекте" + (f" (секция взята с {twin}, сверить модель и порты)" if twin else "")
+            + (f"; добавить модули по порядку: {rest}." if rest else "."))
 
 
 def readme_text(prog: dict) -> str:
@@ -696,11 +723,9 @@ def blocks(prog: dict) -> list:
 def gpc_bytes(prog: dict) -> bytes:
     """Проект .gpc: программа, подписи адресов из io, заголовки сетей из названий схем."""
     comments = {row["address"]: row["comment"] or row["id"] for row in prog["io"] if row.get("address")}
-    titles = {r["n"]: r["title"] for r in prog["rungs"]}
-    del titles
+    s1 = _hardware(prog.get("modules") or [])
     try:
-        return gpcprog.build_project(blocks(prog), project=str(prog["project"])[:120], comments=comments,
-                                     s1=gpchw.build_s1(prog.get("modules") or []))
+        return gpcprog.build_project(blocks(prog), project=str(prog["project"])[:120], comments=comments, s1=s1)
     except (gpcprog.ProgramError, ValueError) as exc:
         raise HawellError(f"программа не укладывается в .gpc: {exc}") from exc
 
@@ -731,8 +756,8 @@ def export(spec_file, out_dir, unit=None) -> dict:
         raise HawellError(f"спецификация не читается как JSON: {exc}") from exc
     folder = _folder(out_dir, unit)
     prog = build(spec)
-    folder.mkdir(parents=True, exist_ok=True)
     project = gpc_bytes(prog)
+    folder.mkdir(parents=True, exist_ok=True)
     files = {"program.il": il_text(prog), "program.ld.txt": ladder_text(prog), "io.csv": io_csv(prog),
              "comments.txt": comments_text(prog), "README.txt": readme_text(prog)}
     written = []
@@ -797,12 +822,17 @@ def models(text: str) -> dict:
     cpu = found[0] if found[0]["kind"] == "cpu" else None
     plan = gpchw.plan(found) if cpu else []
     line = " + ".join((f"{m['count']}×{m['name']}" if m["count"] > 1 else m["name"]) for m in found)
+    why = gpchw.unsupported(plan) if cpu else []
+    twin = gpchw.cpu_twin(cpu["name"]) if cpu else None
     return {"haiwell": True, "environment": "Haiwell Happy", "language": LANGUAGE, "found": found,
             "controller": f"Haiwell {line}", "plan": plan,
             "inputs": sum(m["di"] for m in plan), "outputs": sum(m["do"] for m in plan),
-            "controller_model_in_project": bool(cpu and gpchw.cpu_s1(cpu["name"])),
+            "controller_model_in_project": bool(cpu and gpchw.cpu_base(cpu["name"])),
+            "unsupported": why, "hardware_from": twin,
             "note": ("процессор первым — адреса X/Y модулей посчитаны; строку controller запишите в "
-                     "project.controller спецификации" if cpu else
+                     "project.controller спецификации"
+                     + ("; проект .gpc под этот состав не запишется: " + "; ".join(why) if why else "")
+                     + ("; " + _twin_said(cpu["name"], twin) if twin and not why else "") if cpu else
                      "процессора среди найденного нет (первым должен идти CPU: T60S0T, AT16S0T …) — "
                      "спросите инженера, какой контроллер")}
 
@@ -832,9 +862,10 @@ def write(path, nets=None, *, project=None, comments=None, network_comments=None
         if not found or found[0]["kind"] != "cpu":
             raise HawellError(f"в «{controller}» нет процессора Haiwell первым (T60S0T, AT16S0T …)")
         plan = gpchw.plan(found)
+    s1 = _hardware(plan)
     try:
         data = gpcprog.build_project([dict(b) for b in blocks], project=str(project or p.stem)[:120],
-                                     comments=comments or {}, s1=gpchw.build_s1(plan))
+                                     comments=comments or {}, s1=s1)
     except (gpcprog.ProgramError, ValueError) as exc:
         raise HawellError(str(exc)) from exc
     p.parent.mkdir(parents=True, exist_ok=True)

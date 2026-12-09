@@ -18,7 +18,8 @@ import plcspec  # noqa: E402
 
 def _spec(link="opcua"):
     return {
-        "project": {"name": "Line", "controller": "TM241CE40T", "panel": "cMT3072X", "link": link},
+        # N1.ready stands on Module_5: the controller names its modules, or the check stops the program (07.12)
+        "project": {"name": "Line", "controller": "TM241CE40T + 5×TM3DI32K", "panel": "cMT3072X", "link": link},
         "expected": {"mechanisms": 3, "signals": 11},
         "types": {"noria": {"title": "Нория", "in": ["speed", "belt", "local_stop"], "out": ["run"], "optional": ["ready"],
                             "faults": ["belt", "local_stop", "!ready"], "pulse": ["speed"]},
@@ -145,7 +146,7 @@ def test_the_generated_program_becomes_a_project_file_and_its_channels_are_mappe
     import test_hub_seed_plc_project as base
     file, out = _write(tmp_path, _spec())
     rep = plcgen.generate(str(file), str(out))
-    template = base._template(tmp_path)
+    template = base._template(tmp_path, "TM241CE40T", ["TM3DI32K"] * 5)
     target = tmp_path / "plc" / "Line.project"
     target.parent.mkdir()
     made = plcproj.create(plcbuild.load_dir(str(out)), str(template), str(target), True, False, "clear")

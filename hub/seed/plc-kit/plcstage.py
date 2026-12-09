@@ -11,6 +11,8 @@ import os
 import re
 import time
 
+import plcrecord
+
 FILE = 'pipeline.json'
 STAGES = [
     ('materials', 'Материалы', 'Прочитаны ТЗ и схемы; перечень механизмов и сигналов в project.md'),
@@ -32,7 +34,10 @@ UNIT_STAGES = ('plc', 'build', 'hmi')
 ORDERS = ('parallel', 'sequential')
 # `style` — the reference project the program of this controller is written like: picked in the window's menu or by
 # plc_units; without it here every plc_stage_update dropped the pick and the style cards «reset» (просьба владельца 04.12).
-UNIT_FIELDS = ('id', 'title', 'controller', 'panel', 'language', 'link', 'style', 'cabinet', 'src', 'program')
+# `panel_program` — the program of the panel picked in the window's menu (the fourth group of «Выбор»); `panel` stays
+# the model the materials or the engineer named.
+UNIT_FIELDS = ('id', 'title', 'controller', 'panel', 'language', 'link', 'style', 'cabinet', 'src', 'program',
+               'panel_program')
 # The scope of a project, chosen when it is created: the whole of it, only the PLC program, only the panel screens.
 # The stages a scope leaves out are skipped: they are not work to do, and a later stage closes without them.
 # No scope written down — the whole project (projects made before the scope existed).
@@ -42,6 +47,8 @@ SKIP = {'full': (), 'plc': ('hmi',), 'hmi': ('plc', 'build')}
 LANGUAGES = ('st', 'ld')
 # The links of a panel and a controller (the same as plclink: OPCUA, MODBUS_TCP, MODBUS_RTU).
 LINKS = ('opcua', 'modbus_tcp', 'modbus_rtu')
+# The programs a panel is made in (the same as plcunits.PANEL_PROGRAMS: a test compares).
+PANEL_PROGRAMS = ('easybuilder', 'oni')
 # the number of a reference project as the window accepts it (lib/projects.js menuOf): «630-01-LD»
 STYLE_ID = re.compile(r'[\w.-]{1,40}', re.ASCII)
 
@@ -95,6 +102,49 @@ def read(project_dir: str) -> dict:
             out['units'][u['id']] = row
         for key in UNIT_STAGES:
             out['stages'][key] = _together([out['units'][u['id']][key] for u in units])
+    model = _model(data.get('model'))
+    if model:
+        out['model'] = dict(model, updated=str(data['model'].get('updated') or ''))
+    return out
+
+
+def checked(project_dir: str) -> dict:
+    """read() for the places that take a choice of the engineer from the file (the style of a cabinet): no file is an
+    empty pipeline as before, but a file that is there and does not read is an error with its name. read() takes it
+    for an empty one so that the strip of stages still draws; there «broken» would pass for «nothing was picked»."""
+    path = os.path.join(project_dir, FILE)
+    try:
+        with open(path, encoding='utf-8-sig') as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return read(project_dir)
+    except OSError as exc:
+        raise StageError(f'{path} не читается: {exc}') from None
+    except ValueError:
+        raise StageError(f'{path} повреждён (это не JSON): выбор шкафа из него не прочитать. Исправьте файл или '
+                         f'верните его из копии, потом повторите') from None
+    if not isinstance(data, dict):
+        raise StageError(f'{path} повреждён (в нём не объект JSON): выбор шкафа из него не прочитать. Исправьте файл '
+                         f'или верните его из копии, потом повторите')
+    return read(project_dir)
+
+
+MODEL_TIER = re.compile(r'[a-z]{1,16}')
+
+
+def _model(value) -> dict:
+    """The level of the model chosen for the next stage and why (plcmodel.pick): {tier, stage, pinned, reason} and
+    `wanted` — the level the project asks for when the profile does not allow it. Anything else is dropped."""
+    if not isinstance(value, dict) or not str(value.get('reason') or '').strip():
+        return {}
+
+    def tier(key):
+        return value[key] if isinstance(value.get(key), str) and MODEL_TIER.fullmatch(value[key]) else ''
+    stage = value.get('stage') if value.get('stage') in [k for k, _, _ in STAGES] else ''
+    out = {'tier': tier('tier'), 'stage': stage, 'pinned': value.get('pinned') is True,
+           'reason': str(value['reason']).strip()[:500]}
+    if tier('wanted'):
+        out['wanted'] = tier('wanted')
     return out
 
 
@@ -119,6 +169,8 @@ def _units(value) -> list:
             raise StageError(f'units: id «{x["id"]}» повторяется')
         if x.get('language') and x['language'] not in LANGUAGES:
             raise StageError(f'units: {x["id"]}: language — st или ld')
+        if x.get('panel_program') and x['panel_program'] not in PANEL_PROGRAMS:
+            raise StageError(f'units: {x["id"]}: panel_program (среда панели) — ' + ' или '.join(PANEL_PROGRAMS))
         seen.add(x['id'].lower())
         out.append(x)
     return out
@@ -178,7 +230,13 @@ def _merge_units(new: list, before: list, drop=()) -> list:
     return out
 
 
-PICKS = ('language', 'link', 'style')
+# the program of the panel goes before the link: the links offered are those of the picked program
+PICKS = ('language', 'panel_program', 'link', 'style')
+
+
+def _cpu(controller) -> str:
+    """The processor of a controller string («TM241CE40T + 2×TM3DI32K» -> «tm241ce40t»), for comparing."""
+    return str(controller or '').split('+')[0].strip().lower()
 
 
 def _keep_picks(units: list, before: list) -> list:
@@ -197,14 +255,20 @@ def _keep_picks(units: list, before: list) -> list:
                     x[k] = was[k]
             if not x.get('choices') and was.get('choices'):
                 x['choices'] = was['choices']
-        if not was or str(was.get('controller') or '').lower() != str(x.get('controller') or '').lower():
+        # the same processor is the same hardware choice: its modules, found by the schemes on a later pass
+        # («TM241CE40T» → «TM241CE40T + 2×TM3DI32K»), do not unpick the language, the link and the style
+        if not was or _cpu(was.get('controller')) != _cpu(x.get('controller')):
             continue
         if not x.get('panel') and was.get('panel'):
             x['panel'] = was['panel']
         ch = x.get('choices') or {}
+        envs = {p['id']: p for p in ch.get('panels') or []}
         offer = {'language': ch.get('languages'), 'link': ch.get('links'),
-                 'style': [s['id'] for s in ch.get('styles') or []] or None}
+                 'style': [s['id'] for s in ch.get('styles') or []] or None,
+                 'panel_program': [i for i, p in envs.items() if p['available']] or None}
         for k in PICKS:
+            if k == 'link' and x.get('panel_program') in envs:
+                offer['link'] = envs[x['panel_program']]['links']   # as the window's menu counts them (menuOf)
             if x.get(k) or not was.get(k):
                 continue
             if offer[k] is not None and was[k] not in offer[k]:
@@ -243,6 +307,29 @@ def _choices(value) -> dict:
         out['styles'] = styles[:24]
         if value.get('style_recommended') in {x['id'] for x in styles}:
             out['style_recommended'] = value['style_recommended']
+    # the programs of the panel (plc_units → plcunits.panel_programs): which can be picked and why not, the links the
+    # panels of each can do with the controller, the one the panel of the materials is made in
+    panels = []
+    for x in value.get('panels') if isinstance(value.get('panels'), list) else []:
+        if not isinstance(x, dict) or x.get('id') not in PANEL_PROGRAMS or any(p['id'] == x['id'] for p in panels):
+            continue
+        row = {'id': x['id'], 'available': x.get('available') is not False,
+               'links': [k for k in x['links'] if k in LINKS] if isinstance(x.get('links'), list) else []}
+        if not row['available'] and isinstance(x.get('why'), str) and x['why'].strip():
+            row['why'] = x['why'].strip()[:200]
+        unknown = [k for k in x['links_unknown'] if k in LINKS and k not in row['links']] \
+            if isinstance(x.get('links_unknown'), list) else []
+        if unknown:
+            row['links_unknown'] = unknown
+        if x.get('link_recommended') in row['links']:
+            row['link_recommended'] = x['link_recommended']
+        if x.get('materials') is True:
+            row['materials'] = True
+            if isinstance(x.get('model'), str) and x['model'].strip():
+                row['model'] = x['model'].strip()[:60]
+        panels.append(row)
+    if panels:
+        out['panels'] = panels
     return out
 
 
@@ -336,12 +423,14 @@ def _update(project_dir: str, stage: str = '', state: str = '', note=None, facts
     unit = str(unit or '').strip()
     if unit and not stage:
         raise StageError('назовите этап (stage) для контроллера')
+    closes_build, build_unit = stage == 'build' and state == 'done', ''
     if stage and multi and stage in UNIT_STAGES:
         ids = [u['id'] for u in multi]
         match = next((i for i in ids if i.lower() == unit.lower()), '')
         if not match:
             raise StageError(f'этап «{stage}» отмечается для каждого контроллера: unit — ' + ', '.join(ids))
         _mark_unit(data, stage, match, state, note, facts, now)
+        build_unit = match
         stage = ''
         state = ''
         note = None
@@ -382,6 +471,44 @@ def _update(project_dir: str, stage: str = '', state: str = '', note=None, facts
                 data['facts'].pop(k, None)
             else:
                 data['facts'][k] = v if isinstance(v, (str, int, float, list)) else str(v)
+    if closes_build and 'build' not in skipped(data['facts']):
+        # after the facts of the same call: `project_file` named together with the stage is the file that is checked
+        _need_record(project_dir, data['facts'], build_unit)
+    _save(project_dir, data)
+    return view(seen(project_dir, data))
+
+
+def _need_record(project_dir: str, facts: dict, uid: str = '') -> None:
+    """The stage «Компиляция» is closed by a record of a clean build of the project file of the cabinet, not by a
+    word (plcrecord): without a fresh one — StageError with the file and the reason. Nothing here writes a record."""
+    ev = plcrecord.evidence(project_dir, facts, uid)
+    if not ev['fresh']:
+        raise StageError(f'этап «Компиляция»{" " + uid if uid else ""} не закрыт: {ev["reason"]}')
+
+
+def seen(project_dir: str, data: dict = None) -> dict:
+    """The pipeline as it stands now: what pipeline.json holds, with the compilation of every cabinet compared with the
+    record of its clean build. A build written as done without a fresh record (the project file was changed after the
+    compilation, the record is gone) is shown as not begun, the reason in its note. Nothing is written back: the
+    state is computed when read, and `data` is left as it was. Every build row carries `evidence` (plcrecord.shown)."""
+    data = read(project_dir) if data is None else data
+    if 'build' in skipped(data['facts']):
+        return data
+    out = dict(data, stages={k: dict(v) for k, v in data['stages'].items()},
+               units={u: {k: dict(v) for k, v in row.items()} for u, row in (data.get('units') or {}).items()})
+    units = units_of(out)
+    rows = [(u['id'], out['units'][u['id']]['build']) for u in units] if units else [('', out['stages']['build'])]
+    for uid, row in rows:
+        ev = plcrecord.evidence(project_dir, out['facts'], uid)
+        if row['state'] == 'done' and not ev['fresh']:
+            row.update(state='todo', note=ev['short'])
+        row['evidence'] = plcrecord.shown(ev)
+    if units:
+        out['stages']['build'] = _together([row for _, row in rows])
+    return out
+
+
+def _save(project_dir: str, data: dict) -> None:
     data.setdefault('units', {})
     if not data['units']:
         data.pop('units')
@@ -391,15 +518,28 @@ def _update(project_dir: str, stage: str = '', state: str = '', note=None, facts
         json.dump(data, f, ensure_ascii=False, indent=2)
         f.write('\n')
     os.replace(tmp, os.path.join(project_dir, FILE))
-    return view(data)
+
+
+def note_model(project_dir: str, choice: dict) -> dict:
+    """Write down the level of the model chosen for the next stage and why; what is written comes back. The window
+    sets the model of the conversation by it, and the engineer reads there why. `updated` moves only with the choice."""
+    with locked(project_dir):
+        data = read(project_dir)
+        new = _model(choice)
+        old = {k: v for k, v in (data.get('model') or {}).items() if k != 'updated'}
+        if new and new != old:
+            data['model'] = dict(new, updated=datetime.datetime.now().replace(microsecond=0).isoformat())
+            _save(project_dir, data)
+        return data.get('model') or {}
 
 
 # What a folder of results holds; everything else belongs to _work/ (drafts the window shows folded).
 RESULTS = {'plc': ('.project', '.projectarchive'), 'hmi': ('.cmtp', '.emtp', '.cxob', '.exob'), 'docs': ('.docx', '.pdf')}
 # What Machine Expert and EasyBuilder keep next to a project themselves (the lock of an open project, the options of
 # the user, the caches of a compilation, backups): not a result and not a draft — it stays where the program put it.
+# `.build.json` — the record of a clean build (plcrecord): it is read next to the project file and nowhere else.
 SERVICE = ('.~u', '.opt', '.precompilecache', '.bootinfo', '.bootinfo_guids', '.compileinfo', '.map', '.settings.conf',
-           '.backup', '.bak')
+           '.backup', '.bak', plcrecord.SUFFIX)
 
 
 def extra(project_dir: str, limit: int = 200) -> list:
@@ -480,7 +620,10 @@ def view(data: dict) -> dict:
 
     With several controllers: every stage plc / build / hmi carries `units` ([{unit, title, state, note}]); `steps` is
     the strip as the window draws it — for the order sequential a step per controller (ПЛК 1, ПЛК 2…) between the
-    decisions and the documents; `next_unit` — the controller of the next stage."""
+    decisions and the documents; `next_unit` — the controller of the next stage.
+
+    `data` from `seen()`: the build of a cabinet (of the project when it has one) carries `evidence` — the record of
+    its clean build as it stands against the project file now; from `read()` — the states as pipeline.json holds them."""
     skip = skipped(data['facts'])
     units = units_of(data)
     rows = [{'stage': k, 'title': title, 'goal': goal, **data['stages'][k], 'skipped': k in skip} for k, title, goal in STAGES]
@@ -522,4 +665,5 @@ def view(data: dict) -> dict:
                           **agg, 'skipped': False, 'parts': parts})
         steps += [r for r in rows if r['stage'] == 'docs']
     return {'stages': rows, 'steps': steps, 'facts': data['facts'], 'next': nxt, 'next_unit': nxt_unit,
-            'scope': data['facts'].get('scope') or 'full', 'order': data['facts'].get('order') or 'parallel'}
+            'scope': data['facts'].get('scope') or 'full', 'order': data['facts'].get('order') or 'parallel',
+            **({'model': data['model']} if data.get('model') else {})}

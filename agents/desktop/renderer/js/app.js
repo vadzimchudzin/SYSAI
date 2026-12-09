@@ -6,7 +6,7 @@ import { Conversation } from './chat.js';
 import { Preview } from './preview.js';
 import { Explorer, StorageView } from './explorer.js';
 import { ProjectsView } from './projects.js';
-import { compileCards } from './decisions.mjs';
+import { compileCards, compiledAnswer, traceSeen } from './decisions.mjs';
 import { SignalCheckView } from './signalcheck.js';
 import { CanvasView, isProject } from './canvas.js';
 import { Composer } from './composer.js';
@@ -18,10 +18,11 @@ import { reserveSend, releaseSend } from './send-lock.mjs';
 import { split as splitChips, wrap } from './chips.mjs';
 import { enqueue, dequeue, next as nextQueued, release as releaseQueue, hold, restore, heldReport, forget, messagesWaiting } from './queue.mjs';
 import { applyAllowed, liveLine } from './combs.mjs';
-import { LoopGuard, steerText, stopNotice, autoLimitNotice } from './loopguard.mjs';
+import { LoopGuard, steerText, stopNotice, autoLimitNotice, resultSteerText, resultSteerNotice, resultStopNotice } from './loopguard.mjs';
 import { failedTurn, shouldNudge, nudgesAfterTurn, projectInWork, shouldRetry, sessionLost, MAX_NUDGES, MAX_RETRIES, RETRY_DELAYS_MS, NUDGE_TEXT, RETRY_TEXT, CUT_TEXT } from './keepgoing.mjs';
 import { shouldResume, briefOf, resumeText } from './resume.mjs';
 import { planFromStages } from './livebar.mjs';
+import { MODEL_OPTION, modelPlan, stageUpdated, handsOver, handoffNotice, handoffText } from './stagemodel.mjs';
 import { swarmBusy, swarmEnded, swarmLine, swarmWakeText } from './swarmwatch.mjs';
 
 const api = window.sysai;
@@ -336,6 +337,8 @@ async function tellProject(text, project) {
 
 // Агент собрал файл проекта — в диалоге, под вызовом, плашка компиляции: лого среды из решений проекта, «Открыть в …»
 // (pane.projects.openIn — как на странице проекта), «Скомпилировалось» / «Есть ошибки» уходят агенту плашкой сразу.
+// «Скомпилировалось» о программе шкафа сначала пишет запись о чистой сборке рядом с его файлом проекта (источник —
+// инженер), потом говорит агенту: этап закрывает запись. След компиляции (.compileinfo) только подсказывает.
 // Этап «Компиляция» уже закрыт (разговор поднят из истории) — плашки нет.
 const COMPILE_LOGO = { me: 'Machine Expert', hawell: 'Haiwell Happy', easybuilder: 'EasyBuilder Pro', oni: 'ONI Visual Studio' };
 function compileInChat(conv, kind) {
@@ -349,8 +352,8 @@ function compileInChat(conv, kind) {
   };
   const hmi = kind === 'hmi';
   const outer = h('div', { class: 'chat-compile-units', hidden: true });
-  // одна карточка: side — среда и файл, ask(what) — текст агенту, title — шкаф («ПЛК 1») или ''
-  const card = (info, side, ask, title, name) => {
+  // одна карточка: side — среда и файл, ask(what) — текст агенту, title — шкаф («ПЛК 1») или '', unit — его id или ''
+  const card = (info, side, ask, title, name, unit = '') => {
     const box = h('div', { class: 'pj-compile-q chat-compile' });
     const open = side.ready && side.id ? { id: side.id, title: side.program, file: side.file } : null;
     const program = side.program || COMPILE_LOGO[side.id] || (hmi ? 'среде панели' : 'среде контроллера');
@@ -360,18 +363,26 @@ function compileInChat(conv, kind) {
       for (const b of box.querySelectorAll('button')) b.disabled = true;
       send({ text: wrap([{ label: `${info.name} · ${title ? `${title}: ` : ''}${label}`, text }], ''), files: [] }, conv);
     };
+    // программа шкафа: сначала запись о чистой сборке, потом поручение; запись не сделана — агенту ничего не уходит.
+    // Экраны записи о сборке не имеют (порог стоит перед ними, а не за ними) — их ответ уходит как раньше.
+    const compiled = () => (hmi ? say('hmiCompiled', 'экраны скомпилированы') : compiledAnswer(
+      () => api.projects.confirmBuild(info.name, unit),
+      () => say('compiled', 'скомпилировано без ошибок'),
+      (err) => toast(`Запись о сборке не сделана: ${err.message}. Агенту ничего не отправлено.`, 'err', 9000)));
     const openApp = () => pane.projects.openIn(open);
-    // лого — тоже кнопка «открыть в программе»; скомпилировали там — окно увидит след компиляции и скажет агенту само
+    // лого — тоже кнопка «открыть в программе»; скомпилировали там — окно увидит след компиляции. След программы ПЛК
+    // (.compileinfo) — подсказка, а не слово инженера: карточка пишет «похоже, скомпилировано» и ждёт кнопку.
     const seen = h('span', { class: 'compile-seen', hidden: true });
     if (open && api.apps.onCompiled) {
       const off = api.apps.onCompiled((ev) => {
         // тот же формат — ещё не тот проект: у двух проектов (и у двух шкафов) может быть одна программа
         if (!ev || ev.id !== open.id || !box.isConnected || !sameFile(ev.file, open.file)) return;
         if (off) off();
-        const at = new Date(ev.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-        seen.textContent = `${open.title}: скомпилировано в ${at} — сообщаю агенту`;
+        const trace = traceSeen(hmi, open.title, ev.at);
+        seen.textContent = trace.text;
+        seen.classList.toggle('hint', !trace.send);
         seen.hidden = false;
-        say(hmi ? 'hmiCompiled' : 'compiled', `скомпилировано в ${open.title}`);
+        if (trace.send) say(trace.send, trace.label);
       });
     }
     const what = hmi ? `Экраны собраны — скомпилируйте в ${program}`
@@ -383,7 +394,7 @@ function compileInChat(conv, kind) {
     h('div', {}, h('b', { text: what }), name ? h('span', { text: name }) : null,
       h('span', { text: !open ? 'Файл для среды не найден в проекте: откройте его вручную и скажите, что вышло.'
         : hmi ? 'Откройте, скомпилируйте и скажите, что вышло. Загрузить на панель можно прямо из среды.'
-          : open.id === 'me' ? 'Скомпилируйте здесь — или откройте (лого) и скомпилируйте в Machine Expert: окно увидит это само.'
+          : open.id === 'me' ? 'Скомпилируйте здесь — или откройте (лого), скомпилируйте в Machine Expert и нажмите «Скомпилировалось».'
             : 'Откройте, скомпилируйте и скажите, что вышло. Подключиться к контроллеру можно прямо из среды.' }), seen),
     h('div', { class: 'pj-compile-acts' },
       here ? h('button', { class: 'btn sm', onclick: () => say('compileHere', 'скомпилировать здесь') },
@@ -392,7 +403,7 @@ function compileInChat(conv, kind) {
         h('img', { src: `img/format-${open.id}.svg`, alt: '' }), h('span', { text: `Открыть в ${open.title}` })) : null,
       !hmi && !title ? h('button', { class: 'btn sm', onclick: () => say('connect', 'подключиться к контроллеру') },
         icon('globe', 'sm'), h('span', { text: 'Подключиться к контроллеру' })) : null,
-      h('button', { class: 'btn sm ok', onclick: () => say(hmi ? 'hmiCompiled' : 'compiled', hmi ? 'экраны скомпилированы' : 'скомпилировано без ошибок') }, icon('check', 'sm'), h('span', { text: 'Скомпилировалось' })),
+      h('button', { class: 'btn sm ok', onclick: compiled }, icon('check', 'sm'), h('span', { text: 'Скомпилировалось' })),
       h('button', { class: 'btn sm warn', onclick: () => say(hmi ? 'hmiCompileErrors' : 'compileErrors', 'ошибки компиляции') }, icon('alert', 'sm'), h('span', { text: 'Есть ошибки' }))));
     return box;
   };
@@ -411,7 +422,7 @@ function compileInChat(conv, kind) {
       for (const c of compileCards(pl, env)) {
         const asks = (info.prompts.units || {})[c.unit] || {};
         outer.append(card(info, { id: c.id, program: c.program, ready: Boolean(c.open), file: c.open ? c.open.file : '' },
-          (what) => asks[what] || '', c.title, c.name));
+          (what) => asks[what] || '', c.title, c.name, c.unit));
       }
       if (!outer.childElementCount) { outer.remove(); return; }
     } else {
@@ -601,7 +612,9 @@ async function sendOwned({ text, files }, conv) {
       if (res && Array.isArray(res.configOptions)) conv.config = res.configOptions;
       conv.archived = false;
       conv.loaded = true;
+      conv.modelApplied = ''; // новая сессия Hermes стоит на модели по умолчанию: уровень этапа ставится заново
     }
+    await applyStageModel(conv);
     const wasDraft = conv.draft;
     // a big text file is named by its path, not linked: linked, its whole text would go into every next request
     const attached = files.length ? await api.fs.attachments(files) : { items: [], text: '' };
@@ -663,12 +676,21 @@ async function sendOwned({ text, files }, conv) {
     // ход прошёл (или успел поработать) — счёт повторов после ошибок заново
     if (acted || (stopReason !== 'error' && !failedTurn(lastAgentText(conv)))) conv.retries = 0;
     if (stopReason === 'end_turn' || acted) conv.sessionRetried = false;
+    const handoff = conv.modelHandoff || '';
+    conv.modelHandoff = '';
     if (conv.loopSteer) {
       // круг одинаковых ошибок: вместо «продолжай» — одна поправка (очередь человека важнее — она уходит первой)
       const steer = conv.loopSteer;
       conv.loopSteer = '';
       if ((conv.queue || []).length) drainQueue(conv, 'end_turn');
       else autoSend(conv, steer, 800);
+      return true;
+    }
+    if (handoff && !(conv.guard && conv.guard.stopped)) {
+      // ход остановлен окном ради модели следующего этапа: она ставится перед сообщением (applyStageModel), и работа
+      // идёт дальше сама; сообщение человека из очереди важнее и уходит первым
+      if ((conv.queue || []).length) drainQueue(conv, 'end_turn');
+      else autoSend(conv, handoff, 800);
       return true;
     }
     drainQueue(conv, stopReason);
@@ -713,24 +735,67 @@ function autoAllowed(conv) {
   if (!conv.guard || conv.guard.autoAllowed()) return true;
   if (!conv.loopNoticed) {
     conv.loopNoticed = true;
-    conv.notice(conv.guard.stopped ? 'Агент ждёт вас: остановлен за круг одинаковых ошибок.' : autoLimitNotice(), 'warn');
+    conv.notice(conv.guard.stopped ? 'Агент ждёт вас: остановлен за хождение по кругу.' : autoLimitNotice(), 'warn');
   }
   return false;
 }
 
-// Инструмент кончил работу: та же ошибка подряд — ход останавливается, агенту уходит поправка; не помогла — стоп.
+// Инструмент кончил работу: та же ошибка подряд или тот же плохой итог удачного вызова (kind: result) — ход
+// останавливается, агенту уходит поправка; не помогла — стоп, и инженер читает, что не выходит.
 function onToolDone(conv, data) {
-  if (!conv.running || !conv.guard) return;
+  if (!conv.running) return;
+  if (stageUpdated(data)) handOverModel(conv).catch((err) => toast(`Модель этапа не прочитана: ${err.message}`, 'err'));
+  if (!conv.guard) return;
   const r = conv.guard.onTool(data);
   if (r.action === 'none') return;
+  const sameResult = r.kind === 'result';
   if (r.action === 'steer') {
-    conv.loopSteer = steerText(r.sig, r.count);
-    conv.notice(`Агент ${r.count} раза подряд получил одну ошибку — останавливаю ход и говорю сменить подход.`, 'warn');
+    conv.loopSteer = sameResult ? resultSteerText(r) : steerText(r.sig, r.count);
+    conv.notice(sameResult ? resultSteerNotice(r)
+      : `Агент ${r.count} раза подряд получил одну ошибку — останавливаю ход и говорю сменить подход.`, 'warn');
   } else {
     conv.loopSteer = '';
     conv.loopNoticed = true;
-    conv.notice(stopNotice(r.sig), 'warn');
+    conv.notice(sameResult ? resultStopNotice(r) : stopNotice(r.sig), 'warn');
   }
+  cancelTurn(conv);
+}
+
+// Уровень модели под этап проекта (stagemodel.mjs): plc_stage_update пишет его в pipeline.json с причиной, окно
+// ставит модель разговора. Hermes меняет модель только между сообщениями, поэтому — перед отправкой сообщения.
+async function stageModel(conv) {
+  const project = projectOf(conv && conv.cwd);
+  if (!project) return null;
+  const info = await api.projects.info(project.name).catch(() => null);
+  const model = info && info.pipeline && info.pipeline.model;
+  return model ? { model, plan: modelPlan({ config: conv.config, model, applied: conv.modelApplied || '' }) } : null;
+}
+
+async function applyStageModel(conv) {
+  const got = await stageModel(conv);
+  if (!got || got.plan.action === 'none') return;
+  const { plan } = got;
+  conv.modelApplied = plan.key; // один раз на уровень: не вышло — не повторяем перед каждым сообщением
+  if (plan.action === 'set') {
+    try {
+      await requestConfig(conv, MODEL_OPTION, plan.value);
+    } catch (err) {
+      conv.notice(`Модель разговора не сменилась на ${plan.name}: ${err.message}. Разговор идёт на прежней модели.`);
+      return;
+    }
+  }
+  if (plan.notice) conv.notice(plan.notice);
+}
+
+// Этап закрыт посреди хода, а следующий идёт на другом уровне: ход останавливается здесь, после него окно ставит
+// модель и само пишет агенту продолжать (sendOwned). Нет такой модели в списке Hermes — ход не трогаем.
+async function handOverModel(conv) {
+  const got = await stageModel(conv);
+  if (!got || !handsOver(got.plan, got.model) || !conv.running || conv.modelHandoff) return;
+  // предохранитель остановил агента или автосообщения кончились: окно не продолжит само — ход не трогаем
+  if (conv.guard && !conv.guard.autoAllowed()) return;
+  conv.modelHandoff = handoffText(got.plan, got.model);
+  conv.notice(handoffNotice(got.plan, got.model));
   cancelTurn(conv);
 }
 
@@ -863,6 +928,7 @@ function queueHooks() {
 function stop() {
   const conv = current();
   if (!conv || !conv.running) return;
+  conv.modelHandoff = ''; // человек остановил сам: окно после этого хода не продолжает
   for (const reqId of [...conv.asks.keys()]) {
     const kind = S.askKind.get(reqId);
     S.askKind.delete(reqId);
@@ -872,15 +938,19 @@ function stop() {
   api.acp.notify('session/cancel', { sessionId: conv.key }).catch((err) => toast(err.message, 'err'));
 }
 
+async function requestConfig(conv, configId, value) {
+  const res = await api.acp.request('session/set_config_option', { sessionId: conv.key, configId, value });
+  if (res && Array.isArray(res.configOptions)) conv.config = res.configOptions;
+  else {
+    const opt = conv.config.find((o) => o.id === configId);
+    if (opt) opt.currentValue = value;
+  }
+  if (conv.id === S.current) { composer.update(); drawStatus(); }
+}
+
 async function setConfig(conv, configId, value) {
   try {
-    const res = await api.acp.request('session/set_config_option', { sessionId: conv.key, configId, value });
-    if (res && Array.isArray(res.configOptions)) conv.config = res.configOptions;
-    else {
-      const opt = conv.config.find((o) => o.id === configId);
-      if (opt) opt.currentValue = value;
-    }
-    if (conv.id === S.current) { composer.update(); drawStatus(); }
+    await requestConfig(conv, configId, value);
   } catch (err) {
     toast(`Не переключилось: ${err.message}`, 'err');
   }

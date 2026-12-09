@@ -168,27 +168,41 @@ def test_a_wrong_channel_says_what_the_controller_has(tmp_path):
                                 "in": {"speed": channel}, "out": {"run": "DQ.Q0" if controller == ME else "Y0"}}]}
         return [i["text"] for i in plcspec.check(data)["issues"] if i["level"] == "error"]
     assert errors("Module_1.I0") == []
-    assert any("Module_4.I0 у" in t and "plc_channels" in t for t in errors("Module_4.I0"))
+    # a module the controller string does not name: one error that says the module, its channels and what to write
+    (absent,) = errors("Module_4.I0")
+    assert "Module_4: I0 — C1.speed" in absent and f"«{ME}»" in absent and "plc_units" in absent and "plc_channels" in absent
     assert any("Module_3.I0 у" in t for t in errors("Module_3.I0"))           # TM3DQ16T has no inputs
     assert any("адрес, а не имя канала" in t for t in errors("%IX0.3"))
     assert any("это выход" in t for t in errors("DQ.Q1"))
     assert any("у Haiwell канал — это адрес" in t for t in errors("DI.I0", HW))
     assert any("X99 у" in t for t in errors("X99", HW))
-    # the controller alone: its own channels are checked, a module it does not name is a remark, not an error
-    data = {"project": {"name": "x", "controller": "TM241CE40T", "link": "opcua"}, "expected": {"mechanisms": 1, "signals": 2},
-            "types": _types(), "mechanisms": [{"id": "C1", "type": "conveyor", "title": "К", "src": "Э3",
-                                                 "in": {"speed": "Module_5.I12"}, "out": {"run": "DQ.Q0"}}]}
-    got = plcspec.check(data)
-    assert got["summary"]["errors"] == 0 and any("Module_5" in i["text"] for i in got["issues"] if i["level"] == "warning")
+    # the controller alone: a module it does not name is an error (before 07.12 it was a remark, and the build put the
+    # variables only on the channels of the processor); a device under the engineer's own name stays a remark
+    def alone(channel):
+        data = {"project": {"name": "x", "controller": "TM241CE40T", "link": "opcua"}, "expected": {"mechanisms": 1, "signals": 2},
+                "types": _types(), "mechanisms": [{"id": "C1", "type": "conveyor", "title": "К", "src": "Э3",
+                                                     "in": {"speed": channel}, "out": {"run": "DQ.Q0"}}]}
+        return plcspec.check(data)
+    got = alone("Module_5.I12")
+    assert got["summary"]["errors"] == 1 and got["summary"]["absent_modules"] == {"Module_5": ["I12"]}
+    assert not got["summary"]["complete"]
+    got = alone("IN1.I0")
+    assert got["summary"]["errors"] == 0 and "absent_modules" not in got["summary"]
+    assert any("IN1" in i["text"] and "template_file" in i["text"] for i in got["issues"] if i["level"] == "warning")
 
 
 def test_machine_expert_puts_the_modules_on_the_bus_by_the_catalog():
     me = _load("me_server_chain", ROOT / "hub" / "seed" / "machine-expert" / "server.py")
-    model, modules = me._me_tree(ME)
-    assert model == "TM241CE40T" and [m["model"] for m in modules] == ["TM3DI32K", "TM3DI32K", "TM3DQ16T"]
+    model, modules, note = me._me_tree(ME)
+    assert model == "TM241CE40T" and [m["model"] for m in modules] == ["TM3DI32K", "TM3DI32K", "TM3DQ16T"] and note == ""
     assert all(m["type"] and m["id"] and m["version"] for m in modules)
-    assert me._me_tree("TM241CE40R") == ("TM241CE40R", [])
-    assert me._me_tree("Неизвестный ПЛК + что-то") == ("Неизвестный ПЛК", [])
+    assert me._me_tree("TM241CE40R") == ("TM241CE40R", [], "")
+    # the hardware goes in whole or the call fails (tests/test_me_create_strict.py): a name outside the catalog with
+    # something next to it used to come back as the name alone, the rest dropped without a word
+    with pytest.raises(me.HardwareError, match="Неизвестный ПЛК, что-то"):
+        me._me_tree("Неизвестный ПЛК + что-то")
+    model, modules, note = me._me_tree("Неизвестный ПЛК")
+    assert (model, modules) == ("Неизвестный ПЛК", []) and note.startswith("состав с каталогом не сверен")
     job = (ROOT / "hub" / "seed" / "machine-expert" / "me_job.py").read_text(encoding="utf-8")
     assert "def add_modules" in job and "u'Module_%d'" in job
 

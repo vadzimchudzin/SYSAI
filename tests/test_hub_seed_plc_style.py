@@ -107,14 +107,14 @@ def _server(calls) -> list:
 
 def test_the_server_saves_lists_and_shows_a_style(tmp_path):
     saved, listed, shown = _server([
-        ("plc_style_save", {"path": str(FIXTURE), "name": "Движок", "note": "фикстура", "folder": str(tmp_path)}),
+        ("plc_style_save", {"path": str(FIXTURE), "name": "Engine", "note": "фикстура", "folder": str(tmp_path)}),
         ("plc_style_list", {"folder": str(tmp_path)}),
-        ("plc_style_show", {"name": "Движок", "folder": str(tmp_path)}),
+        ("plc_style_show", {"name": "Engine", "folder": str(tmp_path)}),
     ])
     assert "сохранён" in saved["content"][0]["text"]
-    assert saved["structuredContent"]["name"] == "Движок"
-    assert [s["name"] for s in listed["structuredContent"]["styles"]] == ["Движок"]
-    assert "Движок" in shown["content"][0]["text"] or "me_engine_samples" in shown["content"][0]["text"]
+    assert saved["structuredContent"]["name"] == "Engine"
+    assert [s["name"] for s in listed["structuredContent"]["styles"]] == ["Engine"]
+    assert "Engine" in shown["content"][0]["text"] or "me_engine_samples" in shown["content"][0]["text"]
 
 
 def test_the_server_generates_in_the_saved_style(tmp_path):

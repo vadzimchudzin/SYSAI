@@ -8,7 +8,7 @@
 import { choiceText } from './autotext.mjs';
 import { h, icon, clear, size, when, basename, kindIcon } from './dom.js';
 import { openMenu, toast } from './ui.js';
-import { decisions, compileCards, workBeforeDocs, uploadCard, finishCard, pipelineViewStamp } from './decisions.mjs';
+import { decisions, compileCards, workBeforeDocs, uploadCard, finishCard, pipelineViewStamp, compiledAnswer, stageSaid } from './decisions.mjs';
 
 const api = window.sysai;
 const STATE_TEXT = { todo: 'не начат', work: 'идёт', done: 'готов', problem: 'нужен инженер' };
@@ -33,7 +33,7 @@ const ASK_LABEL = { create: 'создать с нуля', analyze: 'разобр
 // картинки «Выбора»: контроллер по его модели, среда — по её логотипу, под вариантом — что он значит
 const PROGRAM_IMG = { machine_expert: 'me', haiwell_happy: 'hawell' };
 const PICK_NOTE = { st: 'структурный текст', ld: 'релейные схемы', opcua: 'теги по именам',
-  modbus_tcp: 'Ethernet, регистры', modbus_rtu: 'RS-485, регистры' };
+  modbus_tcp: 'Ethernet, регистры', modbus_rtu: 'RS-485, регистры', easybuilder: 'панели Weintek', oni: 'панели ONI' };
 export function plcPicture(m) {
   const c = String((m && m.controller) || '');
   if (/^TM2[45]\d|^M2[45]\d/i.test(c)) return 'plc-m241';
@@ -365,7 +365,7 @@ export class ProjectsView {
       (info.prompts.unitStages && unit && info.prompts.unitStages[unit] && info.prompts.unitStages[unit][stage]) || info.prompts.stages[stage],
       { name: info.name, path: info.path, label });
     const marks = (s) => (s.units && s.units.length ? h('span', { class: 'pj-units' }, ...s.units.map((u) => h('i', {
-      class: `pj-unit ${u.state}`, title: `${u.title}${u.name ? ` · ${u.name}` : ''}: ${STATE_TEXT[u.state]}${u.note ? `\n${u.note}` : ''}`,
+      class: `pj-unit ${u.state}`, title: `${u.title}${u.name ? ` · ${u.name}` : ''}: ${STATE_TEXT[u.state]}${stageSaid(u) ? `\n${stageSaid(u)}` : ''}`,
     }))) : null);
     let n = 0;
     const steps = h('div', { class: 'pj-steps' }, ...all.map((s) => {
@@ -379,9 +379,9 @@ export class ProjectsView {
       const part = unitStep ? (s.parts.find((p) => !p.skipped && p.state !== 'done') || s.parts.find((p) => !p.skipped) || s.parts[0]) : null;
       const hint = unitStep
         ? `${s.title}${s.goal ? ` · ${s.goal}` : ''}: ${STATE_TEXT[s.state]}.\n`
-          + s.parts.map((p) => `${p.title}: ${p.skipped ? 'не делаем' : STATE_TEXT[p.state]}${p.note ? ` — ${p.note}` : ''}`).join('\n')
+          + s.parts.map((p) => `${p.title}: ${p.skipped ? 'не делаем' : STATE_TEXT[p.state]}${stageSaid(p) ? ` — ${stageSaid(p)}` : ''}`).join('\n')
           + `\nНажмите — поручить агенту: «${part.title}» для ${s.title}.`
-        : `${s.title}: ${STATE_TEXT[s.state]}. ${s.goal}.${s.note ? `\n${s.note}` : ''}\nНажмите — поручить этот этап агенту.`;
+        : `${s.title}: ${STATE_TEXT[s.state]}. ${s.goal}.${stageSaid(s) ? `\n${stageSaid(s)}` : ''}\nНажмите — поручить этот этап агенту.`;
       return h('button', {
         class: `pj-step ${s.state}${current && current === s ? ' cur' : ''}${unitStep ? ' unit' : ''}`,
         title: hint,
@@ -430,7 +430,8 @@ export class ProjectsView {
   // «Компиляция»: the window does not compile. It opens the program of the controller with our project and asks the
   // person how it went; the answer goes to the agent — «да, окей», the next stage; errors, it goes through them.
   // Два шкафа и больше — карточка на каждый: лого его среды, его файл, и ответ называет шкаф (unit), иначе агент
-  // гадал бы, какой шкаф скомпилирован (04.12).
+  // гадал бы, какой шкаф скомпилирован (04.12). «Скомпилировалось» сначала пишет запись о чистой сборке рядом с
+  // файлом проекта шкафа (источник — инженер), потом говорит агенту: этап закрывает запись, а не слово.
   _compile(info, planned) {
     const box = h('div', { class: 'pj-compile', hidden: true });
     planned.then((plan) => {
@@ -452,13 +453,20 @@ export class ProjectsView {
       if (!unitAsk[what] || !this.hooks.ask) return;
       this.hooks.ask(unitAsk[what], { name: info.name, path: info.path, label: `${card.title}: ${label}` });
     };
+    // the record first, the request after it; the record did not get written — nothing goes to the agent
+    const compiled = () => compiledAnswer(
+      () => api.projects.confirmBuild(info.name, card.unit),
+      () => send('compiled', 'скомпилировано без ошибок'),
+      (err) => toast(`Запись о сборке не сделана: ${err.message}. Агенту ничего не отправлено.`, 'err', 9000));
     const logo = card.id ? h('img', { class: 'pj-compile-logo', src: `img/format-${card.id}.svg`, alt: card.program }) : icon('code', 'sm');
     const head = card.unit
       ? (card.state === 'problem' ? `${card.title}: компиляция не прошла` : `${card.title}: компиляция в ${card.program}`)
       : (card.state === 'problem' ? 'Компиляция не прошла' : `Компиляция в ${card.program}`);
-    const hint = !card.open ? 'Файла проекта ещё нет: агент соберёт его, потом — компиляция в среде.'
+    const how = !card.open ? 'Файла проекта ещё нет: агент соберёт его, потом — компиляция в среде.'
       : card.id === 'hawell' ? 'Откройте проект в Haiwell Happy, скомпилируйте и скажите агенту, что вышло.'
         : 'Откройте среду, скомпилируйте и скажите агенту, что вышло.';
+    // marked done before, and the record of the clean build does not stand now: the card says why it is back
+    const hint = card.why ? `Компиляция не подтверждена: ${card.why}. ${how}` : how;
     return h('div', { class: `pj-compile-unit${card.unit ? ' multi' : ''}` },
       h('div', { class: 'pj-compile-q' },
         card.open ? h('button', { class: 'logo-btn', type: 'button', title: `Открыть в ${card.open.title}`, onclick: () => this.openIn(card.open) }, logo) : logo,
@@ -469,7 +477,8 @@ export class ProjectsView {
           h('img', { src: `img/format-${card.open.id}.svg`, alt: '' }), h('span', { text: `Открыть ${card.open.title}` })) : null,
         unitAsk && unitAsk.compileHere ? h('button', { class: 'btn sm', onclick: () => send('compileHere', 'скомпилировать здесь') },
           icon('play', 'sm'), h('span', { text: 'Скомпилировать здесь' })) : null,
-        h('button', { class: 'btn sm ok', onclick: () => send('compiled', 'скомпилировано без ошибок') }, icon('check', 'sm'), h('span', { text: 'Скомпилировалось' })),
+        h('button', { class: 'btn sm ok', title: 'Записать рядом с файлом проекта, что он скомпилирован без ошибок (подтвердил инженер), и сказать агенту',
+          onclick: compiled }, icon('check', 'sm'), h('span', { text: 'Скомпилировалось' })),
         h('button', { class: 'btn sm warn', onclick: () => send('compileErrors', 'ошибки компиляции') }, icon('alert', 'sm'), h('span', { text: 'Есть ошибки' }))));
   }
 
@@ -493,10 +502,12 @@ export class ProjectsView {
       }
       try {
         const done = await api.projects.choose(info.name, m.id, key, o.value);
-        toast(`${m.title}: ${{ language: 'язык', link: 'связь', style: 'стиль' }[key]} — ${done.title}`
+        const dropped = done.linkDropped ? (m.link.find((x) => x.value === done.linkDropped) || {}).title || done.linkDropped : '';
+        toast(`${m.title}: ${{ language: 'язык', link: 'связь', style: 'стиль', panel: 'среда панели' }[key]} — ${done.title}`
           + `${done.reopened.length ? `. Переделать: ${done.reopened.join(', ')}` : ''}`
-          + `${done.styleDropped ? `. Стиль ${done.styleDropped} снят — он на другом языке, выберите новый` : ''}`,
-          done.reopened.length || done.styleDropped ? 'warn' : 'ok', 5000);
+          + `${done.styleDropped ? `. Стиль ${done.styleDropped} снят — он на другом языке, выберите новый` : ''}`
+          + `${dropped ? `. Связь ${dropped} снята — для панелей ${done.title} она не подтверждена, выберите новую` : ''}`,
+          done.reopened.length || done.styleDropped || dropped ? 'warn' : 'ok', 5000);
         this.open(info.name, true);
       } catch (err) {
         toast(err.message, 'err', 6000);
@@ -514,15 +525,20 @@ export class ProjectsView {
       h('span', { class: 'nm', text: o.value }),
       h('span', { class: 'sub', text: `для ${(o.language || '').toUpperCase()}` }),
       o.chosen ? h('i', { class: 'pj-rec ok', text: 'выбрано' }) : o.recommended ? h('i', { class: 'pj-rec', text: 'рекомендую' }) : null)))) : null);
-    // вариант — плитка с картинкой (что это и как выглядит), а не голая текстовая кнопка (просьба владельца 02.12)
-    const line = (m, key, label) => (m[key].length ? h('div', { class: 'pj-menu-row' }, h('span', { class: 'k', text: label }),
+    // вариант — плитка с картинкой (что это и как выглядит), а не голая текстовая кнопка (просьба владельца 02.12).
+    // Четвёртая группа — среда панели: плитка среды, в которой сделана панель из материалов, подписана «из материалов»
+    // и стоит выбранной, пока инженер не выбрал другую; недоступная среда серая, причина — в подписи.
+    const picture = (key, o) => (key === 'panel' ? `img/format-${o.value}.svg` : `img/pick/${key === 'language' ? 'lang' : 'link'}-${o.value}.svg`);
+    const note = (o) => (o.materials ? `из материалов${o.model ? ` · ${o.model}` : ''}` : PICK_NOTE[o.value] || '');
+    const line = (m, key, label) => ((m[key] || []).length ? h('div', { class: 'pj-menu-row' }, h('span', { class: 'k', text: label }),
       h('div', { class: 'pj-tiles' }, ...m[key].map((o) => h('button', {
-        class: `pj-tile${o.chosen ? ' on' : ''}${o.available ? '' : ' off'}${o.recommended ? ' rec' : ''}`, type: 'button', disabled: !o.available,
-        title: o.available ? (o.chosen ? 'Выбрано' : 'Нажмите — выбрать') : `Нельзя: ${o.why}`,
+        class: `pj-tile${key === 'panel' ? ' pj-env' : ''}${o.chosen ? ' on' : ''}${o.available ? '' : ' off'}${o.recommended ? ' rec' : ''}`, type: 'button', disabled: !o.available,
+        title: o.available ? (o.chosen ? 'Выбрано' : 'Нажмите — выбрать') : o.unconfirmed ? `Не подтверждено: ${o.why}` : `Нельзя: ${o.why}`,
         onclick: () => pick(m, key, o),
-      }, h('img', { src: `img/pick/${key === 'language' ? 'lang' : 'link'}-${o.value}.svg`, alt: '' }),
-      h('span', { class: 'nm', text: o.title }), h('span', { class: 'sub', text: o.available ? PICK_NOTE[o.value] || '' : o.why }),
-      o.chosen ? h('i', { class: 'pj-rec ok', text: 'выбрано' }) : o.recommended ? h('i', { class: 'pj-rec', text: 'рекомендую' }) : null)))) : null);
+      }, h('img', { src: picture(key, o), alt: '' }),
+      h('span', { class: 'nm', text: o.title }), h('span', { class: 'sub', text: o.available ? note(o) : o.why }),
+      o.chosen ? h('i', { class: 'pj-rec ok', text: o.picked === false ? 'из материалов' : 'выбрано' })
+        : o.recommended ? h('i', { class: 'pj-rec', text: 'рекомендую' }) : null)))) : null);
     return h('div', { class: 'pj-menu' }, h('div', { class: 'pj-tree-hd' }, h('span', { text: 'Выбор' }),
       h('span', { text: 'по первому прогону: что умеют контроллер и панель' })),
     ...menus.map((m) => h('div', { class: 'pj-menu-unit' },
@@ -531,7 +547,7 @@ export class ProjectsView {
           h('b', { text: m.controller || 'Контроллер' }), m.place ? h('span', { class: 'sub', text: m.place }) : null,
           m.program_title ? h('span', { class: 'pj-prog' }, PROGRAM_IMG[m.program] ? h('img', { src: `img/format-${PROGRAM_IMG[m.program]}.svg`, alt: '' }) : null,
             h('span', { text: m.program_title })) : null)),
-      line(m, 'language', 'Язык'), line(m, 'link', 'Связь'), styleLine(m))),
+      line(m, 'language', 'Язык'), line(m, 'link', 'Связь'), styleLine(m), line(m, 'panel', 'Панель'))),
     // «Далее»: выбор уходит агенту в чат проекта фоном, окно остаётся здесь (tellProject, app.js)
     h('div', { class: 'pj-menu-next' }, h('span', { class: 'sub', text: 'Выбрали — передайте агенту: он запишет и продолжит в чате проекта' }),
       h('button', { class: 'btn primary', type: 'button', disabled: !this.hooks.tell,

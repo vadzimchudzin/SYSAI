@@ -181,6 +181,35 @@ def test_sysai_auto_in_a_profile(client, net_agent):
     assert "sysai/auto" in page and 'name="auto_cost"' in page and 'name="model_auto"' not in page
 
 
+def test_the_level_of_the_plc_agent_is_pinned_in_a_profile(client, net_agent):
+    """Owner 07.12: the PLC agent takes the level by the stage and the project (hub/seed/plc-kit/plcmodel.py); the
+    administrator pins one in the profile, and it reaches the computer in the signed rules."""
+    profile = _profile("opo-engineer")
+    form = {"name": profile.name, "description": "", "commands_deny": "", "folders_read": "", "folders_write": "",
+            "folders_deny": "", "programs": "", "mcp": "sysai: whoami", "data_projects": "own", "data_to_base": "none",
+            "data_tags": "none", "internet_mode": "off", "internet_sites": "", "tier_mid": "on", "tier_strong": "on",
+            "model_main": "mid", "model_workers": "mid", "auto_cost": "low", "budget_day_usd": "1",
+            "budget_project_usd": "0", "schedule": "", "chat_owner": "on", "chat_others": "", "skills_departments": "*"}
+    # not pinned: the key is absent, the agent chooses by itself
+    assert "plc_tier" not in access.normalize(access.BUILTIN[0][3])["models"]
+    assert client.post(f"/agents/access/{profile.id}", data={**form, "model_plc": ""}, follow_redirects=False).status_code == 303
+    assert "plc_tier" not in access.rules_for(net_agent["id"])["models"]
+    page = client.get("/agents/access").text
+    assert 'name="model_plc"' in page and "по этапу и проекту" in page
+
+    assert client.post(f"/agents/access/{profile.id}", data={**form, "model_plc": "strong"}, follow_redirects=False).status_code == 303
+    assert access.rules_for(net_agent["id"])["models"]["plc_tier"] == "strong"
+    assert access.document(net_agent["id"])["doc"]["rules"]["models"]["plc_tier"] == "strong"
+    assert '<option value="strong" selected>закрепить sysai/strong' in client.get("/agents/access").text
+
+    # only a text level the profile allows can be pinned
+    assert client.post(f"/agents/access/{profile.id}", data={**form, "model_plc": "cheap"}, follow_redirects=False).status_code == 303
+    assert "plc_tier" not in access.rules_for(net_agent["id"])["models"]
+    for bad in ("vision", "auto", "gpt", ["strong"], 1):
+        models = access.normalize({"models": {"tiers": ["mid", "strong", "vision", "auto"], "main": "mid", "plc_tier": bad}})["models"]
+        assert "plc_tier" not in models, bad
+
+
 def test_the_character_of_the_agents_soul(client, net_agent):
     from app.net import access, soul
     doc = access.document(net_agent["id"], "https://sysai.example")

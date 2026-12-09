@@ -86,10 +86,27 @@ def split_source(text: str) -> dict:
             'declaration': decl, 'body': body, 'body_line': body_line}
 
 
+def st_files(src_dir: str) -> list:
+    """The .st files of the folder and of its subfolders: [(the file from the folder, with «/»; its subfolder — «» at
+    the top, «A/B» below)], the top first. The rules are those of plc-kit (`plcbuild.st_files`), so both tools read
+    the same program: subfolders that start with «.» or «_» (kept by tools) and subfolders with a project.json of
+    their own (another program) are not read."""
+    out = []
+    for root, dirs, names in os.walk(src_dir):
+        dirs[:] = [d for d in dirs if not d.startswith(('.', '_'))
+                   and not os.path.isfile(os.path.join(root, d, 'project.json'))]
+        rel = os.path.relpath(root, src_dir).replace(os.sep, '/')
+        folder = '' if rel == '.' else rel
+        out += [(f'{folder}/{fn}' if folder else fn, folder) for fn in names if fn.lower().endswith('.st')]
+    return sorted(out, key=lambda row: (row[1], row[0]))
+
+
 def load_dir(src_dir: str) -> dict:
-    """-> {'name', 'controller', 'panel', 'link', 'tasks': [...], 'objects': [{'name', 'file', 'what', 'kind',
-    'returns', 'declaration', 'body', 'body_line'}]} — data types first, then lists, blocks and functions, programs
-    last: an object is created after what it uses."""
+    """-> {'name', 'controller', 'panel', 'link', 'tasks': [...], 'objects': [{'name', 'file', 'folder', 'what',
+    'kind', 'returns', 'declaration', 'body', 'body_line'}]} — data types first, then lists, blocks and functions,
+    programs last: an object is created after what it uses. `file` is the path from the folder («Mechanisms/Noria.st»):
+    a compiler message is placed by it. `folder` says where the file lies; the job does not make folders in the
+    project — an object of a subfolder is created in the application like any other."""
     if not os.path.isdir(src_dir):
         raise SourceError(f'нет папки {src_dir}')
     meta = {}
@@ -102,25 +119,25 @@ def load_dir(src_dir: str) -> dict:
             raise SourceError(f'project.json: {exc}') from None
         if not isinstance(meta, dict):
             raise SourceError('project.json: нужен объект {"name", "tasks": [...]}')
-    files = sorted(f for f in os.listdir(src_dir) if f.lower().endswith('.st'))
+    files = st_files(src_dir)
     if not files:
         raise SourceError(f'в папке {src_dir} нет файлов .st')
     objects, seen = [], {}
-    for fn in files:
+    for fn, folder in files:
         with open(os.path.join(src_dir, fn), encoding='utf-8-sig') as f:
             text = f.read()
         try:
             part = split_source(text)
         except SourceError as exc:
             raise SourceError(f'{fn}: {exc}') from None
-        stem = os.path.splitext(fn)[0]
+        stem = os.path.splitext(os.path.basename(fn))[0]
         name = stem if not part['name'] or part['name'].lower() == stem.lower() else part['name']
         if not _NAME.fullmatch(name):
             raise SourceError(f'{fn}: имя «{name}» не годится для объекта ПЛК (латиница, цифры, _)')
         if name.lower() in seen:
             raise SourceError(f'{fn}: объект {name} уже есть в {seen[name.lower()]}')
         seen[name.lower()] = fn
-        objects.append(dict(part, name=name, file=fn))
+        objects.append(dict(part, name=name, file=fn, folder=folder))
     order = {'type': 0, 'gvl': 1, 'function': 2, 'function_block': 3, 'program': 4}
     objects.sort(key=lambda o: (order[o['kind']], o['name'].lower()))
     tasks = []
@@ -148,3 +165,22 @@ def place(source: dict, message: dict) -> dict:
         out['file_line'] = (obj['body_line'] + line - 1) if (message.get('part') == 'body' and obj['body_line']) else \
             line if message.get('part') == 'declaration' else None
     return out
+
+
+# The ladder block of plc-kit: `{LD}` and `{/LD}`, each on a line of its own, the rungs between them
+# (`plcbuild.split_ladder` — the rule is repeated here for the reason the head of the file gives).
+_LD_OPEN = re.compile(r'^[ \t]*\{LD\}[ \t]*$', re.M | re.I)
+_LD_CLOSE = re.compile(r'^[ \t]*\{/LD\}[ \t]*$', re.M | re.I)
+
+
+def has_ladder(body: str) -> bool:
+    """Whether the code of a block is a ladder block of plc-kit and not ST."""
+    body = (body or '').replace('\r\n', '\n')
+    opened, closed = _LD_OPEN.search(body), _LD_CLOSE.search(body)
+    return bool(opened and closed and closed.start() >= opened.end())
+
+
+def ladder_files(source: dict) -> list:
+    """The files of the folder (`load_dir`) whose block is written as a ladder. Machine Expert gets the code of a
+    block from this tool as ST text, so such a folder is not for `me_create` and `me_update`."""
+    return [o['file'] for o in source['objects'] if o['what'] == 'pou' and has_ladder(o.get('body'))]

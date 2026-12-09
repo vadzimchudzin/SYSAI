@@ -245,7 +245,7 @@ def test_the_server_says_which_environment_it_is():
                          input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n",
                          capture_output=True, text=True, encoding="utf-8", timeout=120)
     got = json.loads(out.stdout.strip().splitlines()[0])["result"]
-    assert got["serverInfo"] == {"name": "haiwell-happy", "title": "Haiwell Happy (.gpc, LD)", "version": "1.10.0"}
+    assert got["serverInfo"] == {"name": "haiwell-happy", "title": "Haiwell Happy (.gpc, LD)", "version": "1.11.0"}
     assert "hawell_write" in got["instructions"] and "закрыт" not in got["instructions"]
 
 

@@ -597,7 +597,34 @@ class Project:
             add('warning', 'связь', 'связь Modbus: ни у одной переменной нет адреса %M — панели нечего читать')
         elif kind and kind not in ('modbus_tcp', 'modbus_rtu'):
             add('error', 'связь', f'project.json: link.kind «{kind}» — нужно opcua, modbus_tcp или modbus_rtu')
+        files = getattr(self, 'files', {})   # a folder of ST files knows the file of each object (plcbuild.load_dir)
+        for name in self.unused_blocks():
+            file = files.get(name.lower())
+            add('warning', name, f'блок {name}' + (f' (файл {file})' if file else '') + ' объявлен и не использован: нет ни '
+                'его экземпляра, ни блока-наследника, ни поля структуры, ни входа другого блока этого типа — уберите '
+                'блок или используйте его')
         return issues
+
+    def unused_blocks(self) -> list:
+        """The function blocks nothing uses: [name]. A use is a variable of the block — also as the element of an
+        array — in a list of variables, in another POU or one of its parts (so an input of another block counts), a
+        field of a structure, a block that extends it. What a block declares inside itself is not a use."""
+        blocks = {x['name'].lower(): x['name'] for x in self.pous if x['kind'] == 'function_block'}
+        used = set()
+
+        def take(declaration, owner=''):
+            d = plcst.parse_declaration(declaration or '')
+            for name in [d['extends']] + [plcst.base_type(v['type']) for v in d['vars']]:
+                low = str(name or '').lower()
+                if low in blocks and low != owner:
+                    used.add(low)
+        for g in self.gvls + self.types:
+            take(g['declaration'])
+        for x in self.pous:
+            take(x['declaration'], x['name'].lower())
+            for part in x.get('children') or []:
+                take(part.get('declaration'), x['name'].lower())
+        return [name for low, name in blocks.items() if low not in used]
 
     # ------------------------------------------------------------------------------------------------ the style
     def style(self) -> dict:

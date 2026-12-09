@@ -220,6 +220,11 @@ def _records(s1: bytes, p: int):
     return out
 
 
+def _list_at(s1: bytes):
+    """Offset of the module count in S1 (the header before it is 46–60 bytes long); None if the list is not there."""
+    return next((p for p in range(20, min(len(s1), 120)) if _records(s1, p)), None)
+
+
 def modules(s1: bytes) -> list:
     """[{code, name, description, di, first_x, do, first_y, ai, first_ai, aq, first_aq}] — CPU first; [] if the
     module list is not where it is expected."""
@@ -296,9 +301,29 @@ def cpu_s1(name: str):
     return bytes.fromhex(raw) if raw else None
 
 
+# A CPU with no project of its own from the stand, written with the S1 of a captured CPU that Modlue_EN.lst
+# describes the same way in every field but the name. The eight captured pairs alike in this way (H…T and N…T)
+# have the same S1 but for the code byte (tests/test_hub_seed_haiwell_catalog.py), so only the code byte is
+# changed. An inference: not opened in Haiwell Happy. A CPU whose row differs in anything else (AB: CAN, AL: LoRa)
+# has no twin: no captured CPU shows what Happy writes for that port.
+CPU_TWINS = {"AN16S0T": "AH16S0T"}
+
+
+def cpu_twin(name: str):
+    """The captured CPU whose S1 stands in for this one, or None: Happy's own S1 is there, or there is neither."""
+    return None if cpu_s1(name) is not None else CPU_TWINS.get(name)
+
+
+def cpu_base(name: str):
+    """S1 to build a project on this CPU from: Happy's own, else its twin's (build_s1 puts the CPU code in). None if
+    there is neither — the CPU cannot be written."""
+    own = cpu_s1(name)
+    return own if own is not None else cpu_s1(CPU_TWINS.get(name, ""))
+
+
 # Settings block of a module that has analog channels — as Happy writes it for a newly plugged module (seen in
 # projects; the e8 03 / 34 21 words are the channel defaults). A module of another kind with no entry here cannot
-# be written yet: its settings are not known.
+# be written: its settings are not known.
 ANALOG_BLOCKS = {
     "S04AI024N": "23 04 00 00" + " 00 05 e8 03 00 00 00 00" * 4,
     "S04RC024N": "23 04 00 00" + " 10 05 34 21 30 f8 00 00" * 4,
@@ -307,19 +332,65 @@ ANALOG_BLOCKS = {
 }
 
 
-def _module_block(m: dict) -> bytes:
+def _module_block(m: dict):
     """Settings block of an expansion module in the tail of S1: u8 length - 1, then the settings. Digital modules:
-    00 with no outputs, else 02 and ceil(DO / 8) + 2 zero bytes (A16XDT, H40XDT, H64XDT, H36DOT)."""
+    00 with no outputs, else 02 and ceil(DO / 8) + 2 zero bytes (A16XDT, H40XDT, H64XDT, H36DOT). None if the
+    settings of the module are not known."""
     if m["kind"] == "digital":
         if not m["do"]:
             return b"\x00"
         n = (m["do"] + 7) // 8
         return bytes([n + 3, 2]) + bytes(n + 2)
     raw = ANALOG_BLOCKS.get(m["name"])
-    if raw is None:
-        raise ValueError(f"модуль {m['name']} пока нельзя записать в конфигурацию: неизвестны его настройки "
-                         f"(известны дискретные модули и {', '.join(sorted(ANALOG_BLOCKS))})")
-    return bytes.fromhex(raw)
+    return bytes.fromhex(raw) if raw else None
+
+
+class HardwareError(ValueError):
+    """The controller or one of its modules cannot be written to S1: the bytes Happy writes for it are not known."""
+
+
+_KIND_SAID = {"digital": "дискретный", "analog": "аналоговый", "temperature": "температурный",
+              "special": "специальный", "communication": "связи"}
+
+
+def _why_not_cpu(m: dict):
+    """Why a project on this CPU cannot be written, or None if it can."""
+    name = m["name"]
+    if cpu_base(name) is None:
+        return (f"процессор {name}: нет его секции конфигурации — её пишет сама Haiwell Happy для нового "
+                f"проекта, а проекта на {name} нет (нужен пустой проект, сохранённый в Happy на этом процессоре)")
+    return None
+
+
+def _why_not_module(m: dict):
+    """Why this expansion of the plan cannot be written, or None if it can."""
+    name = m["name"]
+    if m["kind"] == "cpu":
+        return f"процессор {name} стоит не первым: в конфигурации процессор один, за ним модули"
+    if _module_block(m) is None:
+        return (f"модуль {name} ({_KIND_SAID.get(m['kind'], m['kind'])}): неизвестен его блок настроек — нужен "
+                f"проект Happy, в котором этот модуль стоит; без него модуль убирают из состава контроллера и "
+                f"добавляют в Happy вручную")
+    return None
+
+
+def unsupported(modules: list, base: bytes | None = None) -> list:
+    """Why this hardware (plan() output, CPU first) cannot be written to a .gpc: a line per model, [] if it can.
+    base: S1 the caller supplies for the CPU, which then needs none of its own."""
+    if not modules:
+        return []
+    said = [None if base is not None else _why_not_cpu(modules[0])] + [_why_not_module(m) for m in modules[1:]]
+    return list(dict.fromkeys(s for s in said if s))
+
+
+def require_writable(modules: list, base: bytes | None = None) -> None:
+    """One error naming every model of the plan that cannot be written, instead of a project on another CPU."""
+    why = unsupported(modules, base)
+    if not why:
+        return
+    known = (". Блоки настроек известны у дискретных модулей и у " + ", ".join(sorted(ANALOG_BLOCKS))
+             if any(m["kind"] != "cpu" and _module_block(m) is None for m in modules[1:]) else "")
+    raise HardwareError("контроллер нельзя записать в проект .gpc — проект не собран. " + "; ".join(why) + known)
 
 
 def _record(code: int, mark: int, ptr: int, flt: int, m: dict) -> bytes:
@@ -329,23 +400,26 @@ def _record(code: int, mark: int, ptr: int, flt: int, m: dict) -> bytes:
 
 def build_s1(modules: list, base: bytes | None = None):
     """S1 for the controller of the object and its expansions (plan() output, CPU first), or None to keep the
-    template's. base: S1 to take the settings header, the CPU record and the CPU settings from — by default the one
-    Happy writes for a new project on this CPU (cpu_s1). Every record points (u16, absolute) at its settings block
-    in the tail; the blocks follow one another; the CPU block holds one more absolute pointer at its byte 2."""
+    template's when no controller is named. base: S1 to take the settings header, the CPU record and the CPU
+    settings from — by default the one Happy writes for a new project on this CPU (cpu_base). Every record points
+    (u16, absolute) at its settings block in the tail; the blocks follow one another; the CPU block holds one more
+    absolute pointer at its byte 2. A CPU or a module with no known bytes is a HardwareError, never another CPU."""
     if not modules or modules[0]["kind"] != "cpu":
         return None
-    base = base if base is not None else cpu_s1(modules[0]["name"])
+    require_writable(modules, base)
     if base is None:
-        return None
-    p = next((p for p in range(20, min(len(base), 120)) if _records(base, p)), None)
+        base = cpu_base(modules[0]["name"])
+    p = _list_at(base)
     if p is None:
         raise ValueError("в шаблоне конфигурации не найден список модулей")
-    head, cpu_rec = base[:p], base[p + 1:p + 1 + RECORD]
+    head, cpu_rec = base[:p], bytes([modules[0]["code"]]) + base[p + 2:p + 1 + RECORD]
     old = struct.unpack_from("<H", cpu_rec, 3)[0]
     cpu_blk = bytearray(base[old:old + base[old] + 1])
     blocks = [_module_block(m) for m in modules[1:]]
     at = p + 1 + RECORD * len(modules)
-    struct.pack_into("<H", cpu_blk, 2, struct.unpack_from("<H", cpu_blk, 2)[0] - old + at)
+    inner = struct.unpack_from("<H", cpu_blk, 2)[0]
+    if inner:   # 0 where the CPU block has nothing to point at (C, AC, A8: bit 0x10 of its byte 1 is clear)
+        struct.pack_into("<H", cpu_blk, 2, inner - old + at)
     recs = [cpu_rec[:3] + struct.pack("<H", at) + cpu_rec[5:]]
     at += len(cpu_blk)
     for m, blk in zip(modules[1:], blocks):

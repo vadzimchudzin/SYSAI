@@ -18,6 +18,7 @@ const rules = require('../lib/rules');
 const { AutoApprove, MAX_PER_HOUR } = require('../lib/autoapprove');
 const storage = require('../lib/storage');
 const apps = require('../lib/apps');
+const buildrecord = require('../lib/buildrecord');
 const chats = require('../lib/chats');
 const swarmLib = require('../lib/swarm');
 const relaunchLib = require('../lib/relaunch');
@@ -1963,8 +1964,14 @@ test('the decisions tree shows what was chosen and what follows, and never makes
 
     // the compilation card: there while the build is the stage in hand, with the program of the controller to open
     assert.deepEqual(compileCard(pl, env), { state: 'todo', program: 'EcoStruxure Machine Expert',
-      open: { id: 'me', title: 'EcoStruxure Machine Expert', file: 'plc/E.project' } });
+      open: { id: 'me', title: 'EcoStruxure Machine Expert', file: 'plc/E.project' }, why: '' });
     write({ materials: { state: 'done' }, decisions: { state: 'done' }, plc: { state: 'done' }, build: { state: 'done' } }, { scope: 'full' });
+    // «готово» словом — не готово: без записи о чистой сборке файла проекта карточка возвращается и говорит почему
+    assert.equal(compileCard(projectPipeline(dir), env).why, 'нет файла проекта');
+    fs.mkdirSync(path.join(dir, 'plc'));
+    fs.writeFileSync(path.join(dir, 'plc', 'E.project'), 'PROJECT-BYTES');
+    assert.equal(compileCard(projectPipeline(dir), env).why, 'нет записи о чистой сборке');
+    buildrecord.confirm(dir, { scope: 'full' });
     assert.equal(compileCard(projectPipeline(dir), env), null, 'скомпилировано — карточки нет');
     write({ materials: { state: 'done' } }, { scope: 'full' });
     assert.equal(compileCard(projectPipeline(dir), env), null, 'до программы — рано');
@@ -1975,7 +1982,7 @@ test('the decisions tree shows what was chosen and what follows, and never makes
     assert.deepEqual(tree.children.map((r) => r.key), ['controller', 'panel', 'link', 'docs']);
     assert.deepEqual(by(tree, 'controller').children.map((r) => r.key), ['plc_program'], 'без ПЛК — без языка и стиля');
     const failing = { ...pl, stages: pl.stages.map((s) => (s.stage === 'build' ? { ...s, skipped: false, state: 'problem' } : s)) };
-    assert.deepEqual(compileCard(failing, {}), { state: 'problem', program: 'среда контроллера', open: null }, 'файла нет — открывать нечего');
+    assert.deepEqual(compileCard(failing, {}), { state: 'problem', program: 'среда контроллера', open: null, why: '' }, 'файла нет — открывать нечего');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -2493,7 +2500,9 @@ test('плашка компиляции в диалоге — после сбо�
   assert.equal(builtProject({ status: 'completed', title: 'mcp__plc_kit__plc_project_build',
     content: [{ type: 'content', content: { type: 'text', text: 'ОШИБКА (plc-kit/plc_project_build): нет шаблона' } }] }), '');
   const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'app.js'), 'utf8');
-  assert.ok(app.includes('compileCard: (kind) => compileInChat(conv, kind)') && app.includes("'hmiCompiled' : 'compiled'"));
+  // экраны отвечают своим поручением сразу; программа шкафа — через запись о чистой сборке (compiledAnswer)
+  assert.ok(app.includes('compileCard: (kind) => compileInChat(conv, kind)') && app.includes("say('hmiCompiled', 'экраны скомпилированы')"));
+  assert.ok(app.includes("() => say('compiled', 'скомпилировано без ошибок'),"));
   const lib = require('../lib/projects');
   assert.ok(typeof lib === 'object');
   const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'projects.js'), 'utf8');
@@ -2594,7 +2603,7 @@ test('the window builds the menu from the first pass, refuses what the menu does
     await assert.rejects(projects.choose('Линия', 'PLC2', 'language', 'st'), /ST нельзя: Haiwell Happy/);
     await assert.rejects(projects.choose('Линия', 'PLC2', 'link', 'opcua'), /нельзя/);
     await assert.rejects(projects.choose('Линия', 'PLC9', 'link', 'opcua'), /нет контроллера/);
-    await assert.rejects(projects.choose('Линия', 'PLC1', 'color', 'x'), /язык, связь или стиль/);
+    await assert.rejects(projects.choose('Линия', 'PLC1', 'color', 'x'), /язык, связь, стиль или среду панели/);
     await assert.rejects(projects.choose('Линия', 'PLC1', 'style', 'x'), /проекта-образца в меню нет/);
     assert.equal((await projects.choose('Линия', 'PLC2', 'link', 'modbus_rtu')).title, 'Modbus RTU');
     await projects.choose('Линия', 'plc1', 'language', 'ld');
@@ -3595,6 +3604,124 @@ test('«Далее» в «Выборе» шлёт выбор в чат прое�
   assert.match(fs.readFileSync(path.join(__dirname, '../renderer/style.css'), 'utf8'), /width: 92px; padding: 5px/, 'плитки меньше (было 118px)');
 });
 
+// OD-1, п. 7: четвёртая группа «Выбора» — среда панели. Модель панели в меню не выбирается (в каталоге их 180):
+// выбирается среда; недоступная — серая с причиной; смена среды пересчитывает связи и возвращает экраны в работу.
+test('«Выбор»: среда панели — четвёртая группа, недоступная серая с причиной, смена возвращает экраны', async () => {
+  const { PANEL_PROGRAMS } = require('../lib/projects');
+  const { choiceText } = await import('../renderer/js/autotext.mjs');
+  // the same as PANEL_PROGRAMS of plcunits.py (tests/test_plc_choice_reaches_generator.py compares the two files)
+  assert.deepEqual(PANEL_PROGRAMS, { easybuilder: 'EasyBuilder Pro', oni: 'ONI Visual Studio' });
+  const root = tmp();
+  try {
+    const projects = new Projects(root);
+    await projects.create('Панель', 'full');
+    const dir = path.join(root, 'Панель');
+    const write = (data) => fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify(data));
+    const read = () => JSON.parse(fs.readFileSync(path.join(dir, 'pipeline.json'), 'utf8'));
+    const done = () => ({ plc: { state: 'done' }, build: { state: 'done' }, hmi: { state: 'done' } });
+    const easy = { id: 'easybuilder', available: true, links: ['opcua', 'modbus_tcp', 'modbus_rtu'], link_recommended: 'opcua', materials: true, model: 'cMT3072X' };
+    const oni = { id: 'oni', available: true, links: ['modbus_tcp', 'modbus_rtu'], links_unknown: ['opcua'], link_recommended: 'modbus_tcp' };
+    const base = { id: 'PLC1', controller: 'TM241CE40T', program: 'machine_expert' };
+    const ch = { languages: ['st', 'ld'], links: ['opcua', 'modbus_tcp', 'modbus_rtu'], link_recommended: 'opcua' };
+    write({ stages: done(), facts: { panel: 'cMT3072X', link: 'opcua', hmi_compiled: 'да',
+      units: [{ ...base, panel: 'cMT3072X', link: 'opcua', choices: { ...ch, panels: [easy, oni, { id: 'winstudio', available: true, links: ['opcua'] }] } }] } });
+
+    // nothing picked: the program of the panel the materials name stands and says so; a program the window does not
+    // know is not a tile
+    let m = projectPipeline(dir).menus[0];
+    assert.deepEqual(m.panel.map((o) => [o.value, o.title, o.available, o.chosen, o.picked, o.materials, o.model]), [
+      ['easybuilder', 'EasyBuilder Pro', true, true, false, true, 'cMT3072X'],
+      ['oni', 'ONI Visual Studio', true, false, false, false, '']]);
+    assert.deepEqual(m.link.filter((o) => o.available).map((o) => o.value), ['opcua', 'modbus_tcp', 'modbus_rtu']);
+    assert.match(choiceText('Панель', [m]), /связь OPC UA, среда панели EasyBuilder Pro \(из материалов\)/);
+    assert.ok(!/спроси её у инженера/.test(choiceText('Панель', [m])));
+    await assert.rejects(projects.choose('Панель', 'PLC1', 'panel', 'winstudio'), /такой среды панели в меню нет/);
+    // the decisions card: the row «Экраны» follows the brand of the panel until a program is picked
+    const { decisions } = await import('../renderer/js/decisions.mjs');
+    const flat = (r) => [r, ...r.children.flatMap(flat)];
+    const screens = () => flat(decisions(projectPipeline(dir), { hmi: { program: 'EasyBuilder Pro', vendor: 'Weintek' } }))
+      .find((r) => r.key === 'hmi_program');
+    assert.deepEqual([screens().value, screens().why], ['EasyBuilder Pro', 'Weintek']);
+
+    // ONI picked: the links are counted by it. The catalog does not say whether ONI panels do OPC UA — the link is
+    // taken off and greyed as «unknown», and what was made under it goes back to work as after a changed link
+    const picked = await projects.choose('Панель', 'plc1', 'panel', 'oni');
+    assert.deepEqual([picked.title, picked.linkDropped, picked.reopened], ['ONI Visual Studio', 'opcua', ['Программа ПЛК', 'Компиляция', 'Экраны']]);
+    let saved = read();
+    assert.equal(saved.facts.units[0].panel_program, 'oni');
+    assert.equal(saved.facts.units[0].panel, 'cMT3072X', 'модель панели из материалов выбор среды не трогает');
+    assert.equal(saved.facts.panel, 'cMT3072X');
+    assert.equal(saved.facts.panel_program, undefined, 'среда панели — только в строке контроллера');
+    assert.equal(saved.facts.units[0].link, '');
+    assert.equal(saved.facts.link, undefined);
+    assert.equal(saved.facts.hmi_compiled, undefined, 'экраны под прежнюю среду — не скомпилированы');
+    assert.deepEqual(['plc', 'build', 'hmi'].map((k) => saved.stages[k].state), ['todo', 'todo', 'todo']);
+    assert.match(saved.stages.hmi.note, /среда панели EasyBuilder Pro → ONI Visual Studio, связь OPC UA снята — переделать/);
+    assert.deepEqual([screens().value, screens().why], ['ONI Visual Studio', 'среда панели выбрана в «Выборе»'],
+      'карточка решений не спорит с выбором: называет выбранную среду, а не марку панели из материалов');
+    m = projectPipeline(dir).menus[0];
+    assert.deepEqual(m.panel.map((o) => [o.value, o.chosen, o.picked]), [['easybuilder', false, false], ['oni', true, true]]);
+    assert.deepEqual(m.link.map((o) => [o.value, o.available, o.recommended]), [
+      ['opcua', false, false], ['modbus_tcp', true, true], ['modbus_rtu', true, false]]);
+    assert.equal(m.link[0].why, 'в каталоге не сказано, умеют ли панели ONI Visual Studio OPC UA');
+    await assert.rejects(projects.choose('Панель', 'PLC1', 'link', 'opcua'), /OPC UA нельзя: в каталоге не сказано/);
+    const text = choiceText('Панель', [m]);
+    assert.match(text, /связь не выбрано, среда панели ONI Visual Studio/);
+    assert.match(text, /модели панели под неё в материалах нет — спроси её у инженера карточкой/);
+
+    // back to EasyBuilder Pro with a link both programs do: the link stays, only the screens go back to work
+    await projects.choose('Панель', 'PLC1', 'link', 'modbus_tcp');
+    saved = read();
+    saved.stages = done();
+    write(saved);
+    const back = await projects.choose('Панель', 'PLC1', 'panel', 'easybuilder');
+    assert.deepEqual([back.linkDropped, back.reopened], ['', ['Экраны']]);
+    saved = read();
+    assert.deepEqual(['plc', 'build', 'hmi'].map((k) => saved.stages[k].state), ['done', 'done', 'todo']);
+    assert.equal(saved.facts.units[0].link, 'modbus_tcp');
+    assert.match(saved.stages.hmi.note, /среда панели ONI Visual Studio → EasyBuilder Pro — переделать/);
+    m = projectPipeline(dir).menus[0];
+    assert.deepEqual(m.panel.map((o) => [o.value, o.chosen, o.picked]), [['easybuilder', true, true], ['oni', false, false]]);
+    assert.ok(!/спроси её у инженера/.test(choiceText('Панель', [m])), 'панель этой среды в материалах названа');
+
+    // a program none of whose panels can link with the controller: grey, the reason in the caption, the pick refused
+    const why = 'ни одна панель ONI Visual Studio из каталога не умеет связь с TM241C24R';
+    write({ stages: {}, facts: { units: [{ ...base, panel: 'cMT3072X',
+      choices: { languages: ['st', 'ld'], panels: [easy, { id: 'oni', available: false, links: [], why }] } }] } });
+    m = projectPipeline(dir).menus[0];
+    assert.deepEqual(m.panel.map((o) => [o.value, o.available, o.why]), [['easybuilder', true, ''], ['oni', false, why]]);
+    await assert.rejects(projects.choose('Панель', 'PLC1', 'panel', 'oni'), /ONI Visual Studio нельзя: ни одна панель ONI Visual Studio из каталога не умеет связь/);
+    assert.equal(read().facts.units[0].panel_program, undefined);
+
+    // the materials name no panel: no program stands, and the first pick sends nothing back
+    const bare = ({ materials, model, ...x }) => x;
+    write({ stages: done(), facts: { units: [{ ...base, choices: { languages: ['st', 'ld'], panels: [bare(easy), oni] } }] } });
+    m = projectPipeline(dir).menus[0];
+    assert.deepEqual(m.panel.map((o) => o.chosen), [false, false]);
+    assert.deepEqual(m.link, [], 'среда не выбрана, списка связей нет — нет и меню связи');
+    assert.deepEqual((await projects.choose('Панель', 'PLC1', 'panel', 'oni')).reopened, []);
+    m = projectPipeline(dir).menus[0];
+    assert.deepEqual(m.link.filter((o) => o.available).map((o) => o.value), ['modbus_tcp', 'modbus_rtu']);
+    assert.match(choiceText('Панель', [m]), /спроси её у инженера карточкой/);
+
+    // the first pass wrote no programs of the panel: the group is not drawn, the other three work as before
+    write({ facts: { units: [{ ...base, choices: { languages: ['st', 'ld'] } }] } });
+    assert.deepEqual(projectPipeline(dir).menus[0].panel, []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+
+  // the window draws the group after the style, with the logo of the program
+  const pj = fs.readFileSync(path.join(__dirname, '../renderer/js/projects.js'), 'utf8');
+  assert.match(pj, /line\(m, 'language', 'Язык'\), line\(m, 'link', 'Связь'\), styleLine\(m\), line\(m, 'panel', 'Панель'\)/);
+  assert.match(pj, /key === 'panel' \? `img\/format-\$\{o\.value\}\.svg`/);
+  for (const id of Object.keys(PANEL_PROGRAMS)) assert.ok(fs.existsSync(path.join(__dirname, `../renderer/img/format-${id}.svg`)), id);
+  // «Далее»: the text no longer argues with the mark «переделать» the window has just put on the stages
+  const t = choiceText('Панель', []);
+  assert.ok(!t.includes('Готовое не переделывай'));
+  assert.match(t, /Этапы, которые окно вернуло в „не начато“, переделай; остальное не трогай\.$/);
+});
+
 // Регрессия 02.12: «пишу привет — не отвечает». send() писал conv.waiting = null, а у Conversation waiting — только
 // геттер (вопрос агента): присваивание бросало, и ни одно сообщение, ни «Создать проект» не уходили.
 test('ожидание автопродолжения не пишет в геттер Conversation.waiting', () => {
@@ -3647,6 +3774,194 @@ test('loop guard is wired into the window: every finished call is judged once, n
   assert.match(app, /if \(conv\.guard && conv\.guard\.stopped\) return true;/);
 });
 
+// 07.12, агент ПЛК: сборка шкафа «проходит» и каждый раз пишет те же «ОШИБКА: не поставлены на каналы» — модулей в
+// проекте нет, пересборка этого не меняет. Вызов удачный, счёт одинаковых ошибок обнулялся, и агент пересобирал до
+// общего предела в десять автопродолжений. Тексты ответов — как у настоящего plc_project_build (искусственный шкаф).
+const LG_ARGS = { src_dir: 'D:\\P\\_work\\st', out_file: 'D:\\P\\plc\\Line.project' };
+function lgBuild({ bound, total = 12, failed = [], fresh = false, args = LG_ARGS, undeclared = '' }) {
+  const lines = [
+    fresh ? `Новый проект → ${args.out_file} (контроллер и модули собраны с нуля по набору устройств plc-kit, контроллер MyController)`
+      : `Проект обновлён → ${args.out_file}`,
+    fresh ? 'создано 9, обновлено 0, без изменений 0; задачи: MAST' : 'создано 0, обновлено 0, без изменений 9; задачи: MAST',
+    'Сверка с папкой после записи: сходится.',
+    `Переменные программы поставлены на каналы: ${bound} из ${total}.`,
+    failed.length ? `ОШИБКА: не поставлены на каналы: ${failed.map((c) => `${c} ← IO.x_${c.replace('.', '_')}: в проекте нет устройства ${c.split('.')[0]}`).join('; ')}` : '',
+    `Каналы ввода-вывода: с переменной ${bound}, свободных ${40 - bound}.`,
+    undeclared,
+    'Дальше: откройте файл в Machine Expert и скомпилируйте (machine-expert: me_build) — ошибки компилятора исправьте в .st и повторите plc_project_build.',
+  ].filter(Boolean);
+  return { status: 'completed', title: `mcp__plc_kit__plc_project_build: ${args.src_dir}`, rawInput: args,
+    content: [{ type: 'content', content: { type: 'text', text: lines.join('\n') } }] };
+}
+const LG_MODULES = ['Module_1.I0', 'Module_1.I1', 'Module_2.I0', 'Module_2.I1', 'Module_3.Q0', 'Module_3.Q1', 'Module_4.I0', 'Module_4.I1'];
+
+test('loop guard: three «successful» builds with the same unbound channels steer once, then stop and say what does not come out', async () => {
+  const { LoopGuard, SAME_BAD, STOP_BAD, badResult, resultSteerText, resultSteerNotice, resultStopNotice } = await import('../renderer/js/loopguard.mjs');
+  assert.deepEqual([SAME_BAD, STOP_BAD], [2, 3]);
+  const same = (fresh) => lgBuild({ bound: 4, failed: LG_MODULES, fresh });
+  assert.equal(badResult(lgBuild({ bound: 12 })), null, 'сборка без «ОШИБКА» в ответе — хороший итог');
+  assert.equal(badResult(same(true)).sig, badResult(same(false)).sig, '«Новый проект» и «Проект обновлён» — тот же итог: меняется только шапка отчёта');
+  const g = new LoopGuard();
+  assert.equal(g.onTool(same(true)).action, 'none', 'первый плохой итог — ещё не круг');
+  const steer = g.onTool(same(false));
+  assert.equal(steer.action, 'steer');
+  assert.equal(steer.kind, 'result');
+  assert.equal(g.stopped, false);
+  const said = resultSteerText(steer);
+  assert.match(said, /plc_project_build 2 раза с теми же данными дал один и тот же итог/);
+  assert.match(said, /не поставлены на каналы: Module_1\.I0 ← IO\.x_Module_1_I0: в проекте нет устройства Module_1/);
+  assert.match(said, /Между этими вызовами ты ничего не менял/);
+  assert.match(said, /Не вызывай plc_project_build снова с теми же данными/);
+  assert.match(said, /что именно не выходит и что ты уже пробовал/);
+  assert.match(resultSteerNotice(steer), /один и тот же итог \(«собирает проект»\)/);
+  const stop = g.onTool(same(false));
+  assert.equal(stop.action, 'stop');
+  assert.equal(stop.kind, 'result');
+  assert.equal(stop.count, 3);
+  assert.equal(g.stopped, true);
+  assert.equal(g.autoAllowed(), false, 'после остановки окно само агенту не пишет');
+  const notice = resultStopNotice(stop);
+  assert.match(notice, /^Агент остановлен: plc_project_build \(«собирает проект»\) 3 раза с теми же данными дал один и тот же итог/);
+  assert.match(notice, /Не выходит: «ОШИБКА: не поставлены на каналы: Module_1\.I0 .*в проекте нет устройства Module_1/);
+  assert.match(notice, /Между этими вызовами агент ничего не пробовал/);
+  assert.match(notice, /Напишите агенту, что делать дальше\.$/);
+  assert.ok(notice.length < 900, 'сообщение инженеру читается с одного взгляда');
+  g.reset();   // the person wrote
+  assert.equal(g.autoAllowed(), true);
+  assert.equal(g.onTool(same(false)).action, 'none', 'человек написал — счёт заново');
+});
+
+test('loop guard: what the agent did between the same results does not break the circle and is told to the engineer', async () => {
+  const { LoopGuard, resultSteerText, resultStopNotice } = await import('../renderer/js/loopguard.mjs');
+  const bad = () => lgBuild({ bound: 4, failed: LG_MODULES });
+  const generate = { status: 'completed', title: 'mcp__plc_kit__plc_generate: D:\\P', rawInput: { project_dir: 'D:\\P' },
+    content: [{ type: 'content', content: { type: 'text', text: 'Программа записана: 10 файлов, каналов 12.' } }] };
+  const patch = { status: 'completed', title: 'patch: D:\\P\\_work\\st\\BIND.st', kind: 'edit', rawInput: { path: 'D:\\P\\_work\\st\\BIND.st' }, content: [] };
+  const g = new LoopGuard();
+  assert.equal(g.onTool(bad()).action, 'none');
+  assert.equal(g.onTool(generate).action, 'none');
+  assert.equal(g.onTool(patch).action, 'none');
+  const steer = g.onTool(bad());
+  assert.equal(steer.action, 'steer', 'правка и генерация между сборками итог не изменили — это и есть круг');
+  assert.deepEqual(steer.tried, [['пишет программу', 1], ['правит', 1]]);
+  assert.match(resultSteerText(steer), /Твои действия между этими вызовами \(«пишет программу», «правит»\) на итог не повлияли/);
+  assert.equal(g.onTool(generate).action, 'none');
+  const stop = g.onTool(bad());
+  assert.equal(stop.action, 'stop');
+  assert.match(resultStopNotice(stop), /Что агент пробовал между этими вызовами: «пишет программу» ×2, «правит»\./);
+});
+
+test('loop guard: builds whose result gets better, or just changes after a fix, are never stopped', async () => {
+  const { LoopGuard, badResult } = await import('../renderer/js/loopguard.mjs');
+  const g = new LoopGuard();
+  // модули добавляются по одному: 4 → 6 → 8 → 10 → 12 из 12
+  for (let left = LG_MODULES.length; left >= 0; left -= 2) {
+    const r = g.onTool(lgBuild({ bound: 12 - left, failed: LG_MODULES.slice(LG_MODULES.length - left) }));
+    assert.equal(r.action, 'none', `осталось ${left} каналов — итог улучшается`);
+  }
+  assert.equal(g.stopped, false);
+  // длинный список каналов сборка обрезает: строка «ОШИБКА» та же, а счёт «N из M» растёт — это тоже улучшение
+  const many = (bound) => lgBuild({ bound, total: 54, failed: LG_MODULES });
+  assert.notEqual(badResult(many(4)).sig, badResult(many(8)).sig);
+  const cut = new LoopGuard();
+  for (const bound of [4, 8, 12, 16, 20]) assert.equal(cut.onTool(many(bound)).action, 'none');
+  // после правки итог другой, хотя и не лучше (другие каналы): правка подействовала — счёт заново
+  const moved = new LoopGuard();
+  assert.equal(moved.onTool(lgBuild({ bound: 10, failed: ['Module_1.I0', 'Module_1.I1'] })).action, 'none');
+  assert.equal(moved.onTool(lgBuild({ bound: 10, failed: ['Module_2.I0', 'Module_2.I1'] })).action, 'none');
+  assert.equal(moved.onTool(lgBuild({ bound: 10, failed: ['Module_1.I0', 'Module_1.I1'] })).action, 'none');
+  assert.equal(moved.stopped, false);
+  // хорошая сборка между двумя плохими: вызов был исправен — прежний плохой итог не копится
+  const fixed = new LoopGuard();
+  assert.equal(fixed.onTool(lgBuild({ bound: 4, failed: LG_MODULES })).action, 'none');
+  assert.equal(fixed.onTool(lgBuild({ bound: 12 })).action, 'none');
+  assert.equal(fixed.onTool(lgBuild({ bound: 4, failed: LG_MODULES })).action, 'none');
+});
+
+test('loop guard: the same call is told by the meaning of its arguments, and only an answer of a hub tool is judged', async () => {
+  const { LoopGuard, callKey, badResult } = await import('../renderer/js/loopguard.mjs');
+  const bad = (args) => lgBuild({ bound: 4, failed: LG_MODULES, args });
+  // порядок полей, пустые поля, косая черта и регистр пути Windows — тот же вызов
+  const again = { out_file: 'd:/p/plc/Line.project', src_dir: 'D:/P/_work/st/', template_file: '', overwrite: null };
+  assert.equal(callKey(bad(LG_ARGS)), callKey(bad(again)));
+  // через Tool Search аргументы лежат в «arguments» — вызов тот же
+  const viaSearch = { ...bad(LG_ARGS), title: 'tool_call: mcp__plc_kit__plc_project_build',
+    rawInput: { name: 'mcp__plc_kit__plc_project_build', arguments: LG_ARGS } };
+  assert.equal(callKey(viaSearch), callKey(bad(LG_ARGS)));
+  const g = new LoopGuard();
+  assert.equal(g.onTool(bad(LG_ARGS)).action, 'none');
+  assert.equal(g.onTool(bad(again)).action, 'steer');
+  assert.equal(g.onTool(viaSearch).action, 'stop');
+  // второй шкаф — другой вызов: у каждого свой счёт
+  const other = { src_dir: 'D:\\P\\_work\\st\\PLC2', out_file: 'D:\\P\\plc\\Line-PLC2.project' };
+  assert.notEqual(callKey(bad(LG_ARGS)), callKey(bad(other)));
+  const two = new LoopGuard();
+  assert.equal(two.onTool(bad(LG_ARGS)).action, 'none');
+  assert.equal(two.onTool(bad(other)).action, 'none');
+  assert.equal(two.onTool(lgBuild({ bound: 12, args: other })).action, 'none', 'второй шкаф собрался');
+  assert.equal(two.onTool(bad(LG_ARGS)).action, 'steer', 'первый — всё тот же итог');
+  // аргументов в событии нет — вызовы различает подпись из заголовка
+  const bare = (dir) => ({ ...bad(LG_ARGS), title: `mcp__plc_kit__plc_project_build: ${dir}`, rawInput: {} });
+  assert.notEqual(callKey(bare('D:\\A')), callKey(bare('D:\\B')));
+  assert.equal(callKey(bare('D:\\A')), callKey(bare('D:\\A')));
+  // ответ пришёл строкой JSON {"result": "…"} — строки «ОШИБКА» читаются и там
+  const text = bad(LG_ARGS).content[0].content.text;
+  const asJson = { ...bad(LG_ARGS), content: [], rawOutput: JSON.stringify({ result: text }) };
+  assert.equal(badResult(asJson).sig, badResult(bad(LG_ARGS)).sig);
+  // слово «ОШИБКА» в прочитанном файле или в выводе команды — не итог инструмента хаба
+  const file = { status: 'completed', title: 'read_file: D:\\P\\log.txt', rawInput: { path: 'D:\\P\\log.txt' },
+    content: [{ type: 'content', content: { type: 'text', text } }] };
+  const command = { ...file, title: 'terminal: type log.txt', rawInput: { command: 'type log.txt' } };
+  assert.equal(badResult(file), null);
+  const plain = new LoopGuard();
+  for (let i = 0; i < 5; i++) {
+    assert.equal(plain.onTool(file).action, 'none');
+    assert.equal(plain.onTool(command).action, 'none');
+  }
+  // ответ-ошибка «ОШИБКА (сервер/функция)» — прежний счёт одинаковых ошибок, а не плохой итог
+  const refused = { ...bad(LG_ARGS), content: [{ type: 'content', content: { type: 'text', text: 'ОШИБКА (plc-kit/plc_project_build): нет файла' } }] };
+  assert.equal(badResult(refused), null);
+  assert.equal(badResult({ ...bad(LG_ARGS), status: 'in_progress' }), null);
+});
+
+test('loop guard: a compile that leaves the same errors is the same result, whatever round the tool counts', async () => {
+  const { LoopGuard, badResult, resultStopNotice } = await import('../renderer/js/loopguard.mjs');
+  // the answer as machine-expert/server.py puts it together (_build_text + mefix.advice); written here by its code —
+  // the real me_build needs Machine Expert
+  const compiled = (tail, shown = 'x := 1;') => ({ status: 'completed', title: 'mcp__machine_expert__me_build: D:\\P\\plc\\Line.project',
+    rawInput: { file: 'D:\\P\\plc\\Line.project', src_dir: 'D:\\P\\_work\\st' },
+    content: [{ type: 'content', content: { type: 'text', text: [
+      'Компиляция: ошибок 1, предупреждений 0.',
+      'ОШИБКА Main.st:14 — C0032: Cannot convert type (Main, строка 14)',
+      `    > 14 | ${shown}`,
+      tail].join('\n') } }] });
+  const first = compiled('Круг 1 из 6: ошибок 1. Исправь файлы .st по списку и вызови me_update.');
+  const second = compiled('Круг 2 из 6: ошибок 1, было 1. Исправь файлы .st по списку и вызови me_update.', 'x := 2;');
+  const same = compiled('Те же ошибки, что и в прошлый раз: последняя правка ничего не изменила. Не повторяй её — покажи инженеру файл и строку (me_open) и спроси, как он хочет.');
+  assert.equal(badResult(first).sig, badResult(second).sig, 'номер круга — счёт попыток, а не итог');
+  assert.equal(badResult(first).sig, badResult(same).sig);
+  const g = new LoopGuard();
+  assert.equal(g.onTool(first).action, 'none');
+  assert.equal(g.onTool(second).action, 'steer');
+  const stop = g.onTool(same);
+  assert.equal(stop.action, 'stop');
+  assert.match(resultStopNotice(stop), /me_build \(«компилирует»\) 3 раза .*Не выходит: «ОШИБКА Main\.st:14 — C0032: Cannot convert type/);
+  // другая ошибка после правки — компиляция идёт дальше
+  const moved = new LoopGuard();
+  const other = compiled('Круг 2 из 6: ошибок 1, было 1.');
+  other.content[0].content.text = other.content[0].content.text.replace('Main.st:14 — C0032: Cannot convert type', 'Main.st:20 — C0077: Unknown type');
+  assert.equal(moved.onTool(first).action, 'none');
+  assert.equal(moved.onTool(other).action, 'none');
+  assert.equal(moved.onTool(first).action, 'none');
+});
+
+test('loop guard for a repeated bad result is wired into the window: its own correction and its own notice to the engineer', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../renderer/js/app.js'), 'utf8');
+  assert.match(app, /conv\.loopSteer = sameResult \? resultSteerText\(r\) : steerText\(r\.sig, r\.count\);/);
+  assert.match(app, /conv\.notice\(sameResult \? resultStopNotice\(r\) : stopNotice\(r\.sig\), 'warn'\);/);
+  assert.match(app, /остановлен за хождение по кругу/);
+});
+
 // Owner 04.12, the swarm window: while the cells worked and none was picked it printed «null» under the counters —
 // a native append() writes null as text. Only real nodes go into the panel.
 test('swarm panel never appends null (no «null» under the counters)', () => {
@@ -3691,6 +4006,10 @@ test('two cabinets get a compile card each, with their own program, file and ans
     fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({
       stages: { materials: { state: 'done' }, decisions: { state: 'done' } }, facts: { scope: 'plc', units },
       units: { PLC1: { plc: { state: 'done' }, build: { state: 'done' } }, PLC2: { plc: { state: 'work' } } } }));
+    // «готово» шкафа держится на записи о чистой сборке его файла: без неё карточка возвращается и говорит почему
+    assert.deepEqual(compileCards(projectPipeline(dir), { units: seen }).map((c) => [c.unit, c.state, c.why]),
+      [['PLC1', 'todo', 'нет записи о чистой сборке']]);
+    buildrecord.confirm(dir, { units }, 'PLC1');
     const later = projectPipeline(dir);
     assert.deepEqual(compileCards(later, { units: seen }).map((c) => c.unit), [], 'PLC2 ещё пишет программу — рано');
     // ответы — свои у каждого шкафа: его папка, его файл и unit в plc_stage_update
@@ -3710,6 +4029,411 @@ test('two cabinets get a compile card each, with their own program, file and ans
     assert.match(app, /compileCards\(pl, env\)/);
     const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
     assert.match(main, /apps\.unitsEnvironment\(facts\.units, apps\.unitFiles\(root\), root\)/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// 07.12, владелец: агент ПЛК берёт модель по этапу и сложности проекта. plc_stage_update пишет уровень и причину в
+// pipeline.json (hub/seed/plc-kit/plcmodel.py), окно ставит модель разговора — только ту, что Hermes сам называет.
+// Списки моделей ниже написаны руками: что называет настоящий Hermes, здесь не наблюдалось.
+const SM_STRONG = { tier: 'strong', stage: 'plc', stage_title: 'Программа ПЛК', pinned: false, wanted: '',
+  reason: 'программа: шкафов на объекте 2' };
+const smConfig = (current, values) => [{ id: 'reasoning_effort', currentValue: 'medium', options: [{ value: 'medium' }] },
+  { id: 'model', currentValue: current, options: values }];
+
+test('stage model: the level of pipeline.json becomes a model only when Hermes lists exactly one for it', async () => {
+  const { modelPlan } = await import('../renderer/js/stagemodel.mjs');
+  const flat = smConfig('sysai/mid', [{ value: 'sysai/mid' }, { value: 'sysai/strong' }]);
+
+  let plan = modelPlan({ config: flat, model: SM_STRONG });
+  assert.deepEqual([plan.action, plan.value, plan.name, plan.key], ['set', 'sysai/strong', 'sysai/strong', 'strong|']);
+  assert.equal(plan.notice, 'Модель разговора — sysai/strong для этапа «Программа ПЛК»: программа: шкафов на объекте 2.');
+
+  // the options come in groups, and a provider puts its name in front: the only one that ends with the level
+  const grouped = smConfig('hub:sysai/mid', [{ name: 'SYSAI', options: [{ value: 'hub:sysai/mid' }, { value: 'hub:sysai/strong' }] },
+    { name: 'Другие', options: [{ value: 'other/model' }] }]);
+  plan = modelPlan({ config: grouped, model: SM_STRONG });
+  assert.deepEqual([plan.action, plan.value], ['set', 'hub:sysai/strong']);
+
+  // two options end with the level, or a longer name merely ends with the same letters: nothing is picked
+  for (const values of [[{ value: 'a:sysai/strong' }, { value: 'b:sysai/strong' }], [{ value: 'notsysai/strong' }], []]) {
+    plan = modelPlan({ config: smConfig('sysai/main', values), model: SM_STRONG });
+    assert.deepEqual([plan.action, plan.value], ['missing', ''], JSON.stringify(values));
+    assert.match(plan.notice, /в списке моделей Hermes его нет: разговор остаётся на sysai\/main\. Модель можно выбрать вручную/);
+  }
+  // Hermes offers no choice of model at all
+  plan = modelPlan({ config: [{ id: 'reasoning_effort', currentValue: 'low', options: [] }], model: SM_STRONG });
+  assert.equal(plan.action, 'missing');
+  assert.match(plan.notice, /Hermes не даёт выбрать модель разговора: она остаётся прежней/);
+  assert.equal(modelPlan({ config: undefined, model: SM_STRONG }).action, 'missing');
+
+  // already on it: nothing to set and nothing to say
+  plan = modelPlan({ config: smConfig('sysai/strong', [{ value: 'sysai/mid' }, { value: 'sysai/strong' }]), model: SM_STRONG });
+  assert.deepEqual([plan.action, plan.notice], ['keep', '']);
+
+  // no level written yet, or a project without the PLC stages
+  for (const model of [null, undefined, {}, { reason: 'x' }, { tier: 7, wanted: null }]) {
+    assert.equal(modelPlan({ config: flat, model }).action, 'none');
+  }
+});
+
+test('stage model: a level is acted on once, and a level the agent may not take is explained, not set', async () => {
+  const { modelPlan } = await import('../renderer/js/stagemodel.mjs');
+  const config = smConfig('sysai/mid', [{ value: 'sysai/mid' }, { value: 'sysai/strong' }]);
+  const first = modelPlan({ config, model: SM_STRONG });
+  // the engineer picked another model by hand after that: the same level does not take it back
+  const back = smConfig('sysai/mid', [{ value: 'sysai/mid' }, { value: 'sysai/strong' }]);
+  assert.equal(modelPlan({ config: back, model: SM_STRONG, applied: first.key }).action, 'none');
+  // the level changed: it is acted on again
+  const usual = { ...SM_STRONG, tier: 'mid', stage: 'build', stage_title: 'Компиляция', reason: 'этап «Компиляция» — не написание программы: обычный уровень' };
+  const next = modelPlan({ config: smConfig('sysai/strong', [{ value: 'sysai/mid' }, { value: 'sysai/strong' }]), model: usual, applied: first.key });
+  assert.deepEqual([next.action, next.value, next.key], ['set', 'sysai/mid', 'mid|']);
+
+  // the profile does not allow the strong level: the conversation stays on its level, and the engineer reads why
+  const denied = { ...SM_STRONG, tier: 'mid', wanted: 'strong', reason: 'программа: шкафов на объекте 2 — сильный уровень профилю не разрешён' };
+  let plan = modelPlan({ config, model: denied });
+  assert.deepEqual([plan.action, plan.key], ['keep', 'mid|strong']);
+  assert.equal(plan.notice, 'Модель разговора остаётся sysai/mid для этапа «Программа ПЛК»: программа: шкафов на объекте 2 — сильный уровень профилю не разрешён.');
+  // the rules of the agent were not read: no level is known, nothing is set
+  const unread = { ...SM_STRONG, tier: '', wanted: 'strong', reason: 'программа: шкафов на объекте 2 — правила доступа агента не прочитаны, модель разговора не меняется' };
+  plan = modelPlan({ config, model: unread });
+  assert.deepEqual([plan.action, plan.value, plan.key], ['keep', '', '|strong']);
+  assert.match(plan.notice, /^Модель разговора не меняется для этапа «Программа ПЛК»: .*правила доступа агента не прочитаны/);
+  assert.equal(modelPlan({ config, model: unread, applied: plan.key }).action, 'none', 'сказано один раз');
+});
+
+test('stage model: the turn is ended only after a finished plc_stage_update, for a stage still to do and a model that can be set', async () => {
+  const { modelPlan, stageUpdated, handsOver, handoffNotice, handoffText } = await import('../renderer/js/stagemodel.mjs');
+  const call = (status, tool = 'plc_stage_update') => ({ status, title: `mcp__plc_kit__${tool}: D:\\P`, rawInput: { project_dir: 'D:\\P' } });
+  assert.equal(stageUpdated(call('completed')), true);
+  assert.equal(stageUpdated(call('failed')), false);
+  assert.equal(stageUpdated(call('in_progress')), false);
+  assert.equal(stageUpdated(call('completed', 'plc_project_build')), false);
+  assert.equal(stageUpdated(null), false);
+
+  const config = smConfig('sysai/mid', [{ value: 'sysai/mid' }, { value: 'sysai/strong' }]);
+  const set = modelPlan({ config, model: SM_STRONG });
+  assert.equal(handsOver(set, SM_STRONG), true);
+  // the last stage is closed: the agent writes its summary, the turn is left alone
+  assert.equal(handsOver(set, { ...SM_STRONG, stage: '', stage_title: '' }), false);
+  // nothing to set — nothing to stop the turn for
+  const missing = modelPlan({ config: smConfig('sysai/main', [{ value: 'sysai/main' }, { value: 'sysai/fast' }]), model: SM_STRONG });
+  assert.equal(handsOver(missing, SM_STRONG), false);
+  assert.equal(handsOver(modelPlan({ config, model: SM_STRONG, applied: set.key }), SM_STRONG), false);
+  assert.equal(handsOver(null, SM_STRONG), false);
+
+  assert.equal(handoffNotice(set, SM_STRONG), 'Следующий этап «Программа ПЛК» идёт на sysai/strong: программа: шкафов на объекте 2. '
+    + 'Модель меняется только между сообщениями — останавливаю ход, ставлю модель и продолжаю.');
+  const text = handoffText(set, SM_STRONG);
+  assert.match(text, /^Окно остановило ход, чтобы сменить модель разговора: теперь sysai\/strong для этапа «Программа ПЛК»\./);
+  assert.match(text, /Это не ошибка и не просьба инженера\. Продолжай с этого этапа: сначала plc_stage_update с одной project_dir/);
+});
+
+test('stage model: the window reads the level from pipeline.json, shows it with its reason and redraws when it changes', async () => {
+  const { decisions, pipelineViewStamp } = await import('../renderer/js/decisions.mjs');
+  const root = tmp();
+  try {
+    const dir = path.join(root, 'p');
+    fs.mkdirSync(dir);
+    const write = (model) => fs.writeFileSync(path.join(dir, 'pipeline.json'), JSON.stringify({
+      stages: { materials: { state: 'done' }, decisions: { state: 'done' } }, facts: { scope: 'full', controller: 'TM241CE40T' }, model }));
+    const flat = (r) => [r, ...r.children.flatMap(flat)];
+    const rowOf = (pl) => flat(decisions(pl, {})).find((x) => x.key === 'model');
+
+    write(undefined);
+    const bare = projectPipeline(dir);
+    assert.equal('model' in bare, false);
+    assert.equal(rowOf(bare), undefined, 'уровень не выбран — строки нет');
+
+    write({ tier: 'strong', stage: 'plc', pinned: false, reason: '  программа: нет образца для: Конвейер  ', updated: '2026-12-07T10:00:00' });
+    const pl = projectPipeline(dir);
+    assert.deepEqual(pl.model, { tier: 'strong', stage: 'plc', stage_title: 'Программа ПЛК', pinned: false,
+      reason: 'программа: нет образца для: Конвейер', wanted: '', updated: '2026-12-07T10:00:00' });
+    assert.deepEqual([rowOf(pl).label, rowOf(pl).value, rowOf(pl).why], ['Модель', 'sysai/strong', 'программа: нет образца для: Конвейер']);
+    assert.notEqual(pipelineViewStamp(bare), pipelineViewStamp(pl), 'новый уровень обновляет вид проекта');
+
+    write({ tier: 'cheap', stage: 'plc', pinned: true, reason: 'уровень закреплён администратором' });
+    assert.equal(rowOf(projectPipeline(dir)).value, 'sysai/cheap · закреплена');
+    write({ tier: '', wanted: 'strong', stage: 'plc', reason: 'правила доступа агента не прочитаны' });
+    assert.equal(rowOf(projectPipeline(dir)).value, 'не меняется');
+
+    // the file is written by a tool the agent calls: what is not a level, a stage or a reason is not shown
+    write({ tier: 'sysai/strong; rm', wanted: 'STRONG', stage: 'nope', pinned: 'yes', reason: 'x'.repeat(900) });
+    const odd = projectPipeline(dir).model;
+    assert.deepEqual([odd.tier, odd.wanted, odd.stage, odd.stage_title, odd.pinned, odd.reason.length], ['', '', '', '', false, 500]);
+    for (const bad of [{ tier: 'strong' }, { tier: 'strong', reason: '   ' }, 'strong', ['strong'], null]) {
+      write(bad);
+      assert.equal('model' in projectPipeline(dir), false, JSON.stringify(bad));
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('stage model is wired into the window: set before a message, the turn handed over after plc_stage_update', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../renderer/js/app.js'), 'utf8');
+  // before every message of a conversation, after a lost session got a new one
+  assert.match(app, /conv\.modelApplied = '';[^\n]*\n    \}\n    await applyStageModel\(conv\);/);
+  assert.match(app, /conv\.modelApplied = plan\.key;[^\n]*\n  if \(plan\.action === 'set'\) \{\n    try \{\n      await requestConfig\(conv, MODEL_OPTION, plan\.value\);/);
+  assert.match(app, /conv\.notice\(`Модель разговора не сменилась на \$\{plan\.name\}: \$\{err\.message\}\. Разговор идёт на прежней модели\.`\);/);
+  // a finished plc_stage_update is looked at whether the loop guard is there or not
+  assert.match(app, /if \(!conv\.running\) return;\n  if \(stageUpdated\(data\)\) handOverModel\(conv\)\.catch\(/);
+  // the turn is cancelled only when the window can go on by itself afterwards
+  assert.match(app, /if \(conv\.guard && !conv\.guard\.autoAllowed\(\)\) return;\n  conv\.modelHandoff = handoffText\(got\.plan, got\.model\);\n  conv\.notice\(handoffNotice\(got\.plan, got\.model\)\);\n  cancelTurn\(conv\);/);
+  assert.match(app, /if \(\(conv\.queue \|\| \[\]\)\.length\) drainQueue\(conv, 'end_turn'\);\n      else autoSend\(conv, handoff, 800\);/);
+  // the engineer pressed «Остановить»: the window does not go on after that turn
+  assert.match(app, /if \(!conv \|\| !conv\.running\) return;\n  conv\.modelHandoff = '';/);
+  // the list under the message field and the stage level change the model the same way
+  assert.match(app, /await requestConfig\(conv, configId, value\);/);
+});
+
+// ------------------------------------------------------------------------------------------------ OD-1, пункт 3
+// «Готово» у компиляции — запись о чистой сборке именно этого файла именно этого шкафа (lib/buildrecord.js): файл
+// `<проект>.build.json` рядом с файлом проекта. Её пишет machine-expert после сборки без ошибок или окно по кнопке
+// инженера «Скомпилировалось». Здесь запись пишет тест или само окно: ни один из этих тестов не говорит, что проект
+// компилируется, — они доказывают, что окно принимает за свидетельство компиляции и что оно показывает.
+const BR_AT = '2026-12-08T14:20:11+03:00';
+const brSha = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+// the record as machine-expert writes it after a clean build (hub/seed/machine-expert/merecord.py)
+const brRecord = (file, over = {}) => fs.writeFileSync(`${file}.build.json`, `${JSON.stringify({ file: path.basename(file),
+  sha256: brSha(file), at: BR_AT, source: 'me_build', verdict: 'clean', errors: 0, warnings: 3, ...over }, null, 2)}\n`);
+const brBuild = (pl) => pl.stages.find((s) => s.stage === 'build');
+const BR_DONE = { materials: { state: 'done' }, decisions: { state: 'done' }, plc: { state: 'done' } };
+
+test('«Скомпилировалось» writes the record of a clean build before the request goes to the agent', async () => {
+  const { compiledAnswer } = await import('../renderer/js/decisions.mjs');
+  const root = tmp();
+  try {
+    const pj = new Projects(path.join(root, 'Проекты'));
+    const info = await pj.create('Элеватор');
+    const file = path.join(info.path, 'plc', 'Line.project');
+    const record = `${file}.build.json`;
+    // no project file of the controller: refused with the reason, nothing is written and nothing is sent
+    const said = [];
+    const answer = () => compiledAnswer(() => pj.confirmBuild('Элеватор', ''),
+      () => said.push(['request', fs.existsSync(record)]), (err) => said.push(['refused', err.message]));
+    assert.equal(await answer(), false);
+    assert.deepEqual(said.map((x) => x[0]), ['refused']);
+    assert.match(said[0][1], /в папке проекта нет файла проекта контроллера/);
+
+    fs.writeFileSync(file, 'PROJECT-BYTES');
+    said.length = 0;
+    assert.equal(await answer(), true);
+    assert.deepEqual(said, [['request', true]], 'запись лежит на диске раньше, чем поручение ушло агенту');
+    const stored = JSON.parse(fs.readFileSync(record, 'utf8'));
+    assert.deepEqual(Object.keys(stored), ['file', 'sha256', 'at', 'source', 'verdict', 'errors', 'warnings']);
+    assert.deepEqual([stored.file, stored.sha256, stored.source, stored.verdict], ['Line.project', brSha(file), 'engineer', 'clean']);
+    // the window did not see the messages of the compiler: no errors is the word of the engineer, warnings are not known
+    assert.deepEqual([stored.errors, stored.warnings], [0, null]);
+    assert.match(stored.at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$/);
+    assert.equal(buildrecord.check(file).state, 'fresh');
+    // the record is a service file next to the project: neither a result nor something to tidy away
+    const now = await pj.info('Элеватор');
+    assert.deepEqual(now.results.map((f) => f.rel), ['plc/Line.project']);
+    assert.deepEqual(now.extra.map((f) => f.rel), []);
+
+    // the record did not get written (the disk refused): the engineer is told why, the agent is told nothing
+    fs.rmSync(record);
+    fs.mkdirSync(record);
+    fs.writeFileSync(path.join(record, 'in the way'), '');
+    said.length = 0;
+    assert.equal(await answer(), false);
+    assert.deepEqual(said.map((x) => x[0]), ['refused']);
+    assert.match(said[0][1], /^запись о сборке не записалась: /);
+    assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.endsWith('.tmp')), [], 'половины записи не остаётся');
+    assert.equal(buildrecord.check(file).state, 'broken');
+
+    // two cabinets: the record goes next to the file of the cabinet the button belongs to, and to no other
+    const two = await pj.create('Линия');
+    const units = [{ id: 'PLC1', controller: 'TM241CE40R' }, { id: 'PLC2', controller: 'T60S0T' }];
+    fs.writeFileSync(path.join(two.path, 'pipeline.json'), JSON.stringify({ stages: {}, facts: { scope: 'full', units } }));
+    fs.mkdirSync(path.join(two.path, 'hawell', 'PLC2'), { recursive: true });
+    fs.writeFileSync(path.join(two.path, 'plc', 'Line-PLC1.project'), 'ONE');
+    fs.writeFileSync(path.join(two.path, 'plc', 'Line-PLC10.project'), 'TEN');
+    fs.writeFileSync(path.join(two.path, 'hawell', 'PLC2', 'Line.gpc'), 'TWO');
+    const rec = await pj.confirmBuild('Линия', 'PLC2');
+    assert.deepEqual([rec.project, rec.path, rec.file], ['hawell/PLC2/Line.gpc', 'hawell/PLC2/Line.gpc.build.json', 'Line.gpc']);
+    assert.deepEqual(fs.readdirSync(path.join(two.path, 'plc')).sort(), ['Line-PLC1.project', 'Line-PLC10.project']);
+    await assert.rejects(pj.confirmBuild('Линия', 'PLC3'), /в проекте нет шкафа «PLC3»: шкафы — PLC1, PLC2/);
+    fs.writeFileSync(path.join(two.path, 'plc', 'old_PLC1.project'), 'OLD');
+    await assert.rejects(pj.confirmBuild('Линия', 'PLC1'), /файлов проекта шкафа PLC1 несколько: plc\/Line-PLC1\.project, plc\/old_PLC1\.project/);
+    // a pipeline.json that does not read is said, not taken for «one controller, any file»
+    fs.writeFileSync(path.join(two.path, 'pipeline.json'), '{not json');
+    await assert.rejects(pj.confirmBuild('Линия', 'PLC2'), /pipeline\.json проекта не читается/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  // both cards — of the project pane and of the chat — answer through the record, and the main process writes it
+  const pane = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'projects.js'), 'utf8');
+  const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'app.js'), 'utf8');
+  assert.ok(pane.includes('() => api.projects.confirmBuild(info.name, card.unit),'));
+  assert.ok(app.includes('() => api.projects.confirmBuild(info.name, unit),'));
+  assert.doesNotMatch(pane, /onclick: \(\) => send\('compiled'/, 'кнопка не шлёт поручение мимо записи');
+  assert.doesNotMatch(app, /onclick: \(\) => say\([^)]*'compiled'/);
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  assert.ok(main.includes("handle('projects:confirm-build', (name, unit) => projects.confirmBuild("));
+  const preload = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8');
+  assert.ok(preload.includes("confirmBuild: (name, unit) => call('projects:confirm-build', name, unit)"));
+});
+
+test('the trace of a compilation is a hint: the card waits for the button and sends nothing', async () => {
+  const { traceSeen } = await import('../renderer/js/decisions.mjs');
+  const at = new Date(2026, 11, 8, 14, 20, 11).getTime();
+  const plc = traceSeen(false, 'EcoStruxure Machine Expert', at);
+  assert.equal(plc.send, '', 'след .compileinfo поручение не отправляет');
+  assert.equal(plc.text, 'EcoStruxure Machine Expert: похоже, скомпилировано в 14:20. Если ошибок нет — нажмите «Скомпилировалось».');
+  // the screens of a panel have no record of a build (the threshold stands before them): their trace answers as before
+  assert.deepEqual(traceSeen(true, 'EasyBuilder Pro', at),
+    { text: 'EasyBuilder Pro: скомпилировано в 14:20 — сообщаю агенту', send: 'hmiCompiled', label: 'скомпилировано в EasyBuilder Pro' });
+  const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'app.js'), 'utf8');
+  assert.ok(app.includes('const trace = traceSeen(hmi, open.title, ev.at);'));
+  assert.ok(app.includes('if (trace.send) say(trace.send, trace.label);'), 'по следу уходит только то, что назвал traceSeen');
+  assert.doesNotMatch(app, /say\(hmi \? 'hmiCompiled' : 'compiled', `скомпилировано в/, 'прежнее «я скомпилировал» от имени инженера');
+  assert.doesNotMatch(app, /окно увидит это само/);
+  const css = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'style.css'), 'utf8');
+  assert.match(css, /\.chat-compile \.compile-seen\.hint \{ color: var\(--amber\)/, 'подсказка не носит зелёный цвет «готово»');
+});
+
+test('«Компиляция» is done only while the record stands: the window shows who confirmed it and when, or why not', async () => {
+  const { decisions, evidenceText, stageSaid, recordTime, pipelineViewStamp } = await import('../renderer/js/decisions.mjs');
+  assert.equal(recordTime(BR_AT), '08.12.2026 14:20', 'время записи — как в записи, без перевода в другой пояс');
+  assert.equal(recordTime('вчера'), '');
+  const root = tmp();
+  try {
+    const dir = path.join(root, 'p');
+    fs.mkdirSync(path.join(dir, 'plc'), { recursive: true });
+    const file = path.join(dir, 'plc', 'Line.project');
+    fs.writeFileSync(file, 'PROJECT-BYTES');
+    const facts = { scope: 'full', controller: 'TM241CE40R' };
+    const pipelineFile = path.join(dir, 'pipeline.json');
+    fs.writeFileSync(pipelineFile, JSON.stringify({ stages: { ...BR_DONE, build: { state: 'done', note: 'ошибок 0' } }, facts }));
+    const written = fs.readFileSync(pipelineFile, 'utf8');
+    const openers = [{ id: 'me', title: 'EcoStruxure Machine Expert', kind: 'plc', file: 'plc/Line.project' }];
+    const flat = (r) => [r, ...r.children.flatMap(flat)];
+    const tile = (pl, key) => flat(decisions(pl, apps.environment(pl.facts, openers))).find((x) => x.key === key);
+
+    // closed by a word: pipeline.json says done, nothing stands behind it
+    let pl = projectPipeline(dir);
+    assert.deepEqual([brBuild(pl).state, brBuild(pl).note, pl.next], ['todo', 'нет записи о чистой сборке', 'build']);
+    assert.deepEqual(brBuild(pl).evidence, { state: 'missing', file: 'plc/Line.project', reason: 'plc/Line.project: нет записи о чистой сборке' });
+    assert.deepEqual([tile(pl, 'build').value, tile(pl, 'build').why], ['не начата', 'нет записи о чистой сборке']);
+
+    // the tool saw a clean build of this file
+    brRecord(file);
+    pl = projectPipeline(dir);
+    assert.deepEqual(brBuild(pl).evidence,
+      { state: 'fresh', file: 'plc/Line.project', source: 'me_build', source_title: 'проверил инструмент', at: BR_AT });
+    assert.deepEqual([brBuild(pl).state, pl.next], ['done', 'hmi']);
+    assert.equal(evidenceText(brBuild(pl)), 'проверил инструмент · 08.12.2026 14:20');
+    assert.equal(stageSaid(brBuild(pl)), 'проверил инструмент · 08.12.2026 14:20. ошибок 0');
+    assert.deepEqual([tile(pl, 'build').value, tile(pl, 'build').why], ['готова', 'проверил инструмент · 08.12.2026 14:20']);
+
+    // the engineer pressed «Скомпилировалось»: the same «готова», signed otherwise
+    buildrecord.confirm(dir, facts, '', new Date(2026, 11, 8, 15, 5, 9));
+    pl = projectPipeline(dir);
+    assert.equal(evidenceText(brBuild(pl)), 'подтвердил инженер · 08.12.2026 15:05');
+    assert.equal(tile(pl, 'build').why, 'подтвердил инженер · 08.12.2026 15:05');
+    const confirmed = pipelineViewStamp(pl);
+
+    // the project file was changed after the record: not compiled, whatever pipeline.json says
+    fs.writeFileSync(file, 'PROJECT-BYTES-EDITED');
+    pl = projectPipeline(dir);
+    assert.deepEqual([brBuild(pl).state, brBuild(pl).note, brBuild(pl).evidence.state, pl.next],
+      ['todo', 'файл проекта изменён после компиляции', 'stale', 'build']);
+    assert.deepEqual([tile(pl, 'build').value, tile(pl, 'build').why], ['не начата', 'файл проекта изменён после компиляции']);
+    assert.equal(stageSaid(brBuild(pl)), 'файл проекта изменён после компиляции');
+    assert.notEqual(pipelineViewStamp(pl), confirmed, 'вкладка проекта перерисует этап');
+    assert.equal(fs.readFileSync(pipelineFile, 'utf8'), written, 'состояние вычисляется при чтении, pipeline.json не переписывается');
+
+    // a record that is not of a clean build of this file confirms nothing
+    for (const [over, state, note] of [
+      [{ verdict: 'errors' }, 'not_clean', 'сборка не была чистой'],
+      [{ verdict: 'unconfirmed' }, 'not_clean', 'сборка не была чистой'],
+      [{ file: 'Other.project' }, 'other', 'запись о сборке — другого файла'],
+      [{ source: 'agent' }, 'broken', 'запись о сборке не читается'],
+      [{ sha256: null }, 'broken', 'запись о сборке не читается'],
+    ]) {
+      brRecord(file, over);
+      pl = projectPipeline(dir);
+      assert.deepEqual([brBuild(pl).state, brBuild(pl).note, brBuild(pl).evidence.state], ['todo', note, state], JSON.stringify(over));
+    }
+    fs.writeFileSync(`${file}.build.json`, '{not json');
+    assert.equal(brBuild(projectPipeline(dir)).evidence.state, 'broken');
+    // a record put into pipeline.json by hand is not one
+    fs.rmSync(`${file}.build.json`);
+    fs.writeFileSync(pipelineFile, JSON.stringify({ facts, stages: { ...BR_DONE,
+      build: { state: 'done', evidence: { state: 'fresh', file: 'plc/Line.project', source: 'me_build' } } } }));
+    assert.deepEqual([brBuild(projectPipeline(dir)).state, brBuild(projectPipeline(dir)).evidence.state], ['todo', 'missing']);
+    // a state other than done is still a word: the agent says where the work is
+    fs.writeFileSync(pipelineFile, JSON.stringify({ facts, stages: { ...BR_DONE, build: { state: 'problem', note: 'нет Machine Expert' } } }));
+    assert.deepEqual([brBuild(projectPipeline(dir)).state, brBuild(projectPipeline(dir)).evidence], ['problem', undefined]);
+    // «только экраны»: no compilation in the scope — nothing to confirm
+    fs.writeFileSync(pipelineFile, JSON.stringify({ facts: { scope: 'hmi' }, stages: { ...BR_DONE, build: { state: 'done' } } }));
+    assert.deepEqual([brBuild(projectPipeline(dir)).skipped, brBuild(projectPipeline(dir)).evidence], [true, undefined]);
+
+    // two cabinets: each stands on the record of its own file
+    const units = [{ id: 'PLC1', controller: 'TM241CE40R' }, { id: 'PLC2', controller: 'T60S0T' }];
+    const one = path.join(dir, 'plc', 'Line-PLC1.project');
+    const two = path.join(dir, 'hawell', 'PLC2', 'Line.gpc');
+    fs.rmSync(file);
+    fs.mkdirSync(path.dirname(two), { recursive: true });
+    fs.writeFileSync(one, 'ONE');
+    fs.writeFileSync(two, 'TWO');
+    const cabinet = { plc: { state: 'done' }, build: { state: 'done' } };
+    fs.writeFileSync(pipelineFile, JSON.stringify({ stages: { materials: { state: 'done' }, decisions: { state: 'done' } },
+      facts: { scope: 'full', units }, units: { PLC1: cabinet, PLC2: cabinet } }));
+    brRecord(one);
+    const rows = (p) => Object.fromEntries(brBuild(p).units.map((u) => [u.unit, u]));
+    pl = projectPipeline(dir);
+    assert.deepEqual([rows(pl).PLC1.state, rows(pl).PLC2.state, brBuild(pl).state], ['done', 'todo', 'work']);
+    assert.deepEqual([rows(pl).PLC2.evidence.state, rows(pl).PLC2.evidence.file], ['missing', 'hawell/PLC2/Line.gpc'],
+      'запись PLC1 — не запись PLC2');
+    assert.deepEqual([pl.next, pl.next_unit], ['build', 'PLC2']);
+    buildrecord.confirm(dir, { units }, 'PLC2', new Date(2026, 11, 8, 15, 5, 9));
+    pl = projectPipeline(dir);
+    assert.deepEqual([rows(pl).PLC1.evidence.source, rows(pl).PLC2.evidence.source, brBuild(pl).state], ['me_build', 'engineer', 'done']);
+    assert.deepEqual(tile(pl, 'build').children.map((r) => [r.key, r.value, r.why]), [
+      ['unit_PLC1_build', 'готова', 'проверил инструмент · 08.12.2026 14:20'],
+      ['unit_PLC2_build', 'готова', 'подтвердил инженер · 08.12.2026 15:05']]);
+    fs.writeFileSync(one, 'ONE-EDITED');                        // one cabinet goes stale, the other stands
+    pl = projectPipeline(dir);
+    assert.deepEqual([rows(pl).PLC1.state, rows(pl).PLC2.state, brBuild(pl).state], ['todo', 'done', 'work']);
+    assert.deepEqual(tile(pl, 'build').children.map((r) => [r.value, r.why]),
+      [['не начата', 'файл проекта изменён после компиляции'], ['готова', 'подтвердил инженер · 08.12.2026 15:05']]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  // the strip of the stages says it in its hints: who confirmed goes before what the agent wrote down
+  const pane = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'projects.js'), 'utf8');
+  assert.equal((pane.match(/stageSaid\(/g) || []).length, 6);
+  assert.ok(pane.includes('`Компиляция не подтверждена: ${card.why}. ${how}`'));
+});
+
+test('PLC-only choices reject panel editing, stale protocols and languages across cabinets', async () => {
+  const root = tmp();
+  try {
+    const projects = new Projects(root);
+    await projects.create('PLC scope', 'plc');
+    const dir = path.join(root, 'PLC scope');
+    const file = path.join(dir, 'pipeline.json');
+    const facts = { scope: 'plc', link: 'opcua', units: [
+      { id: 'A', program: 'machine_expert', panel: 'cMT3072X', choices: { links: ['opcua'], panels: [{ id: 'easybuilder', materials: true, links: ['modbus_tcp'] }] } },
+      { id: 'B', program: 'haiwell_happy', language: 'st', link: 'opcua', choices: { languages: ['ld', 'st'], panels: [{ id: 'oni', links: ['modbus_tcp'] }] } },
+      { id: 'C', program: 'machine_expert', panel: 'cMT3072X', panel_program: 'oni', link: 'modbus_tcp', choices: { links: ['modbus_tcp'] } },
+    ] };
+    fs.writeFileSync(file, JSON.stringify({ facts }));
+    const pl = projectPipeline(dir);
+    assert.equal(pl.facts.link_title, '');
+    for (const menu of pl.menus) assert.deepEqual(menu.panel, []);
+    assert.deepEqual(pl.menus[0].link.filter(x => x.available).map(x => x.value), ['opcua']);
+    for (const menu of pl.menus.slice(1)) assert.ok(menu.link.every(x => !x.available && !x.chosen && x.unconfirmed));
+    assert.equal(pl.menus[1].language.find(x => x.value === 'st').chosen, false);
+    await assert.rejects(projects.choose('PLC scope', 'B', 'language', 'st'), /только LD/);
+    await assert.rejects(projects.choose('PLC scope', 'A', 'panel', 'easybuilder'), /не входит/);
+    await assert.rejects(projects.choose('PLC scope', 'B', 'link', 'opcua'), /не подтверждена/);
+    await projects.choose('PLC scope', 'A', 'link', 'opcua');
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).facts.units.slice(1), facts.units.slice(1));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -70,6 +70,12 @@ def controllers_md():
         out.append(f"| {c['model']} | {c['di']} | {c['do']} | {c['output']} | {'да' if c['ethernet'] else ''} | "
                    f"{'да' if c['canopen'] else ''} | {c['max_modules']} (с TM3XTRA1+TM3XREC1 — "
                    f"{c['max_modules_with_bus_expansion']}) |")
+    said = {}
+    for c in s['cpus']:
+        if c.get('limit_source'):
+            said.setdefault(c['family'], c['limit_source'])
+    if said:
+        out += ['', '**Откуда предел модулей.**', *[f'- {f}: {src}.' for f, src in said.items()]]
     out += ['', '| Модуль TM3 | Вид | DI | DO | AI | AO |', '|---|---|---|---|---|---|']
     for m in s['modules']:
         out.append(f"| {m['model']} | {m['kind']} | {m.get('di') or ''} | {m.get('do') or ''} | {m.get('ai') or ''} |"

@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hawell  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 PATH = {"type": "string", "description": r"Файл проекта Haiwell Happy (.gpc), например C:\Projects\line\plc\Line.gpc"}
 SPEC = {"type": "string", "description": r"Файл спецификации проекта (_work\spec\project.spec.json) — его делает plc_spec"}
 OUT = {"type": "string", "description": r"Папка проекта, куда положить hawell/, например C:\Projects\line"}
@@ -72,7 +72,9 @@ TOOLS = [
     _rw("hawell_export", "Записать проект Haiwell Happy из спецификации",
         "Пишет папку hawell/ рядом с проектом: <проект>.gpc — готовый проект Haiwell Happy (программа, подписи "
         "адресов, заголовки сетей; открывается File → Open), program.il (та же программа списком инструкций), "
-        "program.ld.txt (лестница текстом), io.csv (сигналы и адреса), comments.txt и README.txt.",
+        "program.ld.txt (лестница текстом), io.csv (сигналы и адреса), comments.txt и README.txt. Если для "
+        "процессора или модуля из project.controller нет данных конфигурации — одна ошибка со списком таких "
+        "моделей, ничего не пишется.",
         {"spec_file": SPEC, "out_dir": OUT, "unit": UNIT}, ("spec_file", "out_dir")),
     _ro("hawell_read", "Прочитать записанный экспорт",
         "Обратное чтение hawell/: адреса из io.csv (адрес один на сигнал), инструкции program.il, и .gpc — "
@@ -81,7 +83,9 @@ TOOLS = [
     _ro("hawell_models", "Контроллер Haiwell по моделям в тексте",
         "Находит в тексте (ТЗ, спецификация, перечень оборудования) модели Haiwell по справочнику самой среды Happy "
         "— процессор и модули, и кириллицей «Т60S0Т»: число входов и выходов, адреса X/Y каждого модуля, строку для "
-        "project.controller. Нет моделей — это не Haiwell. Так узнают марку, когда в документах только модель.",
+        "project.controller. Нет моделей — это не Haiwell. Так узнают марку, когда в документах только модель. "
+        "`unsupported` — модели, под которые проект .gpc не запишется, и чего для них не хватает; "
+        "`hardware_from` — с какого процессора взята секция конфигурации, если своей нет (сверить в Happy).",
         {"text": {"type": "string", "description": "Текст, где названы модели: «ПЛК T60S0T, модули H40DI, 2×H64XDT»"}},
         ("text",)),
     _rw("hawell_write", "Записать .gpc из сетей или блоков",
@@ -89,7 +93,8 @@ TOOLS = [
         "[{name, networks, network_comments}], основные блоки по порядку выполнения: блок на механизм), под "
         "контроллер объекта (controller: «T60S0T + H40DI»), с подписями адресов (comments: {\"X0\": \"Пуск\"}) и "
         "заголовками сетей (network_comments: {\"1\": \"Самоподхват\"}). Сразу читает файл обратно и возвращает, "
-        "совпало ли. Существующий файл не перезаписывает без overwrite: true.",
+        "совпало ли. Существующий файл не перезаписывает без overwrite: true. Процессор или модуль, для которого "
+        "нет данных конфигурации, — одна ошибка со списком моделей, файл не пишется.",
         {"path": PATH, "networks": NETWORKS, "project": {"type": "string", "description": "Имя проекта в Haiwell"},
          "comments": {"type": "object", "additionalProperties": {"type": "string"},
                       "description": "Подписи адресов: {\"X0\": \"Пуск\", \"Y0\": \"Мотор\"}"},

@@ -50,11 +50,19 @@ TAGS = [
     ('hmi', r'scada|скада|hmi|панел'),
 ]
 _TAGS = [(t, re.compile(rx, re.I)) for t, rx in TAGS]
+# what a block does around the mechanisms, not a kind of mechanism: no block of a style is looked for by these
+NOT_A_MECHANISM = frozenset(('modes', 'route', 'alarm', 'motohours', 'io', 'hmi'))
 _NUMBER = re.compile(r'(?:ЕФБШ|EFBSH)[\s_-]*(\d{3,4})[.\-_ ](\d{2})', re.I)
 
 
 class RefsError(Exception):
     pass
+
+
+class NoLibrary(RefsError):
+    """The library was never built on this PC, or nobody said where it lies. That is «no examples here», and the
+    places that offer styles take it for an empty list; a library that is there and does not read is a RefsError of
+    its own, with the name of the file, and is never taken for an empty one."""
 
 
 # ----------------------------------------------------------------------------------------------------- where
@@ -75,7 +83,7 @@ def library_dir(path: str = '') -> str:
         return path
     srcs = sources_default()
     if not srcs:
-        raise RefsError('не знаю, где библиотека: назовите library_dir или задайте SYSAI_HOME')
+        raise NoLibrary('не знаю, где библиотека: назовите library_dir или задайте SYSAI_HOME')
     return os.path.join(srcs[0], LIBRARY)
 
 
@@ -377,14 +385,24 @@ def load(library: str = '') -> dict:
     lib = library_dir(library)
     path = os.path.join(lib, INDEX)
     if not os.path.isfile(path):
-        raise RefsError(f'библиотеки образцов нет ({path}): сначала plc_refs_build')
-    with open(path, encoding='utf-8') as fh:
-        data = json.load(fh)
+        raise NoLibrary(f'библиотеки образцов нет ({path}): сначала plc_refs_build')
+    try:
+        with open(path, encoding='utf-8') as fh:
+            data = json.load(fh)
+    except OSError as exc:
+        raise RefsError(f'библиотека образцов не читается ({path}): {exc}') from None
+    except ValueError:
+        raise RefsError(f'библиотека образцов повреждена ({path}): это не JSON. Постройте её заново — '
+                        f'plc_refs_build') from None
+    if not isinstance(data, dict) or not isinstance(data.get('projects'), list):
+        raise RefsError(f'библиотека образцов повреждена ({path}): в ней нет списка проектов. Постройте её заново — '
+                        f'plc_refs_build')
     data['library'] = lib
     return data
 
 
-def _program(p: dict) -> str:
+def program_of(p: dict) -> str:
+    """The program a reference project is made in: machine_expert or haiwell_happy."""
     return p.get('program') or ('haiwell_happy' if str(p.get('file', '')).lower().endswith(EXT_HW) else 'machine_expert')
 
 
@@ -397,15 +415,16 @@ def _family(model: str) -> str:
 def styles(program: str = '', controller: str = '', language: str = '', library: str = '') -> list:
     """The reference projects a new program can be written like: a card each in the field «Стиль» of the window.
     Only projects of the same program (a Haiwell project is no style for Machine Expert); the recommended one — the
-    same series of controller, then the language of the new program, then the most examples. No library — []."""
+    same series of controller, then the language of the new program, then the most examples. No library — []; a
+    library that does not read is an error, not an empty menu."""
     try:
         data = load(library)
-    except RefsError:
+    except NoLibrary:
         return []
     fam, lang = _family(controller), str(language or '').upper()
     rows = []
     for p in data['projects']:
-        if program and _program(p) != program:
+        if program and program_of(p) != program:
             continue
         rows.append({'id': p['id'], 'name': p['name'], 'controller': p.get('controller') or '',
                      'language': p.get('language') or '', 'examples': len(p['examples']),
@@ -459,6 +478,14 @@ def find(mechanism: str = '', query: str = '', language: str = '', library: str 
             per[r['project']] += 1
             res.append(r)
     return res[:max(1, int(limit))]
+
+
+def project(project_id: str, library: str = '') -> dict:
+    """A reference project of the library by its number («630-01-LD»); {} when the library has no such project."""
+    want = str(project_id or '').strip().lower()
+    if not want:
+        return {}
+    return next((p for p in load(library)['projects'] if str(p.get('id') or '').lower() == want), {})
 
 
 def show(example_id: str, library: str = '') -> dict:

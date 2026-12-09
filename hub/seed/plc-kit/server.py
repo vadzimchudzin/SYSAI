@@ -4,6 +4,7 @@
 Запускается синхронизатором на ПК (sysai-agent mcp plc-kit) и говорит по stdio построчным JSON-RPC 2.0. Доступы
 (папки на чтение/запись) проверяет сам SYSAI по подписанным правилам до вызова — здесь только работа с файлами.
 """
+import collections
 import csv
 import io
 import json
@@ -14,17 +15,20 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hwcat  # noqa: E402
 import plcbuild  # noqa: E402
+import plccard  # noqa: E402
 import plcfind  # noqa: E402
 import plcchan  # noqa: E402
 import plciolist  # noqa: E402
 import plcrefs  # noqa: E402
 import plclink  # noqa: E402
 import plcme  # noqa: E402
+import plcmodel  # noqa: E402
 import plcformats  # noqa: E402
 import plcgen  # noqa: E402
 import plcpackage  # noqa: E402
 import plcproj  # noqa: E402
 import plcspec  # noqa: E402
+import plcst  # noqa: E402
 import plcstage  # noqa: E402
 import plcunits  # noqa: E402
 import plcstyle  # noqa: E402
@@ -32,7 +36,7 @@ import plctpl  # noqa: E402
 import mekit  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.17.0"
+VERSION = "2.19.1"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
@@ -79,7 +83,8 @@ TOOLS = [
         "доступно панели по Modbus. У файла .project — ещё дерево объектов, устройства, сколько каналов ввода-вывода "
         "занято переменными и сколько переменных опубликовано в OPC UA. С этого начинают разбор.", {"path": PATH}),
     _ro("plc_pous", "Программы и блоки",
-        "Список POU: имя, вид (program / function_block / function), язык, сколько строк, сколько входов и выходов.",
+        "Список POU: имя, вид (program / function_block / function), язык, папка проекта (folder: «A/B», пусто — вне "
+        "папок), сколько строк, сколько входов и выходов.",
         {"path": PATH}),
     _ro("plc_pou", "Текст программы или блока",
         "Объявление и код ST одного POU, списка глобальных переменных или типа данных — как в Machine Expert.",
@@ -116,24 +121,34 @@ TOOLS = [
         "Что видно по тексту до компиляции: незакрытые IF/CASE/FOR, скобки, присваивание без «;», имена, которых нет ни в "
         "POU, ни в GVL, повторные объявления, неизвестные типы, пересечения адресов, задачи, вызывающие несуществующие "
         f"программы. Пустой список — не гарантия компиляции: собирает Machine Expert. Сначала ошибки, по {PAGE} "
-        "замечаний на страницу; summary — сколько всего.", {"path": PATH, **PAGING}),
+        "замечаний на страницу; summary — сколько всего. Что проверять: path — файл или папка, ответ как всегда; либо "
+        "project_dir (и unit, когда шкафов несколько) — программа шкафа из _work/st: тогда она ещё и сверяется с "
+        "выбором этого шкафа в pipeline.json (язык, связь): расхождения — предупреждения с where «выбор», а в ответе "
+        "path (какая папка прочитана) и choice (что выбрано и откуда взято); по спецификации шкафа называются механизмы "
+        "одного вида на разных блоках. При любом вызове — блок, объявленный и не использованный: предупреждение с "
+        "именем блока и файла.",
+        {"path": PATH, "project_dir": {"type": "string", "description": "Папка проекта — вместо path: проверяется "
+                                       "программа шкафа из _work/st и сверяется с его выбором"}, "unit": UNIT, **PAGING},
+        required=()),
     _ro("plc_style", "Стиль проекта",
         "Как проект построен: программы и их роли, классы механизмов (функциональные блоки: входы, выходы, таймеры), их "
         "экземпляры, правила имён, группы переменных, диапазоны адресов. По этому пишут следующий проект в том же стиле. "
         "out_file — записать страницу Markdown.",
         {"path": PATH, "out_file": {"type": "string", "description": r"Куда записать .md (в разрешённой на запись папке)"}}),
     _rw("plc_style_save", "Сохранить стиль проекта",
-        "Разобрать готовый проект и записать его манеру как именованный стиль (Vendor, Достоево): регистр имён, "
+        "Разобрать готовый проект и записать его манеру как именованный стиль (Vendor, OPO_TM241_ST): регистр имён, "
         "суффикс классов, группы глобального списка, плотность и язык комментариев, роли программ. Потом "
-        "plc_generate(style=...) пишет следующий проект в этой же манере. name — как стиль будут выбирать; "
+        "plc_generate(style=...) пишет следующий проект в этой же манере. name — как стиль будут выбирать: под этим "
+        f"именем он встаёт в меню «Выбор», поэтому только {plcstyle.NAME_RULE}; другое имя — отказ. "
         "note — откуда он и чем примечателен. folder — своя папка стилей (по умолчанию ~/.sysai/styles).",
-        {"path": PATH, "name": {"type": "string", "description": "Имя стиля, например Vendor или Достоево"},
+        {"path": PATH, "name": {"type": "string", "description": "Имя стиля латиницей, например Vendor или OPO_TM241_ST"},
          "note": {"type": "string", "description": "Заметка: откуда снят, чем примечателен"},
          "folder": {"type": "string", "description": r"Папка стилей, например C:\Projects\_styles"}},
         ("path", "name")),
     _ro("plc_style_list", "Сохранённые стили",
         "Какие стили уже сняты: имя, заметка, из какого проекта, регистр имён, суффикс классов, сколько программ и "
-        "классов. Пусто — стилей ещё нет, снимите первый через plc_style_save.",
+        "классов. Стиль, сохранённый раньше под именем, которое меню «Выбор» не принимает, назван с пометкой «в меню "
+        "не попадёт». Пусто — стилей ещё нет, снимите первый через plc_style_save.",
         {"folder": {"type": "string", "description": r"Папка стилей, например C:\Projects\_styles"}}, ()),
     _ro("plc_style_show", "Стиль целиком",
         "Сохранённый стиль как Markdown: программы и их роли, классы механизмов, правила имён, группы, адреса. "
@@ -164,7 +179,13 @@ TOOLS = [
     _rw("plc_stage_update", "Отметить этап проекта",
         "Ход проекта «под ключ» в pipeline.json папки проекта — его показывает окно «Агент SYSAI» полосой этапов: "
         "materials, decisions, plc, build, hmi, docs. state: work (начал), done (готов), problem (нужен инженер — в "
-        "note что именно), todo. facts — решения и итоги: scope, controller, panel, resolution, link, language, style, "
+        "note что именно), todo. Этап build словом не закрывается: done принимается, только пока рядом с файлом "
+        "проекта шкафа лежит запись о чистой сборке именно этого файла — <файл проекта>.build.json; её пишет me_build, "
+        "me_create или me_update при чистой сборке либо окно по кнопке инженера «Скомпилировалось». Записи нет, она не "
+        "о чистой сборке или файл изменён после неё — отказ с названием файла. Аргумента, которым запись можно "
+        "создать, у этого инструмента нет; сами файл записи не пишите. В ответе у build — evidence: состояние записи, "
+        "файл, источник (проверил инструмент / подтвердил инженер) и время; файл проекта изменён после компиляции — "
+        "этап показан как todo, что бы ни стояло в pipeline.json. facts — решения и итоги: scope, controller, panel, resolution, link, language, style, "
         "machine_expert, project_file, hmi_file, doc_file. scope — объём проекта, его выбирает человек при создании: "
         "full (полностью), plc (только ПЛК — этап hmi пропущен), hmi (только экраны — пропущены plc и build); "
         "пропущенный этап (skipped) не мешает закрыть следующие и не бывает next. language — st или ld. "
@@ -174,7 +195,11 @@ TOOLS = [
         "(PLC1, PLC2), а в ответе next_unit — чей этап следующий. facts.units меняет только названные контроллеры, "
         "остальные остаются как были: решение одного (связь PLC2) пишите списком из одного его; убрать контроллер с "
         "объекта — facts.drop_units: [\"PLC2\"]. В ответе extra — лишние "
-        "файлы в plc/, hmi/, docs/ (там только результат: .project, проект панели, .docx): перенесите их в _work/.",
+        "файлы в plc/, hmi/, docs/ (там только результат: .project, проект панели, .docx): перенесите их в _work/. "
+        "В ответе model — уровень модели для следующего этапа и причина (написание программы на несколько шкафов, без "
+        "образца, лестницей Machine Expert или на 20 и больше механизмов — сильный уровень, остальное — уровень "
+        "профиля; администратор может закрепить уровень); model_note — уровень сменился: модель разговора между "
+        "сообщениями ставит окно «Агент SYSAI», сами ход не заканчивайте.",
         {"project_dir": {"type": "string", "description": r"Папка проекта, например C:\Users\me\Documents\SYSAI Проекты\Линия 1"},
          "stage": {"type": "string", "enum": [k for k, _, _ in plcstage.STAGES]},
          "state": {"type": "string", "enum": list(plcstage.STATES)},
@@ -202,9 +227,13 @@ TOOLS = [
         "канал — один сигнал, вход не на выходе), блокировки называют существующие механизмы. template_file — шаблон "
         "или собранный .project: тогда каждый канал ищется в контроллере (есть ли, вход или выход) и считается, сколько "
         "каналов свободно; без шаблона — в контроллере и модулях project.controller по каталогу (plc_channels). "
+        "Каналы на Module_N, которого project.controller не называет, — одна ошибка: какой модуль, какие каналы, что "
+        "записать (summary.absent_modules); программа с ней не генерируется. "
         f"Шаблон для этого не нужен. В ответе summary и замечания, сначала ошибки, по {PAGE} на страницу. io_map: true — "
         "добавить готовые changes для plc_io_map (переменная «<id>_<сигнал>»). Этап materials закрывают при "
-        "summary.complete.",
+        "summary.complete. model_note в ответе — по этой спецификации следующий этап идёт на другом уровне модели, чем "
+        "записан в pipeline.json (спецификацию написали после того, как уровень выбран): вызовите plc_stage_update с "
+        "одной project_dir.",
         {"project_dir": {"type": "string", "description": "Папка проекта (спецификация — _work/spec/project.spec.json)"},
          "unit": UNIT,
          "file": {"type": "string", "description": "Или путь к файлу спецификации"},
@@ -216,18 +245,24 @@ TOOLS = [
         "Написать программу ПЛК по спецификации проекта — кодом, без модели: каналы и привязка (IO, BIND, BIND_OUT, «!» у "
         "канала — нормально замкнутый контакт), сигналы (Signals), команды и состояния для панели (HMI: опубликованы в "
         "OPC UA или с адресами %M для Modbus), блок на механизм (свой блок вида — types.<вид>.fb и pins, иначе "
-        "встроенный FB_Mech), защиты (faults, pulse — датчик скорости), блокировки (interlocks), маршруты (routes: пуск "
+        "встроенный FB_Mech; в карточке выбранного стиля у вида есть свой блок — FB_Mech не ставится: ошибка с видом, "
+        "блоком карточки и номером стиля), защиты (faults, pulse — датчик скорости), блокировки (interlocks), маршруты (routes: пуск "
         "от конца потока, останов от начала), задача и project.json. Одна спецификация — всегда один и тот же текст. "
         "Файлы генератора перезаписываются, ваши файлы в той же папке не трогаются (свои программы — в "
         "project.programs). После записи папка проверяется (plc_check). В ответе: что записано, выходы, которыми ничто "
-        "не управляет, замечания и io_map — changes для plc_io_map после plc_project_build. Шаблон .project не нужен: "
+        "не управляет, блок каждого вида механизма (blocks: свой или общий и почему общий), замечания и io_map — changes "
+        "для plc_io_map после plc_project_build. Шаблон .project не нужен: "
         "каналы берутся из спецификации (plc_channels). Только Machine Expert; программу Haiwell пишет hawell_export.",
         {"project_dir": {"type": "string", "description": "Папка проекта: спецификация _work/spec/project.spec.json → _work/st"},
          "unit": UNIT,
          "spec_file": {"type": "string", "description": "Или путь к файлу спецификации"},
          "out_dir": {"type": "string", "description": r"Или своя папка для файлов .st"},
-         "style": {"type": "string", "description": "Имя сохранённого стиля (plc_style_list): писать в той же манере — "
-                                                   "регистр имён, суффикс классов, группы"},
+         "style": {"type": "string", "description": "Без него берётся стиль, выбранный в «Выборе» для этого шкафа. Имя "
+                   "сохранённого стиля (plc_style_list): писать в той же манере — регистр имён, суффикс классов, "
+                   "группы; или номер проекта-образца («630-01-ST»): программа пишется по его блокам. Имя, которого "
+                   "нет ни среди сохранённых стилей, ни среди карточек стиля, ни среди проектов библиотеки "
+                   "образцов, — ошибка со списком доступных"},
+         "style_source": {"type": "string", "enum": ["saved", "card", "reference"], "description": "Источник при совпадении ID стилей"},
          "style_folder": {"type": "string", "description": r"Папка стилей, если она не ~/.sysai/styles"}}, ()),
     _rw("plc_export_st", "Проект в папку ST",
         "Разложить проект в папку: по файлу .st на каждый POU, список переменных и тип + project.json (контроллер, задачи). "
@@ -306,9 +341,16 @@ TOOLS = [
         "среде делается каждый (Schneider M241/M251/M262 — Machine Expert, языки ST и LD; Haiwell — Haiwell Happy, "
         "только LD), какие связи умеют контроллер и панель вместе и какую рекомендую (OPC UA, Modbus TCP, Modbus RTU), "
         "разрешение панели, стиль — проекты-образцы компании той же среды (библиотека plc_refs_build), «рекомендую» "
-        "на том же контроллере; что не сходится (problems) и что спросить (ask). Ответ facts — записать в pipeline "
+        "на том же контроллере; что не сходится (problems) и что спросить (ask). С project_dir модули шкафа встают в "
+        "controller сами, где листы схемы называют их одним способом (bus — что встало); чего листы не говорят — один "
+        "вопрос в ask_scheme с ключом modules:<src>, ответ инженера — plc_findings {answer} и plc_units снова. "
+        "Ответ facts — записать в pipeline "
         "(plc_stage_update facts) после того, как человек выбрал язык и связь в карточках. units — по одному на "
-        "контроллер: {id, title, controller, panel, language, link, style, cabinet, src}; order — parallel или sequential.",
+        "контроллер: {id, title, controller, panel, language, link, style, cabinet, src, panel_program}; order — parallel "
+        "или sequential. Среда панели (panel_programs, в facts — choices.panels): EasyBuilder Pro и ONI Visual Studio; "
+        "у каждой — связи, которые её панели умеют с этим контроллером, и отдельно те, о которых каталог молчит "
+        "(links_unknown — это «неизвестно», не «не умеет»); недоступна только та, ни одна панель которой связи не умеет. "
+        "panel_program — среда, выбранная в «Выборе»: список связей считается по ней, модель панели под неё — в ask.",
         {"units": {"type": "array", "items": {"type": "object"},
                    "description": "[{\"title\": \"Шкаф 1 · приёмка\", \"controller\": \"TM241CE40R\", \"panel\": "
                                   "\"cMT3072XH\", \"src\": \"Э3 лист 2\"}, {\"controller\": \"T60S0T\", …}]"},
@@ -354,11 +396,17 @@ TOOLS = [
         "plc_project_template) + программа из папки: типы, списки переменных, функции, блоки, программы, задачи из "
         "project.json, при связи OPC UA — список публикуемых переменных; программа самого шаблона вынимается "
         "(keep_program — оставить и сопоставить по именам). Без template_file — обновление: out_file уже есть, "
-        "изменённые .st получают новый текст, новые объекты добавляются, остальное в проекте не трогается. Сначала "
+        "изменённые .st получают новый текст, новые объекты добавляются, остальное в проекте не трогается. "
+        "Подпапка папки ST — папка проекта: файл Mechanisms/Noria.st встаёт в папку Mechanisms (вложенные — «A/B»); "
+        "объект, который в проекте уже есть, переносится в папку своего файла и назван в ответе, файл с верхнего "
+        "уровня объект не двигает; подпапки на «.» и «_» и подпапки со своим project.json не читаются. Сначала "
         "plc_check: с ошибками файл не пишется — исправьте .st. После записи файл читается обратно и сверяется с "
         "папкой, а каналы ввода-вывода — с программой: шаблон хранит на каналах переменные своей прежней программы, "
         "и канал с переменной, которой в новой программе нет, Machine Expert не скомпилирует (io: drop_undeclared "
-        "снимает такие, clear — все). Компилирует Machine Expert: откройте файл в нём (machine-expert: me_build).",
+        "снимает такие, clear — все). io_map.json называет устройство, которого в проекте нет (модуль не назван в "
+        "project.controller, его нет в шаблоне или в готовом файле), — файл не пишется, ответ одна ошибка: какие "
+        "модули, какие каналы, что исправить (written: false, absent_devices). "
+        "Компилирует Machine Expert: откройте файл в нём (machine-expert: me_build).",
         {"src_dir": {"type": "string", "description": r"Папка с файлами .st и project.json"},
          "out_file": {"type": "string", "description": r"Файл .project: куда записать новый или какой обновить"},
          "template_file": {"type": "string", "description": "Шаблон: .project с контроллером и модулями (для нового проекта)"},
@@ -411,10 +459,12 @@ TOOLS = [
          "style": {"type": "string", "description": "Стиль проекта — номер проекта-образца из «Выбора» («630-01-LD»): "
                                                    "его образцы первыми"},
          "library": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}}, ()),
-    _ro("plc_refs_show", "Текст образца",
+    _ro("plc_refs_show", "Текст образца или карточка стиля",
         "Объявление и текст образца по номеру («630-01-LD.05»). Пиши новый механизм в той же манере: те же входы, "
         "таймеры, режимы, сброс ошибок. Механизм, которого нет ни в одном образце, помечай в комментарии "
-        "«новое, проверь».",
+        "«новое, проверь». По номеру проекта («630-01-LD», стиль из «Выбора») — карточка стиля: блоки проекта по "
+        "видам механизмов и откуда взят вид; библиотека образцов для неё не нужна. Карточки у проекта нет — "
+        "перечень его образцов из библиотеки.",
         {"id": {"type": "string"}, "library": {"type": "string"}}, ("id",)),
     _rw("plc_io_map", "Переменные на каналы",
         "Поставить переменные программы на каналы устройств в файле .project: changes — [{device, channel, variable}] "
@@ -456,6 +506,26 @@ def _page(rows, args):
         meta["more"] = (f"показаны строки {offset + 1}–{offset + len(part)} из {len(rows)}: сузьте filter или возьмите "
                         f"следующую страницу offset={offset + len(part)}; целиком таблицу в разговор не выгружайте")
     return part, meta
+
+
+def _stage_model(project_dir: str, view: dict) -> dict:
+    """The level of the model for the next stage, written into pipeline.json for the window and the engineer:
+    {model} and, when it is another level than before, {model_note} — what the agent does about it."""
+    models = plcmodel.models_now()
+    choice = plcmodel.choose(project_dir, view, models)
+    out = {"model": plcstage.note_model(project_dir, choice)}
+    note = plcmodel.switch_note(view.get("model") or {}, choice, models)
+    if note:
+        out["model_note"] = note
+    return out
+
+
+def _model_stale(project_dir: str) -> str:
+    """The specification as it is now asks for another level of the model than pipeline.json holds: what the agent
+    does about it; '' — the written level holds. Nothing is written here: plc_spec_check only reads."""
+    view = plcstage.view(plcstage.seen(project_dir))   # the next stage as it stands against the records of the builds
+    models = plcmodel.models_now()
+    return plcmodel.stale_note(view.get("model") or {}, plcmodel.choose(project_dir, view, models), models)
 
 
 def _text(s, is_error=False, data=None):
@@ -509,8 +579,343 @@ def _decided(project_dir: str, unit: str = "") -> dict:
             raise plcspec.SpecError(f"контроллера {unit} в facts.units нет (есть: {ids})")
         src = row
     else:
-        src = facts
+        src = dict(facts)
+        units = facts.get("units") or []
+        if len(units) == 1:
+            # one cabinet: plc_units and the window keep its controller, panel and link on the row of the unit, and
+            # the common specification is its specification. Before, plc_spec_new read only the top of the facts and
+            # wrote a specification without a controller (owner 07.12)
+            for k in ("panel", "link"):
+                if not src.get(k) and units[0].get(k):
+                    src[k] = units[0][k]
+            src["controller"] = plcunits.fuller(src.get("controller"), units[0].get("controller"))
     return {k: str(src.get(k) or "") for k in ("title", "controller", "panel", "link") if src.get(k)}
+
+
+def _follow_facts(project_dir: str, unit: str, spec_file: str) -> dict:
+    """What the facts decided after a specification was begun reaches it by itself. The modules of the cabinet: a
+    specification that names no controller, or the processor alone, takes the controller of the facts when that is
+    the same processor with its modules; a controller string that names modules is never touched. The link: see
+    _follow_link. -> what was written: {'controller', 'link'}, only the fields that changed."""
+    out = {}
+    said = _decided(project_dir, unit).get("controller", "")
+    have = str((plcspec.load(spec_file).get("project") or {}).get("controller") or "").strip()
+    want = plcunits.fuller(have, said)
+    if want and want != have:
+        plcspec.set_controller(spec_file, want)
+        out["controller"] = want
+    link, _was = _follow_link(project_dir, unit, spec_file)
+    if link:
+        out["link"] = link
+    return out
+
+
+def _picked(base: str, unit: str) -> dict:
+    """What pipeline.json holds for one cabinet: {'id', 'language', 'link', 'style', 'panel', 'panel_program'} — the row
+    of the cabinet (facts.units), else the fact of the project. `panel` is the model the materials or the engineer
+    named, `panel_program` — the program of the panel picked in «Выбор» (kept on the row of the cabinet only). The
+    cabinet is found without regard to case, as _decided and the window find it: «plc1» and «PLC1» are one cabinet;
+    without `unit` it is the only cabinet of the project. No pipeline.json — nothing was picked; a pipeline.json that
+    does not read is an error with its name (plcstage.checked), not «nothing was picked»."""
+    facts = plcstage.checked(base)["facts"]
+    units = facts.get("units") or []
+    want = unit.lower()
+    u = (next((x for x in units if str(x.get("id") or "").lower() == want), None) if unit
+         else (units[0] if len(units) == 1 else None)) or {}
+    if units and not u:
+        raise plcstage.StageError(f"Назовите действительный unit: {unit or 'не указан'}")
+    out = {"id": str(u.get("id") or unit or "")}
+    for k in ("language", "link", "style", "panel", "panel_program", "controller"):
+        out[k] = str((u if units else facts).get(k) or "").strip()
+    return out
+
+
+def _follow_link(project_dir: str, unit: str, spec_file: str) -> tuple:
+    """The link picked in «Выбор» is stronger than the one the specification was begun with: a specification on
+    another link takes the picked one. Before, a link changed in the window stayed old in the specification, and the
+    program was written for the old one. -> (the link written, what the specification said), or ('', '')."""
+    want = _picked(project_dir, unit)["link"].lower() if project_dir else ""
+    if want not in plcspec.LINKS:
+        return "", ""
+    have = str((plcspec.load(spec_file).get("project") or {}).get("link") or "").strip().lower()
+    if have == want:
+        return "", ""
+    plcspec.set_link(spec_file, want)
+    return want, have
+
+
+LINK_TITLE = {"opcua": "OPC UA", "modbus_tcp": "Modbus TCP", "modbus_rtu": "Modbus RTU"}
+
+
+def _choice(base: str, unit: str, spec_file: str = "") -> dict:
+    """What the program of a cabinet is written by and where each value comes from. `from`: choice — pipeline.json
+    (picked in «Выбор» of the window or written by plc_stage_update); spec — the specification, nothing was picked;
+    default — nobody named it, the value is the generator's own; facts — the panel the materials or the engineer
+    named (its model is not a tile of «Выбор»); '' — there is none. `panel_program` is the program the panel is made
+    in: choice — the tile picked in «Выбор», facts — the program of the panel the facts name. Reads, never writes."""
+    picked = _picked(base, unit) if base else {}
+    lang = picked.get("language", "").lower()
+    language = {"value": lang, "from": "choice"} if lang in plcstage.LANGUAGES else {"value": "st", "from": "default"}
+    link = picked.get("link", "").lower()
+    if link in plcspec.LINKS:
+        link = {"value": link, "from": "choice"}
+    else:
+        said = ""
+        if spec_file and os.path.isfile(spec_file):
+            try:
+                said = str((plcspec.load(spec_file).get("project") or {}).get("link") or "").strip().lower()
+            except plcspec.SpecError:   # the specification does not read: its own tools say why, the link is not known
+                said = ""
+        link = {"value": said, "from": "spec"} if said in plcspec.LINKS else {"value": "opcua", "from": "default"}
+    style = picked.get("style", "")
+    model = picked.get("panel", "")
+    panel = {"value": "", "from": ""}
+    named = ""                                   # the program the panel of the facts is made in, as the catalog says
+    if model:
+        found = hwcat.find_panel(model)
+        named = str((found["panel"] or {}).get("program") or "") if found["found"] else ""
+        panel = {"value": model, "from": "facts", "program": named}
+    env = picked.get("panel_program", "").lower()
+    by_title = {title: pid for pid, title in plcunits.PANEL_PROGRAMS.items()}
+    if env in plcunits.PANEL_PROGRAMS:
+        program = {"value": env, "from": "choice"}
+    elif named in by_title:
+        program = {"value": by_title[named], "from": "facts"}
+    else:
+        program = {"value": "", "from": ""}
+    return {"unit": picked.get("id", ""), "language": language, "link": link,
+            "style": {"value": style, "from": "choice" if style else ""}, "panel": panel, "panel_program": program}
+
+
+def _choice_said(choice: dict) -> str:
+    """One line of the answer: what was taken for the cabinet and where from."""
+    lang, link, style, panel = (choice[k] for k in ("language", "link", "style", "panel"))
+    title = plcunits.LANGUAGE_TITLE[lang["value"]]
+    if lang["from"] == "choice":
+        said = [f"язык {title} — из «Выбора»"]
+        written = lang.get("written") or lang["value"]
+        if written != lang["value"]:
+            said[0] += (f", но генератор пишет {plcunits.LANGUAGE_TITLE[written]}: программу по спецификации на {title} он "
+                        "не делает")
+    else:
+        said = [f"язык {title} — в «Выборе» не выбран, генератор пишет {title}"]
+    name = LINK_TITLE[link["value"]]
+    if link["from"] == "choice":
+        was = link.get("spec_was")
+        said.append(f"связь {name} — из «Выбора»" + (
+            "" if was is None else f" (в спецификации была {LINK_TITLE.get(was, was)}, исправлено)" if was
+            else " (в спецификации связи не было, записана)"))
+    elif link["from"] == "spec":
+        said.append(f"связь {name} — из спецификации (в «Выборе» не выбрана)")
+    else:
+        said.append(f"связь {name} — не названа ни в «Выборе», ни в спецификации: генератор берёт {name}")
+    if style["value"]:
+        said.append(f"стиль «{style['value']}» — " + ("из «Выбора»" if style["from"] == "choice" else "назван в вызове (style)"))
+    else:
+        said.append("стиль не выбран")
+    if panel["value"]:
+        said.append(f"панель {panel['value']}" + (f" ({panel['program']})" if panel.get("program") else "")
+                    + " — из фактов проекта" + ("" if panel.get("program") else " (в каталоге панелей её нет)"))
+    else:
+        said.append("панель не названа")
+    env = choice.get("panel_program") or {}
+    if env.get("from") == "choice":
+        # the program picked in the window is said beside the panel of the facts: they may be two different programs
+        env_title = plcunits.PANEL_PROGRAMS[env["value"]]
+        if panel.get("program") and panel["program"] != env_title:
+            note = f" (панель из фактов {panel['value']} — {panel['program']}: модель панели {env_title} не названа)"
+        else:
+            note = "" if panel.get("program") else f" (модель панели {env_title} не названа)"
+        said.append(f"среда панели {env_title} — из «Выбора»{note}")
+    return (f"Выбор шкафа {choice['unit']}: " if choice.get("unit") else "Выбор проекта: ") + "; ".join(said) + "."
+
+
+def _language_split(p, picked: str) -> dict:
+    """The language picked for a cabinet against the languages its blocks are written in: {'picked', 'st', 'ld',
+    'differs'}. LD was picked and no block is a ladder, or ST was picked and some block is a ladder — it differs; a
+    ladder program with ST blocks beside it does not (the generator leaves on ST what a ladder text cannot say)."""
+    count = collections.Counter(x["language"] for x in p.pous)
+    st, ld = count["st"], count["ld"]
+    return {"picked": picked, "st": st, "ld": ld, "differs": (picked == "ld" and st > 0 and not ld) or (picked == "st" and ld > 0)}
+
+
+def _language_said(p, split: dict) -> str:
+    """The sentence for a language that differs, or ''."""
+    if not split["differs"]:
+        return ""
+    if split["picked"] == "ld":
+        return f"в «Выборе» язык LD, а все блоки программы на ST ({split['st']}): лестницы в ней нет"
+    names = [x["name"] for x in p.pous if x["language"] == "ld"]
+    return (f"в «Выборе» язык ST, а блоков на LD — {split['ld']}: {', '.join(names[:20])}"
+            + ("…" if len(names) > 20 else ""))
+
+
+def _off_choice(p, choice: dict) -> list:
+    """What a program differs from the choice of its cabinet in: issues of plc_check, where — «выбор». Only what was
+    picked is compared: a value nobody named is not a requirement."""
+    out = []
+    if choice["language"]["from"] == "choice":
+        said = _language_said(p, _language_split(p, choice["language"]["value"]))
+        if said:
+            out.append({"level": "warning", "where": "выбор", "line": None, "text": said})
+    kind = str((getattr(p, "link", None) or {}).get("kind") or "").lower()
+    want = choice["link"]["value"]
+    if choice["link"]["from"] == "choice" and kind and kind != want:
+        out.append({"level": "warning", "where": "выбор", "line": None,
+                    "text": f"в «Выборе» связь {LINK_TITLE[want]}, а программа написана под {LINK_TITLE.get(kind, kind)}: "
+                            "plc_generate перепишет её под выбранную связь"})
+    return out
+
+
+def _kinds_apart(p, spec_file: str) -> list:
+    """Mechanisms of one kind written with different blocks: issues of plc_check. The kind of a mechanism is known to
+    the specification only; its instance in the program carries the id of the mechanism (the generator writes it
+    so), and a mechanism the program has no such instance of is not compared. The generator gives one kind one block,
+    so this names a program corrected by hand. Without a specification that reads nothing is compared, and the
+    answer says so."""
+    def not_compared(why: str) -> list:
+        return [{"level": "info", "where": "спецификация", "line": None,
+                 "text": f"{why}: виды механизмов знает только она — механизмы одного вида на разных блоках не сверены"}]
+    if not os.path.isfile(spec_file):
+        return not_compared(f"спецификации шкафа нет ({spec_file})")
+    try:
+        data = plcspec.load(spec_file)
+    except plcspec.SpecError as exc:
+        return not_compared(f"{spec_file}: {exc}")
+    blocks = {x["name"].lower(): x["name"] for x in p.pous if x["kind"] == "function_block"}
+    placed = collections.defaultdict(set)   # the name of a variable, lower case -> the blocks it is an instance of
+    for v in p.variables():
+        block = blocks.get(plcst.base_type(v["type"]).lower())
+        if block:
+            placed[v["name"].lower()].add(block)
+    kinds = {}                              # kind -> {block: [the mechanisms written with it]}
+    absent = []                             # the mechanisms the program has no instance named by their id of
+    for m in data.get("mechanisms") or []:
+        if not isinstance(m, dict):
+            continue
+        found = sorted(placed.get(str(m.get("id") or "").lower(), ()))
+        if not found:
+            absent.append(str(m.get("id") or ""))
+        for block in found:
+            kinds.setdefault(str(m.get("type") or ""), {}).setdefault(block, []).append(str(m["id"]))
+    out = []
+    for kind, by_block in kinds.items():
+        if len(by_block) > 1:
+            said = "; ".join(f"{block} — {plcgen.listed(ids)}" for block, ids in by_block.items())
+            out.append({"level": "warning", "where": "механизмы", "line": None,
+                        "text": f"механизмы вида «{kind}» на разных блоках: {said}. У вида механизма один блок: приведите "
+                                "экземпляры к одному блоку; если это разные механизмы — назовите их разными видами в "
+                                "спецификации (types)"})
+    if absent:   # said, not skipped in silence: a saved style may have renamed the instances
+        out.append({"level": "info", "where": "механизмы", "line": None,
+                    "text": f"в программе нет экземпляра блока с id механизма: {plcgen.listed(absent)} — блоки этих "
+                            "механизмов по виду не сравнивались (экземпляр назван иначе, чем механизм в спецификации)"})
+    return out
+
+
+def _blocks_said(blocks: list, card, style: str) -> list:
+    """The lines of the answer of plc_generate about blocks: the block each kind of mechanism is written with and,
+    for the general one, why it is not a block of the style. The blocks of the card no kind is known for are named:
+    they refuse nothing, so the general block may stand where the style has a block of its own."""
+    if card:
+        why = f"в карточке стиля {card['id']} блока для этого вида нет"
+    elif style:
+        why = f"у стиля «{style}» нет карточки стиля — блоки по видам сверить не с чем"
+    else:
+        why = "стиль не выбран"
+    out = []
+    for row in blocks:
+        who = f"Вид «{row['kind']}» ({plcgen.listed(row['mechanisms'])}) — блок {row['block']}"
+        theirs = ", ".join(row["style_blocks"])
+        if row["general"]:
+            out.append(f"{who}: блок общий, образца для вида нет ({why}).")
+        elif not theirs:
+            out.append(f"{who}: свой блок из спецификации (types.{row['kind']}.fb).")
+        elif row["block"].lower() in (b.lower() for b in row["style_blocks"]):
+            out.append(f"{who}: свой блок, он же в карточке стиля {card['id']} для этого вида.")
+        else:
+            out.append(f"{who}: свой блок из спецификации; в карточке стиля {card['id']} для этого вида другой — {theirs}.")
+    loose = plccard.undetermined(card) if card else []
+    if loose:
+        out.append(f"В карточке стиля {card['id']} вид не определён у блоков: {plcgen.listed(loose)}. Отказа из-за них нет: "
+                   "если один из них написан для вашего вида механизма, назовите его в types.<вид>.fb сами.")
+    return out
+
+
+def _program_of(base: str, unit: str) -> str:
+    """The folder plc_generate wrote the program of a cabinet into (_work/st, with several cabinets _work/st/<id>).
+    It is not there, or the cabinet was not named among several — an error that says what to call."""
+    ids = [str(u.get("id") or "") for u in plcstage.checked(base)["facts"].get("units") or []]
+    if not unit and len(ids) > 1:
+        raise plcme.PlcError(f"Контроллеров на объекте {len(ids)} ({', '.join(ids)}): у каждого шкафа своя программа. "
+                             f"Назовите unit: plc_check {{project_dir, unit: {ids[0]}}}.")
+    root = os.path.join(base, "_work", "st")
+    known = next((i for i in ids if i.lower() == unit.lower()), unit) if unit else ""
+    tries = [os.path.join(root, known)] if unit else [root]
+    if len(ids) == 1:   # one cabinet: its program is in _work/st when it was generated without unit, else in _work/st/<id>
+        tries.append(root if unit else os.path.join(root, ids[0]))
+    for is_program in (lambda d: os.path.isfile(os.path.join(d, "project.json")), os.path.isdir):
+        hit = next((d for d in tries if is_program(d)), "")
+        if hit:
+            return hit
+    raise plcme.PlcError(f"Папки программы " + (f"шкафа {known} " if unit else "") + f"нет ({tries[0]}): сначала "
+                         "plc_generate {project_dir" + (f", unit: {known}" if unit else "") + "}.")
+
+
+def _checked_program(args) -> tuple:
+    """What plc_check reads -> (path, the choice of the cabinet | None, the specification of the cabinet | '').
+    A path alone is checked as it always was. With project_dir the program is the one plc_generate wrote for the
+    cabinet (a path, when named too, is the program), and it is compared with what was picked for that cabinet and
+    with the kinds of mechanisms its specification names."""
+    path, base = str(args.get("path") or ""), str(args.get("project_dir") or "")
+    if not base:
+        return path, None, ""
+    unit = str(args.get("unit") or "").strip()
+    expected = _program_of(base, unit)
+    if path and _picked(base, unit).get("id") and os.path.realpath(path) != os.path.realpath(expected):
+        raise plcstage.StageError("path не совпадает с папкой программы выбранного шкафа")
+    spec_file = plcspec.path_of(base, unit)
+    return path or expected, _choice(base, unit, spec_file), spec_file
+
+
+def _picked_of_folder(src_dir: str) -> dict:
+    """The choice of the cabinet a program folder belongs to: _work/st/<id> of a project is the program of the
+    cabinet <id>, any other folder of a project — of its only cabinet, else of the project. A folder outside a
+    project — {}: nobody picked anything for it."""
+    base = _project_of(src_dir)
+    if not base:
+        return {}
+    rel = os.path.relpath(os.path.abspath(src_dir), os.path.join(base, "_work", "st"))
+    unit = "" if rel == os.curdir or rel.startswith(os.pardir) or os.sep in rel else rel
+    return _picked(base, unit)
+
+
+def _absent_said(exc, args) -> str:
+    """The build stopped before the file was written: which devices, which channels, what to change."""
+    out = str(args.get("out_file") or "")
+    ctl = ""
+    try:
+        with open(os.path.join(str(args.get("src_dir") or ""), "project.json"), encoding="utf-8") as f:
+            ctl = str((json.load(f) or {}).get("controller") or "").strip()
+    except (OSError, ValueError):
+        pass
+    lines = [f"Файл проекта не записан: {exc}."]
+    if args.get("template_file"):
+        lines.append(f"Устройства проекта — те, что в шаблоне {os.path.basename(str(args['template_file']))}: возьмите "
+                     "шаблон с этими модулями (plc_templates) или соберите без template_file — тогда устройства "
+                     "берутся по project.controller.")
+    elif out and os.path.isfile(out):
+        lines.append(f"Файл {out} уже есть, этих устройств в нём нет, и сборка в готовый файл их не добавляет; он не "
+                     "изменён. Проверьте, что модули названы в project.controller спецификации (plc_spec_check), "
+                     "сделайте plc_generate и соберите в новый файл — другой out_file: прежний останется как был. "
+                     "Есть ли в прежнем правки инженера и какой файл оставить, спросите у него.")
+    else:
+        lines.append("Устройства проекта берутся по project.controller спецификации"
+                     + (f" (сейчас «{ctl}»)" if ctl else " (в project.json папки он не назван)")
+                     + ": запишите в него все модули шкафа по порядку на шине (состав по схеме называет plc_units "
+                       "{project_dir}), затем plc_spec_check, plc_generate и снова plc_project_build.")
+    lines.append("Повтор сборки с теми же данными даст тот же отказ.")
+    return "\n".join(lines)
 
 
 def _controller_of(args) -> tuple:
@@ -540,6 +945,19 @@ def _project_of(path: str) -> str:
             return d
         d = os.path.dirname(d)
     return ""
+
+
+def _folder_lines(rep: dict, source) -> list:
+    """What the answer of a build says about folders: the objects moved to the folder of their file and the folders
+    the written project shows its program in. Nothing to say — no lines."""
+    lines = []
+    if rep["moved"]:
+        where = {x["name"]: x["folder"] for x in source.pous + source.gvls + source.types}
+        lines.append("Перенесено в папку своего файла: " + ", ".join(f"{n} → {where[n]}" for n in rep["moved"][:30])
+                     + ("…" if len(rep["moved"]) > 30 else "."))
+    if rep["folders"]:
+        lines.append("Папки проекта: " + ", ".join(f"{f} — {len(names)}" for f, names in rep["folders"].items()) + ".")
+    return lines
 
 
 def _tpl_diff(t: dict) -> str:
@@ -616,6 +1034,45 @@ def _drawn(path: str, project_dir: str = "") -> list:
             if f.get("sha256") == digest:
                 return f["mechanisms"]
     return dk.mechanisms(dk.load(path, _draw_cache()))
+
+
+def _picked_style(base: str, unit: str) -> tuple:
+    """The style the owner picked in «Выбор» for this cabinet (units[].style, else facts.style). Before, the pick was
+    written into the project and plc_generate never read it: the program came out without the house manner (owner 05.12).
+    The cabinet is found without regard to case, as _decided and the window find it: «plc1» and «PLC1» are one
+    cabinet. No pipeline.json — nothing was picked; a pipeline.json that does not read is an error with its name
+    (plcstage.checked), not «nothing was picked»."""
+    name = _picked(base, unit)["style"]
+    return (name, "choice") if name else ("", "")
+
+
+def _style_kind(name: str, folder: str = "", source: str = "") -> tuple:
+    """Resolve a style by explicit provenance or by an unambiguous legacy ID."""
+    low = name.lower()
+    if source not in ('', 'saved', 'card', 'reference') or (folder and source not in ('', 'saved')):
+        raise plcstyle.StyleError('style_source: saved, card или reference; style_folder только для saved')
+    saved = [r['name'] for r in plcstyle.listing(folder)] if source in ('', 'saved') else []
+    cards = plccard.ids() if not folder and source in ('', 'card') else []
+    refs = []
+    if not folder and source in ('', 'reference'):
+        try:
+            refs = [str(row.get('id') or '') for row in plcrefs.load()['projects']]
+        except plcrefs.NoLibrary:
+            pass
+    matches = [(kind, candidate) for kind, names in (('saved', saved), ('card', cards), ('reference', refs))
+               for candidate in dict.fromkeys(names) if candidate.lower() == low]
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        raise plcstyle.StyleError(f'Неоднозначный стиль {name}: ' + ', '.join(f'{kind}:{value}' for kind, value in matches)
+                                  + '. Укажите style_source или устраните дубликат ID.')
+    have = [f"{title} — {', '.join(names)}" for title, names in (("сохранённые стили", saved), ("карточки стиля", cards),
+                                                                ("проекты библиотеки образцов", refs)) if names]
+    where = f"в папке {plcstyle.folder(folder)}" if folder else \
+        "ни среди сохранённых стилей, ни среди карточек стиля, ни среди проектов библиотеки образцов"
+    raise plcstyle.StyleError(
+        f"стиля «{name}» нет {where}. " + ("Доступны: " + "; ".join(have) + ". " if have else "Доступных стилей нет. ")
+        + "Проверьте имя или выберите стиль в «Выборе»; сохранить стиль готового проекта — plc_style_save.")
 
 
 def _need_unit(base: str, unit: str, what: str) -> str:
@@ -738,9 +1195,12 @@ def _call(name, args):
             if found:
                 got["ask_scheme"] = found["ask"]
                 got["modules_seen"] = found["modules"]
+                got["bus"] = found["bus"]            # {src: [{device: Module_1, model, from}]} — what stands in controller
+                got["read"] = found["read"]
             lines = [plcunits.text(got)]
             if found:
                 lines.insert(0, "Контроллеры — по схемам проекта (_work/drawing, один прогон): проверьте по ТЗ.")
+                lines += found["read"]
                 lines += [f"? {a}" for a in found["ask"]]
             lines.append("Запишите facts этого ответа: plc_stage_update {project_dir, facts} — окно покажет карточки "
                          "выбора. id контроллеров не меняйте: PLC1 — всегда тот же шкаф.")
@@ -764,9 +1224,17 @@ def _call(name, args):
                 f"{k.upper()} {got['io'][k]} (нужно {got['need'][k]}, запас +{got['spare'][k]})"
                 for k in ("di", "do", "ai", "ao") if got["need"][k] or got["io"][k])]
             lines += [f"✗ {p}" for p in got["problems"]]
+            if got.get("limit_source"):
+                lines.append(f"Предел модулей ({got['limit']}) — {got['limit_source']}")
             return _text("\n".join(lines), data=got)
         if name == "plc_link":
             d = plclink.decide(args.get("controller") or "", args.get("panel") or "", args.get("wish") or "", args.get("text") or "")
+            model = d["controller"]["model"]
+            if model and not hwcat.find_controller(model)["cpu"]:
+                hint = plcunits.program_of(model).get("family_hint")
+                d.update(link="", link_ru="", sure=False, why=[], next=[], project_json=None,
+                         controller={"model": model, "known": False, "family_hint": hint},
+                         ask=[f"{model}: подтвердите точный артикул перед выбором связи"])
             head = (f"Связь: {d['link_ru']}" + ("" if d["sure"] else " (уточнить)") if d["link"] else "Связь решить нельзя")
             lines = [head] + [f"— {w}" for w in d["why"]] + [f"Спросить: {a}" for a in d["ask"]] + d["next"]
             return _text("\n".join(lines), data=d)
@@ -799,10 +1267,39 @@ def _call(name, args):
                 return _text(_no_spec(base, unit, spec_file), True)
             if not spec_file or not out_dir:
                 return _text("Назовите папку проекта (project_dir) или файл спецификации и папку (spec_file, out_dir).", True)
+            picked = _picked(base, unit) if base else {}
+            controller = picked.get("controller") or (plcspec.load(spec_file).get("project") or {}).get("controller")
+            cpu = hwcat.find_controller(controller)["cpu"] if controller else None
+            if controller and not cpu:
+                raise plcgen.GenError(f"{controller}: подтвердите точный артикул контроллера перед генерацией.")
+            if cpu and cpu["vendor"] == "Haiwell":
+                raise plcgen.GenError("Haiwell Happy: для LD используйте hawell_export, а не plc_generate.")
+            plcgen.require_st(picked.get("language"))
             style_name = str(args.get("style") or "").strip()
-            style_changes, style_issues = [], []
+            style_from = "args" if style_name else ""
+            if not style_name and base:
+                style_name, style_from = _picked_style(base, unit)
+            style_changes, style_issues, ref_style, style_kind = [], [], "", ""
             if style_name:
-                st = plcstyle.load(style_name, args.get("style_folder") or "")
+                style_kind, style_name = _style_kind(style_name, args.get("style_folder") or "", args.get("style_source") or "")
+                if style_kind != "saved":
+                    # The pick is a reference project (a style card of plc-kit or a project of the library), not a
+                    # saved style: its manner comes through its blocks (plc_refs_show); there is no profile to
+                    # rename by.
+                    ref_style, style_name = style_name, ""
+            # the card of the picked style names the kinds of mechanism it has a block of its own for: the generator
+            # does not write those with the general block
+            card = plccard.load(ref_style) if style_kind == "card" else None
+            if card:
+                plcgen.require_st(card.get("language"))
+            st = plcstyle.load(style_name, args.get("style_folder") or "") if style_name else None
+            if st:
+                for row in (st.get("programs") or []) + (st.get("classes") or []):
+                    plcgen.require_st(row.get("language"))
+            # the link picked for this cabinet is stronger than the one its specification was begun with: it is written
+            # into the specification before the program is made from it
+            link_now, link_was = _follow_link(base, unit, spec_file) if base else ("", "")
+            if style_name:
                 spec, style_changes = plcstyle.apply_to_spec(plcspec.load(spec_file), st)
                 fd, styled = tempfile.mkstemp(suffix=".spec.json", prefix="sysai-style-")
                 os.close(fd)
@@ -817,7 +1314,7 @@ def _call(name, args):
                         pass
                 style_issues = plcstyle.compare(plcbuild.load_dir(out_dir).style(), st)
             else:
-                rep = plcgen.generate(spec_file, out_dir)
+                rep = plcgen.generate(spec_file, out_dir, card)
             issues = plcbuild.load_dir(out_dir).check()
             errors = [i for i in issues if i["level"] == "error"]
             rep["check"] = {"errors": len(errors), "warnings": sum(1 for i in issues if i["level"] == "warning"),
@@ -826,11 +1323,30 @@ def _call(name, args):
             rep["io_map"] = {"count": len(changes), "changes": changes[:PAGE_MAX]}
             lines = [f"Программа по спецификации → {out_dir}: механизмов {rep['mechanisms']}, маршрутов {rep['routes']}, каналов "
                      f"{rep['channels']}; файлов {len(rep['written'])}. Проверка: ошибок {len(errors)}."]
+            choice = _choice(base, unit, spec_file)
+            if link_now:
+                choice["link"]["spec_was"] = link_was
+            if ref_style or style_name:
+                choice["style"] = {"value": ref_style or style_name, "from": style_from}
+            if choice["language"]["value"] != "st":  # the generator writes ST whatever was picked, and says so
+                choice["language"]["written"] = "st"
+            rep["choice"] = choice
+            lines.append(_choice_said(choice))
+            if ref_style:
+                shows = ("покажет карточку стиля: его блоки по видам механизмов" if style_kind == "card" else
+                         "перечислит его образцы (карточки стиля у этого проекта нет)")
+                lines.append(f"Стиль «{ref_style}» — проект-образец" + (" из «Выбора»" if style_from == "choice" else "")
+                             + f": пишите логику по нему — plc_refs_show {{id: {ref_style}}} {shows}; берите его "
+                               "блоки, а не новые.")
+                rep["style"] = {"name": ref_style, "kind": style_kind, "from": style_from}
             if style_name:
+                if style_from == "choice":
+                    lines.append(f"Стиль «{style_name}» взят из «Выбора» сам.")
                 lines.append(f"Стиль «{style_name}»: переименовано имён — {len(style_changes)}." if style_changes
                              else f"Стиль «{style_name}»: имена уже в его манере.")
                 lines += [f"Стиль: {i['text']}" for i in style_issues[:10]]
                 rep["style"] = {"name": style_name, "changes": style_changes[:PAGE_MAX], "issues": style_issues}
+            lines += _blocks_said(rep["blocks"], card, ref_style or style_name)
             if rep["outputs_nothing_drives"]:
                 lines.append("Выходы, которыми ничто не управляет (напишите логику в своём файле): " + ", ".join(rep["outputs_nothing_drives"][:30]))
             if rep["signals_without_channel"]:
@@ -903,6 +1419,9 @@ def _call(name, args):
             if args.get("io_map"):
                 changes = plcspec.io_changes(data)
                 out["io_map"] = {"count": len(changes), "changes": changes[:PAGE_MAX]}
+            stale = _model_stale(args["project_dir"]) if args.get("project_dir") else ""
+            if stale:
+                out["model_note"] = stale
             return _text(_json(out))  # an incomplete specification is the answer the call asked for, not a failure
         if name == "plc_package":
             got = plcpackage.build(args["project_dir"], args.get("name") or "")
@@ -915,6 +1434,14 @@ def _call(name, args):
             for unit, spec_file in specs:  # the specification is what the stages after «materials» are made from
                 key = "spec" if not unit else f"spec_{unit}"
                 try:
+                    # the modules of the cabinet follow the facts the agent has just written; the link follows on
+                    # every call: the window writes a pick into pipeline.json itself, without facts in the call
+                    now = (_follow_facts(args["project_dir"], unit, spec_file) if args.get("facts")
+                           else {"link": _follow_link(args["project_dir"], unit, spec_file)[0]})
+                    if now.get("controller"):
+                        got.setdefault("spec_controller", {})[unit or "project"] = now["controller"]
+                    if now.get("link"):
+                        got.setdefault("spec_link", {})[unit or "project"] = now["link"]
                     summary = plcspec.check(plcspec.load(spec_file))["summary"]
                     got[key] = {k: summary[k] for k in ("mechanisms", "signals", "errors", "warnings", "complete")}
                     if not summary["complete"]:
@@ -932,6 +1459,7 @@ def _call(name, args):
                                     "выпишите в неё механизмы и сигналы — по ней делаются программа, каналы и экраны"
                                     + (f"; контроллеров несколько — по одной на каждый: plc_spec_new {{project_dir, unit: "
                                        f"{unit_ids[0]}}}" if len(unit_ids) > 1 else "") + ".")
+            got.update(_stage_model(args["project_dir"], got))
             stray = plcstage.extra(args["project_dir"])
             if stray:  # the folders of results hold only results: the engineer opens plc/ and sees the file to take
                 got["extra"] = stray[:30]
@@ -956,6 +1484,7 @@ def _call(name, args):
         if name == "plc_project_build":
             p = plcbuild.load_dir(args["src_dir"])
             io_map = plcgen.load_io_map(args["src_dir"])
+            picked_language = _picked_of_folder(args["src_dir"]).get("language", "").lower()  # read before anything is written
             issues = p.check()
             errors = [i for i in issues if i["level"] == "error"]
             if errors:  # a project that will not compile is not written: the .st is fixed first
@@ -1001,6 +1530,12 @@ def _call(name, args):
                         f"{'…' if len(rep['removed']) > 30 else ''})" if rep["removed"] else "")
                      + (f"; задачи: {', '.join(rep['tasks'])}" if rep["tasks"] else "")
                      + (f"; в OPC UA опубликовано переменных: {rep['opcua']}" if "opcua" in rep else "")]
+            lines += _folder_lines(rep, p)
+            if picked_language in plcstage.LANGUAGES:
+                rep["language"] = _language_split(p, picked_language)
+                said = _language_said(p, rep["language"])
+                if said:
+                    lines.append(f"Язык: {said}.")
             if rep.get("left"):
                 lines.append("В проекте остались объекты, которых нет в папке: " + ", ".join(rep["left"][:40]))
             if rep["skipped"]:
@@ -1146,7 +1681,29 @@ def _call(name, args):
                      f"({', '.join(r['tags']) or '—'}; {r['lines']} строк)" for r in rows]
             return _text("\n".join(lines), data={"examples": rows})
         if name == "plc_refs_show":
-            e = plcrefs.show(args["id"], args.get("library") or "")
+            ref, lib = str(args["id"]).strip(), args.get("library") or ""
+            card_id = plccard.find(ref)
+            if card_id:     # the number of a project: its style card, which needs no library on this PC
+                card = plccard.load(card_id)
+                return _text(plccard.markdown(card), data={
+                    "kind": "card", "id": card["id"], "language": card["language"], "controller": card["controller"],
+                    "blocks": [{k: b[k] for k in ("name", "kind", "kind_source")} for b in card["blocks"]],
+                    "undetermined": plccard.undetermined(card)})
+            proj = plcrefs.project(ref, lib)
+            if proj:        # a project of the library no card was made for: what it holds, by number
+                rows = proj.get("examples") or []
+                lines = [f"Проект-образец {proj['id']}: язык {proj.get('language') or '?'}, контроллер "
+                         f"{proj.get('controller') or '?'}, образцов {len(rows)}. Карточки стиля у него нет — его блоки "
+                         "по видам механизмов не размечены. Текст образца — plc_refs_show с номером образца:"]
+                lines += [f"- {e['id']} · {e['name']} · {e['kind']} · {e['language']} ({', '.join(e['tags']) or '—'}; "
+                          f"{e['lines']} строк)" for e in rows[:PAGE]]
+                if len(rows) > PAGE:
+                    lines.append(f"… и ещё {len(rows) - PAGE}: plc_refs_find {{style: \"{proj['id']}\"}}")
+                return _text("\n".join(lines), data={
+                    "kind": "reference", "id": proj["id"], "language": proj.get("language") or "",
+                    "controller": proj.get("controller") or "",
+                    "examples": [{k: e[k] for k in ("id", "name", "kind", "language", "tags", "lines")} for e in rows[:PAGE]]})
+            e = plcrefs.show(ref, lib)
             return _text(e["text"], data={k: e[k] for k in ("id", "name", "kind", "language", "tags", "project",
                                                              "project_name")})
         if name == "plc_io_map":
@@ -1162,7 +1719,9 @@ def _call(name, args):
             for r in rows:
                 lines.append(f"- {r['name']} — из {r['from'] or '—'}, программ {r['programs']}, классов {r['classes']}, "
                              f"имена {r['case'] or '—'}, суффикс классов {r['class_suffix'] or 'нет'}"
-                             + (f"; {r['note']}" if r["note"] else ""))
+                             + (f"; {r['note']}" if r["note"] else "")
+                             + ("" if r["in_menu"] else " · в меню «Выбор» не попадёт: в имени должны быть только "
+                                f"{plcstyle.NAME_RULE} — сохраните стиль заново под таким именем (plc_style_save)"))
             return _text("\n".join(lines), data={"styles": rows})
         if name == "plc_style_show":
             st = plcstyle.load(args["name"], args.get("folder") or "")
@@ -1215,14 +1774,23 @@ def _call(name, args):
                 head = (f"{cpu['vendor']} {cpu['model']}" if cpu else "процессор не найден") + \
                     f", модулей {len(r['modules'])}" + (f" из {r['limit']} возможных" if r["limit"] is not None else "") + \
                     f"; каналы DI {r['io']['di']}, DO {r['io']['do']}, AI {r['io']['ai']}, AO {r['io']['ao']}"
-                return _text(head + "".join(f"\n✗ {x}" for x in r["problems"]), is_error=not r["ok"] and not cpu,
-                             data=r)
+                said = f"\nПредел модулей — {cpu['limit_source']}" if cpu and cpu.get("limit_source") else ""
+                return _text(head + "".join(f"\n✗ {x}" for x in r["problems"]) + said,
+                             is_error=not r["ok"] and not cpu, data=r)
             v = (args.get("vendor") or "").lower()
             rows = [x for x in hwcat.controllers() if not v or v in (x["vendor"] or "").lower()]
             rows = [{k: x.get(k) for k in ("vendor", "role", "model", "kind", "di", "do", "ai", "ao", "max_modules",
-                                           "max_modules_with_bus_expansion")} for x in rows]
+                                           "max_modules_with_bus_expansion", "limit_source")} for x in rows]
             part, meta = _page(rows, args)
             return _text(_json({"rows": part, **meta}), data={"rows": part, **meta})
+        choice, spec_of_unit = None, ""
+        if name == "plc_check":
+            if not args.get("path") and not args.get("project_dir"):
+                return _text("инструменту plc_check нужны параметры: path — проект ПЛК (файл или папка с файлами .st); либо "
+                             "project_dir — папка проекта (и unit, когда шкафов несколько): тогда проверяется программа "
+                             "шкафа из _work/st и сверяется с его выбором", True)
+            path, choice, spec_of_unit = _checked_program(args)
+            args = {**args, "path": path}
         p = _open(args["path"])
         if name == "plc_info":
             if str(args["path"]).lower().endswith((".project", ".projectarchive")):
@@ -1235,7 +1803,7 @@ def _call(name, args):
             rows = []
             for x in p.pous:
                 d = plcst.parse_declaration(x["declaration"])
-                rows.append({"name": x["name"], "kind": x["kind"], "language": x["language"],
+                rows.append({"name": x["name"], "kind": x["kind"], "language": x["language"], "folder": x["folder"],
                              "lines": len(x["body"].splitlines()),
                              "inputs": sum(1 for v in d["vars"] if v["section"] == "VAR_INPUT"),
                              "outputs": sum(1 for v in d["vars"] if v["section"] == "VAR_OUTPUT"),
@@ -1310,12 +1878,15 @@ def _call(name, args):
                             f"не тот номер node: {len(r['node'])}; не простой тип: {len(r['not_plain'])}")
             return _text(_json(r))
         if name == "plc_check":
-            issues = p.check()
+            issues = p.check() + (_off_choice(p, choice) if choice else []) \
+                + (_kinds_apart(p, spec_of_unit) if spec_of_unit else [])
             levels = {k: sum(1 for i in issues if i["level"] == k) for k in ("error", "warning", "info")}
             order = {"error": 0, "warning": 1, "info": 2}
             issues = sorted(issues, key=lambda i: order.get(i["level"], 3))  # the errors first: they are what stops the build
             part, meta = _page(issues, args)
-            return _text(_json({"summary": levels, **meta, "issues": part}))
+            # named by the project: the answer says which folder was read and what the cabinet was picked to be
+            named = {"path": args["path"], "choice": choice} if choice else {}
+            return _text(_json({"summary": levels, **meta, **named, "issues": part}))
         if name == "plc_style":
             st = p.style()
             md = plcme.style_markdown(st)
@@ -1336,8 +1907,11 @@ def _call(name, args):
             files = plcbuild.write_dir(p, args["out_dir"])
             return _text(f"Записано файлов: {len(files)} → {args['out_dir']}", data={"files": files})
         return _text(f"нет инструмента {name}", True)
+    except plcproj.AbsentDevices as exc:
+        return _text(_absent_said(exc, args), True, {"written": False, "absent_devices": exc.absent,
+                                                     "next": ["plc_units", "plc_spec_check", "plc_generate"]})
     except (plcunits.UnitError, plcme.PlcError, plcproj.ProjectFileError, plcstage.StageError, plcspec.SpecError, plcgen.GenError,
-            plcpackage.PackageError, plcrefs.RefsError) as exc:
+            plcpackage.PackageError, plcrefs.RefsError, plcstyle.StyleError, plccard.CardError) as exc:
         return _text(str(exc), True)
     except KeyError as exc:
         return _text(f"не хватает поля {exc}", True)

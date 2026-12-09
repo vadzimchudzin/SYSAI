@@ -220,6 +220,19 @@
 | TM241CEC24R | 14 | 10 | relay | да | да | 7 (с TM3XTRA1+TM3XREC1 — 14) |
 | TM241CEC24T | 14 | 10 | transistor source | да | да | 7 (с TM3XTRA1+TM3XREC1 — 14) |
 | TM241CEC24U | 14 | 10 | transistor sink | да | да | 7 (с TM3XTRA1+TM3XREC1 — 14) |
+| TM251MESC | 0 | 0 | none | да | да | 7 (с TM3XTRA1+TM3XREC1 — 14) |
+| TM251MESE | 0 | 0 | none | да |  | 7 (с TM3XTRA1+TM3XREC1 — 14) |
+| TM262L01MESE8T | 4 | 4 | transistor | да |  | 7 (с TM3XTRA1+TM3XREC1 — 14) |
+| TM262L10MESE8T | 4 | 4 | transistor | да |  | 7 (с TM3XTRA1+TM3XREC1 — 14) |
+| TM262L20MESE8T | 4 | 4 | transistor | да |  | 7 (с TM3XTRA1+TM3XREC1 — 14) |
+| TM262M05MESS8T | 4 | 4 | transistor | да |  | 7 (с TM3XTRA1+TM3XREC1 — 14) |
+| TM262M15MESS8T | 4 | 4 | transistor | да |  | 7 (с TM3XTRA1+TM3XREC1 — 14) |
+| TM262M25MESS8T | 4 | 4 | transistor | да |  | 7 (с TM3XTRA1+TM3XREC1 — 14) |
+| TM262M35MESS8T | 4 | 4 | transistor | да |  | 7 (с TM3XTRA1+TM3XREC1 — 14) |
+
+**Откуда предел модулей.**
+- M251: каталог Modicon TM3 DIA3ED2140109EN (02.2023), «Local and remote I/O configuration»: 7 модулей локально, 14 с TM3XTRA1 + TM3XREC1 — названы M221, M241, M251 и M262; руководство на M251 не читалось.
+- M262: каталог Modicon TM3 DIA3ED2140109EN (02.2023), «Local and remote I/O configuration»: 7 модулей локально, 14 с TM3XTRA1 + TM3XREC1 — названы M221, M241, M251 и M262; M262 Hardware Guide, «Maximum Hardware Configuration» (справка Machine Expert V1.1): TM262• — 7 модулей TM3 локально, с TM3XREC1 — ещё 7.
 
 | Модуль TM3 | Вид | DI | DO | AI | AO |
 |---|---|---|---|---|---|

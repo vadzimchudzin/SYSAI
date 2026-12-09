@@ -17,6 +17,7 @@ finished project of the same controller is a template: `template()` takes the pr
 """
 import io as _io
 import os
+import re
 import zipfile
 
 import mearchive
@@ -180,9 +181,8 @@ def _save(p: meproject.MEProject, out_file: str, overwrite: bool, sealed=True) -
     return len(data)
 
 
-def _verify(out_file: str, source) -> list:
-    """Read the written file back and compare it with what was asked: the list of differences (empty — all there)."""
-    back = load(out_file)
+def _verify(back, source) -> list:
+    """The written file read back (`back`) against what was asked: the list of differences (empty — all there)."""
     bad = []
     have = {x['name'].lower(): x for x in back.pous}
     for x in source.pous:
@@ -199,7 +199,29 @@ def _verify(out_file: str, source) -> list:
             got = have.get(x['name'].lower())
             if got is None or meproject.MEProject._norm(x['declaration']) != got['declaration']:
                 bad.append(f"нет или отличается текст {kind} {x['name']}")
+    # a file of a subfolder names the folder of its object; a file at the top names none
+    shown = {x['name'].lower(): x.get('folder') or '' for x in back.pous + back.gvls + back.types}
+    for x in source.pous + source.gvls + source.types:
+        want, got = x.get('folder') or '', shown.get(x['name'].lower())
+        if want and got is not None and got.lower() != want.lower():
+            bad.append(f"{x['name']}: в проекте в папке «{got}», а файл лежит в «{want}»" if got else
+                       f"{x['name']}: в проекте вне папок, а файл лежит в «{want}»")
     return bad
+
+
+def shown_in_folders(model) -> dict:
+    """{folder «A/B»: the objects of the program shown in it}. An object outside folders is in no row."""
+    out = {}
+    for x in model.pous + model.gvls + model.types:
+        if x.get('folder'):
+            out.setdefault(x['folder'], []).append(x['name'])
+    return {folder: sorted(out[folder], key=_natural) for folder in sorted(out, key=_natural)}
+
+
+def _read_back(out_file: str, source) -> dict:
+    """The written file as it reads: {'verify': how it differs from what was asked, 'folders': what it shows where}."""
+    back = load(out_file)
+    return {'verify': _verify(back, source), 'folders': shown_in_folders(back)}
 
 
 IO_MODES = ('keep', 'drop_undeclared', 'clear')
@@ -261,8 +283,49 @@ def _clean_io(p: meproject.MEProject, source, mode: str) -> list:
     return [f"{r['device']}.{r['channel']} ← {r['variable']}" for r in rows]
 
 
+class AbsentDevices(ProjectFileError):
+    """The io map puts variables on devices the project does not hold. `absent` — {device: [channels]}."""
+
+    def __init__(self, absent: dict):
+        self.absent = absent
+        super().__init__(absent_text(absent))
+
+
+def _natural(name: str) -> list:
+    """Module_2 before Module_10."""
+    return [int(x) if x.isdigit() else x.lower() for x in re.split(r'(\d+)', name)]
+
+
+def absent_text(absent: dict, limit: int = 12) -> str:
+    """Which devices are not in the project and which channels wait for them — one line for all of them."""
+    parts = [f"{dev}: {', '.join(chs[:limit])}" + (f' … ещё {len(chs) - limit}' if len(chs) > limit else '')
+             for dev, chs in absent.items()]
+    return (f"в проекте нет устройств, на каналы которых карта каналов (io_map.json) ставит переменные: "
+            f"{'; '.join(parts)} — каналов {sum(len(c) for c in absent.values())}")
+
+
+def absent_devices(p: meproject.MEProject, io_map) -> dict:
+    """{device: [channels]} of the io map whose device the project does not hold, in the order of the bus. A project
+    written without them keeps part of the signals off the channels, and building it again changes nothing (owner
+    07.12: 4 variables of 12, the agent rebuilt the cabinet in a circle) — so it is not written at all."""
+    have = set()
+    for n in p.nodes.values():
+        if n.kind == 'device':
+            have.update((n.name.lower(), n.guid))
+    out = {}
+    for c in io_map or []:
+        if str(c['device']).lower() not in have:
+            out.setdefault(str(c['device']), []).append(str(c['channel']))
+    return {dev: sorted(out[dev], key=_natural) for dev in sorted(out, key=_natural)}
+
+
 def _bind(p: meproject.MEProject, io_map) -> dict:
-    """Put the generated variables on the channels. -> {'bound': [...], 'failed': [...]}."""
+    """Put the generated variables on the channels. -> {'bound': [...], 'failed': [...]}. A device the project does
+    not hold stops the build before anything is written (AbsentDevices); a channel a device of the project does not
+    have is reported in `failed` — the device kit may hold a part of the channels of a model."""
+    absent = absent_devices(p, io_map)
+    if absent:
+        raise AbsentDevices(absent)
     bound, failed = [], []
     for c in io_map or []:
         try:
@@ -273,6 +336,24 @@ def _bind(p: meproject.MEProject, io_map) -> dict:
     return {'bound': bound, 'failed': failed}
 
 
+def verify_template_hardware(template_file: str, declared: str) -> None:
+    """Reject a template that cannot be verified against the declared hardware."""
+    if not declared.strip():
+        return
+    import hwcat
+    import plctpl
+    found = hwcat.find_controller(declared)
+    cpu = found.get('cpu')
+    if not cpu or cpu.get('vendor') != 'Schneider Electric' or found['unknown'] or found['problems']:
+        raise ProjectFileError(f'Не удалось сверить заявленный состав шаблона: {declared}')
+    have = plctpl.describe(template_file)
+    expected = [plctpl.model(m['model']) for m in found['modules']]
+    actual = [plctpl.model(m) for m in have['modules']]
+    if (not have['order_known'] or plctpl.model(have['controller']) != plctpl.model(cpu['model'])
+            or actual != expected):
+        raise ProjectFileError(f'Состав шаблона не совпадает: нужно {declared}; найдено {have["controller"]} {actual}')
+
+
 def create(source, template_file: str, out_file: str, overwrite=False, keep_program=False, io_mode='keep',
            io_map=None) -> dict:
     """A new `.project`: the template (controller, modules, libraries, settings) with the program of `source` (the
@@ -281,6 +362,10 @@ def create(source, template_file: str, out_file: str, overwrite=False, keep_prog
     if io_mode not in IO_MODES:
         raise ProjectFileError(f"io: {io_mode} — нужно одно из {', '.join(IO_MODES)}")
     p = open_project(template_file)
+    absent = absent_devices(p, io_map)
+    if absent:
+        raise AbsentDevices(absent)
+    verify_template_hardware(template_file, str(getattr(source, 'controller', '') or ''))
     try:
         rep = p.apply(source, clean=not keep_program)
         rep['io_removed'] = _clean_io(p, source, io_mode)
@@ -290,7 +375,7 @@ def create(source, template_file: str, out_file: str, overwrite=False, keep_prog
     rep['io'] = io_report(p, source)
     rep['bytes'] = _save(p, out_file, overwrite)
     rep['out_file'] = out_file
-    rep['verify'] = _verify(out_file, source)
+    rep.update(_read_back(out_file, source))
     c = p.controller()
     rep['controller'] = c.name if c else ''
     return rep
@@ -309,7 +394,7 @@ def update(file: str, source, out_file: str = '', io_map=None) -> dict:
     rep['io'] = io_report(p, source)
     rep['bytes'] = _save(p, out, True)
     rep['out_file'] = out
-    rep['verify'] = _verify(out, source)
+    rep.update(_read_back(out, source))
     return rep
 
 
