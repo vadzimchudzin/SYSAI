@@ -180,7 +180,7 @@ def _call(name, args):
                 return _text("инструменту hawell_write нужны networks (один блок) или blocks (несколько)", True)
             return _both(hawell.write(args["path"], args.get("networks"), project=args.get("project"),
                                       comments=args.get("comments"), network_comments=args.get("network_comments"),
-                                      overwrite=bool(args.get("overwrite")), blocks=args.get("blocks"),
+                                      overwrite=args.get("overwrite", False), blocks=args.get("blocks"),
                                       controller=args.get("controller")))
         return _text(f"неизвестный инструмент: {name}", True)
     except hawell.HawellError as exc:
