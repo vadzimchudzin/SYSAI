@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import tempfile
 import re
+import unicodedata
 
 import hwcat
 import plcstage
@@ -297,10 +298,17 @@ def _plan(dig, manifest, base, pipeline, answers=None, picks=None):
     found = plcunits.from_digest(dig, answers, source_bound=True)
     rows = found['units']
     ids = _assign_ids(rows, base, pipeline.get('units', []))
-    revision = _token({'sources': manifest, 'evidence': dig['files'], 'answers': answers, 'ide_picks': {uid: p['ide'] for uid, p in picks.items() if 'ide' in p}})
+    revision = _token({'sources': manifest, 'evidence': dig['files'], 'answers': answers})
     questions = list(found['questions'])
     for row in rows:
-        row['revision'] = revision
+        pick = picks.get(row['id'], {})
+        row['revision'] = _token([revision, pick.get('ide', ''), pick.get('ownership')])
+        if mapping := pick.get('ownership'):
+            row.update(cabinet_id=mapping['cabinet_id'], cabinet=mapping['cabinet_id'], line_id=mapping['line_id'])
+            row['evidence']['ownership'] = mapping
+            removed = [q for q in row['intake_questions'] if q.get('accepts_ownership')]
+            row['intake_questions'] = [q for q in row['intake_questions'] if q not in removed]
+            questions = [q for q in questions if q not in removed]
         row.update({k: v for k, v in picks.get(row['id'], {}).items() if k == 'language'})
     if len(rows) <= plcunits.MAX_UNITS and rows:
         plan = plcunits.plan(rows, pipeline.get('order') or 'parallel')
@@ -387,7 +395,7 @@ def clarify(project_dir, unit, snapshot, answers):
     Choose `{"language": "st"}`, `{"ide": "machine_expert"}`, or submit `{"question": key, "answer": ...}`
     for the exact current card. Unsupported questions need corrected documents.
     """
-    if not isinstance(answers, dict) or set(answers) not in ({'language'}, {'ide'}, {'question', 'answer'}):
+    if not isinstance(answers, dict) or set(answers) not in ({'language'}, {'ide'}, {'cabinet_id', 'line_id'}, {'question', 'answer'}):
         raise IntakeError('answers: {"language": "st"} или {"ide": "machine_expert"} или {"question": "ключ карточки", "answer": ...}')
     root = _root(project_dir)
     with plcstage.locked(str(root)):
@@ -410,6 +418,30 @@ def clarify(project_dir, unit, snapshot, answers):
             if not isinstance(ide, str) or ide not in {o['ide'] for o in card.get('ide_options', [])}:
                 raise IntakeError(f'{card["id"]}: среда разработки недоступна для этой конфигурации')
             picks[card['id']] = {**picks.get(card['id'], {}), 'ide': ide}
+        elif 'cabinet_id' in answers:
+            if not (card.get('evidence', {}).get('ownership') or
+                    any(q.get('accepts_ownership') for q in card.get('intake_questions', []))):
+                raise IntakeError('нет открытого вопроса о принадлежности PLC; уточните документы')
+            mapping = {}
+            for field in ('cabinet_id', 'line_id'):
+                value = answers[field]
+                if not isinstance(value, str) or any(unicodedata.category(c).startswith('C') for c in value):
+                    raise IntakeError('шкаф и линия должны быть непустыми строками без управляющих символов')
+                value = ' '.join(unicodedata.normalize('NFKC', value).split())
+                if not 0 < len(value) <= 120:
+                    raise IntakeError('шкаф и линия: от 1 до 120 символов')
+                mapping[field] = value
+            pipe = plcstage.checked(str(root))
+            others = [*before['units'], *pipe['facts'].get('units', [])]
+            if any(r['id'] != card['id'] and unicodedata.normalize('NFKC', r.get('cabinet_id', '')).casefold() ==
+                   mapping['cabinet_id'].casefold() for r in others):
+                raise IntakeError('имя шкафа уже используется другим PLC')
+            for field, evidence in (('cabinet_id', 'cabinet'), ('line_id', 'line')):
+                if card.get('evidence', {}).get(evidence, {}).get('pages') and mapping[field] != card.get(field):
+                    raise IntakeError('подтверждение противоречит явной подписи; уточните документы')
+            provenance = {'kind': 'engineer_confirmation', 'unit': card['id'],
+                          'basis': card['evidence']['controller'], **mapping}
+            picks[card['id']] = {**picks.get(card['id'], {}), 'ownership': provenance}
         else:
             q = next((q for q in card.get('intake_questions', []) if q['key'] == answers['question']), None)
             if q is None:
@@ -439,7 +471,9 @@ def clarify(project_dir, unit, snapshot, answers):
                 raise IntakeError('ответ не подтверждается текущими материалами — уточните документы и начните снова')
             clarifications[q['key']] = answer
             # A bus or cabinet answer changes engineering inputs for this unit.
-            picks.pop(card['id'], None)
+            prior = picks.pop(card['id'], {})
+            if 'ownership' in prior:
+                picks[card['id']] = {'ownership': prior['ownership']}
         pipe = plcstage.checked(str(root))
         state = _plan(before['digest'], before['manifest'], before, pipe['facts'], clarifications, picks)
         _publish(root, pipe, state)

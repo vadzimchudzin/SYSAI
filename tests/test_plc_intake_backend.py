@@ -109,7 +109,7 @@ def test_same_model_refs_are_not_physical_cabinets_and_bus_order_is_local():
     assert [a['controller'], b['controller']] == ['TM241CE40T + TM3DI16 + TM3DQ16TK', 'TM241CE40T + TM3AI4']
     for c in (a, b):
         assert 'cabinet_id' not in c and 'line_id' not in c
-        assert any(q['key'].startswith('ownership:') for q in c['intake_questions'])
+        assert any(q['key'].startswith('physical-ownership:') for q in c['intake_questions'])
     assert not a['evidence']['io']['ai']
     assert b['evidence']['io']['ai'][0]['source']['pages'] == [5]
     assert b['evidence']['io']['ao'][0]['channel'] == 'QW1'
@@ -269,3 +269,26 @@ def test_dotted_slots_require_exact_records_and_review_cannot_swap(tmp_path):
     assert card['evidence']['io']['ai'][0]['association'] == 'printed_table'
     assert not next(u for u in reviewed['units'] if u['controller_ref'] == 'A1')['evidence']['wiring_rows']
     assert plcintake.read(tmp_path) == reviewed
+
+    left = next(u for u in reviewed['units'] if u['controller_ref'] == 'A1')
+    first_map = plcintake.clarify(tmp_path, card['id'], reviewed['snapshot'],
+                                  {'cabinet_id': ' Panel B ', 'line_id': 'Line 2'})
+    mapped = next(u for u in first_map['units'] if u['id'] == card['id'])
+    assert mapped['cabinet_id'] == 'Panel B' and mapped['line_id'] == 'Line 2'
+    assert mapped['evidence']['ownership']['kind'] == 'engineer_confirmation'
+    assert mapped['evidence']['ownership']['basis']['sha256'] == sha
+    assert not mapped['evidence']['cabinet']['pages']
+    assert not any(q.get('accepts_ownership') for q in mapped['intake_questions'])
+    assert mapped['revision'] != card['revision']
+    assert next(u for u in first_map['units'] if u['id'] == left['id']) == left
+    with pytest.raises(plcintake.IntakeError, match='уже используется'):
+        plcintake.clarify(tmp_path, left['id'], first_map['snapshot'],
+                          {'cabinet_id': 'panel b', 'line_id': 'Line 1'})
+    changed = plcintake.clarify(tmp_path, card['id'], first_map['snapshot'],
+                                {'cabinet_id': 'Panel C', 'line_id': 'Line 2'})
+    assert plcintake.read(tmp_path) == changed
+    assert next(u for u in changed['units'] if u['id'] == card['id'])['revision'] != mapped['revision']
+    source.write_bytes(b'changed source')
+    with pytest.raises(plcintake.IntakeError, match='устарел'):
+        plcintake.clarify(tmp_path, card['id'], changed['snapshot'],
+                          {'cabinet_id': 'Panel D', 'line_id': 'Line 2'})

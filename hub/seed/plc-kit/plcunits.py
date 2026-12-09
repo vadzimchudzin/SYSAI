@@ -738,7 +738,7 @@ def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
             if split_refs:
                 if any(a.get('association') == 'candidate' for a in anchors):
                     rules.append(('cpu-binding', 'подтвердите связь позиции PLC с моделью по схеме'))
-                rules.append(('ownership', 'контроллер ' + name + ' найден; подтвердите физический шкаф и линию по источнику'))
+                rules.append(('physical-ownership', 'контроллер ' + name + ' найден; подтвердите физический шкаф и линию по источнику'))
                 all_models = {a['model'] for values in anchored.values() for a in values}
                 if set(cpus) - all_models:
                     rules.append(('controller', 'есть модели без явной привязки к позиционному обозначению'))
@@ -808,14 +808,21 @@ def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
                 u['evidence']['io_candidates'] = [
                     {**r, 'association': 'candidate', 'source': _locator(f, [r['page']])}
                     for r in f.get('channels', []) if r['page'] in candidate_pages]
+                u['evidence']['mechanism_candidates'] = [
+                    {**r, 'association': 'candidate', 'source': _locator(f, set(r.get('sheets', [])) & candidate_pages)}
+                    for r in _scoped(f, candidate_pages)['mechanisms']]
                 u['evidence']['io_candidate_groups'] = {g: [] for g in _IO_GROUPS}
                 for observation in u['evidence']['io_candidates']:
                     u['evidence']['io_candidate_groups'][_io_group(observation)].append(observation)
                 u['evidence']['cabinets_as_drawn'] = cab
                 u['evidence']['unassigned_pages'] = sorted({r['page'] for r in f.get('channels', [])} -
                                                           {r['page'] for s in scoped for r in s[2].get('channels', [])})
+            if not split_refs and len(models) == 1 and not (u.get('cabinet_id') and u.get('line_id')):
+                rules.append(('physical-ownership', 'укажите физический шкаф и линию для этого PLC'))
             u['intake_questions'] = local + [question(kind, src, msg) for kind, msg in rules]
             for q in u['intake_questions']:
+                if q['key'] == key('physical-ownership', src):
+                    q['accepts_ownership'] = True
                 if q['key'] == key('modules', src):
                     refs = f.get('module_references', {}).get(name, []) if split_refs else []
                     if not refs:
