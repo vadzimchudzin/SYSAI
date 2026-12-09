@@ -292,3 +292,33 @@ def test_dotted_slots_require_exact_records_and_review_cannot_swap(tmp_path):
     with pytest.raises(plcintake.IntakeError, match='устарел'):
         plcintake.clarify(tmp_path, card['id'], changed['snapshot'],
                           {'cabinet_id': 'Panel D', 'line_id': 'Line 2'})
+
+
+def test_cpu_candidate_review_requires_exact_model_and_preserves_other_choices(tmp_path):
+    import hashlib
+    source = tmp_path / 'materials' / 'candidate.pdf'
+    source.parent.mkdir()
+    source.write_bytes(b'managed parser test')
+    sha = hashlib.sha256(source.read_bytes()).hexdigest()
+    rel = 'materials/candidate.pdf'
+    work = tmp_path / '_work' / 'drawing'
+    work.mkdir(parents=True)
+    f = {'file': rel, 'sha256': sha, 'parts': {'TM241CE40T': {'pages': [1, 2]}},
+         'controller_anchors': [{'ref': ref, 'model': 'TM241CE40T', 'page': n, 'association': 'candidate'}
+                                for n, ref in enumerate(('A1', 'A2'), 1)]}
+    (work / 'scheme.json').write_text(json.dumps({'version': 2, 'scope': 'materials', 'files': [f], 'errors': [],
+                                                'sources': [{'file': rel, 'sha256': sha}]}))
+    state = plcintake.start(tmp_path, prepared=True)
+    a, b = state['units']
+    state = plcintake.clarify(tmp_path, a['id'], state['snapshot'], {'ide': 'machine_expert'})
+    q = next(q for q in a['intake_questions'] if 'expected_cpu' in q)
+    with pytest.raises(plcintake.IntakeError, match='не совпадает'):
+        plcintake.clarify(tmp_path, a['id'], state['snapshot'], {'question': q['key'], 'answer': 'T60S0T'})
+    assert plcintake.read(tmp_path) == state
+    state = plcintake.clarify(tmp_path, a['id'], state['snapshot'], {'question': q['key'], 'answer': q['expected_cpu']})
+    a_after, b_after = state['units']
+    assert a_after['ide'] == 'machine_expert'
+    assert a_after['evidence']['controller_review']['source']['sha256'] == sha
+    assert any('expected_cpu' in q for q in b_after['intake_questions'])
+    assert b_after['id'] == b['id']
+    assert state['status'] == 'needs_clarification'  # no wiring or physical ownership evidence

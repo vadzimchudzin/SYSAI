@@ -447,7 +447,10 @@ def clarify(project_dir, unit, snapshot, answers):
             if q is None:
                 raise IntakeError('этот вопрос не открыт для данного шкафа')
             answer = answers['answer']
-            if 'expected_models' in q:
+            if 'expected_cpu' in q:
+                if not isinstance(answer, str) or answer != q['expected_cpu']:
+                    raise IntakeError('модель PLC не совпадает с кандидатом на листе схемы')
+            elif 'expected_models' in q:
                 if answer != q['expected_models']:
                     raise IntakeError('порядок моделей противоречит точным позициям на схеме')
             elif 'allowed_models' in q:
@@ -471,9 +474,10 @@ def clarify(project_dir, unit, snapshot, answers):
                 raise IntakeError('ответ не подтверждается текущими материалами — уточните документы и начните снова')
             clarifications[q['key']] = answer
             # A bus or cabinet answer changes engineering inputs for this unit.
-            prior = picks.pop(card['id'], {})
-            if 'ownership' in prior:
-                picks[card['id']] = {'ownership': prior['ownership']}
+            if 'expected_cpu' not in q and 'expected_models' not in q:
+                prior = picks.pop(card['id'], {})
+                if 'ownership' in prior:
+                    picks[card['id']] = {'ownership': prior['ownership']}
         pipe = plcstage.checked(str(root))
         state = _plan(before['digest'], before['manifest'], before, pipe['facts'], clarifications, picks)
         _publish(root, pipe, state)

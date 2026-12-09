@@ -735,9 +735,14 @@ def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
             rules = []
             anchors = anchored.get(name, []) if split_refs else next(iter(anchored.values()), [])
             models = {a['model'] for a in anchors} if split_refs else _cpus(sheet)
+            reviewed_cpu = None
             if split_refs:
                 if any(a.get('association') == 'candidate' for a in anchors):
-                    rules.append(('cpu-binding', 'подтвердите связь позиции PLC с моделью по схеме'))
+                    answer = known.get(key('cpu-binding', src))
+                    if len(models) == 1 and isinstance(answer, str) and answer in models:
+                        reviewed_cpu = answer
+                    else:
+                        rules.append(('cpu-binding', 'подтвердите связь позиции PLC с моделью по схеме'))
                 rules.append(('physical-ownership', 'контроллер ' + name + ' найден; подтвердите физический шкаф и линию по источнику'))
                 all_models = {a['model'] for values in anchored.values() for a in values}
                 if set(cpus) - all_models:
@@ -797,6 +802,9 @@ def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
                 # A title block does not establish the physical line for separately named CPU references.
                 sheet = {**sheet, 'sheets': []}
             _attach(u, sheet, bus, rules, revision, anchors)
+            if reviewed_cpu:
+                u['evidence']['controller_review'] = {'kind': 'engineer_confirmation', 'model': reviewed_cpu,
+                    'ref': name, 'source': u['evidence']['controller']}
             if split_refs:
                 u['evidence']['module_observations'] = [
                     {**r, 'source': _locator(f, [r['page']])} for r in sheet['module_slots']]
@@ -833,6 +841,8 @@ def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
                             {'slot': n, 'models': sorted({c['model'] for r in refs if r['slot'] == n
                                                          for c in r['model_candidates']})}
                             for n in sorted({r['slot'] for r in refs})]
+                if q['key'] == key('cpu-binding', src) and len(models) == 1:
+                    q['expected_cpu'] = next(iter(models))
                 if q['key'] == key('module-review', src):
                     q['expected_models'] = [m['model'] for m in bus]
                 if q['key'] == key('cabinets', src):
