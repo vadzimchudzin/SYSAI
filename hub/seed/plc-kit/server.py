@@ -1555,7 +1555,17 @@ def _call(name, args):
                 if unit:
                     name_of = f"{name_of} · {decided.pop('title', '') or unit}".strip(" ·")
                 decided.pop("title", None)
-                made = plcspec.new(file, name_of, bool(args.get("overwrite")), decided)
+                roots = _spec_roots(args.get("project_dir"), file)
+                managed = [root for root in roots if os.path.lexists(os.path.join(root, plcintake.STATE))]
+                if len(managed) > 1:
+                    raise plcspec.SpecError("назовите одну папку проекта PLC для новой спецификации")
+                root = managed[0] if managed else None
+                inferred = _spec_unit(root, file) if root else ""
+                if root and (inferred and unit and inferred.casefold() != unit.casefold()
+                             or not inferred and os.path.realpath(file) != os.path.join(root, plcspec.FILE)):
+                    raise plcspec.SpecError("путь к спецификации не соответствует выбранному PLC")
+                made = plcspec.new(file, name_of, bool(args.get("overwrite")), decided,
+                                   project_dir=root, unit=inferred or None)
                 head = [f"Спецификация → {file}" + (f" (контроллер {decided['controller']})" if decided.get("controller") else "")
                         + ". Заполните project, expected (счёт по схеме), types, mechanisms, signals и проверьте plc_spec_check."]
                 if made.get("kept"):

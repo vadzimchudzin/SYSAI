@@ -211,27 +211,40 @@ def test_mcp_specs_follow_per_unit_ownership_revision(printed_ownership):
         choice, = question["choices"]
         return choose(state, question, choice["id"])
 
-    def stamped_fixture(state, unit):
-        # A minimal prepared spec; its binding is from the current intake response,
-        # not generated or restamped through the read/check route under test.
-        row = next(row for row in state["units"] if row["id"] == unit)
-        revision = row["evidence"]["mechanism_ownership"]["revision"]
-        reply = _ok(plc("plc_spec_new", unit=unit))
+    def new_spec(state, unit, **kwargs):
+        reply = _ok(plc("plc_spec_new", unit=unit, **kwargs))
         path = Path(reply["file"])
         spec = json.loads(path.read_bytes())
-        path.write_text(json.dumps(dict(spec, source_ownership={"unit": unit, "revision": revision})), encoding="utf-8")
+        row = next(row for row in state["units"] if row["id"] == unit)
+        assert spec["source_ownership"] == {
+            "unit": unit, "revision": row["evidence"]["mechanism_ownership"]["revision"]}
+        assert plc("plc_spec_check", unit=unit).get("isError"), "empty template is not a valid authored spec"
+        ownership = state["mechanism_ownership"]
+        mechanism, = [m for m in ownership["mechanisms"] if m["unit"] == unit]
+        signal, = [s for s in ownership["signals"] if s["unit"] == unit and not s["explicit_reserve"]]
+        spec["mechanisms"] = [{"id": "M1", "type": "fixture", "source_mechanism_id": mechanism["id"],
+                               "in": {signal["role"]: signal["pin"]},
+                               "source_signals": {"in": {signal["role"]: signal["id"]}}}]
+        path.write_text(json.dumps(spec), encoding="utf-8")
         return path
 
+    assert plc("plc_spec_new", unit=first["unit"]).get("isError")
     current = confirm(current, first)
-    first_file = stamped_fixture(current, first["unit"])
+    first_file = new_spec(current, first["unit"])
     first_bytes = first_file.read_bytes()
     assert json.loads(first_bytes)["source_ownership"]["unit"] == first["unit"]
     assert not plc("plc_spec_check", unit=first["unit"]).get("isError")
     current = confirm(current, second)
-    second_file = stamped_fixture(current, second["unit"])
+    second_file = new_spec(current, second["unit"])
     second_bytes = second_file.read_bytes()
     assert not call("plc-kit", "plc_spec_check", file=str(second_file)).get("isError")
     assert plc("plc_spec_check", unit=first["unit"], file=str(second_file)).get("isError")
+    mixed = json.loads(first_bytes)
+    mixed["mechanisms"] = json.loads(second_bytes)["mechanisms"]
+    first_file.write_text(json.dumps(mixed), encoding="utf-8")
+    wrong_rows = plc("plc_spec_check", unit=first["unit"])
+    assert wrong_rows.get("isError") and "подтверждённых источниках" in wrong_rows["content"][0]["text"]
+    first_file.write_bytes(first_bytes)
     current = choose(current, first, None)
     result = plc("plc_spec_check", unit=first["unit"])
     assert result.get("isError") and "неподтверждённые" in result["content"][0]["text"], result
@@ -254,3 +267,6 @@ def test_mcp_specs_follow_per_unit_ownership_revision(printed_ownership):
     assert "spec_" + second["unit"] in stage_data
     assert not plc("plc_spec_check", unit=second["unit"]).get("isError")
     assert (first_file.read_bytes(), second_file.read_bytes()) == (first_bytes, second_bytes)
+    assert new_spec(current, first["unit"], overwrite=True) == first_file
+    assert not plc("plc_spec_check", unit=first["unit"]).get("isError")
+    assert any(p.read_bytes() == first_bytes for p in (first_file.parent / "old").glob("*"))
