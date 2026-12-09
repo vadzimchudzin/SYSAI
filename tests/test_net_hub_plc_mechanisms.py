@@ -1,0 +1,119 @@
+"""Local Hub-to-agent release checks for the PLC mechanism packages."""
+import hashlib
+import json
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+from app.net import access, hub, hub_bundles
+from test_net_sync import core, hubsync, pc  # noqa: F401 — shared connected-agent fixture
+
+TOOL = "plc-mechanisms"
+SKILL = "plc-mechanism-engineering"
+TOOLS = {f"plc_mechanism_{operation}" for operation in ("search", "detail", "review", "applicability")}
+CONTENTS = {
+    TOOL: {"TOOL.md", "server.py", "contracts.py", "catalog.json"},
+    SKILL: {"SKILL.md", "references/review.md"},
+}
+
+
+def test_release_excludes_local_donor_files(tmp_path, monkeypatch):
+    for name in CONTENTS:
+        seed = tmp_path / name
+        shutil.copytree(hub_bundles.ROOT / name, seed)
+        (seed / "source-map.json").write_text('{"fixture": "/private/donors/project.project"}')
+        (seed / "project.project").write_text("private fixture")
+    monkeypatch.setattr(hub_bundles, "ROOT", tmp_path)
+    for name, expected in CONTENTS.items():
+        files = hub.read_zip(hub_bundles.package(name)["blob"])
+        assert set(files) == expected
+        assert all(b"/private/donors/" not in contents for contents in files.values())
+
+
+def test_mechanism_hub_install_remove_and_recover(client, pc, monkeypatch):
+    page = client.get("/hub").text
+    for name, expected in CONTENTS.items():
+        url = f"/hub/bundled/{name}"
+        assert f"{url}.zip" in page and f"{url}/install" in page
+        archive = client.get(f"{url}.zip")
+        assert archive.status_code == 200
+        assert set(hub.read_zip(archive.content)) == expected
+        installed = client.post(url + "/install", follow_redirects=False)
+        assert installed.status_code == 303 and "error=" not in installed.headers["location"]
+    access.set_agent_access(pc["agent_id"], overrides={"mcp": {"sysai": ["*"], TOOL: sorted(TOOLS)}})
+
+    home, profile = pc["home"], pc["profile"]
+    tool_dir = home / "tools" / TOOL
+    skill_dir = home / "hub" / SKILL
+
+    def sync():
+        return core.sync_once(home, transport=pc["send"])
+
+    def config():
+        return yaml.safe_load((profile / "config.yaml").read_text(encoding="utf-8"))
+
+    def verify_install():
+        cfg = config()
+        assert cfg["mcp_servers"][TOOL]["args"] == ["mcp", TOOL]
+        discovered = {doc.parent.name: doc for root in cfg["skills"]["external_dirs"]
+                      for doc in Path(root).glob("*/SKILL.md")}
+        skill = discovered[SKILL]
+        assert skill == skill_dir / "SKILL.md"
+        assert hub.parse_skill_md(skill.read_text(encoding="utf-8"))[0]["name"] == SKILL
+        assert (skill_dir / "references/review.md").is_file()
+
+        meta, _ = hub.parse_skill_md((tool_dir / "TOOL.md").read_text(encoding="utf-8"))
+        spec = hub.tool_spec(meta)
+        command, *args = shlex.split(spec["run"])
+        assert command == "python"
+        pin = {"family": "noria", "variant": "rodina-noria-8", "revision": 1}
+        requests = [("initialize", {"protocolVersion": "2025-06-18"}), ("tools/list", {}),
+                    ("tools/call", {"name": "plc_mechanism_review", "arguments": pin})]
+        result = subprocess.run([sys.executable, "-E", *args], cwd=tool_dir, text=True, check=True,
+                                capture_output=True, timeout=10,
+                                input="".join(json.dumps(dict(jsonrpc="2.0", id=i, method=method, params=params)) + "\n"
+                                              for i, (method, params) in enumerate(requests)))
+        hello, listed, review = [json.loads(line)["result"] for line in result.stdout.splitlines()]
+        assert hello["serverInfo"] == {"name": TOOL, "version": meta["version"]}
+        assert {entry["name"] for entry in listed["tools"]} == set(spec["tools"]) == TOOLS
+        payload = review["structuredContent"]
+        assert payload["contract_status"] == "observed"
+        assert payload["status"] == "needs_clarification" and payload["generation_allowed"] is False
+        assert {check["state"] for check in payload["evidence_checks"]} == {"artifact_unavailable"}
+
+    assert not sync()["errors"]
+    verify_install()
+    for name in CONTENTS:
+        client.post(f"/hub/{name}/retire")
+    removed = sync()
+    assert not removed["errors"] and set(removed["hub"]["removed"]) == set(CONTENTS)
+    assert TOOL not in config()["mcp_servers"]
+    assert not tool_dir.exists() and not skill_dir.exists()
+
+    for name in CONTENTS:
+        client.post(f"/hub/{name}/restore")
+    original = hubsync._download
+
+    def invalid_archive(client, item):
+        if item["name"] == TOOL:
+            invalid = b"not a ZIP"
+
+            class BadDownload:
+                def get_bytes(self, url):
+                    return invalid, {}
+
+            return original(BadDownload(), {**item, "sha256": hashlib.sha256(invalid).hexdigest()})
+        return original(client, item)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hubsync, "_download", invalid_archive)
+        failed = sync()
+        assert failed["hub"]["errors"]
+        assert not tool_dir.exists() and TOOL not in config()["mcp_servers"]
+        assert (skill_dir / "SKILL.md").is_file()
+    assert not sync()["errors"]
+    verify_install()

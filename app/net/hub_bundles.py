@@ -14,6 +14,8 @@ BUNDLES = {
     "ebpro-gui": "EasyBuilder Pro — работа в программе (Windows)",
     "plc-equipment": "Каталог контроллеров и модулей расширения ПЛК — инструмент MCP",
     "plc-equipment-engineering": "Инженерный разбор оборудования ПЛК — умение",
+    "plc-mechanisms": "Библиотека стилей механизмов ПЛК — инструмент MCP",
+    "plc-mechanism-engineering": "Инженерный разбор механизмов ПЛК — умение",
     "plc-kit": "ПЛК Machine Expert (ST) — инструмент MCP",
     "oni-project": "Экраны панели ONI — инструмент MCP",
     "haiwell-happy": "ПЛК Haiwell Happy (.gpc, LD) — инструмент MCP",
@@ -47,21 +49,44 @@ def _pack_plc_equipment(files: dict) -> dict:
     return packed
 
 
+# Explicit release contents: never pick up local evidence maps, donor projects,
+# or test artifacts that happen to live beside these seeds.
+_MECHANISM_FILES = {
+    "plc-mechanisms": (hub.TOOL_DOC, "server.py", "contracts.py", "catalog.json"),
+    "plc-mechanism-engineering": (hub.SKILL_DOC, "references/review.md"),
+}
+
+
+def _mechanism_files(root: Path, names: tuple[str, ...]) -> dict:
+    files = {}
+    for name in names:
+        path = root / name
+        if any(p.is_symlink() for p in (path, *path.parents) if root in p.parents):
+            raise hub.HubError("Ссылки в пакете не допускаются")
+        if not path.is_file():
+            raise hub.HubError(f"Недоступен файл пакета: {name}")
+        files[name] = path.read_bytes()
+    return files
+
+
 def package(name: str):
     if name not in BUNDLES:
         return None
     root = ROOT / name
     if not root.is_dir() or root.is_symlink():
         return None
-    files = {}
-    for path in root.rglob("*"):
-        rel = path.relative_to(root)
-        if any(part.startswith(".") or part == "__pycache__" for part in rel.parts) or path.suffix == ".pyc":
-            continue
-        if path.is_symlink():
-            raise hub.HubError("Ссылки в пакете не допускаются")
-        if path.is_file():
-            files[rel.as_posix()] = path.read_bytes()
+    if name in _MECHANISM_FILES:
+        files = _mechanism_files(root, _MECHANISM_FILES[name])
+    else:
+        files = {}
+        for path in root.rglob("*"):
+            rel = path.relative_to(root)
+            if any(part.startswith(".") or part == "__pycache__" for part in rel.parts) or path.suffix == ".pyc":
+                continue
+            if path.is_symlink():
+                raise hub.HubError("Ссылки в пакете не допускаются")
+            if path.is_file():
+                files[rel.as_posix()] = path.read_bytes()
     if name == "plc-equipment":
         files = _pack_plc_equipment(files)
     files = hub.safe_files(files)
