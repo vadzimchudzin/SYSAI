@@ -109,3 +109,23 @@ inventory byte digest still identifies the exact inventory cited by the pinned
 trace, and the trace's own byte digest remains mandatory. Changed inventory
 content cannot inherit the pin; known native project records stay blocked until
 coverage is independently re-established.
+
+## Когда применять
+
+Для поиска версии контракта механизма, сравнения документированных признаков и
+проверки привязок шкафа, зависимостей и источников. Модуль не утверждает
+контракты, не генерирует PLC-код и не заменяет проверку в среде производителя.
+
+## Как запускать
+
+Из корня репозитория запустите MCP-сервер через stdio:
+`python hub/seed/plc-mechanisms/server.py`. Для чтения донорских наблюдений
+добавьте `--inventory /path/to/inventory.json`. Для проверки закреплённой
+трассировки схемы дополнительно укажите `--scheme-trace /path/to/trace.json`.
+
+## Ошибки
+
+Неверные аргументы инструмента возвращают `isError: true`. Неизвестная версия
+контракта возвращает `needs_clarification`, а выявленный конфликт — `blocked`.
+Если переданный инвентарь или файл трассировки не проходит проверку, сервер
+пишет причину в stderr и завершается с кодом 2.
