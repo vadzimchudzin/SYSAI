@@ -24,6 +24,7 @@ const convExport = require('./lib/export');
 const { storageFiles } = require('./lib/projects');
 const controllerActions = require('./lib/controller-actions');
 const plcGates = require('./lib/plc-gates');
+const { registerPlcProjectHandlers } = require('./lib/plc-project-ipc');
 const { Projects, prompts: projectPrompts, STAGES: projectStages, UNIT_STAGES: projectUnitStages } = require('./lib/projects');
 const shortcuts = require('./lib/shortcuts');
 const { Bridge } = require('./lib/bridge');
@@ -1196,33 +1197,8 @@ function ipc() {
       Object.fromEntries(projectUnitStages.map((key) => [key, stage(key, u.id)]))]));
     return { ...info, controllerCards: controllerActions.controllerCards(info.path, info.pipeline), prompts: { ...pr, stages: Object.fromEntries(projectStages.map(([key]) => [key, stage(key)])), unitStages } };
   });
-  handle('projects:import-plc-verification', async (name) => {
-    const info = await projects.info(String(name || ''));
-    if (info.pipeline.stages.find((s) => s.stage === 'build')?.skipped) throw Error('Проект не включает ПЛК.');
-    const picked = await dialog.showOpenDialog(win, { title: 'Результат проверки ПЛК (JSON)', properties: ['openFile'],
-      filters: [{ name: 'Результат проверки', extensions: ['json'] }] });
-    if (picked.canceled || !picked.filePaths.length) return false;
-    const approval = await dialog.showMessageBox(win, { type: 'warning', title: 'Импорт результата проверки ПЛК',
-      message: `Импортировать результат проверки в проект «${info.name}»?`,
-      detail: 'Импортируйте только проверенный результат с подтверждающими материалами. Это действие не подключается к ПЛК и не загружает программу.',
-      buttons: ['Отмена', 'Импортировать'], defaultId: 0, cancelId: 0 });
-    if (approval.response !== 1) return false;
-    const result = await plcGates.importVerification(HOME, info.path, picked.filePaths[0]);
-    if (result?.error || result?.ok === false) throw Error(String(result.error || 'Результат проверки не принят'));
-    return true;
-  });
-  handle('projects:open-controller', async (name, request) => {
-    const info = await projects.info(String(name || ''));
-    const initial = controllerActions.verifiedOpen(info.path, info.pipeline, request);
-    const exe = await appExe(initial.id);
-    // Selecting an installed IDE can take time. Re-read project and bytes after the dialog.
-    const latest = await projects.info(String(name || ''));
-    const open = controllerActions.verifiedOpen(latest.path, latest.pipeline, request);
-    startApp(exe, [open.file]);
-    const result = { id: open.id, file: open.file, exe, clipboard: false, auto: true };
-    watchCompile(result);
-    return result;
-  });
+  registerPlcProjectHandlers({ handle, projects, dialog, getWindow: () => win, home: HOME,
+    importVerification: plcGates.importVerification, appExe, startApp, watchCompile });
   handle('projects:add', (name, paths) => projects.add(String(name || ''), Array.isArray(paths) ? paths.map(need) : []));
   handle('projects:tidy', (name) => projects.tidy(String(name || '')));
   // the menu of the window: a language or a link of one controller, only what the menu offers (lib/projects.js choose)

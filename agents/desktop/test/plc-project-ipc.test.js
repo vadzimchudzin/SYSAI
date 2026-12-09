@@ -1,0 +1,115 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
+const { execFileSync } = require('node:child_process');
+const { registerPlcProjectHandlers } = require('../lib/plc-project-ipc');
+const { importVerification, readStageGates } = require('../lib/plc-gates');
+const { pipeline } = require('../lib/projects');
+const { controllerCards } = require('../lib/controller-actions');
+
+function setup(options = {}) {
+  const handlers = new Map();
+  const calls = [];
+  const info = () => options.info ? options.info() : { path: '/project', name: 'Local', pipeline: { stages: [{ stage: 'build' }] } };
+  registerPlcProjectHandlers({
+    handle: (key, handler) => handlers.set(key, handler), projects: { info }, home: options.home,
+    getWindow: () => 'window', dialog: {
+      showOpenDialog: async (win, opts) => {
+        calls.push('picker');
+        assert.equal(win, 'window');
+        assert.deepEqual(opts.filters[0].extensions, ['json']);
+        return options.pick?.() || { canceled: false, filePaths: ['/receipt.json'] };
+      },
+      showMessageBox: async (win, opts) => {
+        calls.push('confirm');
+        assert.equal(win, 'window');
+        assert.equal(opts.defaultId, opts.cancelId);
+        return options.confirm?.() || { response: 1 };
+      },
+    },
+    importVerification: (...args) => { calls.push('writer'); return options.writer?.(...args); },
+    appExe: (...args) => { calls.push('ide picker'); return options.appExe?.(...args); },
+    startApp: (...args) => { calls.push('launch'); return options.startApp?.(...args); }, watchCompile: () => calls.push('watch'),
+  });
+  return { calls, invoke: (channel, ...args) => handlers.get(`projects:${channel}`)('Local', ...args) };
+}
+
+test('receipt IPC: canceled picker and declined confirmation do not invoke the writer', async () => {
+  for (const [options, expected] of [
+    [{ pick: () => ({ canceled: true, filePaths: ['/receipt.json'] }) }, ['picker']],
+    [{ pick: () => ({ canceled: false, filePaths: [] }) }, ['picker']],
+    [{ confirm: () => ({ response: 0 }) }, ['picker', 'confirm']],
+  ]) {
+    const { invoke, calls } = setup(options);
+    assert.equal(await invoke('import-plc-verification'), false);
+    assert.deepEqual(calls, expected);
+  }
+});
+
+test('controller IPC: mutation during IDE selection rejects a stale open before the launch callback', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plc-ipc-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const artifact = path.join(root, 'Line.project');
+  fs.writeFileSync(artifact, 'original');
+  fs.writeFileSync(path.join(root, 'pipeline.json'), JSON.stringify({ facts: { scope: 'plc', controller: 'TM241CE40R' } }));
+  const info = () => ({ path: root, pipeline: pipeline(root) });
+  const request = controllerCards(root, info().pipeline)[0].open.controllerRequest;
+  const { invoke, calls } = setup({ info, appExe: () => { fs.writeFileSync(artifact, 'changed'); return 'mocked'; } });
+  await assert.rejects(invoke('open-controller', request), /изменились/);
+  assert.deepEqual(calls, ['ide picker']);
+});
+
+const stageRepo = process.env.SYSAI_STAGE_REPO;
+test('receipt IPC with real stage CLI: isolate units, reject stale hashes and read back a failed result', { skip: !stageRepo }, async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'plc-ipc-stage-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const root = path.join(home, 'Project One');
+  fs.mkdirSync(root);
+  fs.mkdirSync(path.join(home, 'tools'));
+  const kit = path.join(stageRepo, 'hub/seed/plc-kit');
+  fs.symlinkSync(kit, path.join(home, 'tools/plc-kit'), 'junction');
+  execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', [
+    'import sys', 'from pathlib import Path', 'from test_plc_stage_gates import fixtures',
+    'root = Path(sys.argv[1])', '_, files = fixtures(root, 2)',
+    'files[1][3].rename(root / "reviewed.json")',
+  ].join('\n'), root], { env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONPATH: [path.join(stageRepo, 'tests'), kit].join(path.delimiter) } });
+  const receiptFile = path.join(root, 'reviewed.json');
+  const receipt = JSON.parse(fs.readFileSync(receiptFile));
+  const native = path.join(root, receipt.binding.file);
+  const stored = `${native}.plc-verification.json`;
+  const original = fs.readFileSync(native);
+  const sibling = (await readStageGates(home, root)).plc_gates[0].binding.file;
+  const siblingStored = `${path.join(root, sibling)}.plc-verification.json`;
+  const siblingBefore = fs.readFileSync(siblingStored);
+  const info = () => ({ name: 'Local', path: root, pipeline: pipeline(root) });
+  const run = (confirm) => setup({ home, info, writer: importVerification, pick: () => ({ canceled: false, filePaths: [receiptFile] }), confirm });
+  function save(value) { fs.writeFileSync(receiptFile, JSON.stringify(value)); }
+  for (const binding of [{ unit: 'PLC1' }, { sha256: '0'.repeat(64) }]) {
+    save({ ...receipt, binding: { ...receipt.binding, ...binding } });
+    await assert.rejects(run().invoke('import-plc-verification'), /привязки/);
+    assert.equal(fs.existsSync(stored), false);
+    assert.deepEqual(fs.readFileSync(siblingStored), siblingBefore);
+  }
+  save(receipt);
+  await assert.rejects(run(() => { fs.appendFileSync(native, ' changed after picker'); return { response: 1 }; })
+    .invoke('import-plc-verification'), /привязки/);
+  assert.equal(fs.existsSync(stored), false);
+  fs.writeFileSync(native, original);
+  save({ ...receipt, connection: { ...receipt.connection, verdict: 'failed' } });
+  assert.equal(await run().invoke('import-plc-verification'), true, 'failed observation can be recorded');
+  const reopened = await readStageGates(home, root);
+  assert.equal(reopened.plc_ready, false);
+  assert.equal(reopened.hmi_allowed, false);
+  assert.deepEqual(reopened.plc_gates.map((g) => g.ready), [true, false]);
+  assert.equal(JSON.parse(fs.readFileSync(stored)).connection.verdict, 'failed');
+  save(receipt); // Known synthetic external observations, not a result inferred by IPC.
+  assert.equal(await run().invoke('import-plc-verification'), true);
+  const recovered = await readStageGates(home, root);
+  assert.equal(recovered.plc_ready, true);
+  assert.equal(recovered.hmi_allowed, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(stored)), receipt);
+  assert.deepEqual(fs.readFileSync(siblingStored), siblingBefore);
+});
