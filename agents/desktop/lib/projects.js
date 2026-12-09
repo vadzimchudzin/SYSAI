@@ -14,6 +14,7 @@ const crypto = require('node:crypto');
 const buildrecord = require('./buildrecord');
 const equipment = require('./equipment');
 const { verifiedOpen } = require('./controller-actions');
+const { hasIntake } = require('./plc-intake');
 
 const PARTS = ['materials', 'plc', 'hmi', 'docs', '_work'];
 const WORK = '_work';
@@ -551,6 +552,9 @@ class Projects {
     const units = facts && Array.isArray(facts.units) ? facts.units : [];
     const i = units.findIndex((u) => u && typeof u === 'object' && String(u.id).toLowerCase() === String(unit || '').toLowerCase());
     if (i < 0) throw new ProjectsError(`нет контроллера ${unit} в решениях проекта`);
+    if (key === 'language' && facts.scope === 'plc' && hasIntake(dir)) {
+      throw new ProjectsError('Язык выбирается в актуальной карточке разбора ПЛК.');
+    }
     if (key === 'panel' && facts.scope === 'plc') throw new ProjectsError('выбор среды панели не входит в PLC-этап');
     const menu = menuOf(units[i], facts.scope);
     const item = menu[key].find((o) => o.value === value);

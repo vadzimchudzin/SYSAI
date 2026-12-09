@@ -25,6 +25,7 @@ const { storageFiles } = require('./lib/projects');
 const controllerActions = require('./lib/controller-actions');
 const plcGates = require('./lib/plc-gates');
 const { registerPlcProjectHandlers } = require('./lib/plc-project-ipc');
+const { registerPlcIntakeHandlers } = require('./lib/plc-intake');
 const { Projects, prompts: projectPrompts, STAGES: projectStages, UNIT_STAGES: projectUnitStages } = require('./lib/projects');
 const shortcuts = require('./lib/shortcuts');
 const { Bridge } = require('./lib/bridge');
@@ -1177,11 +1178,13 @@ function ipc() {
   });
   // «Проекты»: folders of projects in the person's documents
   const projects = new Projects(projectsRoot());
+  const intakeView = registerPlcIntakeHandlers({ handle, projects, home: HOME });
   handle('projects:list', () => projects.list());
   handle('projects:create', (name, scope) => projects.create(String(name || ''), String(scope || 'full')));
   handle('projects:info', async (name) => {
     const info = await projects.info(String(name || ''));
-    if (!info.pipeline.stages.find((s) => s.stage === 'build')?.skipped) {
+    const intake = await intakeView(info);
+    if (!intake && !info.pipeline.stages.find((s) => s.stage === 'build')?.skipped) {
       try {
         const view = await plcGates.readStageGates(HOME, info.path);
         const { plc_ready, hmi_allowed, plc_gates, next, next_unit } = view;
@@ -1195,7 +1198,7 @@ function ipc() {
     // several controllers: the stages plc, build, hmi are asked for one controller at a time
     const unitStages = Object.fromEntries(((info.pipeline && info.pipeline.units) || []).map((u) => [u.id,
       Object.fromEntries(projectUnitStages.map((key) => [key, stage(key, u.id)]))]));
-    return { ...info, controllerCards: controllerActions.controllerCards(info.path, info.pipeline), prompts: { ...pr, stages: Object.fromEntries(projectStages.map(([key]) => [key, stage(key)])), unitStages } };
+    return { ...info, intake, controllerCards: intake ? [] : controllerActions.controllerCards(info.path, info.pipeline), prompts: { ...pr, stages: Object.fromEntries(projectStages.map(([key]) => [key, stage(key)])), unitStages } };
   });
   registerPlcProjectHandlers({ handle, projects, dialog, getWindow: () => win, home: HOME,
     importVerification: plcGates.importVerification, appExe, startApp, watchCompile });

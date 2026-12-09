@@ -1,0 +1,326 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const { existsSync } = require('node:fs');
+const { execFileSync } = require('node:child_process');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const { Projects } = require('../lib/projects');
+const { registerPlcIntakeHandlers } = require('../lib/plc-intake');
+
+async function setup(t) {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'sysai-intake-'));
+  t.after(() => fs.rm(tmp, { force: true, recursive: true }));
+  const projects = new Projects(path.join(tmp, 'projects'));
+  const home = path.join(tmp, 'install');
+  const handlers = new Map();
+  const intakeView = registerPlcIntakeHandlers({ handle: (name, fn) => handlers.set(name, fn), projects, home });
+  const info = async (name) => { const p = await projects.info(name); return { ...p, intake: await intakeView(p) }; };
+  return { tmp, projects, home, handlers, info, start: handlers.get('projects:intake-start'), clarify: handlers.get('projects:intake-clarify') };
+}
+
+async function material(app, name, basename, body) {
+  const file = path.join(app.tmp, basename);
+  await fs.writeFile(file, body);
+  const results = await app.projects.add(name, [file]);
+  assert.equal(results.length, 1);
+  assert.equal(results[0].error, undefined);
+  return file;
+}
+
+test('intake IPC confines writes, restricts scope and reports an incomplete installation', async (t) => {
+  const a = await setup(t);
+  await a.projects.create('PLConly', 'plc');
+  await a.projects.create('Full', 'full');
+  assert.equal((await a.info('PLConly')).intake.status, 'not_started');
+  assert.equal((await a.info('Full')).intake, null);
+  await assert.rejects(a.start('PLConly'), /Сначала добавьте материалы/);
+  await assert.rejects(a.start('Full'), /Только ПЛК/);
+  await assert.rejects(a.start('../Full'), /нельзя/);
+  await assert.rejects(a.start({ toString: () => 'PLConly' }), /Выберите проект/);
+  assert.throws(() => a.clarify('PLConly', { unit: '--help', snapshot: 'x', answers: { language: 'st' } }), /Карточка изменилась/);
+  const other = path.join(a.tmp, 'outside');
+  await fs.mkdir(other);
+  await fs.symlink(other, path.join(a.projects.root, 'Linked'), 'junction');
+  await assert.rejects(a.start('Linked'), /без ссылки/);
+  const safe = a.projects.dir('PLConly');
+  await fs.rm(path.join(safe, 'materials'), { recursive: true });
+  await fs.symlink(other, path.join(safe, 'materials'), 'junction');
+  await assert.rejects(a.start('PLConly'), /файловыми ссылками/);
+  assert.deepEqual(await fs.readdir(other), []);
+  await fs.unlink(path.join(safe, 'materials'));
+  await material(a, 'PLConly', 'document.txt', 'No claims');
+  await assert.rejects(a.start('PLConly'), /обновите инструменты plc-kit и drawing-kit/);
+  for (const [kit, script] of [['plc-kit', 'plcintake.py'], ['drawing-kit', 'drawkit.py']]) {
+    const dir = path.join(a.home, 'tools', kit);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, script), 'raise AssertionError("should not launch")');
+  }
+  await fs.writeFile(path.join(a.home, 'state.json'), JSON.stringify({ tools: { 'drawing-kit': { python: path.join(a.tmp, 'missing-venv') } } }));
+  await assert.rejects(a.start('PLConly'), /Окружение инструмента drawing-kit недоступно/);
+  assert.equal((await a.info('PLConly')).intake.status, 'not_started');
+  const legacy = await a.projects.create('Already started', 'plc');
+  await fs.writeFile(path.join(legacy.path, 'pipeline.json'), JSON.stringify({ facts: { scope: 'plc', controller: 'TM241CE40T' } }));
+  assert.equal((await a.info('Already started')).intake, null);
+  await assert.rejects(a.start('Already started'), /проект уже начат/);
+});
+
+const kitPath = process.env.SYSAI_INTAKE_TEST_SEED || path.resolve(__dirname, '../../../hub/seed');
+const python = process.env.SYSAI_INTAKE_TEST_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+const browserModule = process.env.SYSAI_INTAKE_TEST_PLAYWRIGHT;
+const backend = existsSync(path.join(kitPath, 'plc-kit', 'plcintake.py'));
+
+// The fixture is an original five-page text PDF, not a mock of the extraction response.
+function pdf(sheets) {
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  const children = [];
+  for (const words of sheets) {
+    const ops = words.map(([x, y, s]) => `1 0 0 1 ${x} ${842 - y} Tm (${s}) Tj`);
+    const stream = ['BT /F1 8 Tf', ...ops, 'ET'].join('\n');
+    objects.push(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1191 842] /Contents ${objects.length} 0 R /Resources << /Font << /F1 3 0 R >> >> >>`);
+    children.push(`${objects.length} 0 R`);
+  }
+  objects[1] = `<< /Type /Pages /Count ${children.length} /Kids [${children.join(' ')}] >>`;
+  let out = '%PDF-1.4\n';
+  const offsets = [];
+  for (const [i, obj] of objects.entries()) { offsets.push(out.length); out += `${i + 1} 0 obj\n${obj}\nendobj\n`; }
+  return out + `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((n) => `${String(n).padStart(10, '0')} 00000 n \n`).join('')}`
+    + `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${out.length}\n%%EOF\n`;
+}
+const sheet = (cabinet, model, input, device, output, drive) => [[900, 790, cabinet], [100, 80, model],
+  [550, 80, 'Electrical equipment installation wiring diagram'], ...(!input ? [] : [[100, 300, input], [100, 250, device]]),
+  ...(!output ? [] : [[220, 560, output], [220, 610, drive], [500, 700, drive.replace('KM', 'M')]])];
+const mixed = [sheet('CABINET 1 LINE 10', 'TM241CE40T', 'I0', '10SQ1', 'Q0', '10KM1'),
+  sheet('CABINET 2 LINE 20', 'T60S0T', 'X0', '20SQ1', 'Y0', '20KM1'),
+  sheet('CABINET 1 LINE 10', 'Module 2 TM3DQ16TK', '', '', 'Q7', '11KM1'),
+  sheet('CABINET 1 LINE 10', 'Module 1 TM3DI16', 'I7', '11SQ1'),
+  sheet('CABINET 2 LINE 20', 'Module 1 H16DI', 'X7', '21SQ1')];
+
+async function installed(t) {
+  const a = await setup(t);
+  const executable = execFileSync(python, ['-c', 'import pypdfium2,sys; print(sys.executable)'], { encoding: 'utf8' }).trim();
+  await fs.mkdir(path.join(a.home, 'tools'), { recursive: true });
+  for (const kit of ['plc-kit', 'drawing-kit']) {
+    await fs.cp(path.join(kitPath, kit), path.join(a.home, 'tools', kit), { recursive: true, dereference: true });
+  }
+  await fs.writeFile(path.join(a.home, 'state.json'), JSON.stringify({ tools: { 'drawing-kit': { python: executable } } }));
+  return a;
+}
+
+test('actual PLC IPC reads sourced modules and I/O, persists isolated choices, rejects old snapshots', { skip: !backend && 'Install the PLC intake seed or set SYSAI_INTAKE_TEST_SEED' }, async (t) => {
+  const a = await installed(t);
+  const name = 'Two cabinets';
+  await a.projects.create(name, 'plc');
+  await material(a, name, 'mixed.pdf', pdf(mixed));
+  const first = await a.start(name);
+  assert.equal(first.status, 'needs_clarification');
+  const [me, hh] = first.units;
+  assert.equal(me.program, 'machine_expert');
+  assert.equal(hh.program, 'haiwell_happy');
+  assert.equal(me.evidence.io.di[0].channel, 'I0');
+  assert.equal(hh.evidence.io.do[0].channel, 'Y0');
+  assert.deepEqual(me.evidence.modules.map((m) => [m.model, m.source.pages]), [['TM3DI16', [4]], ['TM3DQ16TK', [3]]]);
+  assert.ok(me.evidence.mechanisms.length);
+  await assert.rejects(a.clarify(name, { unit: hh.id, snapshot: first.snapshot, answers: { language: 'st' } }), /недоступен/);
+  const chosen = await a.clarify(name, { unit: me.id, snapshot: first.snapshot, answers: { language: 'st' } });
+  assert.equal(chosen.status, 'ready');
+  assert.deepEqual(chosen.units.map((u) => [u.id, u.language]), [[me.id, 'st'], [hh.id, 'ld']]);
+  assert.deepEqual((await a.info(name)).intake, chosen);
+  await assert.rejects(a.projects.choose(name, me.id, 'language', 'ld'), /актуальной карточке/);
+  const source = path.join(a.projects.dir(name), 'materials', 'mixed.pdf');
+  const before = await fs.stat(source);
+  await fs.writeFile(source, pdf([mixed[1], mixed[0], ...mixed.slice(2)]));
+  await fs.utimes(source, before.atime, before.mtime);
+  assert.equal((await a.info(name)).intake.status, 'stale');
+  await assert.rejects(a.clarify(name, { unit: me.id, snapshot: chosen.snapshot, answers: { language: 'ld' } }), /устарел/);
+  assert.deepEqual((await a.start(name)).units.map((u) => [u.id, u.language]), [[hh.id, 'ld'], [me.id, '']]);
+});
+
+async function renderer(t, a) {
+  const { chromium } = require(browserModule);
+  const browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
+  t.after(() => browser.close());
+  const root = path.join(__dirname, '../renderer');
+  const sent = [];
+  const uploads = [];
+  const routes = new Map([...a.handlers, ['info', a.info], ['list', () => a.projects.list()],
+    ['create', (...args) => a.projects.create(...args)], ['add', (...args) => a.projects.add(...args)], ['files', () => uploads.shift() || []]]);
+  const server = http.createServer(async (req, res) => {
+    try {
+      if (req.url === '/ipc' && req.method === 'POST') {
+        const body = [];
+        for await (const part of req) body.push(part);
+        const [method, args] = JSON.parse(Buffer.concat(body).toString());
+        sent.push(method);
+        if (!routes.has(method)) throw Error(`Unexpected RPC ${method}`);
+        const data = await routes.get(method)(...args);
+        res.setHeader('Content-Type', 'application/json');
+        return res.end(JSON.stringify({ data }));
+      }
+      if (req.url === '/') {
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        return res.end(`<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="style.css"><main></main><script type="module">
+          const rpc = (method) => async (...args) => {
+            const r = await fetch('/ipc', { method: 'POST', body: JSON.stringify([method, args]) }); const out = await r.json();
+            if (out.error) throw Error(out.error); return out.data;
+          };
+          window.sysai = { projects: { info: rpc('info'), list: rpc('list'), create: rpc('create'), add: rpc('add'),
+            intakeStart: rpc('projects:intake-start'), intakeClarify: rpc('projects:intake-clarify') }, dialog: { files: rpc('files') },
+            ui: { confirm: async ({ message }) => ({ response: window.confirm(message) ? 1 : 0 }) } };
+          const { ProjectsView } = await import('/js/projects.js');
+          const view = new ProjectsView(); document.querySelector('main').append(view.el); view.start();
+        </script>`);
+      }
+      const file = path.resolve(root, `.${new URL(req.url, 'http://127.0.0.1').pathname}`);
+      if (!file.startsWith(`${root}${path.sep}`)) throw Error('Unexpected static path');
+      const type = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' }[path.extname(file)];
+      if (!type) { res.statusCode = 404; return res.end(); }
+      res.setHeader('Content-Type', type);
+      return res.end(await fs.readFile(file));
+    } catch (err) {
+      res.statusCode = 400;
+      res.end(JSON.stringify({ error: err.message }));
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  return { page, sent, uploads, errors };
+}
+
+async function newPlc(page, name) {
+  await page.getByRole('button', { name: 'Новый проект' }).first().click();
+  await page.getByRole('radio', { name: /Только ПЛК/ }).click();
+  await page.getByPlaceholder(/Название проекта/).fill(name);
+  await page.getByRole('button', { name: 'Создать', exact: true }).click();
+  await page.locator('.pj-intake[data-status="not_started"]').waitFor();
+}
+
+test('rendered upload → start → cards; cancel, repeat labels, stale sources, and missing-data recovery', {
+  skip: (!backend || !browserModule) && 'Set SYSAI_INTAKE_TEST_SEED and SYSAI_INTAKE_TEST_PLAYWRIGHT for local Chromium',
+}, async (t) => {
+  const a = await installed(t);
+  const { page, uploads, sent, errors } = await renderer(t, a);
+  const status = (s) => page.locator(`.pj-intake[data-status="${s}"]`);
+  const card = (id) => page.locator(`[data-unit="${id}"]`);
+  const choose = (id, lang) => card(id).getByRole('button', { name: new RegExp(`^${lang}`) });
+  const hasText = async (locator, pattern) => assert.match(await locator.innerText(), pattern);
+  const fixture = (name, sheets) => fs.writeFile(path.join(a.tmp, name), pdf(sheets)).then(() => path.join(a.tmp, name));
+  const browse = () => page.getByTitle('Добавить файлы в материалы').click();
+  const begin = () => page.getByRole('button', { name: 'Начать', exact: true }).click();
+  await newPlc(page, 'Renderer mixed');
+  assert.equal(await page.getByRole('button', { name: 'Начать', exact: true }).isDisabled(), true);
+  await browse(); // File picker cancelled before adding materials.
+  assert.equal(sent.filter((method) => method === 'add').length, 0);
+  uploads.push([await fixture('mixed.pdf', mixed)]);
+  await browse();
+  await page.getByText('mixed.pdf', { exact: true }).waitFor();
+  await begin();
+  await status('needs_clarification').waitFor();
+  await hasText(card('PLC1'), /Machine Expert/);
+  await hasText(card('PLC2'), /Haiwell Happy/);
+  assert.equal(await choose('PLC2', 'ST').isDisabled(), true);
+  assert.equal(await choose('PLC2', 'LD').getAttribute('aria-pressed'), 'true');
+  await card('PLC1').getByText('Модули · 2', { exact: true }).click();
+  await hasText(card('PLC1').locator('details[open]'), /TM3DI16.*л\. 4/s);
+  await card('PLC2').getByText('DO — дискретные выходы · 1', { exact: true }).click();
+  await hasText(card('PLC2').locator('details[open]'), /Y0.*20KM1/s);
+  await choose('PLC1', 'ST').click();
+  await status('ready').waitFor();
+  const choiceWrites = sent.filter((method) => method === 'projects:intake-clarify').length;
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.dismiss()), choose('PLC1', 'LD').click()]);
+  assert.equal(sent.filter((method) => method === 'projects:intake-clarify').length, choiceWrites);
+  assert.equal(await choose('PLC1', 'ST').getAttribute('aria-pressed'), 'true');
+  await page.getByTitle('К списку проектов').click();
+  await page.getByText('Renderer mixed', { exact: true }).click();
+  await status('ready').waitFor();
+  assert.equal(await choose('PLC1', 'ST').getAttribute('aria-pressed'), 'true');
+  assert.equal(await choose('PLC2', 'LD').getAttribute('aria-pressed'), 'true');
+  const source = path.join(a.projects.dir('Renderer mixed'), 'materials', 'mixed.pdf');
+  await fs.writeFile(source, pdf([mixed[1], mixed[0], ...mixed.slice(2)]));
+  await page.getByTitle('Обновить', { exact: true }).click();
+  await status('stale').waitFor();
+  assert.equal(await page.locator('[data-unit]').count(), 0);
+  await page.getByRole('button', { name: 'Повторить разбор', exact: true }).click();
+  await status('needs_clarification').waitFor();
+  assert.equal(await choose('PLC1', 'ST').getAttribute('aria-pressed'), 'false');
+  assert.equal(await choose('PLC2', 'LD').getAttribute('aria-pressed'), 'true');
+
+  await page.getByTitle('К списку проектов').click();
+  await newPlc(page, 'Renderer repeated');
+  const renamed = mixed[1].map(([x, y, s]) => [x, y, s === 'CABINET 2 LINE 20' ? 'CABINET 1 LINE 10' : s]);
+  uploads.push([await fixture('cabinet-first.pdf', [mixed[0]]), await fixture('cabinet-second.pdf', [renamed])]);
+  await browse();
+  await page.getByText('cabinet-second.pdf', { exact: true }).waitFor();
+  await begin();
+  await status('needs_clarification').waitFor();
+  await hasText(status('needs_clarification'), /имя шкафа повторяется/);
+  assert.equal(await page.locator('[data-unit]').count(), 2);
+  const ids = await page.locator('[data-unit]').evaluateAll((nodes) => nodes.map((n) => n.dataset.unit));
+  assert.equal(new Set(ids).size, 2);
+  await hasText(card(ids[0]), /cabinet-first\.pdf/);
+  await hasText(card(ids[1]), /cabinet-second\.pdf/);
+  await choose(ids[0], 'LD').click();
+  await choose(ids[0], 'LD').and(page.locator('[aria-pressed="true"]')).waitFor();
+  assert.equal(await choose(ids[1], 'LD').getAttribute('aria-pressed'), 'true');
+  await status('needs_clarification').waitFor();
+
+  await page.getByTitle('К списку проектов').click();
+  await newPlc(page, 'Renderer missing');
+  uploads.push([await fixture('no-io.pdf', [sheet('CABINET 1 LINE 10', 'TM241CE40T')])]);
+  await browse();
+  await page.getByText('no-io.pdf', { exact: true }).waitFor();
+  await begin();
+  await status('needs_clarification').waitFor();
+  await hasText(card('PLC1'), /каналы PLC не найдены/);
+  await choose('PLC1', 'LD').click();
+  await choose('PLC1', 'LD').and(page.locator('[aria-pressed="true"]')).waitFor();
+  await status('needs_clarification').waitFor();
+  const replaced = path.join(a.projects.dir('Renderer missing'), 'materials', 'no-io.pdf');
+  await fs.writeFile(replaced, pdf([mixed[0]]));
+  await page.getByTitle('Обновить', { exact: true }).click();
+  await status('stale').waitFor();
+  await page.getByRole('button', { name: 'Повторить разбор', exact: true }).click();
+  await status('needs_clarification').waitFor();
+  await choose('PLC1', 'LD').click();
+  await status('ready').waitFor();
+
+  await page.getByTitle('К списку проектов').click();
+  await newPlc(page, 'Renderer bus');
+  uploads.push([await fixture('unordered-bus.pdf', [mixed[0], sheet('CABINET 1 LINE 10', 'TM3DI16', 'I7', '11SQ1')])]);
+  await browse();
+  await page.getByText('unordered-bus.pdf', { exact: true }).waitFor();
+  await begin();
+  await status('needs_clarification').waitFor();
+  await card('PLC1').getByRole('button', { name: '+ TM3DI16', exact: true }).click();
+  const save = card('PLC1').getByRole('button', { name: 'Сохранить порядок', exact: true });
+  const beforeBus = sent.filter((method) => method === 'projects:intake-clarify').length;
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.dismiss()), save.click()]);
+  assert.equal(sent.filter((method) => method === 'projects:intake-clarify').length, beforeBus);
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.accept()), save.click()]);
+  await card('PLC1').getByText('Модули · 1', { exact: true }).click();
+  await hasText(card('PLC1').locator('details[open]'), /TM3DI16.*Уточнено инженером/s);
+
+  await page.getByTitle('К списку проектов').click();
+  await newPlc(page, 'Renderer missing tool');
+  uploads.push([await fixture('with-cpu.pdf', [mixed[0]])]);
+  await browse();
+  await page.getByText('with-cpu.pdf', { exact: true }).waitFor();
+  const drawingInstall = path.join(a.home, 'tools', 'drawing-kit');
+  await fs.rename(drawingInstall, `${drawingInstall}.not-installed`);
+  await begin();
+  await page.getByRole('alert').filter({ hasText: /обновите инструменты plc-kit и drawing-kit/ }).waitFor();
+  assert.equal(await page.locator('[data-unit]').count(), 0);
+  await fs.rename(`${drawingInstall}.not-installed`, drawingInstall);
+  await begin();
+  await status('needs_clarification').waitFor();
+  assert.equal(await page.getByRole('alert').count(), 0);
+  assert.deepEqual(errors, []);
+});

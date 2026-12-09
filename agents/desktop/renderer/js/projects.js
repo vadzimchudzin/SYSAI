@@ -8,6 +8,7 @@
 import { choiceText } from './autotext.mjs';
 import { h, icon, clear, size, when, basename, kindIcon } from './dom.js';
 import { openMenu, toast } from './ui.js';
+import { choiceTile, intakePanel } from './plc-intake-view.js';
 import { decisions, compileCards, workBeforeDocs, hmiHandoffAllowed, uploadCards, finishCard, pipelineViewStamp, compiledAnswer, stageSaid } from './decisions.mjs';
 
 const api = window.sysai;
@@ -39,6 +40,14 @@ export function plcPicture(m) {
   if (/^TM2[45]\d|^M2[45]\d/i.test(c)) return 'plc-m241';
   if ((m && m.program) === 'haiwell_happy' || /^(T|C|H)\d{2}S/i.test(c) || /haiwell/i.test(c)) return 'plc-haiwell';
   return 'plc';
+}
+
+function unitHeader(m) {
+  return h('div', { class: 'pj-unit-hd' }, h('img', { class: 'pj-plc', src: `img/pick/${plcPicture(m)}.svg`, alt: '' }),
+    h('div', { class: 'pj-unit-tx' }, h('span', { class: 'k', text: m.title || m.cabinet || m.id }),
+      h('b', { text: m.controller || 'Контроллер не подтверждён' }), m.place ? h('span', { class: 'sub', text: m.place }) : null,
+      m.program_title ? h('span', { class: 'pj-prog' }, PROGRAM_IMG[m.program] ? h('img', { src: `img/format-${PROGRAM_IMG[m.program]}.svg`, alt: '' }) : null,
+        h('span', { text: m.program_title })) : null));
 }
 
 // Lookup provenance is informative only; this view never approves hardware or substitutions.
@@ -76,6 +85,8 @@ export class ProjectsView {
     this.started = false;
     this.seq = 0;
     this.stamp = '';
+    this.intakeBusy = new Set();
+    this.intakeErrors = new Map();
     // the agent marks stages and writes files while the person looks: the open project follows it
     setInterval(() => this._watch(), 4000);
   }
@@ -93,7 +104,7 @@ export class ProjectsView {
 
   _stamp(info) {
     const files = [...info.materials, ...info.plc, ...info.hmi, ...info.docs].map((f) => `${f.rel}:${f.size}:${f.mtime}`);
-    return JSON.stringify([pipelineViewStamp(info.pipeline), files, info.work.files, info.work.size,
+    return JSON.stringify([pipelineViewStamp(info.pipeline), info.intake && [info.intake.status, info.intake.snapshot, info.intake.error], files, info.work.files, info.work.size,
       (info.sources || []).map((x) => [x.path, x.role]), (info.dialogs || []).map((d) => [d.id, d.messages]),
       (info.package || []).map((f) => `${f.rel}:${f.size}:${f.mtime}`)]);
   }
@@ -223,19 +234,29 @@ export class ProjectsView {
       h('button', { class: 'icon-btn sm', title: 'Обновить', onclick: () => this.open(info.name) }, icon('refresh', 'sm')),
       h('button', { class: 'icon-btn sm danger', title: 'Удалить проект…', onclick: () => this.remove() }, icon('trash', 'sm')));
     const list = h('div', { class: 'ex-list' });
-    // what will open where and what the person chose: one answer of the main process for the tree, the compilation
-    // card and the where-block. A failure of apps.detect/environment is not silence: the blocks would stay hidden and
-    // the person would read it as «ничего не выбрано» — say it in a toast and in the where-block.
-    const plan = api.apps.plan(info.path, info.pipeline.facts || {}).catch((err) => {
-      toast(`Не удалось определить программы: ${err.message}`, 'err');
-      return { error: err.message || String(err) };
-    });
-    clear(this.el).append(bar, this._pipeline(info), this._menu(info), equipmentCards(info.pipeline?.equipmentCards), this._decisions(info, plan), this._compile(info, plan), this._upload(info), this._where(info, plan),
-      this._openers(info), this._actions(info), list);
+    const intake = info.intake;
+    clear(this.el).append(bar);
+    if (intake) {
+      const error = this.intakeErrors.get(info.name);
+      if (error) this.el.append(h('div', { class: 'ex-msg', role: 'alert', text: error }));
+      this.el.append(intakePanel(intake, {
+        hasMaterials: !!info.materials.length, busy: this.intakeBusy.has(info.name), header: unitHeader,
+        picture: (language) => `img/pick/lang-${language}.svg`,
+        start: () => this._runIntake(info), choose: (unit, answers) => this._runIntake(info, unit, answers),
+      }));
+    } else {
+      const plan = api.apps.plan(info.path, info.pipeline.facts || {}).catch((err) => {
+        toast(`Не удалось определить программы: ${err.message}`, 'err');
+        return { error: err.message || String(err) };
+      });
+      this.el.append(this._pipeline(info), this._menu(info), equipmentCards(info.pipeline?.equipmentCards),
+        this._decisions(info, plan), this._compile(info, plan), this._upload(info), this._where(info, plan), this._openers(info), this._actions(info));
+    }
+    this.el.append(list);
     this._drop(list);
     if (!info.materials.length) {
       list.append(message('Материалов пока нет', 'Перетащите сюда всё, что есть по объекту: ТЗ, схемы, чертежи, таблицы '
-        + 'сигналов, пример руководства — файлы и целые папки. Они скопируются в проект. Потом нажмите «Создать проект».'));
+        + `сигналов, пример руководства — файлы и целые папки. Они скопируются в проект. Потом нажмите «${intake ? 'Начать' : 'Создать проект'}».`));
     }
     // the results first: what the engineer takes to the site — the Machine Expert project, the panel project, the
     // documents; what else lies among them is offered to be moved to _work; the drafts are one folded line
@@ -518,6 +539,36 @@ export class ProjectsView {
   // «Выбор»: the menu of every controller, built by the window from the first pass (plc_units → facts.units choices):
   // the languages its program accepts and the links both devices can do, «рекомендую» on the one to take. What cannot
   // be picked is shown greyed out with the reason (Haiwell Happy — ST), and the main process refuses it too.
+  async _runIntake(info, unit, answers) {
+    const { name } = info;
+    if (this.name !== name || this.intakeBusy.has(name)) return;
+    if ((unit && (unit.language || answers.question)) || (!unit && ['needs_clarification', 'ready'].includes(info.intake.status))) {
+      const title = unit ? 'Подтвердить выбор для шкафа' : 'Повторить разбор';
+      const message = unit ? `${unit.title || unit.cabinet} · ${unit.id}: ${answers.language?.toUpperCase()
+        || (Array.isArray(answers.answer) ? answers.answer.join(' → ') || 'нет модулей' : answers.answer)}`
+        : 'Повторно прочитать материалы проекта?';
+      const { response } = await api.ui.confirm({ kind: 'warning', title, message,
+        buttons: ['Отмена', 'Подтвердить'], defaultId: 0, cancelId: 0 }).catch(() => ({ response: 0 }));
+      if (response !== 1 || this.name !== name || this.info?.intake?.snapshot !== info.intake.snapshot || this.intakeBusy.has(name)) return;
+    }
+    this.intakeBusy.add(name);
+    this.intakeErrors.delete(name);
+    const panel = this.el.querySelector('.pj-intake');
+    if (panel) {
+      panel.querySelector('[role=status]').textContent = unit ? 'Сохраняем выбор…' : 'Читаем документы…';
+      for (const button of panel.querySelectorAll('button')) button.disabled = true;
+    }
+    try {
+      if (unit) await api.projects.intakeClarify(name, { unit: unit.id, snapshot: info.intake.snapshot, answers });
+      else await api.projects.intakeStart(name);
+    } catch (err) {
+      this.intakeErrors.set(name, err.message);
+    } finally {
+      this.intakeBusy.delete(name);
+      if (this.name === name) await this.open(name, true);
+    }
+  }
+
   _menu(info) {
     const menus = (info.pipeline && info.pipeline.menus) || [];
     if (!menus.length) return h('div', { hidden: true });
@@ -564,22 +615,12 @@ export class ProjectsView {
     const picture = (key, o) => (key === 'panel' ? `img/format-${o.value}.svg` : `img/pick/${key === 'language' ? 'lang' : 'link'}-${o.value}.svg`);
     const note = (o) => (o.materials ? `из материалов${o.model ? ` · ${o.model}` : ''}` : PICK_NOTE[o.value] || '');
     const line = (m, key, label) => ((m[key] || []).length ? h('div', { class: 'pj-menu-row' }, h('span', { class: 'k', text: label }),
-      h('div', { class: 'pj-tiles' }, ...m[key].map((o) => h('button', {
-        class: `pj-tile${key === 'panel' ? ' pj-env' : ''}${o.chosen ? ' on' : ''}${o.available ? '' : ' off'}${o.recommended ? ' rec' : ''}`, type: 'button', disabled: !o.available,
-        title: o.available ? (o.chosen ? 'Выбрано' : 'Нажмите — выбрать') : o.unconfirmed ? `Не подтверждено: ${o.why}` : `Нельзя: ${o.why}`,
-        onclick: () => pick(m, key, o),
-      }, h('img', { src: picture(key, o), alt: '' }),
-      h('span', { class: 'nm', text: o.title }), h('span', { class: 'sub', text: o.available ? note(o) : o.why }),
-      o.chosen ? h('i', { class: 'pj-rec ok', text: o.picked === false ? 'из материалов' : 'выбрано' })
-        : o.recommended ? h('i', { class: 'pj-rec', text: 'рекомендую' }) : null)))) : null);
+      h('div', { class: 'pj-tiles' }, ...m[key].map((o) => choiceTile(o, {
+        picture: picture(key, o), note: note(o), panel: key === 'panel', pick: () => pick(m, key, o),
+      })))) : null);
     return h('div', { class: 'pj-menu' }, h('div', { class: 'pj-tree-hd' }, h('span', { text: 'Выбор' }),
       h('span', { text: 'по первому прогону: что умеют контроллер и панель' })),
-    ...menus.map((m) => h('div', { class: 'pj-menu-unit' },
-      h('div', { class: 'pj-unit-hd' }, h('img', { class: 'pj-plc', src: `img/pick/${plcPicture(m)}.svg`, alt: m.controller || 'ПЛК' }),
-        h('div', { class: 'pj-unit-tx' }, h('span', { class: 'k', text: m.title }),
-          h('b', { text: m.controller || 'Контроллер' }), m.place ? h('span', { class: 'sub', text: m.place }) : null,
-          m.program_title ? h('span', { class: 'pj-prog' }, PROGRAM_IMG[m.program] ? h('img', { src: `img/format-${PROGRAM_IMG[m.program]}.svg`, alt: '' }) : null,
-            h('span', { text: m.program_title })) : null)),
+    ...menus.map((m) => h('div', { class: 'pj-menu-unit' }, unitHeader(m),
       line(m, 'language', 'Язык'), line(m, 'link', 'Связь'), styleLine(m), line(m, 'panel', 'Панель'))),
     // «Далее»: выбор уходит агенту в чат проекта фоном, окно остаётся здесь (tellProject, app.js)
     h('div', { class: 'pj-menu-next' }, h('span', { class: 'sub', text: 'Выбрали — передайте агенту: он запишет и продолжит в чате проекта' }),

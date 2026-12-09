@@ -3493,7 +3493,9 @@ test('плашка «Продолжить» в начатом проекте н�
 test('«Выбор» проекта: картинка контроллера и плитки с картинками у языка и связи', async () => {
   const view = fs.readFileSync(path.join(__dirname, '../renderer/js/projects.js'), 'utf8');
   const menu = view.slice(view.indexOf('  _menu(info) {'), view.indexOf('  _upload('));
-  assert.match(menu, /class: 'pj-plc', src: `img\/pick\/\$\{plcPicture\(m\)\}\.svg`/);
+  assert.match(menu, /unitHeader\(m\)/);
+  assert.match(menu, /choiceTile\(o,/);
+  assert.match(view, /class: 'pj-plc', src: `img\/pick\/\$\{plcPicture\(m\)\}\.svg`/);
   assert.match(menu, /img\/pick\/\$\{key === 'language' \? 'lang' : 'link'\}-\$\{o\.value\}\.svg/);
   assert.ok(!/pj-chip/.test(menu), 'текстовые кнопки вернулись');
   const img = path.join(__dirname, '../renderer/img/pick');

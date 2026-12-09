@@ -283,3 +283,9 @@ Desktop equipment card cannot grant package approval. For package checks, instal
 the packaged `plc-equipment` MCP beside `plc-kit` and configure the operator review
 bundle as described in `hub/seed/plc-kit/EQUIPMENT-GATE.md`. Desktop does not
 install this dependency.
+
+### Первичный разбор документов ПЛК
+
+В новом проекте «Только ПЛК» добавьте исходные документы и нажмите «Начать». Разбор выполняется локально установленными `plc-kit` и `drawing-kit` (для PDF используется окружение drawing-kit). Карточка разделяет сведения из источников, вопросы и доступные языки; вывод разбора не является допуском к оборудованию или подтверждением готовности программы. При изменении материалов нужно повторить разбор. Ранее начатые проекты остаются в прежнем режиме.
+
+Проверки: `node --test agents/desktop/test/plc-intake.test.js`. Для вызова настоящего Python-бэкенда нужны оба инструмента под `hub/seed` (или каталог `SYSAI_INTAKE_TEST_SEED`) и Python с `pypdfium2` (`SYSAI_INTAKE_TEST_PYTHON` переопределяет команду). Для проверки отрисовки в Chromium передайте `SYSAI_INTAKE_TEST_PLAYWRIGHT` — путь к локальному модулю `playwright` с установленным Chromium. Браузерная проверка подключает настоящий рендерер к Desktop-обработчикам через локальный тестовый мост, не запускает Electron и не требует облачных сервисов.
