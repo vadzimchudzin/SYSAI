@@ -1,7 +1,8 @@
 """Package the Hub tool and use the installed wrapper with real signed permissions."""
-import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 
 import pytest
@@ -16,7 +17,7 @@ INTAKE = {"plc_intake_start", "plc_intake_read", "plc_intake_clarify"}
 @pytest.fixture
 def installed(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "agents" / "sync"))
-    from sysai_agent import fsutil, hubsync, mcpwrap
+    from sysai_agent import fsutil, hubsync
 
     monkeypatch.setattr(hub_bundles, "ROOT", ROOT / "hub" / "seed")
     home = tmp_path / "agent"
@@ -50,10 +51,14 @@ def installed(tmp_path, monkeypatch):
     def exchange(*requests, kit="plc-kit"):
         messages = [{"jsonrpc": "2.0", "id": i, "method": method, "params": params}
                     for i, (method, params) in enumerate(requests, 1)]
-        tx = io.BytesIO("".join(json.dumps(m) + "\n" for m in messages).encode("utf-8"))
-        rx = io.BytesIO()
-        assert mcpwrap.serve(kit, home, stdin=tx, stdout=rx) == 0
-        replies = {msg["id"]: msg for msg in map(json.loads, rx.getvalue().splitlines())}
+        env = {**os.environ, "PYTHONPATH": str(ROOT / "agents" / "sync")}
+        proc = subprocess.run(
+            [sys.executable, "-m", "sysai_agent", "--home", str(home), "mcp", kit],
+            input="".join(json.dumps(m) + "\n" for m in messages),
+            capture_output=True, encoding="utf-8", timeout=45, env=env,
+        )
+        assert proc.returncode == 0, proc.stderr
+        replies = {msg["id"]: msg for msg in map(json.loads, proc.stdout.splitlines())}
         assert set(replies) == set(range(1, len(requests) + 1)), replies
         return [replies[i]["result"] for i in sorted(replies)]
 
