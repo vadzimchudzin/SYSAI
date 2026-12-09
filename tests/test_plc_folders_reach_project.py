@@ -338,4 +338,3 @@ def test_the_generator_takes_no_block_from_a_folder_that_is_not_the_program(tmp_
         (out / folder / "project.json").write_text("{}", encoding="utf-8")
     with pytest.raises(plcgen.GenError, match="блок Fan_class .* не найден"):
         plcgen.generate(str(file), str(out))
-
