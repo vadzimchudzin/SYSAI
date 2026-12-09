@@ -95,7 +95,11 @@ INTAKE_ANSWERS = {
         {"properties": {"cabinet_id": {"type": "string", "minLength": 1, "maxLength": 120},
                         "line_id": {"type": "string", "minLength": 1, "maxLength": 120}},
          "required": ["cabinet_id", "line_id"], "additionalProperties": False},
-        {"properties": {"question": {"type": "string", "minLength": 1},
+        {"properties": {"question": {"type": "string", "pattern": "^cpu-binding:"},
+                        "answer": {"type": "string", "minLength": 1,
+                                   "description": "Точная модель из expected_cpu открытого вопроса карточки"}},
+         "required": ["question", "answer"], "additionalProperties": False},
+        {"properties": {"question": {"type": "string", "minLength": 1, "not": {"pattern": "^cpu-binding:"}},
                         "answer": {"type": ["array", "integer"], "items": {"type": "string"}}},
          "required": ["question", "answer"], "additionalProperties": False},
     ],
@@ -1202,9 +1206,13 @@ def _call_intake(name, args):
         if "cabinet_id" in answer and any(not isinstance(v, str) or not v.strip() for v in answer.values()):
             return _text("В answers.cabinet_id и answers.line_id нужны непустые строки.", True)
         if "question" in answer:
-            value = answer["answer"]
-            if (not isinstance(answer["question"], str) or not answer["question"].strip()
-                    or not (type(value) is int or (isinstance(value, list) and all(isinstance(x, str) for x in value)))):
+            question, value = answer["question"], answer["answer"]
+            if not isinstance(question, str) or not question.strip():
+                return _text("В answers нужны ключ открытого вопроса и допустимый ответ из карточки.", True)
+            # The backend validates the open key and exact expected_cpu atomically against the snapshot.
+            valid = (isinstance(value, str) and bool(value.strip()) if question.startswith("cpu-binding:") else
+                     type(value) is int or (isinstance(value, list) and all(isinstance(x, str) for x in value)))
+            if not valid:
                 return _text("В answers нужны ключ открытого вопроса и допустимый ответ из карточки.", True)
     import plcintake  # server startup/listing does not load the intake implementation
 

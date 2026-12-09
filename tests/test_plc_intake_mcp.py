@@ -172,6 +172,59 @@ class IntakeMcpTests(unittest.TestCase):
         for ref in result["references"]:
             self.assertEqual(ref["source"]["sha256"], sha)
 
+    def test_cpu_review_two_cards_ready_and_persisted(self):
+        # Simulate the managed drawing parser's output at its file boundary. All intake
+        # operations below use independent stdio MCP sessions and the real source digest.
+        source = self.pdf([self.sheet(1, "TM241CE40T"), self.sheet(2, "T60S0T")])
+        sha = hashlib.sha256(source.read_bytes()).hexdigest()
+        rel = source.relative_to(self.project).as_posix()
+        candidates = [("A1", "TM241CE40T", "TM3DI16", "I0", "machine_expert", "st"),
+                      ("A2", "T60S0T", "H16DI", "X0", "haiwell_happy", "ld")]
+        digest = {"file": rel, "sha256": sha, "parts": {}, "controller_anchors": [],
+                  "module_slots": [], "wiring_rows": []}
+        for page, (ref, cpu, module, channel, _, _) in enumerate(candidates, 1):
+            digest["parts"][cpu] = {"pages": [page]}
+            digest["controller_anchors"].append({"ref": ref, "model": cpu, "page": page,
+                                                  "association": "candidate", "x": 80, "y": 80})
+            digest["module_slots"].append({"owner": ref, "slot": 1, "model": module, "page": page,
+                                           "x": 100, "y": 200, "literal": f"{ref}.1 {module}"})
+            digest["wiring_rows"].append({"owner": ref, "page": page, "channel": channel,
+                                           "x": 100, "y": 400, "device": f"{page}0SQ1", "pin": "1"})
+        index = self.project / "_work/drawing/scheme.json"
+        index.parent.mkdir(parents=True)
+        index.write_text(json.dumps({"version": 2, "scope": "materials", "files": [digest], "errors": [],
+                                     "sources": [{"file": rel, "sha256": sha}]}), encoding="utf-8")
+        state = self.payload(self.plc("start"))
+        self.assertEqual(state["status"], "needs_clarification")
+        a, b = state["units"]
+        self.assertEqual([u["controller_ref"] for u in (a, b)], ["A1", "A2"])
+        q = next(q for q in a["intake_questions"] if "expected_cpu" in q)
+        self.tool_error(self.plc("clarify", unit=a["id"], snapshot=state["snapshot"],
+                                 answers={"question": q["key"], "answer": "T60S0T"}), "не совпадает")
+        self.tool_error(self.plc("clarify", unit=b["id"], snapshot=state["snapshot"],
+                                 answers={"question": q["key"], "answer": q["expected_cpu"]}), "не открыт")
+        self.tool_error(self.plc("clarify", unit=a["id"], snapshot=state["snapshot"],
+                                 answers={"question": "controller:forged", "answer": "TM241CE40T"}),
+                        "допустимый ответ")
+        self.assertEqual(self.payload(self.plc("read")), state)
+        for page, (ref, cpu, module, _, ide, language) in enumerate(candidates, 1):
+            unit = next(u for u in state["units"] if u["controller_ref"] == ref)
+            q = next(q for q in unit["intake_questions"] if "expected_cpu" in q)
+            self.assertEqual(q["expected_cpu"], cpu)
+            bus = next(q for q in unit["intake_questions"] if "expected_models" in q)
+            self.assertEqual(bus["expected_models"], [module])
+            for answer in ({"ide": ide}, {"language": language},
+                           {"question": q["key"], "answer": cpu},
+                           {"question": bus["key"], "answer": [module]},
+                           {"cabinet_id": f"Panel {page}", "line_id": f"Line {page}"}):
+                state = self.payload(self.plc("clarify", unit=unit["id"], snapshot=state["snapshot"], answers=answer))
+        self.assertEqual((state["status"], state["questions"], state["problems"]), ("ready", [], []))
+        for card, (_, _, _, _, ide, language) in zip(state["units"], candidates, strict=True):
+            self.assertEqual((card["status"], card["ide"], card["language"]), ("ready", ide, language))
+            self.assertEqual(card["evidence"]["controller_review"]["source"]["sha256"], sha)
+        self.assertEqual(self.payload(self.plc("read")), state)
+        self.assertEqual(self.payload(self.plc("start")), state)
+
     def test_engineer_ownership_answers_persist_and_reset_on_source_change(self):
         source = self.pdf([self.sheet(1, "A1 TM241CE40T")[1:]])
         source = source.rename(self.materials / "first.pdf")
