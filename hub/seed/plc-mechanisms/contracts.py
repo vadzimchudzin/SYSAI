@@ -7,6 +7,7 @@ import re
 
 HERE = Path(__file__).resolve().parent
 ID = {'type': 'string', 'pattern': r'^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'}
+INSTANCE_ID = {'type': 'string', 'pattern': r'^[A-Za-z0-9][A-Za-z0-9_.:\[\]-]{0,255}$'}
 TEXT = {'type': 'string', 'minLength': 1}
 REV = {'type': 'integer', 'minimum': 1}
 HASH = {'type': 'string', 'pattern': '^[a-f0-9]{64}$'}
@@ -55,6 +56,7 @@ EDGE = obj(dict(**SCOPE, dependency=ID, instance_id=ID, relationship=TEXT))
 SCHEMAS = {
     'search': obj(dict(family=ID, variant=ID, features=arr(FEATURE)), ['family', 'features']),
     'detail': obj(KEY), 'review': obj(KEY),
+    'observation': obj(dict(project_id=ID, mechanism_id=INSTANCE_ID)),
     'applicability': obj(dict(**KEY, **SCOPE, instance_id=ID, environment=enum('Machine Expert', 'Haiwell Happy'),
                               language=enum('LD', 'ST'), features=arr(FEATURE), bindings=arr(BINDING),
                               dependencies=arr(EDGE))),
@@ -135,7 +137,8 @@ def feature_diff(contract, requested):
 
 
 class Catalog:
-    def __init__(self, contracts=None, *, source_files=None, inventory=None, scheme_trace=None, behavior_evidence=None):
+    def __init__(self, contracts=None, *, source_files=None, inventory=None, scheme_trace=None, behavior_evidence=None,
+                 deep_evidence_registry=None):
         """source_files: trusted operator mapping from inventory source ID to local immutable artifact path."""
         if contracts is None:
             bundle = json.loads((HERE / 'catalog.json').read_text(encoding='utf-8'))
@@ -182,6 +185,11 @@ class Catalog:
                 raise ValueError('Behavior evidence requires one matching observed Noria_class record')
             linked[0]['behavior_evidence'] = behavior
         self._source_files = {i: Path(p) for i, p in (source_files or {}).items()}
+        self._deep_instances, self._deep_links = {}, {}
+        if deep_evidence_registry is not None:
+            from deep_evidence import load_deep_registry
+            self._deep_instances, self._deep_links, donors = load_deep_registry(deep_evidence_registry, self._inventory)
+            contracts = [*contracts, *donors]
         for contract in deepcopy(contracts):
             validate(contract, CONTRACT)
             for section, field in [('roles', 'id'), ('features', 'id'), ('dependencies', 'id')]:
@@ -189,6 +197,12 @@ class Catalog:
             if key(contract) in self._contracts:
                 raise ValueError('duplicate contract revision')
             self._contracts[key(contract)] = contract
+
+    def _observation(self, args):
+        observed = self._deep_instances.get((args['project_id'], args['mechanism_id']))
+        if observed is None:
+            return {'status': 'unknown_instance', 'generation_allowed': False}
+        return deepcopy(observed)
 
     def call(self, operation, args):
         validate(args, SCHEMAS[operation])
@@ -222,7 +236,11 @@ class Catalog:
                 **self._observations(args)}
 
     def _observations(self, args):
-        return {k: deepcopy(v) for k, v in self._inventory.get(key(args), {}).items() if k != 'contract'}
+        revision = key(args)
+        result = {k: deepcopy(v) for k, v in self._inventory.get(revision, {}).items() if k != 'contract'}
+        if revision in self._deep_links:
+            result['deep_behavior_evidence'] = deepcopy(self._deep_links[revision])
+        return result
 
     def _review(self, args):
         row = self._contracts.get(key(args))

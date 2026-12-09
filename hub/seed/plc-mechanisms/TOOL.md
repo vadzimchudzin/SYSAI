@@ -5,7 +5,7 @@ description: Read-only PLC mechanism contracts with exact variant and revision s
 version: 1.0.0
 run: python server.py
 platform: any
-tools: plc_mechanism_search, plc_mechanism_detail, plc_mechanism_review, plc_mechanism_applicability
+tools: plc_mechanism_search, plc_mechanism_detail, plc_mechanism_review, plc_mechanism_applicability, plc_mechanism_observation
 requires: python>=3.11
 ---
 # PLC mechanism style library
@@ -137,3 +137,31 @@ checks native and extract hashes and ST literals against the extract. Other
 locators are pinned producer observations, not independently resolved. Rules
 retain their source observations separately from inferences. This does not
 satisfy a coverage, safety, approval, compilation or generation gate.
+
+## Private deep PLC observations
+
+Start `server.py --deep-evidence-registry "$REGISTRY"` with a trusted local
+operator registry. The registry and native sources are not shipped. Each
+`projects` entry contains `project_id`, `path`, `sha256` (artifact bytes), and
+`source_paths` (an exact source ID to absolute local path map). The artifact
+must follow `deep-evidence.schema.json`. Publication requires matching artifact
+and source bytes. Metadata paths in artifact `sources` are not used or returned.
+Do not include sensitive data or full source in returned mechanism payloads.
+
+Use `plc_mechanism_observation {project_id, mechanism_id}` for an exact instance.
+No family fallback is attempted. Additional mechanism metadata, ordered rules,
+locators, evidence kinds, and gaps remain producer observations. Matching hashes
+are not validation of an instruction decoder, evidence literal, task execution,
+physical signals, applicability, or engineering intent.
+
+Set `links: []` if legacy inventory links are not needed. Optional `donors`
+entries pin `family`, `variant`, `revision`, `project_id`, `mechanism_id`,
+`source_family` (exact artifact label), `source_sha256`, `artifact_sha256`, and `source_locator_sha256`. The locator hash
+is SHA-256 of its canonical JSON (sorted keys, ASCII escapes, no whitespace).
+They add separate observed revisions, without inferring any contract fields.
+The optional legacy inventory links instead contain `family`, `variant`,
+`revision`, `project_id`, `mechanism_id`, `source_sha256`, `source_locator_sha256`,
+`inventory_locator`, and `inventory_content_sha256`. They require a matching
+existing exact inventory observation. The legacy `--behavior-evidence` snapshot
+and drawing gates are unchanged. All these are startup snapshots; restart to
+load a new explicitly pinned revision.

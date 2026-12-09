@@ -9,6 +9,7 @@ from contracts import Catalog, SCHEMAS
 PREFIX = 'plc_mechanism_'
 DESCRIPTIONS = {
     'search': 'Compare documented features without selecting a substitute variant.',
+    'observation': 'Read an exact project and mechanism source instance. Evidence is unqualified.',
     'detail': 'Read an exact family, variant and revision.',
     'review': 'Inspect evidence and review readiness without approving a contract.',
     'applicability': 'Check scoped signal bindings, dependencies and contract readiness without generating code.',
@@ -60,6 +61,7 @@ def main():
     parser.add_argument('--inventory', type=Path, help='Trusted operator source inventory v1.0.0')
     parser.add_argument('--scheme-trace', type=Path, help='Operator visual trace pinned to --inventory')
     parser.add_argument('--behavior-evidence', type=Path, help='Operator-provisioned pinned behavior observation')
+    parser.add_argument('--deep-evidence-registry', type=Path, help='Operator registry pinning private project evidence')
     options = parser.parse_args()
     try:
         sources = json.loads(options.source_map.read_text(encoding='utf-8')) if options.source_map else {}
@@ -67,7 +69,8 @@ def main():
                                                 for p in sources.values()):
             raise ValueError('Expected a source ID to absolute artifact path mapping')
         catalog = Catalog(source_files=sources, inventory=options.inventory, scheme_trace=options.scheme_trace,
-                          behavior_evidence=options.behavior_evidence)
+                          behavior_evidence=options.behavior_evidence,
+                          deep_evidence_registry=options.deep_evidence_registry)
     except (OSError, ValueError) as exc:
         parser.exit(2, f'Cannot load mechanism catalog: {exc}\n')
     for line in sys.stdin:
