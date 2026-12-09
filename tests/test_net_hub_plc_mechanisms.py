@@ -1,6 +1,7 @@
 """Local Hub-to-agent release checks for the PLC mechanism packages."""
 import hashlib
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -16,7 +17,7 @@ TOOL = "plc-mechanisms"
 SKILL = "plc-mechanism-engineering"
 TOOLS = {f"plc_mechanism_{operation}" for operation in ("search", "detail", "review", "applicability")}
 CONTENTS = {
-    TOOL: {"TOOL.md", "server.py", "contracts.py", "inventory.py", "catalog.json"},
+    TOOL: {"TOOL.md", "server.py", "contracts.py", "inventory.py", "scheme.py", "scheme-coverage.json", "catalog.json"},
     SKILL: {"SKILL.md", "references/review.md"},
 }
 
@@ -184,9 +185,9 @@ def test_binding_kit_uses_hub_installed_sibling(client, pc, tmp_path):
     program.mkdir()
     (program / "IO.st").write_text("VAR_GLOBAL\n Sensor AT %IX1.0 : BOOL;\nEND_VAR\n")
 
-    def call(*requests):
+    def call(*requests, env=None):
         proc = subprocess.run([sys.executable, "-E", *args], cwd=installed, text=True, check=True,
-                              timeout=15, capture_output=True,
+                              timeout=15, capture_output=True, env=env,
                               input="".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n"
                                             for i, (m, p) in enumerate(requests)))
         return [json.loads(line)["result"] for line in proc.stdout.splitlines()]
@@ -205,10 +206,40 @@ def test_binding_kit_uses_hub_installed_sibling(client, pc, tmp_path):
                              capture_output=True, check=True, timeout=10)
     catalog_tools = {row["name"] for row in json.loads(catalog.stdout)["result"]["tools"]}
     assert catalog_tools == TOOLS and not names.intersection(catalog_tools)
-    assert not reviewed.get("isError") and not saved.get("isError")
+    assert not reviewed.get("isError") and saved["isError"]
     payload = json.loads(reviewed["content"][0]["text"])
     assert payload["instances"][0]["contract_sha256"] and not payload["generation_allowed"]
-    assert not json.loads(output.read_text())["review"]["generation_allowed"]
+    assert payload["status"] == "blocked"
+    assert any(issue["code"] == "project_evidence_unverified" for issue in payload["issues"])
+    assert saved["structuredContent"] == payload and not output.exists()
+
+    inventory = os.environ.get("SYSAI_MECHANISM_INVENTORY_TEST")
+    trace = os.environ.get("SYSAI_MECHANISM_SCHEME_TEST")
+    if inventory and trace:
+        evidence_map = tmp_path / "operator-map.json"
+        evidence_map.write_text("{}")
+        evidence_env = {**os.environ, "SYSAI_PLC_MECHANISM_PROJECT_ID": plan["project_id"],
+                        "SYSAI_PLC_MECHANISM_INVENTORY": inventory, "SYSAI_PLC_MECHANISM_SCHEME_TRACE": trace,
+                        "SYSAI_PLC_MECHANISM_SOURCE_MAP": str(evidence_map)}
+        search = json.dumps(dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(
+            name="plc_mechanism_search", arguments=dict(family="noria", features=[])))) + "\n"
+        result = subprocess.run([sys.executable, "-E", "server.py", "--inventory", inventory,
+                                 "--scheme-trace", trace, "--source-map", str(evidence_map)], cwd=sibling,
+                                input=search, text=True, capture_output=True, check=True, timeout=15)
+        candidates = json.loads(result.stdout)["result"]["structuredContent"]["candidates"]
+        entry = next(row for row in candidates if row["title"].startswith("Noria_class "))
+        plan["instances"][0]["contract"] = {key: entry[key] for key in ("family", "variant", "revision")}
+        result, refusal = call(tool_request(review, plan=plan), tool_request(save, plan=plan, out_file=str(output)),
+                               env=evidence_env)
+        evidence = result["structuredContent"]
+        row, = evidence["instances"]
+        assert row["inventory_sha256"] == hashlib.sha256(Path(inventory).read_bytes()).hexdigest()
+        assert row["scheme_trace_sha256"] == hashlib.sha256(Path(trace).read_bytes()).hexdigest()
+        assert evidence["status"] == "blocked" and not evidence["generation_allowed"]
+        for channel in ("I16", "I17"):
+            assert any(issue["code"] == "contract_blocker" and channel in issue["message"]
+                       for issue in evidence["issues"])
+        assert refusal["isError"] and refusal["structuredContent"] == evidence and not output.exists()
 
     client.post(f"/hub/{TOOL}/retire")
     assert not core.sync_once(home, transport=pc["send"])["errors"]
