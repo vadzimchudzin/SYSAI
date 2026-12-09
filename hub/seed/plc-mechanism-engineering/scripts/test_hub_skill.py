@@ -33,7 +33,7 @@ def test_local_hub_skill_discovery_and_links(client, net_agent):
             assert target in files, (source, url)
             if fragment:
                 assert f'id="{fragment}"' in files[target].decode('utf-8'), (source, url)
-    assert links >= 3
+    assert links >= 4
 
     def discover():
         response = client.get('/agents/api/hub/manifest', headers=net_agent['headers'])
