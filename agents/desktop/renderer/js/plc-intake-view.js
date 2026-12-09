@@ -4,12 +4,28 @@ export function choiceTile(o, { picture, note, pick, panel = false, locked = fal
   return h('button', {
     class: `pj-tile${panel ? ' pj-env' : ''}${o.chosen ? ' on' : ''}${o.available ? '' : ' off'}${o.recommended ? ' rec' : ''}`,
     type: 'button', disabled: !o.available || locked, 'aria-pressed': String(!!o.chosen),
-    title: o.available ? (o.chosen ? 'Выбрано' : 'Нажмите — выбрать') : o.why,
+    title: o.available ? (o.chosen ? (o.badgeTitle || 'Выбрано') : 'Нажмите — выбрать') : o.why,
     onclick: pick,
   }, h('img', { src: picture, alt: '' }), h('span', { class: 'nm', text: o.title }),
   h('span', { class: 'sub', text: o.available ? note : o.why }),
   o.chosen ? h('i', { class: 'pj-rec ok', text: o.badge || (o.picked === false ? 'из материалов' : 'выбрано') })
     : o.recommended ? h('i', { class: 'pj-rec', text: 'рекомендую' }) : null);
+}
+
+const IDE = { machine_expert: ['Machine Expert', 'me'], haiwell_happy: ['Haiwell Happy', 'hawell'] };
+
+function ideChoices(u, choose, locked) {
+  const options = u.ide_options || [];
+  return h('div', { class: 'pj-menu-row' }, h('span', { class: 'k', text: 'Среда разработки' }),
+    h('div', { class: 'pj-tiles' }, ...Object.entries(IDE).map(([id, [title, icon]]) => {
+      const option = options.find((o) => o.ide === id);
+      const chosen = !!option && u.ide === id;
+      return choiceTile({ title: option?.title || title, chosen, available: !!option,
+        recommended: !!option && !chosen, badge: 'подтверждено', badgeTitle: 'Подтверждено инженером',
+        why: options.length ? 'Недоступна для этого контроллера' : 'Совместимость не подтверждена' },
+      { picture: `img/format-${icon}.svg`, note: chosen ? '' : 'По конфигурации контроллера — подтвердите',
+        locked: locked || chosen, pick: () => option && !chosen && choose({ ide: id }) });
+    })));
 }
 
 const text = (x) => typeof x === 'string' || typeof x === 'number' ? String(x) : '';
@@ -82,7 +98,7 @@ export function intakePanel(view, { hasMaterials, start, choose, picture, header
   const labels = {
     not_started: hasMaterials ? 'Документы загружены. Начните локальный разбор.' : 'Добавьте схемы, ТЗ и таблицы сигналов.',
     working: 'Читаем документы…', stale: 'Материалы изменились. Повторите разбор, чтобы получить актуальные карточки.',
-    needs_clarification: 'Уточните данные и язык для каждого шкафа. Неподтверждённые данные не считаются готовыми.',
+    needs_clarification: 'Уточните данные, среду разработки и язык для каждого шкафа. Неподтверждённые данные не считаются готовыми.',
     ready: 'Первичный разбор завершён. Это не подтверждение готовности программы или оборудования.',
     error: view.error || 'Не удалось прочитать разбор ПЛК.',
   };
@@ -111,9 +127,10 @@ export function intakePanel(view, { hasMaterials, start, choose, picture, header
       header(u), h('p', { class: 'sub pj-intake-source', text: join(source(u.evidence?.controller), u.controller_ref ? `Позиция: ${u.controller_ref}` : '', u.line_id ? `Линия: ${u.line_id}` : '', u.cabinet_id ? `Шкаф: ${u.cabinet_id}` : '') }),
       u.evidence?.cabinets_as_drawn?.length && !u.cabinet_id ? h('p', { class: 'sub pj-intake-source',
         text: `Обозначения на схеме (принадлежность не подтверждена): ${u.evidence.cabinets_as_drawn.join(', ')}` }) : null,
+      ideChoices(u, chooseUnit, locked),
       options.length ? h('div', { class: 'pj-menu-row' }, h('span', { class: 'k', text: 'Язык' }), h('div', { class: 'pj-tiles' },
         ...options.map((o) => choiceTile(o, { picture: picture(o.language), note: o.language === 'st' ? 'структурный текст' : 'релейные схемы', locked,
-          pick: () => !o.chosen && o.available && chooseUnit({ language: o.language }) })))) : h('p', { class: 'sub', text: 'Среда и язык не подтверждены документами.' }),
+          pick: () => !o.chosen && o.available && chooseUnit({ language: o.language }) })))) : h('p', { class: 'sub', text: 'Язык не подтверждён документами.' }),
       u.evidence?.modules_reviewed === true ? h('p', { class: 'sub', text: 'Порядок модулей сверен со схемой.' }) : null,
       ...questions.map((q) => questionRow(q, chooseUnit, locked)), cardEvidence(u.evidence)));
   }

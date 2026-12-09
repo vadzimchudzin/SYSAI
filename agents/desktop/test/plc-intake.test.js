@@ -126,7 +126,15 @@ test('actual PLC IPC reads sourced modules and I/O, persists isolated choices, r
   assert.deepEqual(me.evidence.modules.map((m) => [m.model, m.source.pages]), [['TM3DI16', [4]], ['TM3DQ16TK', [3]]]);
   assert.ok(me.evidence.mechanisms.length);
   await assert.rejects(a.clarify(name, { unit: hh.id, snapshot: first.snapshot, answers: { language: 'st' } }), /недоступен/);
-  const chosen = await a.clarify(name, { unit: me.id, snapshot: first.snapshot, answers: { language: 'st' } });
+  assert.deepEqual(first.units.map((u) => u.ide), ['', '']);
+  assert.throws(() => a.clarify(name, { unit: me.id, snapshot: first.snapshot, answers: { ide: '--help' } }), /Выберите язык, среду/);
+  await assert.rejects(a.clarify(name, { unit: hh.id, snapshot: first.snapshot, answers: { ide: 'machine_expert' } }), /среда разработки недоступна/);
+  assert.deepEqual((await a.info(name)).intake, first);
+  const lang = await a.clarify(name, { unit: me.id, snapshot: first.snapshot, answers: { language: 'st' } });
+  assert.equal(lang.status, 'needs_clarification');
+  const oneIde = await a.clarify(name, { unit: me.id, snapshot: lang.snapshot, answers: { ide: 'machine_expert' } });
+  assert.deepEqual(oneIde.units.map((u) => [u.ide, u.language]), [['machine_expert', 'st'], ['', 'ld']]);
+  const chosen = await a.clarify(name, { unit: hh.id, snapshot: oneIde.snapshot, answers: { ide: 'haiwell_happy' } });
   assert.equal(chosen.status, 'ready');
   assert.deepEqual(chosen.units.map((u) => [u.id, u.language]), [[me.id, 'st'], [hh.id, 'ld']]);
   assert.deepEqual((await a.info(name)).intake, chosen);
@@ -137,7 +145,8 @@ test('actual PLC IPC reads sourced modules and I/O, persists isolated choices, r
   await fs.utimes(source, before.atime, before.mtime);
   assert.equal((await a.info(name)).intake.status, 'stale');
   await assert.rejects(a.clarify(name, { unit: me.id, snapshot: chosen.snapshot, answers: { language: 'ld' } }), /устарел/);
-  assert.deepEqual((await a.start(name)).units.map((u) => [u.id, u.language]), [[hh.id, 'ld'], [me.id, '']]);
+  await assert.rejects(a.clarify(name, { unit: hh.id, snapshot: chosen.snapshot, answers: { ide: 'haiwell_happy' } }), /устарел/);
+  assert.deepEqual((await a.start(name)).units.map((u) => [u.id, u.language, u.ide]), [[hh.id, 'ld', ''], [me.id, '', '']]);
 });
 
 test('missing PDF dependency keeps intake unresolved and reports how to recover', {
@@ -233,6 +242,11 @@ test('rendered upload → start → cards; cancel, repeat labels, stale sources,
   const status = (s) => page.locator(`.pj-intake[data-status="${s}"]`);
   const card = (id) => page.locator(`[data-unit="${id}"]`);
   const choose = (id, lang) => card(id).getByRole('button', { name: new RegExp(`^${lang}`) });
+  const ide = (id, title) => card(id).getByRole('button', { name: new RegExp(`^${title}`) });
+  const confirmIde = async (id, title) => {
+    await Promise.all([page.waitForEvent('dialog').then((d) => d.accept()), ide(id, title).click()]);
+    await ide(id, title).and(page.locator('[aria-pressed="true"]')).waitFor();
+  };
   const hasText = async (locator, pattern) => assert.match(await locator.innerText(), pattern);
   const fixture = (name, sheets) => fs.writeFile(path.join(a.tmp, name), pdf(sheets)).then(() => path.join(a.tmp, name));
   const browse = () => page.getByTitle('Добавить файлы в материалы').click();
@@ -254,7 +268,20 @@ test('rendered upload → start → cards; cancel, repeat labels, stale sources,
   await hasText(card('PLC1').locator('details[open]'), /TM3DI16.*л\. 4/s);
   await card('PLC2').getByText('DO — дискретные выходы · 1', { exact: true }).click();
   await hasText(card('PLC2').locator('details[open]'), /Y0.*20KM1/s);
+  assert.equal(await ide('PLC1', 'Haiwell Happy').isDisabled(), true);
+  assert.equal(await ide('PLC2', 'Machine Expert').isDisabled(), true);
+  assert.match(await ide('PLC1', 'Machine Expert').innerText(), /рекомендую/i);
+  const beforeIde = sent.filter((method) => method === 'projects:intake-clarify').length;
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.dismiss()), ide('PLC1', 'Machine Expert').click()]);
+  assert.equal(sent.filter((method) => method === 'projects:intake-clarify').length, beforeIde);
+  assert.equal(await ide('PLC1', 'Machine Expert').getAttribute('aria-pressed'), 'false');
+  await confirmIde('PLC1', 'Machine Expert');
+  assert.match(await ide('PLC1', 'Machine Expert').innerText(), /подтверждено/i);
+  assert.equal(await ide('PLC2', 'Haiwell Happy').getAttribute('aria-pressed'), 'false');
   await choose('PLC1', 'ST').click();
+  await choose('PLC1', 'ST').and(page.locator('[aria-pressed="true"]')).waitFor();
+  await status('needs_clarification').waitFor();
+  await confirmIde('PLC2', 'Haiwell Happy');
   await status('ready').waitFor();
   const choiceWrites = sent.filter((method) => method === 'projects:intake-clarify').length;
   await Promise.all([page.waitForEvent('dialog').then((d) => d.dismiss()), choose('PLC1', 'LD').click()]);
@@ -265,6 +292,8 @@ test('rendered upload → start → cards; cancel, repeat labels, stale sources,
   await status('ready').waitFor();
   assert.equal(await choose('PLC1', 'ST').getAttribute('aria-pressed'), 'true');
   assert.equal(await choose('PLC2', 'LD').getAttribute('aria-pressed'), 'true');
+  assert.equal(await ide('PLC1', 'Machine Expert').getAttribute('aria-pressed'), 'true');
+  assert.equal(await ide('PLC2', 'Haiwell Happy').getAttribute('aria-pressed'), 'true');
   const source = path.join(a.projects.dir('Renderer mixed'), 'materials', 'mixed.pdf');
   await fs.writeFile(source, pdf([mixed[1], mixed[0], ...mixed.slice(2)]));
   await page.getByTitle('Обновить', { exact: true }).click();
@@ -273,6 +302,8 @@ test('rendered upload → start → cards; cancel, repeat labels, stale sources,
   await page.getByRole('button', { name: 'Повторить разбор', exact: true }).click();
   await status('needs_clarification').waitFor();
   assert.equal(await choose('PLC1', 'ST').getAttribute('aria-pressed'), 'false');
+  assert.equal(await page.getByRole('button', { name: /^Machine Expert.*рекомендую/i }).count(), 1);
+  assert.equal(await page.getByRole('button', { name: /^Haiwell Happy.*рекомендую/i }).count(), 1);
   assert.equal(await choose('PLC2', 'LD').getAttribute('aria-pressed'), 'true');
 
   await page.getByTitle('К списку проектов').click();
@@ -315,6 +346,8 @@ test('rendered upload → start → cards; cancel, repeat labels, stale sources,
   await page.getByRole('button', { name: 'Повторить разбор', exact: true }).click();
   await status('needs_clarification').waitFor();
   await choose('PLC1', 'LD').click();
+  await choose('PLC1', 'LD').and(page.locator('[aria-pressed="true"]')).waitFor();
+  await confirmIde('PLC1', 'Machine Expert');
   await status('ready').waitFor();
 
   await page.getByTitle('К списку проектов').click();
@@ -423,6 +456,11 @@ test('real Bugry drawings render exact slots, printed wiring and isolated review
     card(a1.id).getByRole('button', { name: 'Подтвердить порядок по схеме', exact: true }).click()]);
   await card(a1.id).getByText('Порядок модулей сверен со схемой.').waitFor();
   assert.equal((await a.info(name)).intake.units[1].evidence.modules_reviewed, false);
+  const meIde = (id) => card(id).getByRole('button', { name: /^Machine Expert/ });
+  for (const u of [a1, a2]) {
+    await Promise.all([page.waitForEvent('dialog').then((d) => d.accept()), meIde(u.id).click()]);
+    await meIde(u.id).and(page.locator('[aria-pressed="true"]')).waitFor();
+  }
   await choose(a1.id, 'ST').click();
   await choose(a1.id, 'ST').and(page.locator('[aria-pressed="true"]')).waitFor();
   assert.equal(await choose(a2.id, 'ST').getAttribute('aria-pressed'), 'false');
@@ -434,7 +472,10 @@ test('real Bugry drawings render exact slots, printed wiring and isolated review
   assert.equal(await choose(a1.id, 'ST').getAttribute('aria-pressed'), 'true');
   assert.equal(await choose(a2.id, 'LD').getAttribute('aria-pressed'), 'true');
   await card(a1.id).getByText('Порядок модулей сверен со схемой.').waitFor();
-  assert.deepEqual((await a.info(name)).intake.units.map((u) => u.language), ['st', 'ld']);
+  assert.equal(await meIde(a1.id).getAttribute('aria-pressed'), 'true');
+  assert.equal(await meIde(a2.id).getAttribute('aria-pressed'), 'true');
+  assert.deepEqual((await a.info(name)).intake.units.map((u) => [u.ide, u.language]),
+    [['machine_expert', 'st'], ['machine_expert', 'ld']]);
   if (process.env.SYSAI_INTAKE_TEST_SCREENSHOT) await page.screenshot({ path: process.env.SYSAI_INTAKE_TEST_SCREENSHOT, fullPage: true });
   assert.deepEqual(errors, []);
 });

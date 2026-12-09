@@ -42,11 +42,11 @@ export function plcPicture(m) {
   return 'plc';
 }
 
-function unitHeader(m) {
+function unitHeader(m, showProgram = true) {
   return h('div', { class: 'pj-unit-hd' }, h('img', { class: 'pj-plc', src: `img/pick/${plcPicture(m)}.svg`, alt: '' }),
     h('div', { class: 'pj-unit-tx' }, h('span', { class: 'k', text: m.title || m.cabinet || m.id }),
       h('b', { text: m.controller || 'Контроллер не подтверждён' }), m.place ? h('span', { class: 'sub', text: m.place }) : null,
-      m.program_title ? h('span', { class: 'pj-prog' }, PROGRAM_IMG[m.program] ? h('img', { src: `img/format-${PROGRAM_IMG[m.program]}.svg`, alt: '' }) : null,
+      showProgram && m.program_title ? h('span', { class: 'pj-prog' }, PROGRAM_IMG[m.program] ? h('img', { src: `img/format-${PROGRAM_IMG[m.program]}.svg`, alt: '' }) : null,
         h('span', { text: m.program_title })) : null));
 }
 
@@ -240,7 +240,7 @@ export class ProjectsView {
       const error = this.intakeErrors.get(info.name);
       if (error) this.el.append(h('div', { class: 'ex-msg', role: 'alert', text: error }));
       this.el.append(intakePanel(intake, {
-        hasMaterials: !!info.materials.length, busy: this.intakeBusy.has(info.name), header: unitHeader,
+        hasMaterials: !!info.materials.length, busy: this.intakeBusy.has(info.name), header: (u) => unitHeader(u, false),
         picture: (language) => `img/pick/lang-${language}.svg`,
         start: () => this._runIntake(info), choose: (unit, answers) => this._runIntake(info, unit, answers),
       }));
@@ -542,9 +542,10 @@ export class ProjectsView {
   async _runIntake(info, unit, answers) {
     const { name } = info;
     if (this.name !== name || this.intakeBusy.has(name)) return;
-    if ((unit && (unit.language || answers.question)) || (!unit && ['needs_clarification', 'ready'].includes(info.intake.status))) {
+    if ((unit && (unit.language || answers.ide || answers.question)) || (!unit && ['needs_clarification', 'ready'].includes(info.intake.status))) {
       const title = unit ? 'Подтвердить выбор для шкафа' : 'Повторить разбор';
       const message = unit ? `${unit.title || unit.cabinet} · ${unit.id}: ${answers.language?.toUpperCase()
+        || unit.ide_options?.find((o) => o.ide === answers.ide)?.title
         || (Array.isArray(answers.answer) ? answers.answer.join(' → ') || 'нет модулей' : answers.answer)}`
         : 'Повторно прочитать материалы проекта?';
       const { response } = await api.ui.confirm({ kind: 'warning', title, message,
