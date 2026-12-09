@@ -119,10 +119,6 @@ def _supplement(dk, root, f, cache):
             local = {'xy' if plcunits.program_of(model)['program'] == 'haiwell_happy' else 'iq'}
         style = next(iter(local)) if len(local) == 1 else f['channel_style']
         mapped = dk.channel_map(page, style=style)
-        candidates = {model: plcunits._module_row(model, {}) for model, hit in f.get('parts', {}).items()
-                      if p in hit['pages']}
-        candidates = {m: r for m, r in candidates.items() if r}
-        cpu_on_page = any(p in pages for pages in cpus.values())
         local_parts = {m: hwcat.find_controller(m) for m, hit in f.get('parts', {}).items() if p in hit['pages']}
         for line in dk.lines_of(page, gap=8):
             text = line['text']
@@ -144,11 +140,6 @@ def _supplement(dk, root, f, cache):
                     slots.append({'owner': 'A' + prefix, 'slot': int(suffix), 'model': model, **locator})
                 elif len(slots_named) == 1:
                     slots.append({'slot': int(next(iter(slots_named))), 'model': model, **locator})
-        if not cpu_on_page and len(candidates) == 1:
-            module, = candidates
-            for row in mapped:
-                if not row.get('module'):
-                    row['module'] = module
         channels.extend({'page': p, **{k: v for k, v in row.items() if k not in ('x', 'y')}} for row in mapped)
         for w in page['words']:
             for label in re.split(r'[\s,;()]+', w['t'].upper()):

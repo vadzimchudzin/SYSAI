@@ -564,13 +564,8 @@ def _ordered_config(cpu, f, mods, answer, finding):
             slots = [{'model': model, 'pages': sorted(pages)} for n in numbers
                      for model, pages in slots_by_number[n].items()]
         else:
-            # A complete, solitary layout can support one expansion. Multiple instances
-            # need a slot list, or a revision-bound answer from the engineer.
-            bus = bus_of(f, hwcat.find_controller(cpu)['cpu'], mods)
-            slots = bus['modules'] if not bus['doubts'] and len(bus['modules']) == 1 else []
-            if not slots:
-                return cpu, [], 'уточните количество и порядок модулей на шине: ' + ', '.join(
-                    f"{r['model']} (листы {r['pages']})" for r in mods)
+            return cpu, [], 'уточните количество и порядок модулей на шине: ' + ', '.join(
+                f"{r['model']} (листы {r['pages']})" for r in mods)
         config = config_of(cpu, [r['model'] for r in slots])
         check = hwcat.find_controller(config)
         if not check['ok']:
@@ -697,7 +692,8 @@ def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
             result['references'].append({'kind': 'drawing_context', 'title': f.get('title', ''),
                                          'source': _locator(f, []), 'cabinets_as_drawn': cab,
                                          'mechanisms': f.get('mechanisms', [])})
-            if f.get('module_slots') or any(r.get('module') for r in f.get('channels', [])):
+            if f.get('module_slots') or any(_module_row(model, hit) for model, hit in f.get('parts', {}).items()) or any(
+                    r.get('module') for r in f.get('channels', [])):
                 global_questions.append(question('unmapped-source', path, 'есть каналы или модули, но не установлен их PLC'))
             continue
         shared = []
