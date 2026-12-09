@@ -64,9 +64,14 @@ Slots are positive and unique per controller; instance IDs are unique within
 the line/cabinet configuration. The response preserves input order; physical
 position is represented by the explicit `slot`, not inferred from array order.
 
-For local deployment keep both seed directories as siblings. An archive of
-only this folder does not include the dependency; Hub packaging/registration
-and legacy tool integration are not part of this seed.
+From a source checkout, keep `plc-equipment` and `plc-kit` as siblings. A ZIP
+made by archiving only the raw `plc-equipment` seed directory is not portable.
+The Hub-generated install archive includes the two PLC catalog JSON files at
+`plc-kit/catalog/` and puts the MCP under `plc-equipment/`. Its root `TOOL.md`
+launches `python plc-equipment/server.py` from the install directory. The
+installed server reads the bundled catalogs using paths relative to the
+script, independent of the working directory. No HMI catalogs are included.
+The default launch does not load a reviewed claim bundle.
 
 `plc_equipment_compare_substitution({configuration, instance_id, candidate_model})`
 returns the original and hypothetical BOM reviews, candidate lookup, eligibility,
