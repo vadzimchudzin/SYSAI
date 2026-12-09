@@ -127,19 +127,6 @@ def _both(obj):
     return _text(_json(obj), data=obj)
 
 
-def _spec(path):
-    """Спецификация проекта: JSON, который делает plc_spec. Читаем здесь сами — инструмент должен работать и без
-    второго сервера: файл спецификации самодостаточен."""
-    import pathlib
-    p = pathlib.Path(str(path))
-    if not p.is_file():
-        raise hawell.HawellError(f"нет файла спецификации: {p} (его делает plc_spec)")
-    try:
-        return json.loads(p.read_text(encoding="utf-8-sig"))
-    except ValueError as exc:
-        raise hawell.HawellError(f"спецификация не читается как JSON: {exc}") from exc
-
-
 def _missing(name, args):
     """Что не передали. Агент должен получить «нужен параметр: path», а не KeyError из глубины: по такому ответу
     он исправляется сам, по трейсбеку — нет. Схема инструмента — единственный источник правды о полях."""
@@ -165,7 +152,7 @@ def _call(name, args):
         if name == "hawell_check":
             return _both(hawell.check(args["path"]))
         if name == "hawell_program":
-            spec = _spec(args["spec_file"])
+            spec = hawell.read_program_spec(args["spec_file"])
             prog = hawell.build(spec)
             return _both({"project": prog["project"], "rungs": prog["rungs"], "io": prog["io"],
                           "notes": prog["notes"], "il": hawell.il_text(prog)})

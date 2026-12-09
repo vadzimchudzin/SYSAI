@@ -860,9 +860,8 @@ def _folder(out_dir, unit=None) -> pathlib.Path:
     return folder / unit
 
 
-def export(spec_file, out_dir, unit=None) -> dict:
-    """Пишет папку hawell/ из спецификации проекта (у шкафа unit — hawell/<unit>/). Возвращает, что записано и с
-    какими замечаниями."""
+def read_program_spec(spec_file, out_dir=None, unit=None):
+    """Read once and enforce source ownership before using a managed project's spec."""
     spec_path = pathlib.Path(str(spec_file))
     if not spec_path.is_file():
         raise HawellError(f"нет файла спецификации: {spec_path} (его делает plc_spec)")
@@ -870,6 +869,61 @@ def export(spec_file, out_dir, unit=None) -> dict:
         spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
     except ValueError as exc:
         raise HawellError(f"спецификация не читается как JSON: {exc}") from exc
+    roots = set()
+    for path in (spec_path, out_dir):
+        if not path:
+            continue
+        for candidate in {pathlib.Path(os.path.abspath(path)), pathlib.Path(path).resolve()}:
+            roots.update(root for root in (candidate, *candidate.parents)
+                         if os.path.lexists(root / "_work/drawing/plc-intake.json"))
+    marked = isinstance(spec, dict) and "source_ownership" in spec
+    if not roots and not marked:
+        return spec
+    if len(roots) != 1:
+        raise HawellError("укажите исходный проект PLC: не найдена единственная папка приёма документов")
+    root, = roots
+    plc_kit = pathlib.Path(__file__).resolve().parent.parent / "plc-kit"
+    if not (plc_kit / "plcspec.py").is_file():
+        raise HawellError("для проверки принадлежности PLC установите или обновите соседний пакет plc-kit")
+    sys.path.insert(0, str(plc_kit))
+    try:
+        from plcspec import FILE, UNIT, SpecError, require_source_ownership
+        from plcintake import IntakeError, require_ownership_ready
+    except ImportError as exc:
+        raise HawellError("для проверки принадлежности PLC установите или обновите соседний пакет plc-kit") from exc
+    finally:
+        sys.path.remove(str(plc_kit))
+    try:
+        canonical = spec_path.resolve()
+        inferred = None
+        suffix = ".spec.json"
+        if canonical.parent == (root / FILE).parent and canonical.name.endswith(suffix):
+            candidate = canonical.name[:-len(suffix)]
+            if canonical != root / FILE and UNIT.fullmatch(candidate):
+                inferred = candidate
+        require_ownership_ready(root, inferred)
+        if canonical != root / FILE and inferred is None:
+            raise SpecError("для выбранного PLC нужен файл из _work/spec исходного проекта")
+        if inferred and unit and inferred.casefold() != str(unit).casefold():
+            raise SpecError("unit не соответствует файлу спецификации PLC")
+        if not isinstance(spec, dict):
+            raise SpecError("спецификация должна быть объектом JSON")
+        require_source_ownership(root, inferred, spec)
+        if not marked:
+            raise SpecError("создайте спецификацию PLC с актуальной ревизией через plc_spec_new")
+        if unit and spec["source_ownership"]["unit"].casefold() != str(unit).casefold():
+            raise SpecError("unit не соответствует подтверждённой принадлежности спецификации PLC")
+    except (IntakeError, SpecError, OSError) as exc:
+        raise HawellError(str(exc)) from exc
+    return spec
+
+
+def export(spec_file, out_dir, unit=None) -> dict:
+    """Пишет папку hawell/ из спецификации проекта (у шкафа unit — hawell/<unit>/)."""
+    spec = read_program_spec(spec_file, out_dir, unit)
+    spec_name = pathlib.Path(str(spec_file)).resolve().name
+    if "source_ownership" in spec and spec_name != "project.spec.json":
+        unit = spec["source_ownership"]["unit"]
     folder = _folder(out_dir, unit)
     prog = build(spec)
     project = gpc_bytes(prog)
