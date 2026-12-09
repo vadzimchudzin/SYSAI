@@ -31,7 +31,7 @@ def test_plc_equipment_hub_delivery(client, net_agent, tmp_path, monkeypatch):
             assert "references/equipment-review.md" in files
         else:
             assert set(files) == {"TOOL.md", "plc-equipment/server.py", "plc-equipment/equipment.py",
-                                  "plc-equipment/contract.py", "plc-kit/catalog/plc_haiwell.json",
+                                  "plc-equipment/contract.py", "plc-equipment/claim_bundle.py", "plc-kit/catalog/plc_haiwell.json",
                                   "plc-kit/catalog/plc_schneider.json"}
         result = client.post(f"{url}/install", follow_redirects=False)
         assert result.status_code == 303 and "error=" not in result.headers["location"]
@@ -55,7 +55,7 @@ def test_plc_equipment_hub_delivery(client, net_agent, tmp_path, monkeypatch):
     folder = home / "tools" / TOOL
     skill_file = home / "hub" / SKILL / "references/equipment-review.md"
 
-    def run_mcp():
+    def run_mcp(*extra):
         requests = [
             ("initialize", {"protocolVersion": "2025-06-18"}),
             ("tools/list", {}),
@@ -64,27 +64,38 @@ def test_plc_equipment_hub_delivery(client, net_agent, tmp_path, monkeypatch):
         ]
         command, *args = shlex.split(tool["spec"]["run"])
         assert command == "python"
-        proc = subprocess.run([sys.executable, "-E", *args], cwd=folder, check=True, timeout=10,
+        proc = subprocess.run([sys.executable, "-E", *args, *extra], cwd=folder, check=True, timeout=10,
                               capture_output=True, text=True,
                               input="".join(json.dumps(dict(jsonrpc="2.0", id=i, method=method, params=params)) + "\n"
                                             for i, (method, params) in enumerate(requests)))
         hello, listing, schneider, haiwell = [json.loads(line)["result"] for line in proc.stdout.splitlines()]
         assert hello["serverInfo"] == {"name": TOOL, "version": VERSION}
         assert {t["name"] for t in listing["tools"]} == set(tool["spec"]["tools"])
+        payload = schneider["structuredContent"]
+        if not extra:
+            assert payload["claim_bundle_revision"] is None
         for result, filename in ((schneider, "plc_schneider.json"), (haiwell, "plc_haiwell.json")):
             card = result["structuredContent"]["card"]
             artifact = f"plc-kit/catalog/{filename}"
             assert card["provenance"]["artifact"] == artifact
             assert card["provenance"]["sha256"] == hashlib.sha256((folder / artifact).read_bytes()).hexdigest()
 
+        return payload
+
     def install_and_check():
         report = hubsync.sync(home, downloads, manifest, state)
         assert not report["errors"], report
         assert set(report["changed"]) == {f"{TOOL} {VERSION}", f"{SKILL} {VERSION}"}
         assert skill_file.is_file()
-        run_mcp()
+        return run_mcp()
 
-    install_and_check()
+    baseline = install_and_check()
+    bundle = tmp_path / "operator snapshot.json"
+    bundle.write_text(json.dumps({"version": 1, "catalog_revision": baseline["catalog_revision"], "claims": []}),
+                      encoding="utf-8")
+    with_bundle = run_mcp("--claim-bundle", str(bundle))
+    assert with_bundle["claim_bundle_revision"] == hashlib.sha256(bundle.read_bytes()).hexdigest()
+    assert with_bundle["card"] == baseline["card"]
     removed = hubsync.sync(home, downloads, {}, state)
     assert not removed["errors"] and set(removed["removed"]) == {TOOL, SKILL}
     assert not folder.exists() and not skill_file.exists()
