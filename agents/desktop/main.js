@@ -23,6 +23,7 @@ const storage = require('./lib/storage');
 const convExport = require('./lib/export');
 const { storageFiles } = require('./lib/projects');
 const controllerActions = require('./lib/controller-actions');
+const plcGates = require('./lib/plc-gates');
 const { Projects, prompts: projectPrompts, STAGES: projectStages, UNIT_STAGES: projectUnitStages } = require('./lib/projects');
 const shortcuts = require('./lib/shortcuts');
 const { Bridge } = require('./lib/bridge');
@@ -1179,11 +1180,36 @@ function ipc() {
   handle('projects:create', (name, scope) => projects.create(String(name || ''), String(scope || 'full')));
   handle('projects:info', async (name) => {
     const info = await projects.info(String(name || ''));
+    if (!info.pipeline.stages.find((s) => s.stage === 'build')?.skipped) {
+      try {
+        const view = await plcGates.readStageGates(HOME, info.path);
+        const { plc_ready, hmi_allowed, plc_gates, next, next_unit } = view;
+        Object.assign(info.pipeline, { plc_ready, hmi_allowed, plc_gates, next, next_unit });
+      } catch (err) {
+        info.pipeline.plc_gate_error = 'Проверка этапов ПЛК недоступна. Проверьте, что установлен актуальный plc-kit.';
+        log('PLC stage gates:', err.message);
+      }
+    }
     const { stage, ...pr } = projectPrompts(info);
     // several controllers: the stages plc, build, hmi are asked for one controller at a time
     const unitStages = Object.fromEntries(((info.pipeline && info.pipeline.units) || []).map((u) => [u.id,
       Object.fromEntries(projectUnitStages.map((key) => [key, stage(key, u.id)]))]));
     return { ...info, controllerCards: controllerActions.controllerCards(info.path, info.pipeline), prompts: { ...pr, stages: Object.fromEntries(projectStages.map(([key]) => [key, stage(key)])), unitStages } };
+  });
+  handle('projects:import-plc-verification', async (name) => {
+    const info = await projects.info(String(name || ''));
+    if (info.pipeline.stages.find((s) => s.stage === 'build')?.skipped) throw Error('Проект не включает ПЛК.');
+    const picked = await dialog.showOpenDialog(win, { title: 'Результат проверки ПЛК (JSON)', properties: ['openFile'],
+      filters: [{ name: 'Результат проверки', extensions: ['json'] }] });
+    if (picked.canceled || !picked.filePaths.length) return false;
+    const approval = await dialog.showMessageBox(win, { type: 'warning', title: 'Импорт результата проверки ПЛК',
+      message: `Импортировать результат проверки в проект «${info.name}»?`,
+      detail: 'Импортируйте только проверенный результат с подтверждающими материалами. Это действие не подключается к ПЛК и не загружает программу.',
+      buttons: ['Отмена', 'Импортировать'], defaultId: 0, cancelId: 0 });
+    if (approval.response !== 1) return false;
+    const result = await plcGates.importVerification(HOME, info.path, picked.filePaths[0]);
+    if (result?.error || result?.ok === false) throw Error(String(result.error || 'Результат проверки не принят'));
+    return true;
   });
   handle('projects:open-controller', async (name, request) => {
     const info = await projects.info(String(name || ''));

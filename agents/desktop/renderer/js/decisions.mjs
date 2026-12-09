@@ -12,7 +12,8 @@ const DOCS = { todo: 'не начаты', work: 'идут', done: 'готовы'
 export function pipelineViewStamp(pl) {
   pl = pl || {};
   return JSON.stringify({ stages: pl.stages, steps: pl.steps, facts: pl.facts, scope: pl.scope, order: pl.order,
-    units: pl.units, menus: pl.menus, equipmentCards: pl.equipmentCards, next: pl.next, next_unit: pl.next_unit, model: pl.model });
+    units: pl.units, menus: pl.menus, equipmentCards: pl.equipmentCards, next: pl.next, next_unit: pl.next_unit, model: pl.model,
+    plc_ready: pl.plc_ready, hmi_allowed: pl.hmi_allowed, plc_gates: pl.plc_gates, plc_gate_error: pl.plc_gate_error });
 }
 const SCOPE_WHY = {
   full: 'ПЛК → компиляция → экраны → документы',
@@ -211,13 +212,20 @@ export function compileCards(pl, env = {}) {
   return out;
 }
 
-// «Работа до документов сделана»: у объёма «только ПЛК» это компиляция, у полного и «только экраны» — экраны.
-// Считаем по последнему не пропущенному объёмом этапу до документов: так «только ПЛК» предлагает документы после
-// сборки, а не ждёт экранов, которых в этом объёме нет.
+// A project that contains PLC work cannot hand off based on saved stage marks.
+export function hmiHandoffAllowed(pl) {
+  const build = pl?.stages?.find((s) => s.stage === 'build');
+  const hmi = pl?.stages?.find((s) => s.stage === 'hmi');
+  return Boolean(hmi && !hmi.skipped && (build?.skipped || (pl.plc_ready === true && pl.hmi_allowed === true)));
+}
+
 export function workBeforeDocs(pl) {
-  const stages = (pl && pl.stages) || [];
-  const made = stages.filter((s) => s.stage !== 'docs' && !s.skipped);
-  return made.length > 0 && made[made.length - 1].state === 'done';
+  const stages = pl?.stages || [];
+  const build = stages.find((s) => s.stage === 'build');
+  const hmi = stages.find((s) => s.stage === 'hmi');
+  if (!build || (!build.skipped && pl.plc_ready !== true)) return false;
+  if (hmi && !hmi.skipped) return hmiHandoffAllowed(pl) && hmi.state === 'done';
+  return !build.skipped;
 }
 
 // Controller actions are per-unit, never inferred from the presence of an IDE anywhere in the project.

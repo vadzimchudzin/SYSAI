@@ -80,3 +80,23 @@ test('one known cabinet still has a local IDE action, without silently opening a
   put(files[2], 'sibling cabinet');
   assert.equal(cards()[0].open, null);
 });
+
+test('desktop consumes computed stage status and passes an external receipt unchanged to the stage writer', async (t) => {
+  const { root, put } = fixture(t, [units[0]]);
+  const { readStageGates, importVerification } = require('../lib/plc-gates');
+  put('tools/plc-kit/plcstage.py', 'installed stage tool placeholder');
+  const project = path.join(root, 'Project One');
+  const receipt = path.join(root, 'Reviewed observations.json');
+  const expected = (cmd, extra = []) => ['-s', path.join(root, 'tools', 'plc-kit', 'plcstage.py'), cmd, '--project-dir', project, ...extra];
+  const view = { plc_ready: false, hmi_allowed: false, plc_gates: [{ unit: 'PLC1', ready: false }] };
+  const exec = (cmd, args) => {
+    assert.deepEqual(args, expected('status'));
+    return { stdout: JSON.stringify(view) };
+  };
+  assert.deepEqual(await readStageGates(root, project, exec), view);
+  await assert.rejects(readStageGates(root, project, () => ({ stdout: '{}' })), /Обновите plc-kit/);
+  await assert.rejects(importVerification(root, project, receipt, (cmd, args) => {
+    assert.deepEqual(args, expected('record-verification', ['--input', receipt]));
+    throw Object.assign(Error('rejected'), { stderr: 'привязка изменилась' });
+  }), /привязка изменилась/);
+});

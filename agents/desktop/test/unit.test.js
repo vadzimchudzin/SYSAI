@@ -2422,25 +2422,24 @@ test('the swarm grid is drawn as rows of hexagons, not a flat table', () => {
 });
 
 // ---------------------------------------------------------------- «документы после работы» и видимая ошибка плана
-test('the documents are offered when the last stage the scope has is done', async () => {
-  // «только ПЛК»: экранов в объёме нет — документы предлагаются после компиляции, а не после экранов, которых не будет.
-  // Раньше окно ждало именно экранов, и в этом объёме предложение документов не появлялось никогда.
-  const { workBeforeDocs } = await import('../renderer/js/decisions.mjs');
-  const st = (rows) => rows.map(([stage, state, skipped]) => ({ stage, state, skipped: Boolean(skipped) }));
-  const full = (over) => st([['materials', 'done'], ['decisions', 'done'], ['plc', 'done'], ['build', 'done'], ['hmi', 'done'], ['docs', 'todo'], ...(over || [])]);
-
-  assert.equal(workBeforeDocs({ stages: full() }), true, 'полный проект: экраны готовы — можно документы');
-  assert.equal(workBeforeDocs({ stages: full([['hmi', 'work']]) }), false, 'экраны идут — рано');
-
-  const plcOnly = (build) => st([['materials', 'done'], ['decisions', 'done'], ['plc', 'done'], ['build', build], ['hmi', 'todo', 1], ['docs', 'todo']]);
-  assert.equal(workBeforeDocs({ stages: plcOnly('done') }), true, '«только ПЛК»: компиляция готова — можно документы');
-  assert.equal(workBeforeDocs({ stages: plcOnly('work') }), false, '«только ПЛК»: компиляция не готова — рано');
-
-  const hmiOnly = (hmi) => st([['materials', 'done'], ['decisions', 'done'], ['plc', 'todo', 1], ['build', 'todo', 1], ['hmi', hmi], ['docs', 'todo']]);
-  assert.equal(workBeforeDocs({ stages: hmiOnly('done') }), true, '«только экраны»: экраны готовы — можно документы');
-  assert.equal(workBeforeDocs({ stages: hmiOnly('todo') }), false, '«только экраны»: экранов нет — рано');
-  assert.equal(workBeforeDocs({ stages: [] }), false, 'этапов нет — предлагать нечего');
-  assert.equal(workBeforeDocs(null), false, 'хода нет — не падаем');
+test('project completion and HMI handoff require computed PLC readiness, not saved stage marks', async () => {
+  const { workBeforeDocs, hmiHandoffAllowed } = await import('../renderer/js/decisions.mjs');
+  const mk = (buildSkipped, hmiSkipped, hmiState = 'done') => ({ stages: [
+    { stage: 'build', state: 'done', skipped: buildSkipped },
+    { stage: 'hmi', state: hmiState, skipped: hmiSkipped },
+  ] });
+  const full = mk(false, false);
+  assert.equal(workBeforeDocs(full), false, 'missing gate fails closed');
+  assert.equal(workBeforeDocs({ ...full, plc_ready: false, hmi_allowed: false }), false);
+  assert.equal(hmiHandoffAllowed({ ...full, plc_ready: true, hmi_allowed: false }), false);
+  assert.equal(hmiHandoffAllowed({ ...full, plc_ready: true, hmi_allowed: true }), true);
+  assert.equal(workBeforeDocs({ ...full, plc_ready: true, hmi_allowed: true }), true);
+  assert.equal(workBeforeDocs({ ...mk(false, false, 'work'), plc_ready: true, hmi_allowed: true }), false);
+  assert.equal(workBeforeDocs({ ...mk(false, true), plc_ready: true }), true);
+  assert.equal(hmiHandoffAllowed({ ...mk(false, true), plc_ready: true, hmi_allowed: false }), false);
+  assert.equal(workBeforeDocs(mk(true, false)), true, 'HMI-only still works');
+  assert.equal(workBeforeDocs({ stages: [] }), false);
+  assert.equal(workBeforeDocs(null), false);
 });
 
 test('a failure of the environment plan is shown, not swallowed', () => {
@@ -2670,7 +2669,7 @@ test('the window builds the menu from the first pass, refuses what the menu does
       choices: { styles: [{ id: '600-01-LD' }, { id: '700-01-ST' }] } }] } }));
     assert.deepEqual(projectPipeline(dir).menus[0].style.map((o) => [o.value, o.available]), [['600-01-LD', true], ['700-01-ST', false]]);
 
-    const stages = (s) => ({ stages: STAGES.map(([stage]) => ({ stage, state: s[stage] || 'todo', skipped: false })), units: [] });
+    const stages = (s) => ({ plc_ready: true, hmi_allowed: true, stages: STAGES.map(([stage]) => ({ stage, state: s[stage] || 'todo', skipped: false })), units: [] });
     // finish: «Завершить» → documents → «Архивировать?» → archived
     assert.equal(finishCard(stages({ materials: 'done', decisions: 'done', plc: 'done', build: 'done' })), null);
     const all = { materials: 'done', decisions: 'done', plc: 'done', build: 'done', hmi: 'done' };

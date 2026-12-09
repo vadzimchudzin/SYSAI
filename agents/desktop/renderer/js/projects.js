@@ -8,7 +8,7 @@
 import { choiceText } from './autotext.mjs';
 import { h, icon, clear, size, when, basename, kindIcon } from './dom.js';
 import { openMenu, toast } from './ui.js';
-import { decisions, compileCards, workBeforeDocs, uploadCards, finishCard, pipelineViewStamp, compiledAnswer, stageSaid } from './decisions.mjs';
+import { decisions, compileCards, workBeforeDocs, hmiHandoffAllowed, uploadCards, finishCard, pipelineViewStamp, compiledAnswer, stageSaid } from './decisions.mjs';
 
 const api = window.sysai;
 const STATE_TEXT = { todo: 'не начат', work: 'идёт', done: 'готов', problem: 'нужен инженер' };
@@ -390,9 +390,11 @@ export class ProjectsView {
     const live = all.filter((s) => !s.skipped);
     const isNext = (s) => (s.stage === 'unit' ? s.unit === pl.next_unit && ['plc', 'build', 'hmi'].includes(pl.next) : s.stage === pl.next);
     const current = live.find((s) => s.state === 'problem') || live.find((s) => s.state === 'work') || live.find(isNext);
-    const ask = (stage, unit, label) => this.hooks.ask && this.hooks.ask(
-      (info.prompts.unitStages && unit && info.prompts.unitStages[unit] && info.prompts.unitStages[unit][stage]) || info.prompts.stages[stage],
-      { name: info.name, path: info.path, label });
+    const permitted = (stage) => stage === 'hmi' ? hmiHandoffAllowed(pl) : stage !== 'docs' || workBeforeDocs(pl);
+    const ask = (stage, unit, label) => {
+      const text = unit ? info.prompts.unitStages?.[unit]?.[stage] : info.prompts.stages[stage];
+      if (permitted(stage) && text) this.hooks.ask?.(text, { name: info.name, path: info.path, label });
+    };
     const marks = (s) => (s.units && s.units.length ? h('span', { class: 'pj-units' }, ...s.units.map((u) => h('i', {
       class: `pj-unit ${u.state}`, title: `${u.title}${u.name ? ` · ${u.name}` : ''}: ${STATE_TEXT[u.state]}${stageSaid(u) ? `\n${stageSaid(u)}` : ''}`,
     }))) : null);
@@ -414,6 +416,7 @@ export class ProjectsView {
       return h('button', {
         class: `pj-step ${s.state}${current && current === s ? ' cur' : ''}${unitStep ? ' unit' : ''}`,
         title: hint,
+        disabled: !permitted(unitStep ? part.stage : s.stage),
         onclick: () => (unitStep ? ask(part.stage, s.unit, `этап «${part.title}» · ${s.title}`) : ask(s.stage, '', `этап «${s.title}»`)),
       }, h('span', { class: 'n' }, s.state === 'done' ? icon('check', 'sm') : s.state === 'problem' ? icon('alert', 'sm') : h('i', { text: String(n) })),
       h('span', { class: 't', text: s.title }), marks(s));
@@ -609,8 +612,29 @@ export class ProjectsView {
     // the work before the documents is done: the last stage the scope has (the screens, or the build for «только ПЛК») —
     // decisions.mjs: workBeforeDocs, covered by a unit test
     const ready = workBeforeDocs(pl);
-    const docsDone = stage('docs').state === 'done';
+    const docsDone = ready && stage('docs').state === 'done';
     const acts = h('div', { class: 'pj-acts' });
+    if (pl.plc_gate_error) acts.append(h('div', { class: 'pj-note problem', text: pl.plc_gate_error }));
+    for (const gate of pl.plc_gates || []) {
+      if (gate.binding) acts.append(h('details', { class: 'pj-note' },
+        h('summary', { text: `Привязка результата проверки${gate.unit ? ` · ${gate.unit}` : ''}` }),
+        h('pre', { text: JSON.stringify(gate.binding, null, 2) })));
+      for (const issue of gate.issues || []) acts.append(h('div', { class: 'pj-note problem',
+        text: [gate.unit, issue.note || issue.stage].filter(Boolean).join(' · ') }));
+    }
+    if ((pl.plc_gates || []).some((gate) => gate.binding)) {
+      acts.append(h('button', { class: 'btn soft', text: 'Импортировать результат проверки ПЛК', onclick: async (e) => {
+        const button = e.currentTarget;
+        button.disabled = true;
+        try { if (await api.projects.importPlcVerification(info.name)) await this.open(info.name, true); }
+        catch (err) { toast(err.message, 'err'); }
+        finally { button.disabled = false; }
+      } }));
+    }
+
+    if (next?.stage === 'hmi' && hmiHandoffAllowed(pl) && !stage('build')?.skipped) {
+      acts.append(h('button', { class: 'btn primary', onclick: () => this.ask('hmiHandoff') }, 'Приступить к HMI'));
+    }
     // «Завершить» → «Составить документацию» → «Архивировать?» → the archive (decisions.mjs: finishCard)
     const fin = finishCard(pl, (info.package || []).map((f) => f.rel));
     if (fin && fin.step === 'finish') {
@@ -734,7 +758,12 @@ export class ProjectsView {
     const pl = this.info.pipeline || {};
     const label = what === 'create' && pl.started ? `продолжить${pl.next ? `: ${String((pl.stages || []).find((s) => s.stage === pl.next)?.title || pl.next).toLowerCase()}` : ''}`
       : ASK_LABEL[what] || what;
-    this.hooks.ask(this.info.prompts[what], { name: this.info.name, path: this.info.path, label });
+    if (['finish', 'archive', 'docs'].includes(what) && !workBeforeDocs(pl)) return;
+    if (what === 'hmiHandoff' && !hmiHandoffAllowed(pl)) return;
+    const text = what === 'hmiHandoff'
+      ? (pl.next_unit ? this.info.prompts.unitStages?.[pl.next_unit]?.hmi : this.info.prompts.stages.hmi)
+      : this.info.prompts[what];
+    if (text) this.hooks.ask(text, { name: this.info.name, path: this.info.path, label });
   }
 
   async pick() {
