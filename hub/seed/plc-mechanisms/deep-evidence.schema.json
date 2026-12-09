@@ -230,6 +230,22 @@
                     {
                       "type": "object",
                       "minProperties": 1
+                    },
+                    {
+                      "type": "array",
+                      "minItems": 1,
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "pattern": "\\S"
+                          },
+                          {
+                            "type": "object",
+                            "minProperties": 1
+                          }
+                        ]
+                      }
                     }
                   ]
                 }
