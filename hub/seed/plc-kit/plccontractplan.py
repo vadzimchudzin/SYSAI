@@ -1,0 +1,205 @@
+"""Opt-in, in-memory bridge from plan I/O to an explicit PLC policy draft.
+
+Executable specification v1 (closed objects):
+  {schema_version: 1, project_id, controllers: [
+    {id, target, language, tasks: [{name, program, period_ms, priority}]}],
+   instances: [{id, task, fb_type, contract, inputs, results}]}
+
+Instance IDs and controller IDs are exact plan IDs. The instance's owner is
+always taken from the plan. ``inputs`` and ``results`` have the generator's
+pin/group shape, but leaves are either {role: <plan binding role>} or
+{offline: <symbol>}. Offline ports have no producer, consumer, or transport
+configured by this bridge. DriveCommand, Feedback (when present), and at
+least one member of each stop/permit/fault group must resolve to actual
+plan roles. Mode/Restart are offline USINT images. Every plan binding must
+be accounted for. Role leaves denote logical assertions, not raw channel
+values; polarity adaptation still requires engineering.
+
+``build_draft`` returns qualification_review and a separate draft review
+(issues, purpose and status), plus candidate or None. It never writes files
+or changes the mandatory mechanism qualification result. Malformed plans
+raise the same BindingError as plcmechanisms.review.
+"""
+from copy import deepcopy
+from hashlib import sha256
+
+import plccontractgen as gen
+import plcmechanisms as mechanisms
+
+
+# These qualification gaps are not facts about the I/O graph. Keep them in
+# the original review, but do not treat them as approval or suppress them.
+_EVIDENCE_ONLY = {'project_evidence_unverified', 'contract_blocker',
+                  'style_unverified', 'style_blocker'}
+
+
+def _unique(rows, field):
+    result = {}
+    for row in gen._sequence(rows):
+        key = row[field]
+        gen._identifier(key)
+        if key.lower() in result:
+            raise gen.DraftError(f'Duplicate executable {field}: {key}')
+        result[key.lower()] = row
+    return list(result.values())
+
+
+def build_draft(plan, executable=None, *, api=None):
+    """Translate only an explicitly supplied project-wide executable spec."""
+    qualification = mechanisms.review(plan, api=api)
+    review = dict(purpose='draft_generation_only', status='not_requested', issues=[],
+                  project_id=plan['project_id'], generation_allowed=False,
+                  engineering_qualified=False, deployment_approved=False,
+                  human_review_required=True, vendor_compile_required=True,
+                  physical_verification_required=True)
+    result = dict(qualification_review=qualification, review=review, candidate=None)
+    if executable is None:
+        return deepcopy(result)
+    review['status'] = 'blocked'
+    missing_catalog = {r['instance'] for r in qualification['instances'] if not r['contract_sha256']}
+    review['issues'].extend(i for i in qualification['issues']
+                            if i['level'] == 'error' and i['code'] not in _EVIDENCE_ONLY
+                            and not (i['code'] == 'undeclared_role' and i['subject'] in missing_catalog))
+    if plan['dependencies'] or plan['resources'] or plan['links']:
+        review['issues'].append(dict(code='unsupported_transport_or_coordination', subject=plan['project_id'],
+                                     message='Links, dependencies and shared-resource arbitration are not implemented.',
+                                     level='error'))
+    if not review['issues']:
+        try:
+            result['candidate'] = _translate(plan, executable, qualification)
+        except (gen.DraftError, KeyError, TypeError) as exc:
+            review['issues'].append(dict(code='invalid_executable_specification', subject=plan['project_id'],
+                                         message=str(exc), level='error'))
+        else:
+            review['status'] = 'draft_candidate'
+    return deepcopy(result)
+
+
+def _translate(plan, spec, qualification):
+    gen._object(spec, 'schema_version', 'project_id', 'controllers', 'instances')
+    if type(spec['schema_version']) is not int or spec['schema_version'] != 1 or spec['project_id'] != plan['project_id']:
+        raise gen.DraftError('Executable specification must pin this project and schema_version 1')
+    points = {p['id'].lower(): p for p in plan['points']}
+    identities = {p['point']: p for p in qualification['io_identities']}
+    scopes = {c['controller']: c for c in plan['controllers']}
+    controller_ids = {key.lower(): key for key in scopes}
+    source = {i['id']: i for i in plan['instances']}
+    project = {'controllers': []}
+    controllers, tasks, provenance = {}, {}, {}
+    for c in _unique(spec['controllers'], 'id'):
+        gen._object(c, 'id', 'target', 'language', 'tasks')
+        cid = c['id']
+        if cid not in scopes:
+            raise gen.DraftError(f'Unknown exact controller ID: {cid}')
+        controller = dict(id=cid, target=c['target'], language=c['language'], tasks=[])
+        project['controllers'].append(controller)
+        controllers[cid] = controller
+        tasks[cid] = {}
+        provenance[cid] = dict(scope=scopes[cid], signals={})
+        for t in _unique(c['tasks'], 'name'):
+            gen._object(t, 'name', 'program', 'period_ms', 'priority')
+            task = dict(**t, instances=[])
+            controller['tasks'].append(task)
+            tasks[cid][t['name']] = task
+    if controllers.keys() != scopes.keys():
+        raise gen.DraftError('Executable specification must cover every plan controller exactly')
+
+    instance_rows = _unique(spec['instances'], 'id')
+    if {i['id'] for i in instance_rows} != source.keys():
+        raise gen.DraftError('Executable specification must cover every plan instance exactly')
+    used_writers = set()
+    for row in instance_rows:
+        gen._object(row, 'id', 'task', 'fb_type', 'contract', 'inputs', 'results')
+        iid = row['id']
+        original = source[iid]
+        # Base review checks owner IDs case-insensitively. Canonicalize only
+        # references; never allow the specification to override the owner.
+        cid = controller_ids[original['controller'].lower()]
+        task = tasks[cid].get(row['task'])
+        if task is None:
+            raise gen.DraftError(f'{iid}: task is not declared on its owning controller {cid}')
+        style = original.get('style')
+        target = controllers[cid]
+        if style and (style['environment'], style['language']) != (target['target'], target['language']):
+            raise gen.DraftError(f'{iid}: target/language disagrees with the selected plan style')
+        contract = row['contract']
+        checked = gen._validator()(contract)
+        if not checked['runnable'] or contract['origin']['kind'] != 'specified_policy':
+            issues = checked['errors'] + checked['blockers']
+            summary = ', '.join(f'{i["path"]}: {i["code"]}: {i["message"]}' for i in issues)
+            raise gen.DraftError(f'{iid}: an explicit runnable specified_policy is required ({summary})')
+        if contract['family'] != original['contract']['family']:
+            raise gen.DraftError(f'{iid}: policy family disagrees with mandatory mechanism pin')
+        bindings = {b['role']: b for b in original['bindings']}
+        used_roles = set()
+        signals = provenance[cid]['signals']
+
+        def port(ref, pin, typ, access='read', *, physical=False, offline=False):
+            if type(ref) is not dict or ref.keys() not in ({'role'}, {'offline'}):
+                raise gen.DraftError(f'{iid}/{pin}: expected exactly one role or offline reference')
+            if 'role' in ref:
+                role = ref['role']
+                b = bindings.get(role)
+                if offline or not b:
+                    raise gen.DraftError(f'{iid}/{pin}: no suitable actual binding for {role!r}')
+                point_id = b['point'].lower()
+                p = points[point_id]
+                expected_direction = 'input' if access == 'read' else 'output'
+                if p['controller'].lower() != cid.lower():
+                    raise gen.DraftError(f'{iid}/{pin}: remote physical I/O is unsupported')
+                if (p['direction'], p['plc_type'], b['access']) != (expected_direction, typ, access):
+                    raise gen.DraftError(f'{iid}/{pin}: point type, direction or access mismatch for {role}')
+                if access == 'write':
+                    if point_id in used_writers:
+                        raise gen.DraftError(f'{iid}/{pin}: duplicate output writer for {p["id"]}')
+                    used_writers.add(point_id)
+                used_roles.add(role)
+                # Stable across input ordering, and never address-derived.
+                symbol = 'Point_' + point_id.encode('ascii').hex()
+                if len(symbol) > 63:
+                    symbol = 'Point_' + sha256(point_id.encode('ascii')).hexdigest()[:56]
+                image = dict(kind='actual_plan_point', identity=identities[point_id], point_id=p['id'],
+                             source_address=p['address'], polarity=p.get('polarity', 'unknown'),
+                             polarity_mapping='not_implemented')
+            else:
+                if physical:
+                    raise gen.DraftError(f'{iid}/{pin}: critical pin requires an actual plan binding')
+                symbol = gen._identifier(ref['offline'])
+                if symbol.lower().startswith('point_'):
+                    raise gen.DraftError(f'{iid}/{pin}: Point_ prefix is reserved')
+                image = dict(kind='offline_logical_port', transport='not_implemented')
+            signal = dict(symbol=symbol, plc_type=typ, access=access, **image)
+            previous = signals.setdefault(symbol.lower(), dict(**signal, uses=[]))
+            if any(previous[k] != v for k, v in signal.items()):
+                raise gen.DraftError(f'{iid}/{pin}: conflicting logical port {symbol}')
+            previous['uses'].append(dict(instance=iid, pin=pin, **ref))
+            return symbol
+
+        fixed = dict(gen._FIXED)
+        if contract['profile'] == 'single_drive_feedback':
+            fixed['Feedback'] = 'BOOL'
+        inputs = gen._object(row['inputs'], *fixed, 'stops', 'permits', 'faults')
+        translated = {pin: port(inputs[pin], pin, typ, physical=pin == 'Feedback',
+                                offline=pin in ('Mode', 'Restart')) for pin, typ in fixed.items()}
+        for group in ('stops', 'permits', 'faults'):
+            ids = contract['signals'][group]
+            refs = gen._object(inputs[group], *ids)
+            translated[group] = {pin: port(refs[pin], f'{group}.{pin}', 'BOOL') for pin in ids}
+            if not any('role' in refs[pin] for pin in ids):
+                raise gen.DraftError(f'{iid}/{group}: requires an actual plan binding')
+        results = gen._object(row['results'], *gen._RESULTS)
+        outcomes = {pin: port(results[pin], pin, typ, 'write', physical=pin == 'DriveCommand')
+                    for pin, typ in gen._RESULTS.items()}
+        unused = bindings.keys() - used_roles
+        if unused:
+            raise gen.DraftError(f'{iid}: unmapped plan roles: {", ".join(sorted(unused))}')
+        task['instances'].append(dict(name=iid, fb_type=row['fb_type'], contract=contract,
+                                      inputs=translated, results=outcomes))
+    # Single source of truth for generator support, pin contradictions, IEC
+    # naming collisions, scheduling, policy semantics. No output is written.
+    gen.render(project)
+    return dict(project=project, provenance=provenance, draft_generation_only=True,
+                plan_sha256=qualification['plan_sha256'], deployment_approved=False,
+                unresolved=['No physical channel assignment or polarity adaptation',
+                            'Offline ports require explicit producer/consumer and restart integration',
+                            'No vendor compilation, donor-equivalence proof or physical verification'])
