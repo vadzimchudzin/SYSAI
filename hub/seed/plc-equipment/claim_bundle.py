@@ -4,11 +4,12 @@ import json
 from pathlib import Path
 import re
 
-from contract import CONFIGURATION, FACTS, QUOTE, check, obj
+from contract import CONFIGURATION, COVERAGE, FACTS, NOT_APPLICABLE, QUOTE, check, obj
 
 LIMIT = 4 * 1024 * 1024
 PREDICATES = {"electrical", "bus", "power", "safety", "channel_requirements_and_reserve",
               "wiring_and_address_mapping", "physical_facts", "substitution_cost"}
+PREDICATES.update(COVERAGE)
 FIELDS = {"claim_id", "predicate", "status", "value", "scope", "artifact", "artifact_sha256",
           "locator", "publisher", "reviewer", "document_revision", "trust"}
 
@@ -46,6 +47,8 @@ def load_bundle(path, catalog_revision):
         predicate = entry["predicate"]
         if predicate == "physical_facts":
             check(entry["value"], FACTS, "physical_facts")
+        elif predicate in COVERAGE:
+            check(entry["value"], NOT_APPLICABLE, predicate)
         elif predicate == "substitution_cost":
             check(entry["value"], obj(original=QUOTE, proposed=QUOTE), "substitution_cost")
         elif type(entry["value"]) is not bool:

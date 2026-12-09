@@ -119,3 +119,13 @@ Five exact SKU cards also show `manufacturer_candidates`: field observations
 from official source extracts with document, digest and locator. These are
 pending engineering review, separate from operator-reviewed bundle facts and
 never used for compatibility. The candidate snapshot has its own digest.
+
+The numerical model does not cover load per channel/group, common/isolation
+mapping, timing, environment or functional safety. Each is a separate gate:
+`load_limits`, `common_and_isolation`, `timing`, `environment`, and
+`functional_safety`. Without evidence it stays unknown; a reviewer can record
+`{"decision":"not_applicable","rationale":"..."}` with full provenance and
+exact configuration scope only when genuinely inapplicable. If a constraint
+applies, this version cannot clear it. A computed safety-class match alone is
+not functional safety evidence. Neither the MCP caller nor nominal catalog
+fields can waive these gates.

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from physical import evaluate
 from claim_bundle import load_bundle
-from contract import CONFIGURATION, TEXT, check
+from contract import CONFIGURATION, COVERAGE, NOT_APPLICABLE, TEXT, check
 
 CATALOG = Path(__file__).resolve().parent.parent / "plc-kit" / "catalog"
 FILES = ("plc_haiwell.json", "plc_schneider.json")
@@ -166,6 +166,16 @@ class EquipmentCatalog:
             if conflict:
                 fact_conflicts.append({"check": f"{item['instance_id']}.physical_facts", "status": "conflict",
                                        "reason": "applicable_evidence_conflicts", "claim_ids": claim_ids})
+            if "requirements" in cfg:
+                for constraint in COVERAGE:
+                    decision, disputed, sources = self._facts(context, constraint)
+                    if decision is not None:
+                        check(decision, NOT_APPLICABLE, constraint)
+                    checks.append({"check": constraint, "basis": "reviewed_applicability",
+                                   "status": "conflict" if disputed else "pass" if decision else "unknown",
+                                   "reason": "applicable_evidence_conflicts" if disputed else
+                                   "reviewed_not_applicable" if decision else "constraint_not_established",
+                                   "claim_ids": sources, "decision": decision})
             if "requirements" not in cfg:
                 checks.extend(self._evidence(context, field) for field in CRITICAL)
             statuses = {c["status"] for c in checks}

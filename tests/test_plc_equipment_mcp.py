@@ -134,6 +134,10 @@ class EquipmentTests(unittest.TestCase):
                                 segments=[segment] if instance == "cpu" else [], safety_class="standard")
                     claims.append(dict(claim_id=str(len(claims)), predicate="physical_facts", status="approved",
                         value=fact, scope=dict(configuration=config, instance_id=instance, catalog_revision=revision)))
+            for claim in list(claims):
+                for constraint in ("load_limits", "common_and_isolation", "timing", "environment", "functional_safety"):
+                    claims.append(dict(claim, claim_id=str(len(claims)), predicate=constraint,
+                                       value=dict(decision="not_applicable", rationale="Synthetic test only")))
             before = copy.deepcopy(cfg)
             result = EquipmentCatalog(root, claims=claims).compare_substitution(cfg, "io", "SB16")
             self.assertTrue(result["eligible"])
@@ -157,12 +161,12 @@ class EquipmentTests(unittest.TestCase):
             }
             for label, change in negatives.items():
                 revised = copy.deepcopy(claims)
-                change(revised[-1]["value"])
+                change(revised[3]["value"])
                 outcome = EquipmentCatalog(root, claims=revised).compare_substitution(cfg, "io", "SB16")
                 self.assertFalse(outcome["eligible"], label)
                 self.assertEqual(outcome["proposed_review"]["status"], "incompatible", label)
             revised = copy.deepcopy(claims)
-            revised[-2]["value"]["segments"][0]["max_modules"] = 0
+            revised[2]["value"]["segments"][0]["max_modules"] = 0
             self.assertFalse(EquipmentCatalog(root, claims=revised).compare_substitution(cfg, "io", "SB16")["eligible"])
 
     def test_four_boolean_claims_cannot_approve_without_requirements(self):

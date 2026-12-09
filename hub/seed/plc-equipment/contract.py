@@ -26,6 +26,8 @@ RAIL = obj(rail=TEXT, ma=N)
 SEGMENT = obj(segment=TEXT, interface=TEXT, max_modules=N)
 PLACEMENT = obj(instance_id=TEXT, segment=TEXT, groups=array(GROUP_NEED), safety_class=TEXT)
 REQUIREMENTS = obj(placements=array(PLACEMENT), rails=array(RAIL), segments=array(SEGMENT))
+COVERAGE = ("load_limits", "common_and_isolation", "timing", "environment", "functional_safety")
+NOT_APPLICABLE = obj(decision={"type": "string", "enum": ["not_applicable"]}, rationale=TEXT)
 FACTS = obj(groups=array(GROUP_FACT), draw=array(RAIL), bus_interfaces=array(TEXT),
             segments=array(SEGMENT), safety_class=TEXT)
 QUOTE = obj(currency=TEXT, total_minor=N, timestamp=TEXT)
