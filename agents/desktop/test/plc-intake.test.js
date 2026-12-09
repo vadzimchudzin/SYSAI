@@ -441,17 +441,31 @@ test('real Bugry drawings render exact slots, printed wiring and isolated review
     assert.match(await visible.innerText(), /строка таблицы схемы/);
   }
   const [a1, a2] = first.units;
+  const cpuUnit = first.units.find((u) => u.intake_questions.some((q) => q.expected_cpu));
+  const cpuQuestion = cpuUnit.intake_questions.find((q) => q.expected_cpu);
+  const cpuButton = card(cpuUnit.id).getByRole('button', { name: `Подтвердить модель: ${cpuQuestion.expected_cpu}`, exact: true });
+  assert.throws(() => a.clarify(name, { unit: cpuUnit.id, snapshot: first.snapshot,
+    answers: { question: cpuQuestion.key, answer: '--help' } }), /Выберите язык/);
+  await assert.rejects(a.clarify(name, { unit: cpuUnit.id, snapshot: first.snapshot,
+    answers: { question: cpuQuestion.key, answer: 'TM241CE24T' } }), /модель/);
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.dismiss()), cpuButton.click()]);
+  assert.deepEqual((await a.info(name)).intake, first);
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.accept()), cpuButton.click()]);
+  const confirmedCpu = card(cpuUnit.id).getByText(`Модель подтверждена инженером: ${cpuQuestion.expected_cpu}`, { exact: true });
+  await confirmedCpu.waitFor();
+  const afterCpu = (await a.info(name)).intake;
+  assert.deepEqual(afterCpu.units.filter((u) => u.evidence.controller_review).map((u) => u.id), [cpuUnit.id]);
   const review = a1.intake_questions.find((q) => q.key.startsWith('module-review:'));
   const ordered = [...review.expected_models];
   const last = ordered.length - 1;
   [ordered[0], ordered[last]] = [ordered[last], ordered[0]];
   assert.notDeepEqual(ordered, review.expected_models);
-  await assert.rejects(a.clarify(name, { unit: a1.id, snapshot: first.snapshot,
+  await assert.rejects(a.clarify(name, { unit: a1.id, snapshot: afterCpu.snapshot,
     answers: { question: review.key, answer: ordered } }), /порядок моделей противоречит/);
-  assert.deepEqual((await a.info(name)).intake, first);
+  assert.deepEqual((await a.info(name)).intake, afterCpu);
   await Promise.all([page.waitForEvent('dialog').then((d) => d.dismiss()),
     card(a1.id).getByRole('button', { name: 'Подтвердить порядок по схеме', exact: true }).click()]);
-  assert.deepEqual((await a.info(name)).intake, first);
+  assert.deepEqual((await a.info(name)).intake, afterCpu);
   await Promise.all([page.waitForEvent('dialog').then((d) => d.accept()),
     card(a1.id).getByRole('button', { name: 'Подтвердить порядок по схеме', exact: true }).click()]);
   await card(a1.id).getByText('Порядок модулей сверен со схемой.').waitFor();
@@ -501,11 +515,29 @@ test('real Bugry drawings render exact slots, printed wiring and isolated review
   await submitMapping(a2, 'QA Шкаф B', 'Тестовая линия B');
   const a2Mapping = card(a2.id).getByText('Подтверждено инженером: шкаф QA Шкаф B · линия Тестовая линия B', { exact: true });
   await a2Mapping.waitFor();
+  for (const u of (await a.info(name)).intake.units) {
+    for (const q of u.intake_questions) {
+      const label = q.expected_cpu ? `Подтвердить модель: ${q.expected_cpu}`
+        : q.expected_models ? 'Подтвердить порядок по схеме' : '';
+      if (!label) continue;
+      const button = card(u.id).getByRole('button', { name: label, exact: true });
+      await Promise.all([page.waitForEvent('dialog').then((d) => d.accept()), button.click()]);
+      await button.waitFor({ state: 'detached' });
+    }
+  }
+  const ready = page.locator('.pj-intake[data-status="ready"]');
+  await ready.waitFor();
+  await ready.getByText(/Это не подтверждение готовности программы или оборудования/).waitFor();
+  await ready.getByText(/Показаны только найденные записи/).waitFor();
   await page.getByTitle('К списку проектов').click();
   await page.getByText(name, { exact: true }).click();
+  await ready.waitFor();
   await a1Mapping.waitFor();
   await a2Mapping.waitFor();
+  await confirmedCpu.waitFor();
   const mapped = (await a.info(name)).intake;
+  assert.equal(mapped.status, 'ready');
+  assert.deepEqual(mapped.questions, []);
   assert.deepEqual(mapped.units.map((u) => [u.cabinet_id, u.line_id, u.ide, u.language]),
     [['QA <Шкаф A>', 'Тестовая линия A', 'machine_expert', 'st'], ['QA Шкаф B', 'Тестовая линия B', 'machine_expert', 'ld']]);
   if (process.env.SYSAI_INTAKE_TEST_SCREENSHOT) await page.screenshot({ path: process.env.SYSAI_INTAKE_TEST_SCREENSHOT, fullPage: true });

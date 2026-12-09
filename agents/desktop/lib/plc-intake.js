@@ -72,7 +72,8 @@ function clarifyArgs(request) {
   });
   const clarification = n === 2 && own(answers, 'answer') && typeof answers.question === 'string'
     && answers.question.length > 0 && answers.question.length <= 4096
-    && (Number.isSafeInteger(answers.answer) || (Array.isArray(answers.answer) && answers.answer.length <= 64
+    && ((answers.question.startsWith('cpu-binding:') && typeof answers.answer === 'string'
+      && /^[A-Z0-9][A-Z0-9_.-]{0,63}$/i.test(answers.answer)) || Number.isSafeInteger(answers.answer) || (Array.isArray(answers.answer) && answers.answer.length <= 64
       && answers.answer.every((a) => typeof a === 'string' && a.length > 0 && a.length <= 128)));
   if (!language && !ide && !ownership && !clarification) throw Error('Выберите язык, среду разработки, шкаф и линию или ответ из карточки ПЛК.');
   return ['--unit', unit, '--snapshot', snapshot, '--answers', JSON.stringify(answers)];

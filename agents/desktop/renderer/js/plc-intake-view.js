@@ -80,7 +80,11 @@ function ownershipForm(unit, question, choose, disabled) {
 function questionRow(q, answer, disabled) {
   const row = h('div', { class: 'pj-intake-question' }, h('b', { text: q.question }));
   const submit = (value) => answer({ question: q.key, answer: value });
-  if (Array.isArray(q.expected_models) && q.expected_models.length) {
+  if (q.key.startsWith('cpu-binding:') && typeof q.expected_cpu === 'string' && q.expected_cpu) {
+    row.append(h('p', { class: 'sub', text: 'Сверьте модель-кандидат с указанным листом. Подтверждение относится только к этому контроллеру.' }),
+      h('button', { class: 'btn sm primary', type: 'button', disabled, text: `Подтвердить модель: ${q.expected_cpu}`,
+        onclick: () => submit(q.expected_cpu) }));
+  } else if (Array.isArray(q.expected_models) && q.expected_models.length) {
     row.append(h('ol', {}, ...q.expected_models.map((model) => h('li', { text: model }))),
       h('button', { class: 'btn sm primary', type: 'button', disabled, text: 'Подтвердить порядок по схеме',
         onclick: () => submit([...q.expected_models]) }));
@@ -148,6 +152,8 @@ export function intakePanel(view, { hasMaterials, start, choose, picture, header
       header(u), h('p', { class: 'sub pj-intake-source', text: join(source(u.evidence?.controller), u.controller_ref ? `Позиция: ${u.controller_ref}` : '', !ownership && u.line_id ? `Линия: ${u.line_id}` : '', !ownership && u.cabinet_id ? `Шкаф: ${u.cabinet_id}` : '') }),
       u.evidence?.cabinets_as_drawn?.length && !u.cabinet_id ? h('p', { class: 'sub pj-intake-source',
         text: `Обозначения на схеме (принадлежность не подтверждена): ${u.evidence.cabinets_as_drawn.join(', ')}` }) : null,
+      u.evidence?.controller_review?.kind === 'engineer_confirmation' ? h('p', { class: 'sub pj-intake-source',
+        text: `Модель подтверждена инженером: ${u.evidence.controller_review.model}` }) : null,
       ownership ? h('p', { class: 'sub pj-intake-source',
         text: `Подтверждено инженером: шкаф ${u.cabinet_id} · линия ${u.line_id}` }) : null,
       ownershipQuestion ? ownershipForm(u, ownershipQuestion.question, chooseUnit, locked) : null,
