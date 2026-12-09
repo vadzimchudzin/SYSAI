@@ -247,6 +247,11 @@ def test_template_keeps_what_the_engineer_configured(tmp_path):
     template = tmp_path / "template.project"
     r = _server(tmp_path, [("me_create", {"src_dir": str(src), "out_file": str(template)})])
     assert r[0]["structuredContent"]["build"]["ok"] and "symbols" not in r[0]["structuredContent"]
+    # The fake vendor serializes JSON, not native device metadata. This case tests
+    # preservation with an undeclared hardware target, not hardware matching.
+    meta = json.loads((src / "project.json").read_text(encoding="utf-8"))
+    meta.pop("controller", None)
+    (src / "project.json").write_text(json.dumps(meta), encoding="utf-8")
     (src / "Extra.st").write_text("PROGRAM Extra\nVAR\nEND_VAR\n\n;\n", encoding="utf-8")
     (src / "Noria.st").unlink()
     (src / "GVL.st").write_text("VAR_GLOBAL\n\tStart_1: BOOL;\nEND_VAR\n", encoding="utf-8")

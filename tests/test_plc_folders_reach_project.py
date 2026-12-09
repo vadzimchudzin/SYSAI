@@ -130,7 +130,9 @@ def test_a_file_of_a_subfolder_is_shown_in_the_same_folder_of_the_application(tm
 
 def test_at_the_project_level_the_folders_are_of_the_pous_view(tmp_path):
     out = tmp_path / "flat.project"
-    rep = plcproj.create(plcbuild.load_dir(str(_laid_out(tmp_path))), str(FIXTURE), str(out))      # no controller in it
+    source = plcbuild.load_dir(str(_laid_out(tmp_path)))
+    source.controller = ""  # intentionally targetless archive fixture; only the top-level folder view is tested
+    rep = plcproj.create(source, str(FIXTURE), str(out))
     assert rep["verify"] == [] and _shown(out) == LAYOUT
     p = P.MEProject.open(str(out))
     folders = {n.name: n for n in p.objects() if n.kind == "folder"}
@@ -149,7 +151,9 @@ def test_a_ladder_and_a_drawn_block_of_the_template_go_to_the_folder_of_their_fi
         (src / folder).mkdir()
         (src / folder / f"{name}.st").write_text(text, encoding="utf-8")
     out = tmp_path / "out.project"
-    rep = plcproj.create(plcbuild.load_dir(str(src)), str(FIXTURE), str(out))
+    source = plcbuild.load_dir(str(src))
+    source.controller = ""  # engine fixture contains no PLC
+    rep = plcproj.create(source, str(FIXTURE), str(out))
     # the ladder is new and stands in its folder at once; the drawn block is the template's own, kept and moved
     assert rep["verify"] == [] and "Start" in rep["created"] and "FB_Motor" in rep["kept"] and rep["moved"] == ["FB_Motor"]
     shown = _shown(out)

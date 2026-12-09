@@ -361,8 +361,11 @@ def create(source, template_file: str, out_file: str, overwrite=False, keep_prog
     `io_mode` — what to do with the variables the template keeps on its channels (IO_MODES)."""
     if io_mode not in IO_MODES:
         raise ProjectFileError(f"io: {io_mode} — нужно одно из {', '.join(IO_MODES)}")
-    verify_template_hardware(template_file, str(getattr(source, 'controller', '') or ''))
     p = open_project(template_file)
+    absent = absent_devices(p, io_map)
+    if absent:
+        raise AbsentDevices(absent)
+    verify_template_hardware(template_file, str(getattr(source, 'controller', '') or ''))
     try:
         rep = p.apply(source, clean=not keep_program)
         rep['io_removed'] = _clean_io(p, source, io_mode)

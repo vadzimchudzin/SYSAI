@@ -146,7 +146,7 @@ def test_the_generated_program_becomes_a_project_file_and_its_channels_are_mappe
     import test_hub_seed_plc_project as base
     file, out = _write(tmp_path, _spec())
     rep = plcgen.generate(str(file), str(out))
-    template = base._template(tmp_path)
+    template = base._template(tmp_path, "TM241CE40T", ["TM3DI32K"] * 5)
     target = tmp_path / "plc" / "Line.project"
     target.parent.mkdir()
     made = plcproj.create(plcbuild.load_dir(str(out)), str(template), str(target), True, False, "clear")

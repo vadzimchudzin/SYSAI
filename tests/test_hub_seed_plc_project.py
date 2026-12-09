@@ -57,7 +57,7 @@ def _tree(node) -> str:
     return re.sub(r"schema=\d+", "schema", "\n".join(M.format_node(node)))
 
 
-def _template(tmp_path) -> Path:
+def _template(tmp_path, cpu="TM241CE40R", modules=()) -> Path:
     """The engine's project plus a controller the way the customer projects hold one: device → Plc Logic →
     Application → Task Configuration → MAST, one input module with two channels, the OPC UA list, and a program of
     its own (to be taken out)."""
@@ -80,7 +80,15 @@ def _template(tmp_path) -> Path:
         ("elements", elements.fmt, elements.ctype, elements)])
     params = M.Coll(M.F_HET_LIST_TI, None, None, [param])
     device = M.Obj(P.T_DEVICE, [("Params", params.fmt, params.ctype, params)])
-    p._put(p._meta(dev, P.NULL, "MyController", P.T_DEVICE, None), device)
+    def hardware(model):
+        return M.Obj(P.T_DEVICE, [("Params", params.fmt, params.ctype, params), ("DefaultDeviceInfo", M.F_ARCHIVABLE, None,
+            M.Obj(P.T_DEVICE, [("OrderNumber", M.F_STRING, None, model)]))])
+    p._put(p._meta(dev, P.NULL, "MyController", P.T_DEVICE, None), hardware(cpu))
+    if modules:
+        bus = guid()
+        p._put(p._meta(bus, dev, "IO_Bus", P.T_DEVICE, None), M.Obj(P.T_DEVICE, []))
+        for i, model in enumerate(modules, 1):
+            p._put(p._meta(guid(), bus, f"Module_{i}", P.T_DEVICE, None), hardware(model))
     p._put(p._meta(guid(), dev, "DI", P.T_DEVICE, None), device)
     p._put(p._meta(logic, dev, "Plc Logic", P.T_PLCLOGIC, None), M.Obj(P.T_PLCLOGIC, []))
     p._put(p._meta(app, logic, "Application", P.T_APP, None), M.Obj(P.T_APP, [("DownloadContent", M.F_BOOL, None, True)]))
@@ -289,7 +297,9 @@ def test_what_cannot_be_written_is_said(tmp_path):
         P.MEProject._interval("скоро")
     assert P.MEProject._interval("T#1s") == ("1000", "ms") and P.MEProject._interval("500us") == ("500", "µs")
     # no controller in the template: the program is written at the project level, the tasks are named as not written
-    rep = plcproj.create(plcbuild.load_dir(str(_src(tmp_path))), str(FIXTURE), str(tmp_path / "flat.project"))
+    source = plcbuild.load_dir(str(_src(tmp_path)))
+    source.controller = ""  # intentionally targetless archive fixture
+    rep = plcproj.create(source, str(FIXTURE), str(tmp_path / "flat.project"))
     assert any("Конфигурации задач" in w for w in rep["warnings"]) and any("OPC UA" in w for w in rep["warnings"]) and rep["verify"] == []
 
 
@@ -411,6 +421,7 @@ def test_a_drawn_block_of_the_template_is_kept_not_replaced_by_an_empty_one(tmp_
     model = plcbuild.load_dir(str(src))
     assert next(x for x in model.pous if x["name"] == "FB_Motor")["language"] == "graphic"
     out = tmp_path / "out.project"
+    model.controller = ""  # engine fixture contains no PLC
     rep = plcproj.create(model, str(FIXTURE), str(out))
     assert "FB_Motor" in rep["kept"] and "FB_Motor" not in rep["removed"]
     q = P.MEProject.open(str(out))
@@ -419,7 +430,9 @@ def test_a_drawn_block_of_the_template_is_kept_not_replaced_by_an_empty_one(tmp_
     assert not any(n.name == "F_Add" for n in q.objects())                   # the rest of the template program is out
     (src / "Gone.st").write_text("FUNCTION_BLOCK Gone\nVAR_INPUT\n\tx: BOOL;\nEND_VAR\n\n" + plcbuild.DRAWN_NOTE + "\n",
                                  encoding="utf-8")
-    rep = plcproj.create(plcbuild.load_dir(str(src)), str(FIXTURE), str(tmp_path / "out2.project"))
+    source = plcbuild.load_dir(str(src))
+    source.controller = ""  # engine fixture contains no PLC
+    rep = plcproj.create(source, str(FIXTURE), str(tmp_path / "out2.project"))
     assert "Gone" in rep["skipped"] and any("Gone: графический блок" in w for w in rep["warnings"])
 
 
