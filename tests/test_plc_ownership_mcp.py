@@ -8,14 +8,15 @@ from test_plc_intake_mcp import call, tools
 from test_plc_intake_mcp_install import INTAKE, installed  # noqa: F401
 
 
-def _drawing(project):
+def _drawing(project, *, repeated_position=False):
     materials = project / "materials"
     materials.mkdir(parents=True, exist_ok=True)
     pages = []
     for n, ref, model in ((1, "A1", "TM241CE40T"), (2, "A2", "TM241CE40T")):
+        position = 10 if repeated_position else 10 * n
         pages.append([(100, 45, f"{ref} {model}"), (110, 94, ref),
                       (108, 119, "Pin"), (163, 119, "Wire"), (224, 119, "Comment"),
-                      (115, 148, "I0"), (160, 148, f"{n}-1X0"), (225, 148, f"Sensor (pos. {10*n})"),
+                      (115, 148, "I0"), (160, 148, f"{n}-1X0"), (225, 148, f"Sensor (pos. {position})"),
                       (115, 168, "I1"), (160, 168, f"{n}-1X1"), (225, 168, "Reserve"),
                       (509, 95, f"{ref}.1"), (520, 121, "TM3DI16"),
                       (900, 790, f"CABINET {n} LINE {10*n}")])
@@ -141,3 +142,22 @@ def test_ownership_schema_has_disjoint_review_answer_shape():
     assert review["required"] == ["question", "answer"]
     assert review["additionalProperties"] is False
     assert {entry["type"] for entry in review["properties"]["answer"]["oneOf"]} == {"string", "null"}
+
+
+def test_repeated_position_across_plcs_requires_source_correction(tmp_path):
+    pytest.importorskip("pypdfium2")
+    project = tmp_path / "repeated-position"
+    _drawing(project, repeated_position=True)
+    base = {"project_dir": str(project)}
+    assert not call("drawing-kit", "draw_project", **base).get("isError")
+    state = _ok(call("plc-kit", "plc_intake_start", **base))
+    ownership = state["mechanism_ownership"]
+    conflicts = [q for q in ownership["questions"] if q["key"].startswith("signal-position-conflict:")]
+    assert len(conflicts) == len({q["unit"] for q in conflicts}) == 2
+    assert all(not q["choices"] for q in conflicts)
+    assert all(not s["mechanism_id"] for s in ownership["signals"])
+    q = conflicts[0]
+    refused = call("plc-kit", "plc_intake_clarify", **base, unit=q["unit"], snapshot=state["snapshot"],
+                   answers={"question": q["key"], "answer": "not_mechanism"})
+    assert refused.get("isError")
+    assert _ok(call("plc-kit", "plc_intake_read", **base)) == state
