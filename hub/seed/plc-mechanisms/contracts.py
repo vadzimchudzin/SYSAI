@@ -35,9 +35,13 @@ ROLE = obj(dict(id=ID, direction=enum('input', 'output'), plc_type=PLC_TYPE,
 RESTART = obj(dict(warm=enum('fresh_start_after_permissives', 'automatic', 'unknown'),
                    cold=enum('fresh_start_after_permissives', 'automatic', 'unknown'),
                    retains_run_request=enum(True, False, None)))
+RESET = obj(dict(standing_fault=enum('reject_reset', 'clear_latch', 'unknown'),
+                 run_request=enum('no_run_request', 'issue_run_request', 'unknown'),
+                 rearm=enum('fresh_start_required', 'resume_previous_run', 'unknown')))
 BEHAVIOR = obj(dict(start=arr(TEXT), stop=arr(TEXT), interlocks=arr(TEXT), fault_reset=arr(TEXT),
                     sequence=arr(TEXT), modes=arr(TEXT), override_authority=arr(TEXT),
-                    timing=arr(TEXT), restart=RESTART))
+                    timing=arr(TEXT), restart=RESTART, reset_semantics=RESET),
+               ['start', 'stop', 'interlocks', 'fault_reset', 'sequence', 'modes', 'override_authority', 'timing', 'restart'])
 DEPENDENCY = obj(dict(id=ID, relationship=TEXT))
 EVIDENCE = obj(dict(source_id=ID, sha256=HASH, locator=TEXT, fact=ID, value=TEXT, literal=TEXT))
 CONTRACT = obj(dict(**KEY, status=enum('draft', 'observed', 'reviewed'), title=TEXT, unique=BOOL,
@@ -229,21 +233,41 @@ class Catalog:
             if role['polarity'] not in levels or role['fail_state'].casefold() in ('unknown', 'tbd'):
                 questions.append(f'Document electrical polarity and failure state for {role["id"]}.')
         for name, value in row['behavior'].items():
-            if name != 'restart' and (not value or any(x.casefold() in ('unknown', 'tbd') for x in value)):
+            if name not in ('restart', 'reset_semantics') and (not value or any(x.casefold() in ('unknown', 'tbd') for x in value)):
                 questions.append(f'Document behavior: {name}.')
         restart = row['behavior']['restart']
         if 'automatic' in restart.values() or restart['retains_run_request'] is True:
             blockers.append('Unsafe restart: automatic restart or retained run request is prohibited by this gate.')
         elif 'unknown' in restart.values() or restart['retains_run_request'] is None:
             questions.append('Document warm and cold restart and run-request retention.')
+        reset = row['behavior'].get('reset_semantics')
+        if reset and ('clear_latch' in reset.values() or 'issue_run_request' in reset.values() or
+                      'resume_previous_run' in reset.values()):
+            blockers.append('Unsafe reset: a standing fault must prevent clearing, and reset must not issue or resume a run.')
+        elif not reset or 'unknown' in reset.values():
+            questions.append('Specify reset behavior for standing fault, run request, and fresh start after reset.')
         if row['unique'] and not row['dependencies']:
             questions.append('Document the unique mechanism dependencies and route relationships.')
         return self._result(blockers, questions, contract_status=row['status'], evidence_checks=checks, **self._observations(args))
 
     @staticmethod
     def _result(blockers, questions, **extra):
-        return {'status': 'blocked' if blockers else 'needs_clarification' if questions else 'review_candidate',
-                'blockers': sorted(set(blockers)), 'questions': sorted(set(questions)),
+        structural_status = 'blocked' if blockers else 'needs_clarification' if questions else 'structural_candidate'
+        verification = {
+            'trusted_review_record': 'unverified',
+            'claim_to_source_coverage': 'unverified',
+            'authoritative_dependency_graph': 'unverified',
+            'fault_reset_semantics': 'unverified',
+        }
+        verification_questions = [
+            'Provide independently trusted sign-off for this exact contract revision and scope.',
+            'Verify that the cited evidence covers the safety-critical contract claims.',
+            'Verify target existence, completeness and topology against the authoritative project dependency graph.',
+            'Verify standing-fault, reset and fresh-start behavior with reviewed target-specific cases.',
+        ]
+        return {'status': 'blocked' if blockers else 'needs_clarification', 'structural_status': structural_status,
+                'verification': verification, 'review_verified': False, 'structural_questions': sorted(set(questions)),
+                'blockers': sorted(set(blockers)), 'questions': sorted(set(questions + verification_questions)),
                 'generation_allowed': False, 'human_review_required': True,
                 'vendor_compile_required': True, 'physical_verification_required': True, **extra}
 
@@ -252,7 +276,7 @@ class Catalog:
         if contract is None:
             return self._unknown()
         review = self._review(args)
-        blockers, questions = review['blockers'], review['questions']
+        blockers, questions = review['blockers'], review['structural_questions']
         if args['environment'] == 'Haiwell Happy' and args['language'] != 'LD':
             blockers.append('Haiwell Happy supports LD only.')
         diff = feature_diff(contract, args['features'])

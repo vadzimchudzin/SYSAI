@@ -35,6 +35,8 @@ class MechanismContractTest(unittest.TestCase):
                              evidence=[dict(source_id='fixture', sha256=sha256(self.source.read_bytes()).hexdigest(),
                                             locator='line:1', fact='fixture_shape', value='gate',
                                             literal='Synthetic fixture, not a donor project')])
+        self.contract['behavior']['reset_semantics'] = dict(standing_fault='reject_reset', run_request='no_run_request',
+                                                           rearm='fresh_start_required')
         self.contract['behavior']['restart'] = dict(warm='fresh_start_after_permissives',
                                                     cold='fresh_start_after_permissives', retains_run_request=False)
         self.request = dict(**self.pin, **self.scope, instance_id='Gate1', environment='Machine Expert', language='ST',
@@ -55,7 +57,11 @@ class MechanismContractTest(unittest.TestCase):
 
     def test_clean_fixture_never_authorizes_generation_or_deployment(self):
         for check in ('human_review_required', 'vendor_compile_required', 'physical_verification_required'):
-            self.assertIs(self.check('review_candidate')[check], True)
+            self.assertIs(self.check('needs_clarification')[check], True)
+        result = self.check('needs_clarification', 'trusted sign-off')
+        self.assertEqual(result['structural_status'], 'structural_candidate')
+        self.assertFalse(result['review_verified'])
+        self.assertEqual(set(result['verification'].values()), {'unverified'})
 
     def test_unknown_variant_never_falls_back(self):
         self.request['variant'] = 'Z-noria'
@@ -75,7 +81,7 @@ class MechanismContractTest(unittest.TestCase):
 
     def test_stale_hash_after_edit(self):
         catalog = Catalog([self.contract], source_files={'fixture': self.source})
-        self.assertEqual(catalog.call('review', self.pin)['status'], 'review_candidate')
+        self.assertEqual(catalog.call('review', self.pin)['structural_status'], 'structural_candidate')
         self.source.write_bytes(b'Source changed after catalog load\n')
         self.assertEqual(catalog.call('review', self.pin)['status'], 'blocked')
         self.check('blocked', 'Stale source hash')
@@ -92,6 +98,27 @@ class MechanismContractTest(unittest.TestCase):
                 self.contract['behavior']['restart'] = dict(initial, **restart)
                 self.check('blocked', 'Unsafe restart')
                 self.contract['behavior']['restart'] = initial
+
+    def test_review_label_and_arbitrary_fact_do_not_verify_signoff(self):
+        self.contract['evidence'][0]['fact'] = 'unrelated_fact'
+        result = self.check('needs_clarification', 'trusted sign-off')
+        self.assertFalse(result['review_verified'])
+        self.assertEqual(result['verification']['claim_to_source_coverage'], 'unverified')
+
+    def test_shared_target_is_not_graph_verification_or_automatically_invalid(self):
+        dep = dict(self.contract['dependencies'][0], id='other')
+        self.contract['dependencies'].append(dep)
+        self.request['dependencies'].append(dict(self.request['dependencies'][0], dependency='other'))
+        result = self.check('needs_clarification', 'authoritative project dependency graph')
+        self.assertEqual(result['structural_status'], 'structural_candidate')
+        self.assertEqual(result['verification']['authoritative_dependency_graph'], 'unverified')
+
+    def test_reset_prose_does_not_establish_safety_and_explicit_unsafe_reset_blocks(self):
+        self.contract['behavior']['fault_reset'] = ['Reset issues a run request without separate start.']
+        semantics = self.contract['behavior'].pop('reset_semantics')
+        self.check('needs_clarification', 'Specify reset behavior')
+        self.contract['behavior']['reset_semantics'] = dict(semantics, run_request='issue_run_request')
+        self.check('blocked', 'Unsafe reset')
 
     def test_missing_signal_and_edge_requires_clarification(self):
         self.request['dependencies'] = []

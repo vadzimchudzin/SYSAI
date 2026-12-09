@@ -43,7 +43,7 @@ not accepted from tool callers. Review compares SHA-256 and resolves either
 literal. A matching hash/locator proves a literal, not engineering interpretation.
 
 Hard conflicts are `blocked` even when clarification is also required.
-`review_candidate` only means the local structural checks found no known
+`structural_status: structural_candidate` only means the local structural checks found no known
 blocker; it is not generation approval. `generation_allowed` stays false. No
 adapter, code generator, vendor compilation, physical verification, or human
 approval is performed. The existing naming-style and generic generator paths
@@ -75,3 +75,13 @@ manual, or simulator reference stays labeled with its own evidence kind. A
 malformed Bugry XML cannot supply observations through its separate native project.
 Inventoried clauses remain source observations rather than becoming contract
 features, electrical polarities, executable dependencies, or reviewed behavior.
+
+Review and applicability now expose `structural_status` separately from `status`.
+Even a `structural_candidate` returns `needs_clarification`: the module has no
+trusted verifier for sign-off, claim coverage, the authoritative project graph,
+or actual reset semantics. `review_verified` is always false. A reviewed label
+and a matching literal cannot satisfy those gates. The optional structured
+`behavior.reset_semantics` declares standing-fault treatment, reset run requests
+and post-reset rearm. Missing or unknown declarations ask for clarification;
+explicit clearing under a standing fault, issuing a run request at reset or
+resuming a previous run blocks. Declarations never substitute for target tests.
