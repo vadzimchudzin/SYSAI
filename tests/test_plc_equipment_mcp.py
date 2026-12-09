@@ -102,24 +102,25 @@ class EquipmentTests(unittest.TestCase):
             cfg = configuration()
             cfg["controller"]["model"] = "SBCPU"
             cfg["modules"] = [{"model": "SB32", "instance_id": "io", "slot": 1}]
+            terminals = [f"T{i}" for i in range(12)]
+            group = dict(group_id="G", signal="DO", output_type="transistor", polarity="sink",
+                         voltage_mv=24000, connector="C", terminals=terminals)
+            segment = dict(segment="local", interface="synthetic-bus", max_modules=2)
+            cfg["requirements"] = dict(placements=[
+                dict(instance_id="cpu", segment="local", groups=[], safety_class="standard"),
+                dict(instance_id="io", segment="local", groups=[dict(group, active=12, reserve=4)],
+                     safety_class="standard")], rails=[dict(rail="24V", ma=500)], segments=[segment])
             draft = copy.deepcopy(cfg)
             draft["modules"][0]["model"] = "SB16"
             revision = EquipmentCatalog(root).revision
             claims = []
-
-            def add(config, instance, predicate, **extra):
-                claims.append(dict(claim_id=str(len(claims)), status="approved", value=True,
-                    predicate=predicate, scope=dict(configuration=config, instance_id=instance,
-                    catalog_revision=revision, **extra), artifact="synthetic:fixture",
-                    locator="12 occupied + 4 spare; one-to-one map", publisher="Synthetic",
-                    reviewer="Fixture reviewer", trust="reviewed_primary"))
-
-            for config in (cfg, draft):
+            for config, count in ((cfg, 32), (draft, 16)):
                 for instance in ("cpu", "io"):
-                    for field in ("electrical", "bus", "power", "safety"):
-                        add(config, instance, field)
-            for field in ("channel_requirements_and_reserve", "wiring_and_address_mapping"):
-                add(draft, "io", field, original_configuration=cfg)
+                    fact = dict(groups=[] if instance == "cpu" else [dict(group, capacity=count)],
+                                draw=[dict(rail="24V", ma=100)], bus_interfaces=["synthetic-bus"],
+                                segments=[segment] if instance == "cpu" else [], safety_class="standard")
+                    claims.append(dict(claim_id=str(len(claims)), predicate="physical_facts", status="approved",
+                        value=fact, scope=dict(configuration=config, instance_id=instance, catalog_revision=revision)))
             before = copy.deepcopy(cfg)
             result = EquipmentCatalog(root, claims=claims).compare_substitution(cfg, "io", "SB16")
             self.assertTrue(result["eligible"])
@@ -129,6 +130,27 @@ class EquipmentTests(unittest.TestCase):
             for i, missing in enumerate(claims):
                 result = EquipmentCatalog(root, claims=claims[:i] + claims[i + 1:]).compare_substitution(cfg, "io", "SB16")
                 self.assertFalse(result["eligible"], missing)
+
+            negatives = {
+                "capacity": lambda f: f["groups"][0].update(capacity=15),
+                "voltage": lambda f: f["groups"][0].update(voltage_mv=12000),
+                "polarity": lambda f: f["groups"][0].update(polarity="source"),
+                "technology": lambda f: f["groups"][0].update(output_type="relay"),
+                "connector": lambda f: f["groups"][0].update(connector="other"),
+                "map": lambda f: f["groups"][0]["terminals"].pop(),
+                "bus": lambda f: f.update(bus_interfaces=["other"]),
+                "power": lambda f: f["draw"][0].update(ma=401),
+                "safety": lambda f: f.update(safety_class="other"),
+            }
+            for label, change in negatives.items():
+                revised = copy.deepcopy(claims)
+                change(revised[-1]["value"])
+                outcome = EquipmentCatalog(root, claims=revised).compare_substitution(cfg, "io", "SB16")
+                self.assertFalse(outcome["eligible"], label)
+                self.assertEqual(outcome["proposed_review"]["status"], "incompatible", label)
+            revised = copy.deepcopy(claims)
+            revised[-2]["value"]["segments"][0]["max_modules"] = 0
+            self.assertFalse(EquipmentCatalog(root, claims=revised).compare_substitution(cfg, "io", "SB16")["eligible"])
 
     def test_audit_regressions(self):
         self.assertEqual(self.catalog.get_equipment("B20M0R/T")["reason_code"], "ambiguous_sku")

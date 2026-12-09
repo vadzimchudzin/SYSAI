@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from physical import evaluate
 from claim_bundle import load_bundle
 from contract import CONFIGURATION, TEXT, check
 
@@ -85,6 +86,13 @@ class EquipmentCatalog:
                   "approved": False} for _, c in sorted(by_id.items())]
         return {**result, "status": "family_hint" if hints else "unknown", "hints": hints[:50]}
 
+    def _facts(self, context, predicate):
+        records = [c for c in self._claims if c["scope"] == context and c["predicate"] == predicate
+                   and c["status"] in ("approved", "conflicted")]
+        values = {json.dumps(c["value"], sort_keys=True) for c in records}
+        blocked = any(c["status"] == "conflicted" for c in records) or len(values) > 1
+        return (records[0]["value"] if records and not blocked else None), blocked, [c["claim_id"] for c in records]
+
     def _evidence(self, context, predicate):
         # Claims are server-side reviewed records only; the MCP caller supplies no evidence.
         applicable = [c for c in self._claims if c["scope"] == context and c["predicate"] == predicate
@@ -111,6 +119,8 @@ class EquipmentCatalog:
         ids = Counter(key(x["instance_id"]) for x in [controller, *modules])
         slots = Counter(x["slot"] for x in modules)
         results = []
+        facts = {}
+        fact_conflicts = []
         for position, item in enumerate([controller, *modules]):
             lookup = self.get_equipment(item["model"])
             card = lookup["card"]
@@ -134,19 +144,35 @@ class EquipmentCatalog:
                 incompatible("language", "haiwell_happy_ld_only")
             context = {"configuration": cfg, "instance_id": item["instance_id"],
                        "catalog_revision": self.revision}
-            checks.extend(self._evidence(context, field) for field in CRITICAL)
+            fact, conflict, claim_ids = self._facts(context, "physical_facts")
+            if fact is not None:
+                from contract import FACTS
+                check(fact, FACTS, "physical_facts")
+                facts[item["instance_id"]] = fact
+            if conflict:
+                fact_conflicts.append({"check": f"{item['instance_id']}.physical_facts", "status": "conflict",
+                                       "reason": "applicable_evidence_conflicts", "claim_ids": claim_ids})
+            if "requirements" not in cfg:
+                checks.extend(self._evidence(context, field) for field in CRITICAL)
             statuses = {c["status"] for c in checks}
             status = ("incompatible" if statuses.intersection({"conflict", "incompatible"}) else
                       "needs_evidence" if "unknown" in statuses else "compatible")
             results.append({**item, "status": status, "catalog_match": lookup["status"],
                             "variant_id": card["variant_id"] if card else None, "card": card, "checks": checks})
-        statuses = {x["status"] for x in results}
+        physical_checks = fact_conflicts + [{"check": field, "status": state,
+                            "reason": "computed_physical_check", "claim_ids": []}
+                           for field, state in evaluate(cfg, facts)]
+        statuses = {x["status"] for x in results} | {c["status"] for c in physical_checks}
+        if "conflict" in statuses:
+            statuses.add("incompatible")
+        if "unknown" in statuses:
+            statuses.add("needs_evidence")
         status = ("incompatible" if "incompatible" in statuses else
                   "needs_evidence" if "needs_evidence" in statuses else "compatible")
         return {"catalog_revision": self.revision, "claim_bundle_revision": self.claim_bundle_revision, "line_id": cfg["line_id"],
                 "cabinet_id": cfg["cabinet_id"], "environment": cfg["environment"],
                 "language": cfg["language"], "status": status,
-                "approved": status == "compatible", "controller": results[0], "modules": results[1:],
+                "approved": status == "compatible", "physical_checks": physical_checks, "controller": results[0], "modules": results[1:],
                 "replacement_recommendations": []}
 
     def compare_substitution(self, configuration, instance_id, candidate_model):
@@ -167,16 +193,34 @@ class EquipmentCatalog:
             proposed = self.validate_configuration(draft)
             context = {"configuration": draft, "original_configuration": configuration,
                        "instance_id": instance_id, "catalog_revision": self.revision}
-            comparison_checks = [self._evidence(context, predicate) for predicate in
-                                 ("channel_requirements_and_reserve", "wiring_and_address_mapping")]
-            gaps.extend(c["check"] for c in comparison_checks if c["status"] != "pass")
+            comparison_checks = []
+            if not configuration.get("requirements"):
+                gaps.append("physical_requirements")
             for label, review in (("original", original), ("proposed", proposed)):
+                gaps.extend(f"{label}.{c['check']}" for c in review["physical_checks"] if c["status"] != "pass")
                 for item in [review["controller"], *review["modules"]]:
                     gaps.extend(f"{label}.{item['instance_id']}.{c['check']}" for c in item["checks"]
                                 if c["status"] != "pass")
         eligible = proposed is not None and not gaps
+        cost_status = "unknown"
+        cost = None
+        if proposed is not None:
+            quote, _, _ = self._facts(context, "substitution_cost")
+            if quote:
+                from datetime import datetime
+                before, after = quote["original"], quote["proposed"]
+                try:
+                    stamp = datetime.fromisoformat(before["timestamp"])
+                    comparable = (before["currency"] == after["currency"] and
+                                  before["timestamp"] == after["timestamp"] and stamp.utcoffset() is not None)
+                except ValueError:
+                    comparable = False
+                if comparable:
+                    cost_status = "comparable"
+                    cost = {"currency": before["currency"], "timestamp": before["timestamp"],
+                            "delta_minor": before["total_minor"] - after["total_minor"]}
         return {"catalog_revision": self.revision, "claim_bundle_revision": self.claim_bundle_revision, "instance_id": instance_id,
                 "candidate": self.get_equipment(candidate_model), "original_review": original,
                 "proposed_review": proposed, "eligible": eligible,
                 "status": "eligible" if eligible else "blocked", "comparison_checks": comparison_checks,
-                "evidence_gaps": gaps, "cost_status": "unknown", "savings_claim": None}
+                "evidence_gaps": gaps, "cost_status": cost_status, "cost_comparison": cost, "savings_claim": None}

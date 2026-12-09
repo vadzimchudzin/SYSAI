@@ -4,11 +4,11 @@ import json
 from pathlib import Path
 import re
 
-from contract import CONFIGURATION, check
+from contract import CONFIGURATION, FACTS, QUOTE, check, obj
 
 LIMIT = 4 * 1024 * 1024
 PREDICATES = {"electrical", "bus", "power", "safety", "channel_requirements_and_reserve",
-              "wiring_and_address_mapping"}
+              "wiring_and_address_mapping", "physical_facts", "substitution_cost"}
 FIELDS = {"claim_id", "predicate", "status", "value", "scope", "artifact", "artifact_sha256",
           "locator", "publisher", "reviewer", "document_revision", "trust"}
 
@@ -40,13 +40,20 @@ def load_bundle(path, catalog_revision):
             raise ValueError("Invalid claim text")
         if (entry["claim_id"] in seen or entry["predicate"] not in PREDICATES
                 or entry["status"] not in {"approved", "draft", "conflicted", "superseded"}
-                or entry["trust"] != "reviewed_primary" or type(entry["value"]) is not bool
+                or entry["trust"] != "reviewed_primary"
                 or not re.fullmatch(r"[0-9a-f]{64}", entry["artifact_sha256"])):
             raise ValueError("Invalid claim identity, status, trust or provenance")
+        predicate = entry["predicate"]
+        if predicate == "physical_facts":
+            check(entry["value"], FACTS, "physical_facts")
+        elif predicate == "substitution_cost":
+            check(entry["value"], obj(original=QUOTE, proposed=QUOTE), "substitution_cost")
+        elif type(entry["value"]) is not bool:
+            raise ValueError("Legacy claim must be boolean")
         seen.add(entry["claim_id"])
         scope = entry["scope"]
         names = {"configuration", "catalog_revision", "instance_id"}
-        comparison = entry["predicate"] in {"channel_requirements_and_reserve", "wiring_and_address_mapping"}
+        comparison = entry["predicate"] in {"channel_requirements_and_reserve", "wiring_and_address_mapping", "substitution_cost"}
         if comparison:
             names.add("original_configuration")
         if not isinstance(scope, dict) or set(scope) != names or scope["catalog_revision"] != catalog_revision:

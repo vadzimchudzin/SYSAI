@@ -93,3 +93,24 @@ Both configurations must specify exact `hardware_revision` and `firmware`
 for every instance. Missing or changed versions cannot reuse a claim.
 Responses expose `claim_bundle_revision`, the SHA-256 of the loaded snapshot,
 or null when none was supplied.
+
+## Computed physical review
+
+Supply `configuration.requirements` with `placements`, `rails` and `segments`.
+Placements identify an instance, a bus segment, its required safety class and
+channel groups. Groups specify `active`, `reserve`, `signal`, `output_type`,
+`polarity`, `voltage_mv`, `connector`, and occupied `terminals` under `group_id`.
+Rail budgets and reviewed draws use integer milliamps (`ma`); voltage uses
+integer millivolts. A segment specifies its interface and module count limit.
+
+Supply operator-reviewed `physical_facts` records through the claim bundle.
+Values contain channel groups with `capacity` rather than active/reserve, draw
+by rail, supported bus interfaces, controller segment limits and safety class.
+Both the original and hypothetical configurations are checked independently
+against the same project requirements. Legacy boolean checks are diagnostic
+only and cannot establish compatibility without computed physical checks.
+`substitution_cost` accepts both total quotes with currency, integer minor
+units, and ISO timestamps with offsets. Only same-currency, same-timestamp
+quotes yield a delta, which is not a savings recommendation. No real facts
+or quotes are bundled. This models a direct retained-terminal substitution,
+not rewiring, firmware commissioning, or machine safety authorization.

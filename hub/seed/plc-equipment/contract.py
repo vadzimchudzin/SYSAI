@@ -11,7 +11,27 @@ LANGUAGE = {"type": "string", "enum": ["LD", "ST"]}
 ENVIRONMENT = {"type": "string", "enum": ["Haiwell Happy", "Machine Expert"]}
 CONTROLLER = obj(optional=("hardware_revision", "firmware"), instance_id=TEXT, model=TEXT, hardware_revision=TEXT, firmware=TEXT)
 MODULE = obj(optional=("hardware_revision", "firmware"), instance_id=TEXT, model=TEXT, hardware_revision=TEXT, firmware=TEXT, slot={"type": "integer", "minimum": 1})
-CONFIGURATION = obj(line_id=TEXT, cabinet_id=TEXT, environment=ENVIRONMENT, language=LANGUAGE,
+N = {"type": "integer", "minimum": 0}
+
+
+def array(items):
+    return {"type": "array", "items": items, "maxItems": 128}
+
+
+GROUP = dict(group_id=TEXT, signal=TEXT, output_type=TEXT, polarity=TEXT, voltage_mv=N,
+             connector=TEXT, terminals=array(TEXT))
+GROUP_NEED = obj(**GROUP, active=N, reserve=N)
+GROUP_FACT = obj(**GROUP, capacity=N)
+RAIL = obj(rail=TEXT, ma=N)
+SEGMENT = obj(segment=TEXT, interface=TEXT, max_modules=N)
+PLACEMENT = obj(instance_id=TEXT, segment=TEXT, groups=array(GROUP_NEED), safety_class=TEXT)
+REQUIREMENTS = obj(placements=array(PLACEMENT), rails=array(RAIL), segments=array(SEGMENT))
+FACTS = obj(groups=array(GROUP_FACT), draw=array(RAIL), bus_interfaces=array(TEXT),
+            segments=array(SEGMENT), safety_class=TEXT)
+QUOTE = obj(currency=TEXT, total_minor=N, timestamp=TEXT)
+
+
+CONFIGURATION = obj(optional=("requirements",), requirements=REQUIREMENTS, line_id=TEXT, cabinet_id=TEXT, environment=ENVIRONMENT, language=LANGUAGE,
                     controller=CONTROLLER,
                     modules={"type": "array", "items": MODULE, "maxItems": 128})
 INPUTS = {"plc_equipment_search": obj(query=TEXT), "plc_equipment_lookup": obj(model=TEXT),
