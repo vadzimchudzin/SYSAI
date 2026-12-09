@@ -1143,6 +1143,10 @@ def _call(name, args):
     if said:
         return _text(said, True)
     try:
+        if name in {"plc_mechanism_plan_review", "plc_mechanism_save_draft", "plc_check"}:
+            schema = next(tool["inputSchema"] for tool in TOOLS if tool["name"] == name)
+            if set(args) - schema["properties"].keys():
+                return _text("Unexpected tool arguments. Evidence paths are configured by the operator.", True)
         if name == "plc_mechanism_plan_review":
             result = plcmechanisms.review(args["plan"])
             return _text(_json(result), data=result)

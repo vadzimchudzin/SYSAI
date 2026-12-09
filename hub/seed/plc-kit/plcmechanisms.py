@@ -5,7 +5,14 @@ The sibling catalog reserves `plc_mechanism_review` for one exact contract.
 
 The co-installed sibling `plc-mechanisms` is trusted package code, not a path
 provided by a tool caller. If unavailable, opted-in checks fail closed.
+
+Operator environment: SYSAI_PLC_MECHANISM_PROJECT_ID selects the project;
+SYSAI_PLC_MECHANISM_INVENTORY, SYSAI_PLC_MECHANISM_SCHEME_TRACE and optional
+SYSAI_PLC_MECHANISM_SOURCE_MAP are absolute paths. The map is a JSON object
+from source IDs to absolute artifact paths. Keep these files immutable during
+review. Tool arguments cannot select or override the trusted paths.
 """
+import builtins
 from collections import Counter, defaultdict, deque
 from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
@@ -54,18 +61,46 @@ PLAN = obj(dict(schema_version=enum(1), project_id=ID,
                 resources=arr(obj(dict(id=ID, members=arr(ID), reference=TEXT)))))
 
 
-def _api():
+def _api(*, project_id=None):
     sibling = Path(__file__).resolve().parent.parent / 'plc-mechanisms'
-    path = sibling / 'contracts.py'
-    if not path.is_file() or not (sibling / 'catalog.json').is_file():
+    if not (sibling / 'contracts.py').is_file() or not (sibling / 'catalog.json').is_file():
         raise BindingError('Install the trusted plc-mechanisms bundle alongside plc-kit; no fallback contract is used.')
-    spec = spec_from_file_location('_sysai_plc_mechanism_contracts', path)
-    module = module_from_spec(spec)
+    modules = {}
+
+    def load(name):
+        if name not in modules:
+            spec = spec_from_file_location(f'_sysai_plc_mechanism_{name}', sibling / f'{name}.py')
+            module = module_from_spec(spec)
+            module.__dict__['__builtins__'] = {**vars(builtins), '__import__': sibling_import}
+            spec.loader.exec_module(module)
+            modules[name] = module
+        return modules[name]
+
+    def sibling_import(name, globals=None, locals=None, fromlist=(), level=0):
+        # Upstream standalone modules use absolute imports. Resolve just their
+        # local dependencies without mutating sys.path or sys.modules.
+        if not level and name in {'contracts', 'inventory', 'scheme'}:
+            return load(name)
+        return builtins.__import__(name, globals, locals, fromlist, level)
+
     try:
-        spec.loader.exec_module(module)
-        return module, module.Catalog()
-    except (OSError, ImportError, ValueError, KeyError, AttributeError) as exc:
-        raise BindingError('Cannot load the local plc-mechanisms contract bundle.') from exc
+        module = load('contracts')
+        env = 'SYSAI_PLC_MECHANISM_'
+        configured_project = os.environ.get(env + 'PROJECT_ID')
+        paths = {name: os.environ.get(env + name.upper())
+                 for name in ('inventory', 'scheme_trace', 'source_map')}
+        if project_id is None or not configured_project or configured_project != project_id:
+            return module, module.Catalog()
+        if any(path is not None and not Path(path).is_absolute() for path in paths.values()):
+            raise ValueError('Evidence paths must be absolute')
+        sources = json.loads(Path(paths['source_map']).read_bytes()) if paths['source_map'] else {}
+        if not isinstance(sources, dict) or any(not isinstance(p, str) or not Path(p).is_absolute()
+                                                for p in sources.values()):
+            raise ValueError('Expected source IDs mapped to absolute artifact paths')
+        kwargs = {k: Path(paths[k]) for k in ('inventory', 'scheme_trace') if paths[k]}
+        return module, module.Catalog(source_files=sources, **kwargs)
+    except (OSError, ImportError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise BindingError('Cannot load the local plc-mechanisms bundle or operator-provisioned evidence.') from exc
 
 
 def _json(data):
@@ -92,7 +127,8 @@ def _address(value):
 
 
 def review(plan, *, api=None):
-    module, catalog = _api() if api is None else api
+    project_id = plan.get('project_id') if isinstance(plan, dict) else None
+    module, catalog = _api(project_id=project_id) if api is None else api
     try:
         module.validate(plan, PLAN)
     except ValueError as exc:
@@ -114,7 +150,7 @@ def review(plan, *, api=None):
 
     for section in ('controllers', 'instances'):
         if not plan[section]:
-            issue('empty_scope', section, 'Document the complete project scope.', 'question')
+            issue('empty_scope', section, 'Document the complete project scope.')
     controllers = index(plan['controllers'], 'controller')
     points = index(plan['points'], 'point')
     instances = index(plan['instances'], 'instance')
@@ -158,10 +194,18 @@ def review(plan, *, api=None):
         version = tuple(pin[k] for k in ('family', 'variant', 'revision'))
         if version not in cache:
             detail = catalog.call('detail', pin)
-            cache[version] = detail.get('contract'), catalog.call('review', pin)
-        contract, result = cache[version]
+            cache[version] = detail, catalog.call('review', pin)
+        detail, result = cache[version]
+        contract = detail.get('contract')
+        trace = result.get('scheme_trace') or {}
+        trace_hash = trace.get('scheme_trace_sha256')
+        inventory_hash = trace.get('inventory_sha256')
+        if not trace_hash or not inventory_hash:
+            issue('project_evidence_unverified', key, 'Provision matching inventory and drawing evidence for this exact contract revision; project review is blocked.')
         details.append(dict(instance=key, pin=pin, naming_profile=row.get('naming_profile'),
                             contract_sha256=_hash(contract) if contract else None,
+                            scheme_trace_sha256=trace_hash, inventory_sha256=inventory_hash,
+                            project_evidence='trace_loaded' if trace_hash and inventory_hash else 'unverified',
                             review_status=result.get('structural_status', result['status'])))
         requirements[key] = {d['id']: d['relationship'] for d in contract['dependencies']} if contract else {}
         if not contract or contract['unique']:

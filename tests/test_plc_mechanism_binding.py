@@ -34,6 +34,8 @@ def test_seven_ordinary_three_z_and_unknown_are_not_collapsed():
     assert rows[-1]['contract_sha256'] is None
     assert any(i['code'] == 'instance_evidence' and i['subject'] == 'custom' for i in report['issues'])
     assert report['generation_allowed'] is False
+    assert report['status'] == 'blocked'
+    assert all(row['project_evidence'] == 'unverified' for row in rows)
 
 
 def typed_fixture():
@@ -57,7 +59,7 @@ def test_typed_graph_duplicate_address_binding_constraints_and_cross_controller(
     p['dependencies'] = [edge, {**edge, 'source': 'B', 'target': 'A'}]
     api = typed_fixture()
     report = binding.review(p, api=api)
-    assert {i['code'] for i in report['issues'] if i['level'] == 'error'} == {'route_cycle', 'missing_cross_controller_link', 'unexpected_link'}
+    assert {i['code'] for i in report['issues'] if i['level'] == 'error'} == {'route_cycle', 'missing_cross_controller_link', 'unexpected_link', 'project_evidence_unverified'}
     assert {i['cabinet'] for i in report['io_identities']} == {'c1', 'c2'}
     p['dependencies'].append({**edge, 'target': 'gone'})
     p['points'].append({**point, 'id': 'alias', 'address': '%IW0', 'plc_type': 'INT'})
@@ -80,14 +82,26 @@ def test_atomic_snapshot_no_clobber_and_no_partial_file(tmp_path, monkeypatch):
     p = plan()
     p['instances'] = [instance('A')]
     dest = tmp_path / 'draft.json'
-    result = binding.save_draft(p, str(dest))
+    assert binding.save_draft(p, str(dest))['status'] == 'blocked'
+    assert not dest.exists()
+    module, base = binding._api()
+
+    class TraceCatalog:
+        def call(self, operation, pin):
+            result = base.call(operation, pin)
+            if operation == 'review':
+                result['scheme_trace'] = dict(scheme_trace_sha256='a' * 64, inventory_sha256='b' * 64)
+            return result
+
+    api = module, TraceCatalog()
+    result = binding.save_draft(p, str(dest), api=api)
     original = dest.read_bytes()
     content = json.loads(original)
     assert content.pop('snapshot_sha256') == result['snapshot_sha256'] == binding._hash(content)
     assert content['review']['plan_sha256'] == binding._hash(p)
     assert content['review']['generation_allowed'] is False
     with pytest.raises(binding.BindingError):
-        binding.save_draft(p, str(dest))
+        binding.save_draft(p, str(dest), api=api)
     assert dest.read_bytes() == original
     invalid = deepcopy(p)
     invalid['instances'].append(instance('a'))
@@ -99,7 +113,7 @@ def test_atomic_snapshot_no_clobber_and_no_partial_file(tmp_path, monkeypatch):
 
     monkeypatch.setattr(binding.os, 'link', fail)
     with pytest.raises(binding.BindingError):
-        binding.save_draft(p, str(tmp_path / 'new.json'))
+        binding.save_draft(p, str(tmp_path / 'new.json'), api=api)
     assert list(tmp_path.iterdir()) == [dest]
 
 
@@ -142,3 +156,55 @@ def test_mcp_tool_lists_are_disjoint_and_new_plan_name_dispatches():
     assert 'plc_mechanism_plan_review' in kit_names
     assert 'plc_mechanism_review' in catalog_names
     assert review['structuredContent']['generation_allowed'] is False
+
+
+def test_provisioned_visual_conflict_blocks_review_save_and_check(tmp_path, monkeypatch):
+    import os
+    from hashlib import sha256
+    from test_hub_seed_plc import _server
+
+    inventory = os.environ.get('SYSAI_MECHANISM_INVENTORY_TEST')
+    trace = os.environ.get('SYSAI_MECHANISM_SCHEME_TEST')
+    if not inventory or not trace:
+        pytest.skip('Provision local operator inventory and visual trace fixtures')
+    prefix = 'SYSAI_PLC_MECHANISM_'
+    for name in ('PROJECT_ID', 'INVENTORY', 'SCHEME_TRACE', 'SOURCE_MAP'):
+        monkeypatch.delenv(prefix + name, raising=False)
+    p = plan()
+    output = tmp_path / 'draft.json'
+    (tmp_path / 'IO.st').write_text('VAR_GLOBAL\n Sensor AT %IX1.0 : BOOL;\nEND_VAR\n')
+    source_map = tmp_path / 'source-map.json'
+    source_map.write_text('{}')
+    monkeypatch.setenv(prefix + 'PROJECT_ID', p['project_id'])
+    monkeypatch.setenv(prefix + 'INVENTORY', inventory)
+    monkeypatch.setenv(prefix + 'SCHEME_TRACE', trace)
+    monkeypatch.setenv(prefix + 'SOURCE_MAP', str(source_map))
+    _, catalog = binding._api(project_id=p['project_id'])
+    found = next(c for c in catalog.call('search', dict(family='noria', features=[]))['candidates']
+                 if c['title'].startswith('Noria_class '))
+    p['instances'] = [instance('A')]
+    p['instances'][0]['contract'] = {k: found[k] for k in ('family', 'variant', 'revision')}
+    calls = [('plc_mechanism_plan_review', dict(plan=p)),
+             ('plc_mechanism_save_draft', dict(plan=p, out_file=str(output))),
+             ('plc_check', dict(path=str(tmp_path), mechanism_plan=p, mechanism_controller='PLC1')),
+             ('plc_mechanism_plan_review', dict(plan=p, inventory=inventory))]
+    review, save, check, injection = [r['result'] for r in _server(calls)[2:]]
+    review = review['structuredContent']
+    assert review['status'] == 'blocked' and review['generation_allowed'] is False
+    row, = review['instances']
+    assert row['inventory_sha256'] == sha256(Path(inventory).read_bytes()).hexdigest()
+    assert row['scheme_trace_sha256'] == sha256(Path(trace).read_bytes()).hexdigest()
+    assert row['contract_sha256'] == binding._hash(catalog.call('detail', row['pin'])['contract'])
+    for channel in ('I16', 'I17'):
+        assert any(i['code'] == 'contract_blocker' and channel in i['message'] for i in review['issues'])
+        assert any(i['level'] == 'error' and channel in i['text']
+                   for i in json.loads(check['content'][0]['text'])['issues'])
+    assert save['isError'] and save['structuredContent'] == review and not output.exists()
+    assert injection['isError']
+
+    monkeypatch.delenv(prefix + 'PROJECT_ID')
+    default = _server(calls[:1])[2]['result']['structuredContent']
+    assert default['status'] == 'blocked' and default['generation_allowed'] is False
+    assert default['instances'][0]['project_evidence'] == 'unverified'
+    assert any(i['code'] == 'project_evidence_unverified' for i in default['issues'])
+    assert not any(i['code'] == 'contract_blocker' for i in default['issues'])
