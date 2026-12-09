@@ -6,7 +6,7 @@ import re
 from inventory import _only, _read
 from scheme import artifact
 
-PIN = '75d761dee78efd3be723c09fd13206d0e1bf7933f5843e111c928fd687cdb4db'
+PIN = '2dd611122f04d60b442d66fb3d1cd9a0c96caa5aea5f17148506fbb68ef99cb7'
 
 
 def load_behavior(path, inventory):
