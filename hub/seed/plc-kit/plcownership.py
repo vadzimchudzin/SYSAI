@@ -22,6 +22,13 @@ def _source(f, row):
             'file': f['file'], 'sha256': f['sha256']}
 
 
+def _electrical_key(row):
+    return (row.get('owner') or row.get('controller_ref') or '', row.get('controller_ref') or '',
+            *(row.get(k) or '' for k in ('device', 'pin', 'channel', 'wire', 'drawing_wire',
+                                         'group', 'connected_element', 'caption')),
+            bool(row.get('explicit_reserve')))
+
+
 def project(files, units, answers):
     """Expose observation IDs, exact wiring identities, and reviewable associations."""
     mechanisms, signals, questions, reviews = {}, {}, [], []
@@ -72,34 +79,33 @@ def project(files, units, answers):
                 entry = mechanism(f['file'], str(m['mechanism']), 'device_group_observation')
                 entry['sources'].append({'file': f['file'], 'sha256': f['sha256'],
                                          'pages': m['sheets'], 'devices': m.get('devices', [])})
+        by_electrical = defaultdict(list)
         for row in f.get('wiring_rows', []):
-            if not (row.get('page') and row.get('x') is not None and row.get('y') is not None):
-                continue
-            if not row.get('device') or not row.get('pin') or not row.get('channel'):
+            if not (row.get('page') and row.get('x') is not None and row.get('y') is not None
+                    and row.get('device') and row.get('pin') and row.get('channel')):
                 question(_id('invalid-signal', f['file'], row), '',
-                         'Не установлены устройство, контакт или канал сигнала', [], subject='')
+                         'Не установлены источник, устройство, контакт или канал сигнала', [], subject='')
                 continue
+            by_electrical[_electrical_key(row)].append(row)
+        for key, records in by_electrical.items():
+            row = records[0]
             owner_ref = row.get('owner') or row.get('controller_ref') or ''
             owner_conflict = bool(row.get('owner') and row.get('controller_ref') and row['owner'] != row['controller_ref'])
             device, pin = row.get('device', ''), row.get('pin', '')
             wire, group = row.get('wire', ''), row.get('group', '')
             caption = row.get('caption') or ''
-            sid = _id('signal', f['file'], owner_ref, device, pin, row.get('channel', ''),
-                      wire, group, row.get('connected_element', ''), caption, bool(row.get('explicit_reserve')))
-            signal = signals.setdefault(sid, {'id': sid, 'unit': '', 'owner_ref': owner_ref,
+            sid = _id('signal', f['file'], *key)
+            signal = signals[sid] = {'id': sid, 'unit': '', 'owner_ref': owner_ref,
                 'device': device, 'pin': pin, 'wire': wire, 'drawing_wire': row.get('drawing_wire', ''),
                 'channel': row.get('channel', ''), 'group': group, 'caption': caption,
                 'connected_element': row.get('connected_element', ''), 'role': '', 'mechanism_id': '',
-                'explicit_reserve': bool(row.get('explicit_reserve')), 'sources': []})
-            signal['sources'].append(_source(f, row))
-            if len(signal['sources']) > 1:
-                continue
+                'explicit_reserve': bool(row.get('explicit_reserve')), 'sources': [_source(f, r) for r in records]}
             owners = uid_by_ref[owner_ref]
             scope = next(iter(owners)) if len(owners) == 1 and not owner_conflict else ''
             signal['unit'] = scope
             signal['unit_basis'] = 'printed_owner' if scope else ''
             if not scope:
-                signal['unit'] = question('signal-unit:' + sid, ids[0] if ids else '', 'Подтвердите PLC для указанного сигнала',
+                signal['unit'] = question('signal-unit:' + sid, next(iter(file_ids or ids), ''), 'Подтвердите PLC для указанного сигнала',
                     [{'id': uid, 'label': uid} for uid in file_ids] if not owners and not owner_conflict else [], subject=sid)
                 if signal['unit']:
                     signal['unit_basis'] = 'engineer_confirmation'
@@ -109,23 +115,28 @@ def project(files, units, answers):
             if signal['explicit_reserve']:
                 signal['role'], signal['role_basis'] = 'reserve', 'printed_caption'
                 continue
-            exact = observations[_row_key(row)]
+            exact = [o for record in records for o in observations[_row_key(record)]]
             if exact:
                 states = {o.get('status') for o in exact}
                 positions = {o.get('position') for o in exact} - {None, ''}
                 if len(positions) == 1 and states == {'explicit_position'}:
                     entry = mechanism(f['file'], next(iter(positions)), 'printed_position')
-                    entry['sources'].append(_source(f, row))
+                    entry['sources'].extend(_source(f, o) for o in exact)
                     options[sid].append(entry['id'])
-                signal['position_status'] = next(iter(states)) if len(states) == 1 else 'ambiguous_position'
+                signal['position_status'] = next(iter(states)) if len(states) == 1 and len(positions) <= 1 else 'ambiguous_position'
                 signal['position_literals'] = sorted({lit for o in exact for lit in o.get('position_literals', [])})
                 fields = ('role', 'role_literal', 'family', 'family_literal', 'variant', 'sheet_reference')
                 for field in fields:
                     vals = {o.get(field) for o in exact} - {'', None}
+                    if field in ('role', 'family', 'variant') and len(vals) > 1:
+                        signal['label_conflict'] = True
                     signal[field] = next(iter(vals)) if len(vals) == 1 else ''
             signal['role_basis'] = 'printed_caption' if signal['role'] else ''
 
-    conflicted = set()
+    conflicted = {sid for sid, signal in signals.items() if signal.get('label_conflict')}
+    for sid in sorted(conflicted):
+        question('signal-label-conflict:' + sid, signals[sid]['unit'],
+                 'Противоречивые роли или варианты одного сигнала', [], subject=sid)
     for key, sids in addressed.items():
         if len(sids) > 1:
             conflicted.update(sids)

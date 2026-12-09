@@ -117,3 +117,20 @@ def test_only_exact_element_is_candidate_and_system_caption_offers_no_mechanism(
     by_caption = {s['caption']: by_subject[s['id']]['choices'] for s in result['signals']}
     assert [c['id'] for c in by_caption['Пуск системы']] == ['not_mechanism']
     assert [c['label'] for c in by_caption['Unknown caption']] == ['1']
+
+
+def test_duplicate_locators_do_not_hide_conflicting_roles_or_position():
+    first = _row()
+    repeated = {**first, 'page': 9}
+    f, units = _fixture(first, repeated)
+    clean = plcownership.project([f], units, {})
+    signal, = clean['signals']
+    assert len(signal['sources']) == 2 and signal['mechanism_id']
+    f['wiring_rows'].reverse()
+    f['mechanism_observations'][1]['position'] = 'other'
+    f['mechanism_observations'][1]['role'] = 'run_feedback'
+    conflicted = plcownership.project([f], units, {})
+    found, = conflicted['signals']
+    assert (found['id'], found['mechanism_id']) == (signal['id'], '')
+    q, = conflicted['questions']
+    assert q['key'].startswith('signal-label-conflict:') and q['choices'] == []
