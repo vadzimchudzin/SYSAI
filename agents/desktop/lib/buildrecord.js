@@ -41,18 +41,28 @@ function sha256Of(file) {
 }
 
 const exts = (id) => apps.format(id).exts.join(' или ');
-const isFile = (file) => {
+const projectTarget = (dir, file, id) => {
   try {
-    return fs.statSync(file).isFile();
+    const root = fs.realpathSync(dir);
+    const target = fs.realpathSync(file);
+    const rel = path.relative(root, target);
+    const allowed = (id ? [id] : ['me', 'hawell']).flatMap((x) => apps.format(x).exts);
+    const valid = (p) => allowed.some((ext) => p.toLowerCase().endsWith(ext));
+    return rel && !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`)
+      && valid(file) && valid(target) && fs.statSync(target).isFile() ? rel : '';
   } catch {
-    return false;
+    return '';
   }
 };
 
 // The project files of controllers in the folder of the project: [{id: 'me' | 'hawell', rel: 'plc/Line-PLC1.project'}]
 function files(dir) {
-  return apps.unitFiles(dir)
-    .map((f) => ({ id: f.id, rel: path.relative(dir, f.file).split(path.sep).join('/') }))
+  const unique = new Map();
+  for (const f of apps.unitFiles(dir)) {
+    const target = projectTarget(dir, f.file, f.id);
+    if (target) unique.set(target, { id: f.id, rel: target.split(path.sep).join('/') });
+  }
+  return [...unique.values()]
     .sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
 }
 
@@ -63,6 +73,9 @@ function files(dir) {
 function unitFile(dir, facts, unit = '') {
   const f = facts && typeof facts === 'object' ? facts : {};
   const units = (Array.isArray(f.units) ? f.units : []).filter((u) => u && typeof u === 'object');
+  const ids = units.map((u) => String(u.id || '').toLowerCase());
+  if (units.length > 1 && ids.some((id) => !id)) throw new RecordError('не указан идентификатор шкафа');
+  if (new Set(ids).size !== ids.length) throw new RecordError('идентификаторы шкафов повторяются');
   if (units.length > 1) {
     const u = units.find((x) => String(x.id || '').toLowerCase() === String(unit).toLowerCase());
     if (!u) throw new RecordError(`в проекте нет шкафа «${unit}»: шкафы — ${units.map((x) => String(x.id)).join(', ')}`);
@@ -72,7 +85,7 @@ function unitFile(dir, facts, unit = '') {
       throw new RecordError(`у шкафа ${uid} не определена среда программы (контроллер «${u.controller || 'не назван'}»): `
         + 'файл его проекта искать не по чему');
     }
-    const token = new RegExp(`(^|[^A-Za-z0-9])${uid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![0-9])`, 'i');
+    const token = new RegExp(`(^|[^A-Za-z0-9])${uid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9])`, 'i');
     const found = files(dir).filter((x) => x.id === id && token.test(x.rel)).map((x) => x.rel);
     if (!found.length) {
       throw new RecordError(`в папке проекта нет файла проекта шкафа ${uid}: это файл ${exts(id)} (${TITLES[id]}), в пути `
@@ -81,14 +94,19 @@ function unitFile(dir, facts, unit = '') {
     if (found.length > 1) throw new RecordError(`файлов проекта шкафа ${uid} несколько: ${found.join(', ')} — у шкафа один файл проекта`);
     return found[0];
   }
+  const id = apps.formatOfUnit(units[0] || { controller: f.controller });
   const named = String(f.project_file || '').trim();
   if (named) {
-    const full = path.isAbsolute(named) ? named : path.join(dir, named);
-    if (!isFile(full)) throw new RecordError(`факт project_file называет «${named}», а такого файла нет`);
-    const rel = path.relative(dir, full);
-    return rel.startsWith('..') || path.isAbsolute(rel) ? named : rel.split(path.sep).join('/');
+    const full = path.resolve(dir, named);
+    const target = projectTarget(dir, full, id);
+    if (!target) throw new RecordError(`project_file не соответствует папке или формату проекта контроллера: ${named}`);
+    const uid = String((units[0] || {}).id || '').toLowerCase();
+    const ids = target.match(/(?<![A-Za-z0-9])PLC[0-9]+(?![A-Za-z0-9])/gi) || [];
+    if (uid && ids.some((other) => other.toLowerCase() !== uid)) {
+      throw new RecordError(`project_file указывает на другой шкаф, а не ${uid}: ${named}`);
+    }
+    return target.split(path.sep).join('/');
   }
-  const id = apps.formatOfUnit(units[0] || { controller: f.controller });
   const found = files(dir).filter((x) => !id || x.id === id).map((x) => x.rel);
   if (!found.length) throw new RecordError(`в папке проекта нет файла проекта контроллера (${id ? exts(id) : '.project или .gpc'})`);
   if (found.length > 1) {
@@ -107,7 +125,7 @@ function check(file) {
   } catch (err) {
     return { state: err && err.code === 'ENOENT' ? 'missing' : 'broken', record: null };
   }
-  if (!rec || typeof rec !== 'object' || Array.isArray(rec) || typeof rec.sha256 !== 'string'
+  if (!rec || typeof rec !== 'object' || Array.isArray(rec) || typeof rec.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(rec.sha256.trim())
     || typeof rec.source !== 'string' || !Object.prototype.hasOwnProperty.call(SOURCES, rec.source)) {
     return { state: 'broken', record: null };
   }
