@@ -113,3 +113,29 @@ test('receipt IPC with real stage CLI: isolate units, reject stale hashes and re
   assert.deepEqual(JSON.parse(fs.readFileSync(stored)), receipt);
   assert.deepEqual(fs.readFileSync(siblingStored), siblingBefore);
 });
+
+test('project tidy moves stray files but leaves sibling cabinet verification receipts beside their artifacts', async (t) => {
+  const { Projects } = require('../lib/projects');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'plc-tidy-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const projects = new Projects(home);
+  const project = await projects.create('Two cabinets', 'plc');
+  const files = ['plc/PLC1/Line.project', 'plc/PLC2/Line.project', 'hawell/PLC3/Line.gpc'];
+  const write = (rel, value) => {
+    const full = path.join(project.path, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, value);
+  };
+  for (const file of files) {
+    write(file, file);
+    write(`${file}.plc-verification.json`, JSON.stringify({ fixture: file }));
+  }
+  write('plc/PLC1/notes.txt', 'move this stray note');
+  assert.deepEqual(await projects.tidy(project.name), [{ rel: 'plc/PLC1/notes.txt', to: '_work/plc/PLC1/notes.txt' }]);
+  assert.equal(fs.readFileSync(path.join(project.path, '_work/plc/PLC1/notes.txt'), 'utf8'), 'move this stray note');
+  for (const file of files) {
+    assert.equal(fs.readFileSync(path.join(project.path, file), 'utf8'), file);
+    assert.equal(fs.readFileSync(path.join(project.path, `${file}.plc-verification.json`), 'utf8'), JSON.stringify({ fixture: file }));
+  }
+  assert.deepEqual(await projects.tidy(project.name), []);
+});
