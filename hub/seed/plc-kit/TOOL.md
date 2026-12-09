@@ -5,7 +5,7 @@ description: Читает, проверяет и собирает програм
 version: 2.19.1
 run: python server.py
 platform: any
-tools: plc_info, plc_pous, plc_pou, plc_variables, plc_addresses, plc_hmi_tags, plc_tag_check, plc_check, plc_style, plc_style_save, plc_style_list, plc_style_show, plc_link, plc_package, plc_stage_update, plc_spec_new, plc_spec_check, plc_generate, plc_export_st, plc_build, plc_formats, hw_panel, hw_plc, plc_channels, plc_templates, me_devices, plc_units, hw_modules, plc_export, plc_project_build, plc_project_template, plc_io, plc_io_list, plc_refs_build, plc_refs_find, plc_refs_show, plc_io_map, plc_findings
+tools: plc_info, plc_pous, plc_pou, plc_variables, plc_addresses, plc_hmi_tags, plc_tag_check, plc_check, plc_style, plc_style_save, plc_style_list, plc_style_show, plc_link, plc_package, plc_stage_update, plc_spec_new, plc_spec_check, plc_generate, plc_export_st, plc_build, plc_formats, hw_panel, hw_plc, plc_channels, plc_templates, me_devices, plc_units, hw_modules, plc_export, plc_project_build, plc_project_template, plc_io, plc_io_list, plc_refs_build, plc_refs_find, plc_refs_show, plc_io_map, plc_findings, plc_mechanism_review, plc_mechanism_save_draft
 requires: python>=3.11
 ---
 # ПЛК: Machine Expert / CODESYS, языки ST и LD
@@ -570,3 +570,13 @@ Machine Expert, ни проекта-образца — программа в `_w
 - «Проверка нашла ошибки, файл не записан» — `plc_build` перечисляет их; исправь или собери черновик с `force`.
 - «имя … нигде не объявлено» — предупреждение: переменная не объявлена или это функция библиотеки (`INT_TO_REAL`,
   пространство `plc_gvl`) — такие Machine Expert знает сам.
+
+### Черновик привязок механизмов
+
+`plc_mechanism_review` в сервере **plc-kit** проверяет проектный `plan`.
+Не путайте его с одноимённым инструментом сервера **plc-mechanisms**, который
+проверяет одну ревизию контракта. `plc_mechanism_save_draft` принимает `plan`
+и `out_file` и сохраняет черновик, не изменяя проект ПЛК. Для этих вызовов
+установите оба пакета Hub рядом в одной папке `tools/`. В `plc_check` проверка
+привязок включается только при передаче `mechanism_plan`; прежний вызов без
+плана не требует соседнего пакета. Черновик не разрешает генерацию или загрузку.

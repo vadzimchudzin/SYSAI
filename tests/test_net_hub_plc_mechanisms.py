@@ -158,3 +158,55 @@ def test_mechanism_hub_install_remove_and_recover(client, pc, monkeypatch, tmp_p
         assert (skill_dir / "SKILL.md").is_file()
     assert not sync()["errors"]
     verify_install()
+
+
+def test_binding_kit_uses_hub_installed_sibling(client, pc, tmp_path):
+    kit = "plc-kit"
+    review = "plc_mechanism_review"
+    save = "plc_mechanism_save_draft"
+    for name in (kit, TOOL):
+        response = client.post(f"/hub/bundled/{name}/install", follow_redirects=False)
+        assert response.status_code == 303 and "error=" not in response.headers["location"]
+    access.set_agent_access(pc["agent_id"], overrides={"mcp": {"sysai": ["*"], kit: [review, save, "plc_check"],
+                                                             TOOL: sorted(TOOLS)}})
+    home = pc["home"]
+    report = core.sync_once(home, transport=pc["send"])
+    assert not report["errors"], report
+    installed = home / "tools" / kit
+    meta, _ = hub.parse_skill_md((installed / "TOOL.md").read_text(encoding="utf-8"))
+    spec = hub.tool_spec(meta)
+    command, *args = shlex.split(spec["run"])
+    assert command == "python"
+    plan = dict(schema_version=1, project_id="fixture", controllers=[dict(line="L1", cabinet="C1", controller="PLC1")],
+                points=[], instances=[dict(id="N1", controller="PLC1", bindings=[],
+                contract=dict(family="noria", variant="ordinary", revision=1))], links=[], dependencies=[], resources=[])
+    program = tmp_path / "program"
+    program.mkdir()
+    (program / "IO.st").write_text("VAR_GLOBAL\n Sensor AT %IX1.0 : BOOL;\nEND_VAR\n")
+
+    def call(*requests):
+        proc = subprocess.run([sys.executable, "-E", *args], cwd=installed, text=True, check=True,
+                              timeout=15, capture_output=True,
+                              input="".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n"
+                                            for i, (m, p) in enumerate(requests)))
+        return [json.loads(line)["result"] for line in proc.stdout.splitlines()]
+
+    def tool_request(name, **arguments):
+        return "tools/call", dict(name=name, arguments=arguments)
+
+    output = tmp_path / "binding-draft.json"
+    listing, reviewed, saved = call(("tools/list", {}), tool_request(review, plan=plan),
+                                   tool_request(save, plan=plan, out_file=str(output)))
+    names = {item["name"] for item in listing["tools"]}
+    assert {review, save} <= set(spec["tools"]) <= names
+    assert not reviewed.get("isError") and not saved.get("isError")
+    payload = json.loads(reviewed["content"][0]["text"])
+    assert payload["instances"][0]["contract_sha256"] and not payload["generation_allowed"]
+    assert not json.loads(output.read_text())["review"]["generation_allowed"]
+
+    client.post(f"/hub/{TOOL}/retire")
+    assert not core.sync_once(home, transport=pc["send"])["errors"]
+    assert not (home / "tools" / TOOL).exists()
+    legacy, unavailable = call(tool_request("plc_check", path=str(program)), tool_request(review, plan=plan))
+    assert not legacy.get("isError") and "mechanism_review" not in json.loads(legacy["content"][0]["text"])
+    assert unavailable["isError"] and "Install the trusted plc-mechanisms bundle" in unavailable["content"][0]["text"]
