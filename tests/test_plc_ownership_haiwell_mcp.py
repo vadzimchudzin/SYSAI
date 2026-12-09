@@ -69,3 +69,85 @@ def test_haiwell_direct_calls_require_managed_ownership(printed_ownership, tmp_p
     denied(unit_spec, managed, "не соответствует текущей ревизии")
     source.write_bytes(source.read_bytes() + b"\n% changed source\n")
     denied(managed_spec, managed, "принадлежности механизмов устарели")
+
+
+def test_managed_haiwell_export_recovers_after_ownership_edit(tmp_path):
+    from test_hub_seed_drawings import _pdf
+    import pytest
+
+    pytest.importorskip("pypdfium2")
+    project = tmp_path / "managed-haiwell"
+    materials = project / "materials"
+    materials.mkdir(parents=True)
+    source = materials / "diagram.pdf"
+    page = [(100, 45, "A1 T60S0T"), (110, 94, "A1"), (108, 119, "Pin"), (163, 119, "Wire"),
+            (224, 119, "Comment"), (115, 148, "I0"), (160, 148, "1-X0"), (225, 148, "Sensor (pos. 10)"),
+            (115, 168, "Q0"), (160, 168, "1-Y0"), (225, 168, "Run (pos. 10)"),
+            (900, 790, "CABINET 1 LINE 10")]
+    grid = [(100, y, 400, y) for y in (100, 132, 152, 172)]
+    grid += [(x, 100, x, 172) for x in (100, 153, 212, 400)]
+    source.write_bytes(_pdf([page], strokes={0: grid}, cad=False))
+
+    def plc(tool, **kwargs):
+        result = call("plc-kit", tool, project_dir=str(project), **kwargs)
+        assert not result.get("isError"), result
+        return result["structuredContent"]
+
+    def choose(state, question, answer):
+        return plc("plc_intake_clarify", unit=question["unit"], snapshot=state["snapshot"],
+                   answers={"question": question["key"], "answer": answer})
+
+    drawn = call("drawing-kit", "draw_project", project_dir=str(project))
+    assert not drawn.get("isError"), drawn
+    initial = plc("plc_intake_start")
+    unit, = initial["units"]
+    assert unit["controller"].startswith("T60S0T"), unit
+    questions = initial["mechanism_ownership"]["questions"]
+    assert questions, initial
+    current = initial
+    while current["mechanism_ownership"]["questions"]:
+        question = current["mechanism_ownership"]["questions"][0]
+        choice, = question["choices"]
+        current = choose(current, question, choice["id"])
+    assert not current["mechanism_ownership"]["questions"]
+
+    def create(state, overwrite=False):
+        filename = Path(plc("plc_spec_new", unit=unit["id"], overwrite=overwrite)["file"])
+        spec = json.loads(filename.read_bytes())
+        projection = state["mechanism_ownership"]
+        mech, = projection["mechanisms"]
+        spec["types"] = {"drive": {"input_roles": {"monitor": "monitor"}}}
+        row = {"id": "M1", "type": "drive", "source_mechanism_id": mech["id"], "in": {}, "out": {},
+               "source_signals": {"in": {}, "out": {}}}
+        for signal in projection["signals"]:
+            side = "in" if signal["group"] == "di" else "out"
+            role = "monitor" if side == "in" else "run"
+            row[side][role] = {"I0": "X0", "Q0": "Y0"}[signal["pin"]]
+            row["source_signals"][side][role] = signal["id"]
+        spec["mechanisms"] = [row]
+        filename.write_text(json.dumps(spec), encoding="utf-8")
+        return filename
+
+    def export(filename):
+        return call("haiwell-happy", "hawell_export", spec_file=str(filename), out_dir=str(project))
+
+    def check_export(result):
+        assert not result.get("isError"), result
+        data = result["structuredContent"]
+        gpc = Path(data["gpc"])
+        assert gpc.parent == project / "hawell" / unit["id"] and gpc.is_file()
+        assert {"X0", "Y0"} <= set(data["addresses"].values())
+        return gpc
+
+    filename = create(current)
+    gpc = check_export(export(filename))
+    original = gpc.read_bytes()
+    q = next(row for row in current["mechanism_ownership"]["reviews"] if row["key"].startswith("signal-role:"))
+    current = choose(current, q, None)
+    failed = export(filename)
+    assert failed.get("isError") and "неподтверждённые" in failed["content"][0]["text"], failed
+    current = choose(current, q, q["choices"][0]["id"])
+    failed = export(filename)
+    assert failed.get("isError") and "ревизи" in failed["content"][0]["text"], failed
+    assert gpc.read_bytes() == original
+    assert check_export(export(create(current, overwrite=True))) == gpc
