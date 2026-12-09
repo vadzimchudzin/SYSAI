@@ -1297,3 +1297,6 @@ label.check:hover > input[type=checkbox]:not(:checked) { border-color: var(--cla
   .voice-profile-form .voice-consent-check { padding: 13px; gap: 10px; font-size: 12.5px; }
   .voice-profile-form .voice-file-input::file-selector-button { margin-right: 8px; padding: 9px 10px; }
 }
+
+.emp-sample-waveform { display: flex; align-items: center; gap: 2px; height: 32px; overflow: hidden; }
+.emp-sample-waveform span { flex: 0 1 5px; min-width: 1px; border-radius: 2px; background: var(--sblue); }

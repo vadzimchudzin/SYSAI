@@ -82,6 +82,11 @@
           · {% if sample.source_meeting_id %}<a href="/meetings/{{ sample.source_meeting_id }}">совещание #{{ sample.source_meeting_id }}</a>{% elif sample.source_kind == 'manual' %}загружен вручную{% else %}совещание удалено{% endif %}
           {% if sample.created_at %} · {{ sample.created_at.strftime('%d.%m.%Y') }}{% endif %}
           · <span class="emp-sample-status" data-status="{{ sample.embedding_status }}">{{ voice_status_ru.get(sample.embedding_status, sample.embedding_status) }}</span></div>
+        {% if sample.embedding_status == 'ready' and sample.waveform_data %}
+        <div class="emp-sample-waveform" role="img" aria-label="Форма сигнала голосового образца">
+          {% for level in sample.waveform_data[:128] %}<span style="height: {{ [28, [3, (level * 28)|int]|max]|min }}px"></span>{% endfor %}
+        </div>
+        {% endif %}
         <audio controls preload="none" src="/employees/{{ e.id }}/voice-samples/{{ sample.id }}/audio"></audio>
         <div class="actions">
           {% if sample.embedding_status != 'ready' %}<form method="post" action="/employees/{{ e.id }}/voice-samples/{{ sample.id }}/retry"><button class="btn sm">Повторить извлечение признаков</button></form>{% endif %}

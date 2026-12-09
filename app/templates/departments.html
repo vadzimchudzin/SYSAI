@@ -84,7 +84,7 @@
   <input type="hidden" name="view" value="{{ view }}">
   <label class="f">Начальник подразделения<select name="employee_id" {% if not d.memberships %}disabled{% endif %}>
     <option value="0">Не назначен</option>
-    {% for membership in d.memberships %}{% if membership.employee and membership.employee.active %}<option value="{{ membership.employee_id }}" {% if head and head.employee_id == membership.employee_id %}selected{% endif %}>{{ membership.employee.name }}{% if membership.role %} — {{ membership.role }}{% endif %}</option>{% endif %}{% endfor %}
+    {% for membership in d.memberships|sort(attribute="is_primary", reverse=true) %}{% if membership.employee and membership.employee.active %}<option value="{{ membership.employee_id }}" {% if head and head.employee_id == membership.employee_id %}selected{% endif %}>{{ membership.employee.name }}{% if membership.role %} — {{ membership.role }}{% endif %}</option>{% endif %}{% endfor %}
   </select></label>
   <button class="btn" {% if not d.memberships %}disabled{% endif %}>Сохранить</button>
 </form>
@@ -369,7 +369,7 @@
       <div class="department-section-title"><h4>Состав подразделения</h4><span class="count-chip">{{ d.memberships|length }}</span></div>
       {% if d.memberships %}
       <div class="department-members-list">
-        {% for membership in d.memberships %}
+        {% for membership in d.memberships|sort(attribute="is_primary", reverse=true) %}
         <div class="department-person">
           <div class="department-person-main">
             <div class="department-person-name"><b>{% if membership.is_primary %}<span class="manager-star" title="Начальник подразделения">★</span> {% endif %}{{ membership.employee.name }}</b>{% if membership.employee.position %}<span class="muted small">{{ membership.employee.position }}</span>{% endif %}</div>

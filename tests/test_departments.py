@@ -712,3 +712,21 @@ def test_department_map_card_shows_caption_of_its_line(client):
     # The position already says it, so the caption is not repeated on the card.
     assert '<small class="org-map-line-label">Заместитель</small>' not in page.text
     assert '"label": "deputy"' not in page.text and '"label": "project_lead"' not in page.text
+
+
+def test_department_roster_shows_head_first_without_reordering_memberships(client):
+    from app.db import Department, Employee, EmployeeDepartment, SessionLocal
+    with SessionLocal() as session:
+        dept = Department(name='Primary-order fixture')
+        people = [Employee(name=name) for name in ('Roster First QZ', 'Roster Second QZ', 'Roster Head QZ')]
+        session.add_all([dept, *people])
+        session.flush()
+        session.add_all([EmployeeDepartment(department_id=dept.id, employee_id=person.id,
+                                            sort_order=i, is_primary=i == 2)
+                         for i, person in enumerate(people)])
+        session.commit()
+        assert [m.sort_order for m in dept.memberships] == [0, 1, 2]
+    page = client.get('/departments?view=list')
+    roster = page.text.split('class="department-members-list"')[-1]
+    positions = [roster.index(name) for name in ('Roster Head QZ', 'Roster First QZ', 'Roster Second QZ')]
+    assert positions == sorted(positions)
