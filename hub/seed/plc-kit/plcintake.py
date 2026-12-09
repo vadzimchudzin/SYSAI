@@ -297,11 +297,11 @@ def _checked_ownership(project_dir, unit):
     root = _root(project_dir)
     data = _load(root)
     if data is None:
-        return []
+        return [], {}
     uid = str(unit or '').strip().upper()
     owned = [row for row in data.get('units', []) if not uid or row['id'].upper() == uid]
     if uid and not owned:
-        return []
+        return [], {}
     if data['version'] != VERSION or _manifest(root) != data['manifest']:
         raise IntakeError('источники принадлежности механизмов устарели; повторите разбор документов')
     ownership = data['mechanism_ownership']
@@ -309,7 +309,7 @@ def _checked_ownership(project_dir, unit):
     if any(not uid or q['unit'].upper() in ('', uid) or q['subject'] in unowned
            for q in ownership['questions']):
         raise IntakeError('есть неподтверждённые привязки механизмов или сигналов к PLC')
-    return owned
+    return owned, ownership
 
 
 def require_ownership_ready(project_dir, unit=None):
@@ -319,7 +319,13 @@ def require_ownership_ready(project_dir, unit=None):
 
 def ownership_revision(project_dir, unit=None):
     """Return the current source-owner binding for one ready unit, or None for legacy."""
-    owned = _checked_ownership(project_dir, unit)
+    context = ownership_context(project_dir, unit)
+    return context[0] if context else None
+
+
+def ownership_context(project_dir, unit=None):
+    """Read the binding and confirmed rows atomically from one intake-state snapshot."""
+    owned, ownership = _checked_ownership(project_dir, unit)
     if not owned:
         return None
     if len(owned) != 1:
@@ -328,7 +334,10 @@ def ownership_revision(project_dir, unit=None):
     revision = row.get('evidence', {}).get('mechanism_ownership', {}).get('revision')
     if not revision:
         raise IntakeError('нет актуальной ревизии принадлежности; повторите разбор документов')
-    return {'unit': row['id'], 'revision': revision}
+    uid = row['id']
+    return ({'unit': uid, 'revision': revision},
+            [m for m in ownership['mechanisms'] if m['unit'] == uid],
+            [s for s in ownership['signals'] if s['unit'] == uid and not s['explicit_reserve']])
 
 
 def _plan(dig, manifest, base, pipeline, answers=None, picks=None, ownership_answers=None):

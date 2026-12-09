@@ -85,7 +85,7 @@ def files(project_dir: str, units=()) -> list:
     return out
 
 
-def new(out_file: str, name: str = '', overwrite: bool = False, project=None) -> dict:
+def new(out_file: str, name: str = '', overwrite: bool = False, project=None, *, project_dir=None, unit=None) -> dict:
     """An empty specification with two kinds of mechanisms as an example of how a kind is written. `project` — what is
     already decided (the controller, the panel, the link of a unit from facts.units) goes into the project section."""
     kept = ''
@@ -96,12 +96,15 @@ def new(out_file: str, name: str = '', overwrite: bool = False, project=None) ->
         # anyway keeps the old file in old/ next to it — the work is never lost.
         if not overwrite:
             raise SpecError(started(out_file))
-        kept = _keep_old(out_file)
     data = json.loads(json.dumps(SKELETON))
     data['project']['name'] = str(name or '')[:120]
     for key, value in (project or {}).items():
         if key in data['project'] and str(value or '').strip():
             data['project'][key] = str(value).strip()[:200]
+    if project_dir:
+        data = stamp_source_ownership(project_dir, unit, data)
+    if os.path.exists(out_file):
+        kept = _keep_old(out_file)
     os.makedirs(os.path.dirname(os.path.abspath(out_file)), exist_ok=True)
     with open(out_file, 'w', encoding='utf-8', newline='\n') as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
@@ -196,30 +199,78 @@ def load(file: str) -> dict:
     return data
 
 
-def _source_binding(project_dir, unit):
+def _source_context(project_dir, unit):
     # Lazy import: intake reads pipeline state, which in turn uses plcspec.
     import plcintake
     try:
-        return plcintake.ownership_revision(project_dir, unit)
+        return plcintake.ownership_context(project_dir, unit)
     except (plcintake.IntakeError, OSError, KeyError) as exc:
         raise SpecError(str(exc)) from exc
 
 
 def stamp_source_ownership(project_dir, unit, spec):
-    """Bind a newly authored spec to the current PLC source ownership, without mutating it."""
-    binding = _source_binding(project_dir, unit)
+    """Bind a newly authored spec to current ownership. Never update an old binding."""
+    context = _source_context(project_dir, unit)
+    binding = context[0] if context else None
     if 'source_ownership' in spec and spec['source_ownership'] != binding:
         raise SpecError('нельзя обновлять отметку устаревшей спецификации; пересоздайте её по текущим источникам')
     return dict(spec, source_ownership=binding) if binding else dict(spec)
 
 
 def require_source_ownership(project_dir, unit, spec):
-    """Reject unstamped, cross-unit, or stale specifications for intake-owned PLCs."""
-    binding = _source_binding(project_dir, unit)
-    if binding is not None and spec.get('source_ownership') != binding:
+    """Reject stale stamps and field claims outside this unit's confirmed source rows."""
+    context = _source_context(project_dir, unit)
+    if context is None:
+        if 'source_ownership' in spec:
+            raise SpecError('для отмеченной спецификации отсутствуют данные принадлежности механизмов этого PLC')
+        return
+    binding, mechanisms, signals = context
+    if spec.get('source_ownership') != binding:
         raise SpecError('спецификация не соответствует текущей ревизии принадлежности механизмов этого PLC')
-    if binding is None and 'source_ownership' in spec:
-        raise SpecError('для отмеченной спецификации отсутствуют данные принадлежности механизмов этого PLC')
+    _require_source_rows(spec, mechanisms, signals)
+
+
+def _require_source_rows(spec, mechanisms, signals):
+    source_mechanisms = {m['id']: m for m in mechanisms}
+    source_signals = {s['id']: s for s in signals}
+    used_mechanisms, used_signals = set(), set()
+    directions = {'di': 'in', 'ai': 'in', 'do': 'out', 'ao': 'out'}
+
+    def signal_claim(sid, mid, direction, role, channel):
+        got = source_signals.get(sid) if isinstance(sid, str) else None
+        if not got or got['mechanism_id'] != mid or sid in used_signals:
+            raise SpecError(f'{role}: сигнал отсутствует у этого механизма/PLC или уже использован')
+        if not str(channel or '').strip() or directions.get(got['group']) != direction:
+            raise SpecError(f'{role}: нет канала или направление противоречит источнику')
+        if mid and got['role'] not in ('other_documented', role):
+            raise SpecError(f'{role}: назначение не соответствует источнику ({got["role"]})')
+        used_signals.add(sid)
+
+    # Old drawing indexes without ownership observations stay compatible.
+    if not source_mechanisms and not source_signals:
+        return
+    for row in spec.get('mechanisms') or []:
+        if not isinstance(row, dict):
+            raise SpecError('неверная строка механизма')
+        mid = row.get('source_mechanism_id')
+        if not isinstance(mid, str) or mid not in source_mechanisms or mid in used_mechanisms:
+            raise SpecError(f'{row.get("id")}: механизм отсутствует в подтверждённых источниках PLC или повторяется')
+        used_mechanisms.add(mid)
+        maps = row.get('source_signals') or {}
+        if not isinstance(maps, dict) or set(maps) - {'in', 'out'}:
+            raise SpecError('source_signals: требуются словари in/out с идентификаторами сигналов')
+        for side in ('in', 'out'):
+            authored, claims = row.get(side, {}), maps.get(side, {})
+            if not isinstance(authored, dict) or not isinstance(claims, dict) or authored.keys() != claims.keys():
+                raise SpecError(f'{row.get("id")}: все сигналы {side} должны иметь исходный идентификатор')
+            for role, sid in claims.items():
+                signal_claim(sid, mid, side, role, authored[role])
+    for row in spec.get('signals') or []:
+        if not isinstance(row, dict):
+            raise SpecError('неверная строка системного сигнала')
+        signal_claim(row.get('source_signal_id'), '', row.get('dir'), row.get('id'), row.get('channel'))
+    if source_mechanisms.keys() - used_mechanisms or source_signals.keys() - used_signals:
+        raise SpecError('в спецификации пропущены подтверждённые механизмы или сигналы этого PLC')
 
 
 def _role(item) -> str:
@@ -310,7 +361,7 @@ def absent_modules_text(controller: str, absent: dict, limit: int = 12) -> str:
               'каналов — plc_channels. Пока модули не названы, программа и файл проекта не делаются')
 
 
-def check(data: dict, channels=None, drawn=None) -> dict:
+def check(data: dict, channels=None, drawn=None, *, project_dir=None, unit=None) -> dict:
     """-> {'summary': {...}, 'issues': [{level, where, text}]}. `channels` — the rows of `plcproj.io` of the template
     (or of the built project): then every channel of the specification is looked up in the controller. Without them
     the channels are looked up in the catalog by `project.controller` (plcchan): the processor always, the modules when
@@ -319,6 +370,12 @@ def check(data: dict, channels=None, drawn=None) -> dict:
 
     def add(level, where, text):
         issues.append({'level': level, 'where': where, 'text': text})
+
+    if project_dir:
+        try:
+            require_source_ownership(project_dir, unit, data)
+        except SpecError as exc:
+            add('error', 'source_ownership', str(exc))
 
     project = data.get('project') if isinstance(data.get('project'), dict) else {}
     if not isinstance(data.get('project'), dict):

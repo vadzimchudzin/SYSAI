@@ -171,4 +171,78 @@ def test_specs_bind_per_unit_and_stay_stale_after_reverting_an_ownership_change(
     with pytest.raises(plcspec.SpecError, match='нельзя обновлять'):
         plcspec.stamp_source_ownership(tmp_path, a, spec_a)
     plcspec.require_source_ownership(tmp_path, b, spec_b)
-    plcspec.require_source_ownership(tmp_path, a, plcspec.stamp_source_ownership(tmp_path, a, draft))
+    with pytest.raises(plcspec.SpecError, match='пропущены'):
+        plcspec.require_source_ownership(tmp_path, a, plcspec.stamp_source_ownership(tmp_path, a, draft))
+
+
+def test_new_spec_roundtrip_checks_ownership_rows_and_recovery(tmp_path):
+    import plcspec
+    import plcchan
+    from test_plc_intake_backend import _source, _mixed
+
+    _source(tmp_path, _mixed())
+    manifest = plcintake._manifest(tmp_path)
+    digest = plcintake._digest(tmp_path, manifest)
+    f = digest['files'][0]
+    rows = [_row(), _row(pin='I1', caption='Printed system power')]
+    f['wiring_rows'] = rows
+    f['mechanism_observations'] = [{**rows[0], 'sha256': f['sha256'], 'status': 'explicit_position',
+                                   'position': '101', 'role': 'local_stop'}]
+    (tmp_path / '_work/drawing/scheme.json').write_text(json.dumps(digest))
+    state = plcintake.start(tmp_path, prepared=True)
+    a, b = state['units']
+    unit, controller = a['id'], a['controller']
+    path = plcspec.path_of(str(tmp_path), unit)
+    kwargs = {'project': {'controller': controller}, 'project_dir': tmp_path, 'unit': unit}
+
+    def answer(current, q, value):
+        return plcintake.clarify(tmp_path, q['unit'], current['snapshot'], {'question': q['key'], 'answer': value})
+
+    for q in state['mechanism_ownership']['questions']:
+        state = answer(state, q, unit)
+    system, = state['mechanism_ownership']['questions']
+    with pytest.raises(plcspec.SpecError, match='неподтверждённые'):
+        plcspec.new(path, 'Example', **kwargs)
+    state = answer(state, system, 'not_mechanism')
+    made = plcspec.new(path, 'Example', **kwargs)
+    assert plcspec.load(path) == made and made['source_ownership']['unit'] == unit
+    assert not plcspec.check(made, project_dir=tmp_path, unit=unit)['summary']['complete']
+    signals = {s['pin']: s for s in state['mechanism_ownership']['signals']}
+    inputs = [r['spec'] for r in plcchan.known(controller)['rows'] if r['direction'] == 'input']
+
+    def author(template):
+        spec = json.loads(json.dumps(template))
+        spec.update(expected={'mechanisms': 1, 'signals': 2}, types={'custom': {'in': ['local_stop'], 'out': []}},
+                    mechanisms=[{'id': 'M1', 'type': 'custom', 'title': 'Drive', 'src': 'Drawing page 8',
+                                 'source_mechanism_id': signals['I0']['mechanism_id'],
+                                 'in': {'local_stop': inputs[0]},
+                                 'source_signals': {'in': {'local_stop': signals['I0']['id']}}}],
+                    signals=[{'id': 'Power', 'dir': 'in', 'channel': inputs[1], 'source_signal_id': signals['I1']['id']}])
+        return spec
+
+    def check(spec):
+        return plcspec.check(spec, project_dir=tmp_path, unit=unit)
+
+    spec = author(made)
+    assert check(spec)['summary']['complete'], check(spec)
+    broken = author(made)
+    broken['mechanisms'][0]['source_signals']['in']['local_stop'] = signals['I1']['id']
+    assert any(i['where'] == 'source_ownership' for i in check(broken)['issues'])
+    broken = author(made)
+    broken['signals'].clear()
+    assert any('пропущены' in i['text'] for i in check(broken)['issues'])
+    from pathlib import Path
+    Path(path).write_text(json.dumps(spec))
+    state = answer(state, system, None)
+    assert not check(plcspec.load(path))['summary']['complete']
+    with pytest.raises(plcspec.SpecError, match='неподтверждённые'):
+        plcspec.new(path, 'Example', overwrite=True, **kwargs)
+    assert plcspec.load(path) == spec
+    state = answer(state, system, 'not_mechanism')
+    assert not check(plcspec.load(path))['summary']['complete']
+    recreated = plcspec.new(path, 'Example', overwrite=True, **kwargs)
+    assert recreated['source_ownership'] != spec['source_ownership']
+    assert plcspec.load(recreated['kept']) == spec
+    assert check(author(plcspec.load(path)))['summary']['complete']
+    with pytest.raises(plcspec.SpecError, match='не соответствует'):
+        plcspec.require_source_ownership(tmp_path, b['id'], spec)
