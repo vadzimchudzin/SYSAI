@@ -57,7 +57,7 @@ def _link(spec_file: Path) -> str:
 
 def test_generate_names_what_it_took_from_the_choice_and_where_from(tmp_path):
     proj = tmp_path / "proj"
-    _pipeline(proj, _unit("PLC1", language="ld", link="modbus_tcp"), _unit("PLC2", language="st", link="opcua"))
+    _pipeline(proj, _unit("PLC1", language="st", link="modbus_tcp"), _unit("PLC2", language="st", link="opcua"))
     spec1 = _spec(proj, CPU, PAIRS, "PLC1")
     _spec(proj, CPU, PAIRS, "PLC2")
     d = str(proj)
@@ -66,13 +66,13 @@ def test_generate_names_what_it_took_from_the_choice_and_where_from(tmp_path):
     assert not one.get("isError") and not two.get("isError"), _text(one) + _text(two)
 
     choice = one["structuredContent"]["choice"]
-    assert (choice["language"]["value"], choice["language"]["from"]) == ("ld", "choice")
+    assert (choice["language"]["value"], choice["language"]["from"]) == ("st", "choice")
     assert choice["link"] == {"value": "modbus_tcp", "from": "choice", "spec_was": "opcua"}
     assert choice["style"] == {"value": "", "from": ""}
     # the model of the panel comes from the materials or from the engineer's answer, not from a tile of «Выбор»
     assert choice["panel"] == {"value": "cMT3072X", "from": "facts", "program": "EasyBuilder Pro"}
     said = _text(one)
-    assert "Выбор шкафа PLC1" in said and "язык LD — из «Выбора»" in said, said
+    assert "Выбор шкафа PLC1" in said and "язык ST — из «Выбора»" in said, said
     assert "связь Modbus TCP — из «Выбора» (в спецификации была OPC UA, исправлено)" in said, said
     assert "стиль не выбран" in said and "панель cMT3072X (EasyBuilder Pro) — из фактов проекта" in said, said
     # the pick is stronger than the specification: the program and the specification are on the picked link
@@ -285,3 +285,54 @@ def test_generate_names_the_program_of_the_panel_and_where_it_is_from(tmp_path):
             "модель панели ONI Visual Studio не названа)") in _text(got), _text(got)
     # the model of the panel is still the one the facts name: the pick of a program does not make up a model
     assert got["structuredContent"]["choice"]["panel"] == {"value": "cMT3072X", "from": "facts", "program": "EasyBuilder Pro"}
+
+
+def test_ld_choice_refuses_before_writing_spec_or_program(tmp_path):
+    proj = tmp_path / 'proj'
+    _pipeline(proj, _unit(language='ld', link='modbus_tcp'))
+    spec = _spec(proj, CPU, PAIRS, 'PLC1')
+    before = spec.read_bytes()
+    out = proj / '_work' / 'st' / 'PLC1'
+    (result,) = _server([('plc_generate', {'project_dir': str(proj), 'unit': 'PLC1'})], _env(tmp_path))
+    assert result.get('isError') and 'только ST' in _text(result)
+    assert spec.read_bytes() == before and not out.exists()
+
+
+def test_no_cross_cabinet_fallback(tmp_path):
+    proj = tmp_path / 'proj'
+    pipe = _pipeline(proj, _unit('PLC1', language='ld', style='wrong'), _unit('PLC2'))
+    data = json.loads(pipe.read_text())
+    data['facts'].update(language='ld', style='global-missing', link='modbus_tcp')
+    pipe.write_text(json.dumps(data))
+    spec = _spec(proj, CPU, PAIRS, 'PLC2')
+    (got,) = _server([('plc_generate', {'project_dir': str(proj), 'unit': 'PLC2'})], _env(tmp_path))
+    assert not got.get('isError'), _text(got)
+    choice = got['structuredContent']['choice']
+    assert choice['language'] == {'value': 'st', 'from': 'default'}
+    assert choice['style']['value'] == ''
+    assert choice['link'] == {'value': 'opcua', 'from': 'spec'} and _link(spec) == 'opcua'
+
+
+def test_family_hint_never_confirms_unknown_sku(tmp_path):
+    model = 'TM251MESE999'
+    row = plcunits.plan([_unit(controller=model)])['units'][0]
+    assert row['family_hint']['family'] == 'Modicon M251'
+    assert not row['program'] and not row['languages'] and not row['links']
+    (got,) = _server([('plc_link', {'controller': model, 'panel': 'cMT3072X'})], _env(tmp_path))
+    data = got['structuredContent']
+    assert not data['sure'] and not data['link'] and not data['controller']['known']
+    assert data['project_json'] is None
+
+
+def test_equipment_change_replaces_confirmed_choices(tmp_path):
+    proj = tmp_path / 'proj'
+    old = plcunits.plan([_unit(link='opcua')])['facts']
+    assert 'opcua' in old['units'][0]['choices']['links']
+    _pipeline(proj, *old['units'])
+    (proposal,) = _server([('plc_units', {'project_dir': str(proj), 'units': [_unit(controller='TM251MESE999')]})], _env(tmp_path))
+    facts = proposal['structuredContent']['facts']
+    (saved,) = _server([('plc_stage_update', {'project_dir': str(proj), 'facts': facts})], _env(tmp_path))
+    assert not saved.get('isError'), _text(saved)
+    row = plcstage.read(str(proj))['facts']['units'][0]
+    assert row['controller'] == 'TM251MESE999'
+    assert not row.get('choices', {}).get('links') and not row.get('link') and not row.get('program')

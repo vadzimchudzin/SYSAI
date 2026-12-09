@@ -621,9 +621,11 @@ def _picked(base: str, unit: str) -> dict:
     want = unit.lower()
     u = (next((x for x in units if str(x.get("id") or "").lower() == want), None) if unit
          else (units[0] if len(units) == 1 else None)) or {}
+    if units and not u:
+        raise plcstage.StageError(f"Назовите действительный unit: {unit or 'не указан'}")
     out = {"id": str(u.get("id") or unit or "")}
-    for k in ("language", "link", "style", "panel", "panel_program"):
-        out[k] = str(u.get(k) or facts.get(k) or "").strip()
+    for k in ("language", "link", "style", "panel", "panel_program", "controller"):
+        out[k] = str((u if units else facts).get(k) or "").strip()
     return out
 
 
@@ -868,8 +870,11 @@ def _checked_program(args) -> tuple:
     if not base:
         return path, None, ""
     unit = str(args.get("unit") or "").strip()
+    expected = _program_of(base, unit)
+    if path and _picked(base, unit).get("id") and os.path.realpath(path) != os.path.realpath(expected):
+        raise plcstage.StageError("path не совпадает с папкой программы выбранного шкафа")
     spec_file = plcspec.path_of(base, unit)
-    return path or _program_of(base, unit), _choice(base, unit, spec_file), spec_file
+    return path or expected, _choice(base, unit, spec_file), spec_file
 
 
 def _picked_of_folder(src_dir: str) -> dict:
@@ -1048,21 +1053,26 @@ def _style_kind(name: str, folder: str = "") -> tuple:
     low = name.lower()
     saved = [r["name"] for r in plcstyle.listing(folder)]
     hit = name if name in saved else next((s for s in saved if s.lower() == low), "")
-    if hit:
-        return "saved", hit
+    saved_hit = hit
     cards, refs = [], []
     if not folder:      # a folder of saved styles was named: the style is looked for there and nowhere else
         cards = plccard.ids()
         hit = plccard.find(name)
-        if hit:
-            return "card", hit
+        card_hit = hit
         try:
             refs = [str(p.get("id") or "") for p in plcrefs.load()["projects"]]
         except plcrefs.NoLibrary:   # never built on this PC: it holds no styles. A library that does not read is
             refs = []               # an error of its own (RefsError) and goes up with the name of its file
         hit = next((r for r in refs if r.lower() == low), "")
+        if saved_hit and (card_hit or hit):
+            raise plcstyle.StyleError(f'Неоднозначный стиль {name}: сохранённый стиль и образец имеют один ID. '
+                                      'Переименуйте сохранённый стиль или укажите его style_folder.')
+        if card_hit:
+            return "card", card_hit
         if hit:
             return "reference", hit
+    if saved_hit:
+        return "saved", saved_hit
     have = [f"{title} — {', '.join(names)}" for title, names in (("сохранённые стили", saved), ("карточки стиля", cards),
                                                                 ("проекты библиотеки образцов", refs)) if names]
     where = f"в папке {plcstyle.folder(folder)}" if folder else \
@@ -1226,6 +1236,12 @@ def _call(name, args):
             return _text("\n".join(lines), data=got)
         if name == "plc_link":
             d = plclink.decide(args.get("controller") or "", args.get("panel") or "", args.get("wish") or "", args.get("text") or "")
+            model = d["controller"]["model"]
+            if model and not hwcat.find_controller(model)["cpu"]:
+                hint = plcunits.program_of(model).get("family_hint")
+                d.update(link="", link_ru="", sure=False, why=[], next=[], project_json=None,
+                         controller={"model": model, "known": False, "family_hint": hint},
+                         ask=[f"{model}: подтвердите точный артикул перед выбором связи"])
             head = (f"Связь: {d['link_ru']}" + ("" if d["sure"] else " (уточнить)") if d["link"] else "Связь решить нельзя")
             lines = [head] + [f"— {w}" for w in d["why"]] + [f"Спросить: {a}" for a in d["ask"]] + d["next"]
             return _text("\n".join(lines), data=d)
@@ -1258,6 +1274,14 @@ def _call(name, args):
                 return _text(_no_spec(base, unit, spec_file), True)
             if not spec_file or not out_dir:
                 return _text("Назовите папку проекта (project_dir) или файл спецификации и папку (spec_file, out_dir).", True)
+            picked = _picked(base, unit) if base else {}
+            controller = picked.get("controller") or (plcspec.load(spec_file).get("project") or {}).get("controller")
+            cpu = hwcat.find_controller(controller)["cpu"] if controller else None
+            if controller and not cpu and plcunits.program_of(controller).get("family_hint"):
+                raise plcgen.GenError(f"{controller}: подтвердите точный артикул контроллера перед генерацией.")
+            if cpu and cpu["vendor"] == "Haiwell":
+                raise plcgen.GenError("Haiwell Happy: для LD используйте hawell_export, а не plc_generate.")
+            plcgen.require_st(picked.get("language"))
             style_name = str(args.get("style") or "").strip()
             style_from = "args" if style_name else ""
             if not style_name and base:
@@ -1273,11 +1297,19 @@ def _call(name, args):
             # the card of the picked style names the kinds of mechanism it has a block of its own for: the generator
             # does not write those with the general block
             card = plccard.load(ref_style) if style_kind == "card" else None
+            if card:
+                plcgen.require_st(card.get("language"))
+            st = plcstyle.load(style_name, args.get("style_folder") or "") if style_name else None
+            if st:
+                languages = collections.Counter(str(row.get("language") or "").lower()
+                                                for row in st.get("programs", []) + st.get("classes", [])
+                                                if row.get("language"))
+                if languages:
+                    plcgen.require_st(languages.most_common(1)[0][0])
             # the link picked for this cabinet is stronger than the one its specification was begun with: it is written
             # into the specification before the program is made from it
             link_now, link_was = _follow_link(base, unit, spec_file) if base else ("", "")
             if style_name:
-                st = plcstyle.load(style_name, args.get("style_folder") or "")
                 spec, style_changes = plcstyle.apply_to_spec(plcspec.load(spec_file), st)
                 fd, styled = tempfile.mkstemp(suffix=".spec.json", prefix="sysai-style-")
                 os.close(fd)

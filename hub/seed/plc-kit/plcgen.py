@@ -539,6 +539,14 @@ def _own_fbs(out_dir: str) -> dict:
     return out
 
 
+def require_st(language):
+    """This generator emits ST only; authored LD goes directly to the project builder."""
+    lang = str(language or '').strip().lower()
+    if lang not in ('', 'st'):
+        raise GenError(f'Генератор пишет только ST; выбран {lang.upper()}. '
+                       'Для готового LD используйте plc_project_build.')
+
+
 def generate(spec_file: str, out_dir: str, card=None) -> dict:
     """Writes the folder of ST files from the specification. Files of the generator are replaced; a file of yours with
     one of its names stops the run; other files of the folder are not touched. -> the report with what was written.

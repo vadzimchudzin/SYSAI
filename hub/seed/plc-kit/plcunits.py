@@ -57,7 +57,9 @@ def program_of(model: str) -> dict:
         return {'program': 'machine_expert', 'vendor': cpu['vendor'], 'cpu': cpu, 'note': ''}
     c = plclink.controller(model)
     if c.get('known') and c.get('tool') == 'Machine Expert':
-        return {'program': 'machine_expert', 'vendor': 'Schneider Electric', 'cpu': None, 'note': ''}
+        return {'program': '', 'vendor': '', 'cpu': None,
+                'family_hint': {'family': c['family'], 'program': 'machine_expert'},
+                'note': f'{model}: точной модели нет в каталоге; {c["family"]} — только подсказка'}
     return {'program': '', 'vendor': '', 'cpu': None,
             'note': f'контроллера {model} нет в каталоге (hw_plc) — уточнить марку и серию у инженера'}
 
@@ -107,6 +109,9 @@ def _can(c: dict, p: dict) -> dict:
 
 def _links(controller: str, panel: str, wish: str) -> dict:
     """The links both devices can do, the recommended one marked — for the menu with the badge «рекомендую»."""
+    if not hwcat.find_controller(controller)['cpu']:
+        return {'options': [], 'recommended': '', 'why': [],
+                'ask': [f'{controller}: подтвердите точный артикул перед выбором связи']}
     d = plclink.decide(controller, panel, wish)
     c, p = d['controller'], d['panel']
     opts = []
@@ -132,7 +137,7 @@ def panel_programs(controller: str, panel: str = '') -> list:
     known to be impossible with every panel of it, and `why` says so. A controller that is not in the table of plclink
     gives no rows: nothing is made up, the agent asks."""
     c = plclink.controller(controller)
-    if not c.get('known'):
+    if not hwcat.find_controller(controller)['cpu'] or not c.get('known'):
         return []
     named = hwcat.find_panel(panel) if panel else {'found': False}
     mine = named['panel'] if named['found'] else {}
@@ -604,7 +609,7 @@ def plan(units, order: str = 'parallel', library: str = '', before=None) -> dict
             elif not got['available']:
                 bad.append(f'стиль {u["style"]} на {got["language"]} — для {u["language"].upper()} недоступен')
         rows.append({**u, 'styles': sty, 'program': prog['program'], 'program_title': pr['title'] if pr else '', 'vendor': prog['vendor'],
-                     'languages': langs, 'links': offered, 'link_recommended': link_rec,
+                     'family_hint': prog.get('family_hint'), 'languages': langs, 'links': offered, 'link_recommended': link_rec,
                      'link_why': lk['why'], 'panel_info': panel, 'panel_programs': envs, 'problems': bad, 'ask': ask})
         problems += [f'{u["id"]}: {b}' for b in bad]
     panels = [r['panel'] for r in rows if r['panel']]
