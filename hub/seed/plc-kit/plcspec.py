@@ -31,6 +31,7 @@ import os
 import re
 
 import plcchan
+import plcownership
 
 LINKS = ('opcua', 'modbus_tcp', 'modbus_rtu')
 ID = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,39}$')
@@ -244,6 +245,10 @@ def _require_source_rows(spec, mechanisms, signals):
             raise SpecError(f'{role}: нет канала или направление противоречит источнику')
         if mid and got['role'] not in ('other_documented', role):
             raise SpecError(f'{role}: назначение не соответствует источнику ({got["role"]})')
+        program = got.get('channel_program')
+        expected = plcownership.channel_identity(program, got.get('ide_channel'))
+        if not expected or plcownership.channel_identity(program, channel) != expected:
+            raise SpecError(f'{role}: канал IDE не соответствует подтверждённому адресу источника ({expected or "не установлен"})')
         used_signals.add(sid)
 
     # Old drawing indexes without ownership observations stay compatible.

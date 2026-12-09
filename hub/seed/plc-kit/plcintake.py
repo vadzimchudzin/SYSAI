@@ -19,7 +19,7 @@ import plcownership
 import plcunits
 
 STATE = Path('_work/drawing/plc-intake.json')
-VERSION = 4
+VERSION = 5
 
 
 class IntakeError(ValueError):
@@ -71,7 +71,7 @@ def _load(root):
         return None
     except (OSError, ValueError) as exc:
         raise IntakeError('состояние PLC intake не читается') from exc
-    if not isinstance(data, dict) or data.get('version') not in (1, 2, 3, VERSION):
+    if not isinstance(data, dict) or data.get('version') not in (1, 2, 3, 4, VERSION):
         raise IntakeError('неподдерживаемая версия состояния PLC intake')
     return data
 
@@ -359,7 +359,7 @@ def _plan(dig, manifest, base, pipeline, answers=None, picks=None, ownership_ans
         inputs = [s for s in ownership['signals'] if s['unit'] == uid]
         mechanisms = [m for m in ownership['mechanisms'] if m['unit'] == uid]
         pick = picks.get(uid, {})
-        fingerprint = _token([manifest, row['evidence']['controller'], pick.get('ownership'),
+        fingerprint = _token([manifest, row['evidence']['controller'], row['controller'], pick.get('ownership'),
                               inputs, mechanisms, [q['key'] for q in local]])
         prior = previous.get(uid, {}).get('evidence', {}).get('mechanism_ownership', {})
         # Chain real changes so an old specification cannot become current again after reverting an edit.
@@ -450,7 +450,7 @@ def start(project_dir, *, prepared=False):
         if manifest != _manifest(root) or any(manifest.get(f['file']) != f['sha256'] for f in dig['files']):
             raise IntakeError('документы меняются во время чтения; запустите снова')
         pipe = plcstage.checked(str(root))
-        same = before and before['version'] in (3, VERSION) and before['manifest'] == manifest
+        same = before and before['version'] in (3, 4, VERSION) and before['manifest'] == manifest
         same_evidence = same and before.get('digest') == dig
         state = _plan(dig, manifest, before, pipe['facts'], before['answers'] if same else {}, before['picks'] if same else {}, before.get('ownership_answers', {}) if same_evidence else {})
         _publish(root, pipe, state)
@@ -525,7 +525,7 @@ def clarify(project_dir, unit, snapshot, answers):
             else:
                 raise IntakeError('выберите допустимый вариант из текущих данных источника')
             if ownership_answers.get(q['key']) != before['ownership_answers'].get(q['key']):
-                for prefix, dependent in (('signal-unit:', ('signal-mechanism:', 'signal-role:')),
+                for prefix, dependent in (('signal-unit:', ('signal-mechanism:', 'signal-role:', 'signal-channel:')),
                                           ('signal-mechanism:', ('signal-role:',))):
                     if q['key'].startswith(prefix):
                         for part in dependent:
@@ -560,6 +560,12 @@ def clarify(project_dir, unit, snapshot, answers):
                     raise IntakeError('подтвердите один шкаф (1) или добавьте однозначные подписи на листах')
             else:
                 raise IntakeError('ответ не подтверждается текущими материалами — уточните документы и начните снова')
+            if answer != clarifications.get(q['key']) and any(
+                field in q for field in ('allowed_models', 'expected_models', 'expected_cpu')
+            ):
+                for signal in before['mechanism_ownership']['signals']:
+                    if signal['unit'] == card['id']:
+                        ownership_answers.pop('signal-channel:' + signal['id'], None)
             clarifications[q['key']] = answer
             # A bus or cabinet answer changes engineering inputs for this unit.
             if 'expected_cpu' not in q and 'expected_models' not in q:

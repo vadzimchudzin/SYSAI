@@ -4,6 +4,8 @@ import json
 import re
 from collections import defaultdict
 
+import plcchan
+
 # A system-wide caption must name the system, not merely omit a mechanism position.
 _SYSTEM = re.compile(r'(?<!\w)(?:систем[аыуы]|system)(?!\w)', re.I)
 _MATCH = ('owner', 'device', 'pin', 'channel', 'wire', 'group', 'connected_element', 'caption', 'page', 'x', 'y')
@@ -27,6 +29,32 @@ def _electrical_key(row):
             *(row.get(k) or '' for k in ('device', 'pin', 'channel', 'wire', 'drawing_wire',
                                          'group', 'connected_element', 'caption')),
             bool(row.get('explicit_reserve')))
+
+
+def channel_identity(program, value):
+    text = str(value or '').strip().upper().removeprefix('!')
+    if program == 'haiwell_happy':
+        match = re.fullmatch(r'(?:PLC\.)?([XY])([0-9]{1,4})', text)
+        return (match[1] + str(int(match[2]))) if match else ''
+    return text if program == 'machine_expert' else ''
+
+
+def _digital_candidates(catalog, signal):
+    group = signal['group']
+    if not catalog or group not in ('di', 'do'):
+        return [], False
+    hh = catalog['program'] == 'haiwell_happy'
+    letter = ('X' if hh else 'I') if group == 'di' else ('Y' if hh else 'Q')
+    owner, device = signal['owner_ref'], signal['device']
+    slot = re.fullmatch(re.escape(owner) + r'\.([1-9][0-9]*)', device) if owner else None
+    scope = None
+    if owner and device == owner:
+        scope = 'PLC' if hh else ('DI' if group == 'di' else 'DQ')
+    elif slot:
+        scope = ('M' if hh else 'Module_') + slot[1]
+    return ([row for row in catalog['rows']
+             if (scope is None or row['device'] == scope)
+             and re.fullmatch(letter + r'[0-9]+', row['channel'])], scope is not None)
 
 
 def project(files, units, answers):
@@ -185,6 +213,34 @@ def project(files, units, answers):
                 s['role'], s['role_basis'] = pick, 'engineer_confirmation'
         if s['mechanism_id']:
             mechanisms[s['mechanism_id']]['signal_ids'].append(sid)
+    # Wire text is not a PLC address. Only an identical catalog terminal on the
+    # identified device is automatic; translations need a specific review.
+    catalog = {u['id']: plcchan.known(u.get('controller', '')) for u in units}
+    claims = defaultdict(list)
+    for sid, signal in signals.items():
+        uid = signal['unit']
+        if not uid or sid in conflicted or signal['explicit_reserve']:
+            continue
+        if not signal['mechanism_id'] and signal['role'] != 'not_mechanism':
+            continue
+        hw = catalog[uid]
+        rows, scoped = _digital_candidates(hw, signal)
+        program = hw['program'] if hw else ''
+        exact = [r for r in rows if scoped and r['channel'] == signal['channel'] == signal['pin']]
+        if len(exact) == 1:
+            address, basis = exact[0]['spec'], 'printed_channel'
+        else:
+            address = question('signal-channel:' + sid, uid,
+                               'Подтвердите адрес IDE для контакта по схеме',
+                               [{'id': r['spec'], 'label': r['spec']} for r in rows], subject=sid)
+            basis = 'engineer_confirmation' if address else ''
+        signal.update(ide_channel=address, channel_basis=basis, channel_program=program)
+        if address:
+            claims[(uid, channel_identity(program, address))].append(sid)
+    for (uid, address), sids in claims.items():
+        if len(sids) > 1:
+            question('signal-channel-conflict:' + _id('address', uid, address), uid,
+                     f'{address}: несколько сигналов претендуют на один адрес IDE', [], subject=sids[0])
     for m in mechanisms.values():
         owners = {signals[sid]['unit'] for sid in m['signal_ids']}
         if len(owners) == 1:

@@ -19,7 +19,7 @@ def _fixture(*rows):
     f = {**source, 'wiring_rows': list(rows), 'mechanism_observations': [
         {**r, 'sha256': sha, 'status': 'explicit_position', 'position': '1', 'role': 'local_stop', 'family': 'elevator'}
         for r in rows if r['caption'] == 'Printed stop']}
-    units = [{'id': uid, 'controller_ref': ref, 'evidence': {'controller': source}} for uid, ref in
+    units = [{'id': uid, 'controller_ref': ref, 'controller': 'TM241CE40T', 'evidence': {'controller': source}} for uid, ref in
              (('PLC1', 'A1'), ('PLC2', 'A2'))]
     return f, units
 
@@ -229,6 +229,9 @@ def test_new_spec_roundtrip_checks_ownership_rows_and_recovery(tmp_path):
     broken['mechanisms'][0]['source_signals']['in']['local_stop'] = signals['I1']['id']
     assert any(i['where'] == 'source_ownership' for i in check(broken)['issues'])
     broken = author(made)
+    broken['signals'][0]['channel'] = inputs[2]
+    assert any(i['where'] == 'source_ownership' and 'канал IDE' in i['text'] for i in check(broken)['issues'])
+    assert check(spec)['summary']['complete']
     broken['signals'].clear()
     assert any('пропущены' in i['text'] for i in check(broken)['issues'])
     from pathlib import Path
@@ -246,3 +249,67 @@ def test_new_spec_roundtrip_checks_ownership_rows_and_recovery(tmp_path):
     assert check(author(plcspec.load(path)))['summary']['complete']
     with pytest.raises(plcspec.SpecError, match='не соответствует'):
         plcspec.require_source_ownership(tmp_path, b['id'], spec)
+
+
+def test_haiwell_native_address_or_explicit_review_never_wire_guess(tmp_path):
+    import plcspec
+    from test_plc_intake_backend import _source, _mixed
+
+    _source(tmp_path, _mixed())
+    digest = plcintake._digest(tmp_path, plcintake._manifest(tmp_path))
+    f = digest['files'][0]
+    row = _row('A2')  # Printed I0 with wire X0 is not a native Haiwell address.
+    f['wiring_rows'] = [row]
+    f['mechanism_observations'] = [{**row, 'sha256': f['sha256'], 'status': 'explicit_position',
+                                   'position': '101', 'role': 'local_stop'}]
+    (tmp_path / '_work/drawing/scheme.json').write_text(json.dumps(digest))
+    state = plcintake.start(tmp_path, prepared=True)
+    a, b = state['units']
+    uid = b['id']
+
+    def answer(state, q, value):
+        return plcintake.clarify(tmp_path, q['unit'], state['snapshot'], {'question': q['key'], 'answer': value})
+
+    q, = state['mechanism_ownership']['questions']
+    state = answer(state, q, uid)
+    q, = state['mechanism_ownership']['questions']
+    signal, = state['mechanism_ownership']['signals']
+    assert q['key'] == 'signal-channel:' + signal['id'] and not signal['ide_channel']
+    with pytest.raises(plcintake.IntakeError):
+        answer(state, q, 'Y0')
+    old = state
+    state = answer(state, q, 'X0')
+    assert plcintake.read(tmp_path) == state
+    assert state['units'][0]['evidence']['mechanism_ownership'] == old['units'][0]['evidence']['mechanism_ownership']
+    with pytest.raises(plcintake.IntakeError):
+        answer(old, q, 'X1')
+    signal, = state['mechanism_ownership']['signals']
+    assert (signal['ide_channel'], signal['channel_basis']) == ('X0', 'engineer_confirmation')
+    path = plcspec.path_of(str(tmp_path), uid)
+    spec = plcspec.new(path, 'Haiwell', project={'controller': b['controller']}, project_dir=tmp_path, unit=uid)
+    spec.update(expected={'mechanisms': 1, 'signals': 1}, types={'custom': {'in': ['local_stop'], 'out': []}},
+                mechanisms=[{'id': 'M1', 'type': 'custom', 'title': 'Drive', 'src': 'Page 8',
+                             'source_mechanism_id': signal['mechanism_id'], 'in': {'local_stop': 'X0'},
+                             'source_signals': {'in': {'local_stop': signal['id']}}}])
+    plcspec.require_source_ownership(tmp_path, uid, spec)
+    spec['mechanisms'][0]['in']['local_stop'] = 'X1'
+    with pytest.raises(plcspec.SpecError, match='канал IDE'):
+        plcspec.require_source_ownership(tmp_path, uid, spec)
+    spec['mechanisms'][0]['in']['local_stop'] = '!PLC.X0'
+    plcspec.require_source_ownership(tmp_path, uid, spec)
+    state = answer(state, q, 'X1')
+    with pytest.raises(plcspec.SpecError):
+        plcspec.require_source_ownership(tmp_path, uid, spec)
+    updated = plcspec.new(path, 'Haiwell', overwrite=True, project={'controller': b['controller']}, project_dir=tmp_path, unit=uid)
+    spec['source_ownership'] = updated['source_ownership']
+    spec['mechanisms'][0]['in']['local_stop'] = 'X1'
+    plcspec.require_source_ownership(tmp_path, uid, spec)
+
+    f, units = _fixture(_row(pin='X0'))
+    units[0]['controller'] = 'T60S0T'
+    native = plcownership.project([f], units, {})
+    assert native['signals'][0]['channel_basis'] == 'printed_channel'
+    f, units = _fixture({**_row(pin='I0(+)'), 'group': 'ai'})
+    analog = plcownership.project([f], units, {})
+    assert analog['questions'][0]['key'].startswith('signal-channel:')
+    assert not analog['questions'][0]['choices']
