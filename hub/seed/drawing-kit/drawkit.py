@@ -13,12 +13,15 @@ a vision model, cut to the place in question.
 Coordinates: points (1/72 inch) from the top left corner of the sheet. `zone` — the column 0–9 of the frame of an A3
 sheet (the numbers along its top edge), as people call a place on a scheme."""
 import hashlib
+import sys
+import zipfile
+from xml.etree.ElementTree import ParseError
 import json
 import os
 import re
 
 MAX_PAGES = 400
-CACHE_VERSION = 8
+CACHE_VERSION = 10
 GAP = 0.45  # letters of one word stand closer than this part of their height
 # A designator of the scheme: optional number of the mechanism, letters of the kind, a number — 10KM1, 1SF3, QF2, HL1.
 # Kinds by GOST 2.710 as the schemes of the customer use them.
@@ -87,6 +90,7 @@ def _chars(tp, height: float) -> list:
     """Every visible character of a sheet with its box: [(ch, x, y_top, w, h)]. A CAD draws a text letter by letter, so
     the words are put together here (`_words`), not taken from the runs of the file."""
     out = []
+    seen = set()
     spaced = False  # the file itself has a space before this character: a new word even when it stands close
     for i in range(tp.count_chars()):
         ch = fix_text(tp.get_text_range(i, 1))
@@ -96,7 +100,12 @@ def _chars(tp, height: float) -> list:
         left, bottom, right, top = tp.get_charbox(i)
         if right <= left and top <= bottom:
             continue
-        out.append((ch, left, height - top, right - left, top - bottom, height - bottom, spaced, i))
+        # Some CAD exports paint an identical text layer twice. Keep the first
+        # glyph, including its original source-space hint, not doubled letters.
+        glyph = (ch, left, bottom, right, top)
+        if glyph not in seen:
+            seen.add(glyph)
+            out.append((ch, left, height - top, right - left, top - bottom, height - bottom, spaced, i))
         spaced = False
     return out
 
@@ -104,8 +113,20 @@ def _chars(tp, height: float) -> list:
 def _words(chars: list) -> list:
     """Characters standing on one line next to each other are a word: [{t, x, y, w, h}]."""
     rows = []  # [the middle of the line, its height, its characters]
-    for c in sorted(chars, key=lambda c: (c[2] + c[4] / 2, c[1])):  # by the middle: «р» hangs below the line, «Н» does not
-        mid = c[2] + c[4] / 2
+    prev_by_index = {c[7]: c for c in chars}
+
+    def middle(c):
+        # A tiny period in a large A1.2 label sits below a row's center.
+        # If PDF source order and the baseline both agree, keep it in that row.
+        prev = prev_by_index.get(c[7] - 1)
+        if (c[0] == '.' and not c[6] and prev and prev[0][-1].isalnum()
+                and abs(c[5] - prev[5]) < 0.3 * prev[4]
+                and 0 <= c[1] - prev[1] <= prev[3] + 0.5 * prev[4]):
+            return prev[2] + prev[4] / 2
+        return c[2] + c[4] / 2
+
+    for c in sorted(chars, key=lambda c: (middle(c), c[1])):
+        mid = middle(c)
         if rows and abs(rows[-1][0] - mid) <= 0.45 * max(rows[-1][1], c[4], 3.0):
             rows[-1][2].append(c)
             rows[-1][1] = max(rows[-1][1], c[4])
@@ -149,12 +170,18 @@ def read_pages(path: str) -> list:
             raise DrawError(f'в файле {len(doc)} листов — больше {MAX_PAGES}: разбейте его')
         for n in range(len(doc)):
             page = doc[n]
-            width, height = page.get_size()
-            tp = page.get_textpage()
-            words = _words(_chars(tp, height))
-            pages.append({'page': n + 1, 'width': round(width), 'height': round(height), 'words': words})
-            tp.close()
-            page.close()
+            try:
+                width, height = page.get_size()
+                tp = page.get_textpage()
+                try:
+                    words = _words(_chars(tp, height))
+                finally:
+                    tp.close()
+                pages.append({'page': n + 1, 'width': round(width), 'height': round(height), 'words': words})
+            finally:
+                page.close()
+    except pdfium.PdfiumError as exc:
+        raise DrawError(f'лист {len(pages) + 1} не читается: {exc}') from exc
     finally:
         doc.close()
     return pages
@@ -471,29 +498,35 @@ def table(doc: dict, page_no: int) -> list:
 # designator, every channel with what stands on it, every model of hardware named on the sheets — and written into the
 # project (_work/drawing/scheme.json and a table per file). The agent then answers every question of the
 # specification from these files, all kinds of signals at once, and never walks the 60 sheets again.
-DIGEST_VERSION = 1
+DIGEST_VERSION = 2
 DIGEST_DIR = os.path.join('_work', 'drawing')
 DIGEST_FILE = 'scheme.json'
 # a model of hardware as the sheets write it: TM241CE40T, TM3DI32K, T60S0T, H40DI, cMT3072XH, ATV320U15N4B …
 _PART = re.compile(r'^[A-Z]{1,5}\d[A-Z0-9\-/]{2,16}$')
 MAX_PARTS = 300
+_CABINET = re.compile(r"\b(Ш[УКС]|Щ[УС]|ШАУ|ШУН)[ \t\-№]*(\d{1,2}(?:\.\d)?)\b", re.I)
+
+def _cabinets(text):
+    return sorted({f"{m[1].upper()}-{m[2]}" for m in _CABINET.finditer(text)})
+
+def _part_tokens(text):
+    for piece in re.split(r'[\s,;()«»"]+', text):
+        word = piece.strip(".:").upper().translate(_LOOKALIKE)
+        if len(word) >= 5 and _PART.fullmatch(word) and not designator(word):
+            yield word
+
 
 
 def _parts(doc: dict) -> dict:
     """The words of the file that look like a model of hardware: {model: {'pages': [...], 'count'}} — what the
     controller, its modules, the panel and the drives are, to be resolved against the catalog by plc-kit."""
     found = {}
-    style = doc.get('style', 'iq')
     for page in doc['pages']:
         for w in page['words']:
-            for piece in re.split(r'[\s,;()«»"]+', w['t']):
-                word = piece.strip().strip('.:').upper().translate(_LOOKALIKE)
-                if len(word) < 5 or not _PART.match(word) or designator(word):
-                    continue
-                if (_CHANNEL_XY.match(word) if style == 'xy' else _CHANNEL.match(word)):
-                    continue
-                row = found.setdefault(word, {'pages': [], 'count': 0})
+            for word in _part_tokens(w['t']):
+                row = found.setdefault(word, {'pages': [], 'count': 0, 'locations': []})
                 row['count'] += 1
+                row['locations'].append({'page': page['page'], 'x': w['x'], 'y': w['y']})
                 if page['page'] not in row['pages']:
                     row['pages'].append(page['page'])
     top = sorted(found.items(), key=lambda kv: (-kv[1]['count'], kv[0]))[:MAX_PARTS]
@@ -501,22 +534,70 @@ def _parts(doc: dict) -> dict:
 
 
 def digest(doc: dict, rel: str = '') -> dict:
-    """Everything the specification needs from one PDF, in one pass: the sheets, the mechanisms, every channel of the
-    controller with its device and caption, the models of hardware named on the sheets."""
+    """One pass of provisional sheet, mechanism, channel, and hardware observations."""
     sh = sheets(doc)
     style = doc.get('style', 'iq')
     channels = []
-    for page in doc['pages']:
-        for row in channel_map(page, style=style):
-            channels.append({'page': page['page'], **{k: v for k, v in row.items() if k not in ('x', 'y')}})
+    observations = []
+    for page, sheet in zip(doc['pages'], sh['sheets']):
+        # A mixed drawing may use different conventions on separate sheets.
+        page_style = 'xy' if style == 'xy' and not any(
+            _CHANNEL.search(w['t'].strip().upper()) for w in page['words']) else channel_style([page])
+        pcb = card(page, page_style)
+        title_block = '\n'.join(line['text'] for line in lines_of(page)
+                                if line['x'] > page['width'] * 0.55 and line['y'] > page['height'] * 0.82)
+        component_refs = []
+        for word in page['words']:
+            name = word['t'].strip('()').upper().translate(_LOOKALIKE)
+            if re.fullmatch(r'A\d{1,3}(?:\.\d{1,3})?', name):
+                component_refs.append({'ref': name, 'x': word['x'], 'y': word['y']})
+        sheet.update(cabinets=_cabinets(title_block), channel_style=page_style,
+                     component_refs=component_refs,
+                     channels=len(pcb['channels']), modules=sorted({m['name'] for m in pcb['modules']}))
+        for row in channel_map(page, style=page_style):
+            channels.append({'page': page['page'], **row})
+        for device in pcb['devices']:
+            observations.append({'page': page['page'], **device})
     mech = mechanisms(doc)
-    return {'file': rel or doc['file'], 'sha256': doc['sha256'], 'title': next((r['title'] for r in sh['sheets'] if r['title']), ''),
+    return {'file': rel or doc['file'], 'sha256': doc['sha256'], 'kind': 'pdf',
+            'title': next((r['title'] for r in sh['sheets'] if r['title']), ''),
             'pages': sh['pages'], 'scans': sh['scans'], 'channel_style': style,
-            'sheets': [{k: r[k] for k in ('page', 'title', 'scan', 'kinds', 'mechanisms', 'modules', 'channels')} for r in sh['sheets']],
-            'mechanisms': mech, 'with_drive': sum(1 for m in mech if m['drive']),
+            'sheets': sh['sheets'], 'inventory_status': 'needs_review',
+            'devices': observations, 'mechanisms': mech, 'with_drive': sum(1 for m in mech if m['drive']),
             'channels': channels, 'with_device': sum(1 for c in channels if c.get('device')),
-            'modules': sorted({m for r in sh['sheets'] for m in r['modules']}),
-            'parts': _parts(doc)}
+            'modules': sorted({m for r in sh['sheets'] for m in r['modules']}), 'parts': _parts(doc)}
+
+
+def _docx_digest(path, rel, digest_of):
+    # The two tools live beside one another in the local Hub installation.
+    kit = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'doc-kit')
+    sys.path.insert(0, kit)
+    try:
+        import dockit
+    except ImportError as exc:
+        raise DrawError('для DOCX нужен локальный инструмент doc-kit') from exc
+    finally:
+        sys.path.remove(kit)
+    try:
+        blocks, _ = dockit.load(path)
+    except (dockit.DocError, OSError, zipfile.BadZipFile, ParseError, RuntimeError, ValueError) as exc:
+        raise DrawError(f'DOCX не читается: {exc}') from exc
+    references = []
+    def collect(text, locator):
+        for model in dict.fromkeys(_part_tokens(text)):
+            references.append({'model': model, **locator})
+    for n, block in enumerate(blocks, 1):
+        if block['t'] == 'tbl':
+            for row, cells in enumerate(block['rows'], 1):
+                for column, cell in enumerate(cells, 1):
+                    collect(cell, {'block': n, 'row': row, 'column': column})
+        else:
+            collect(block.get('text') or '', {'block': n})
+    # Prose and BOM mentions alone do not establish installed cabinet hardware.
+    return {'file': rel, 'sha256': digest_of, 'kind': 'docx', 'title': '', 'pages': None,
+            'scans': None, 'channel_style': '', 'sheets': [], 'mechanisms': [], 'with_drive': 0,
+            'channels': [], 'with_device': 0, 'modules': [], 'parts': {}, 'references': references,
+            'inventory_status': 'needs_review'}
 
 
 def _stem(rel: str) -> str:
@@ -532,12 +613,12 @@ def _tsv(value) -> str:
 def write_tables(out_dir: str, item: dict) -> dict:
     """The channels and the mechanisms of one file as tables of one line per row — the form the agent reads once and
     fills the specification from. -> {'channels': path, 'mechanisms': path}"""
-    stem = _stem(item['file'])
+    stem = _stem(item['file']) + '-' + hashlib.sha256(item['file'].encode('utf-8')).hexdigest()[:16]
     ch = os.path.join(out_dir, f'{stem}.channels.tsv')
     me = os.path.join(out_dir, f'{stem}.mechanisms.tsv')
-    rows = ['лист\tмодуль\tканал\tвход/выход\tустройство\tчто это\tподпись колонки\tdistance']
+    rows = ['лист\tмодуль\tканал\tвход/выход\tустройство\tчто это\tподпись колонки\tdistance\tx\ty']
     for c in sorted(item['channels'], key=lambda c: (c.get('module') or '', c['page'], c['dir'], c['channel'])):
-        rows.append('\t'.join(_tsv(c.get(k)) for k in ('page', 'module', 'channel', 'dir', 'device', 'what', 'caption', 'distance')))
+        rows.append('\t'.join(_tsv(c.get(k)) for k in ('page', 'module', 'channel', 'dir', 'device', 'what', 'caption', 'distance', 'x', 'y')))
     _write(ch, '\n'.join(rows) + '\n')
     rows = ['механизм\tпривод\tвиды устройств\tустройства\tлисты']
     for m in item['mechanisms']:
@@ -556,51 +637,99 @@ def _write(path: str, text: str) -> None:
     os.replace(tmp, path)
 
 
-def read_digest(project_dir: str) -> dict:
-    """The saved pass over the schemes of the project, or {} when there is none (or it is of another version)."""
+def _source_paths(project_dir, files):
+    paths = []
+    if files is not None:
+        for filename in files:
+            paths.append(os.path.abspath(os.path.join(project_dir, filename)))
+    else:
+        materials = os.path.join(project_dir, 'materials')
+        if os.path.islink(materials):
+            raise DrawError('materials не может быть символической ссылкой')
+        for folder, dirs, names in os.walk(materials):
+            dirs[:] = sorted(d for d in dirs if not d.startswith(('.', '_')))
+            for name in sorted(names):
+                if not name.startswith(('.', '~$')):
+                    paths.append(os.path.join(folder, name))
+    return dict.fromkeys(os.path.relpath(p, project_dir).replace(os.sep, '/') for p in paths)
+
+
+def _snapshot(project_dir, files):
+    sources = []
+    for rel in _source_paths(project_dir, files):
+        path = os.path.join(project_dir, rel)
+        try:
+            digest_of = None if os.path.islink(path) or not os.path.isfile(path) else sha256(path)
+            sources.append({'file': rel, 'sha256': digest_of})
+        except OSError:
+            sources.append({'file': rel, 'sha256': None})
+    return sources
+
+
+def _saved_digest(project_dir):
     try:
         with open(os.path.join(project_dir, DIGEST_DIR, DIGEST_FILE), encoding='utf-8') as f:
             data = json.load(f)
     except (OSError, ValueError):
         return {}
-    return data if isinstance(data, dict) and data.get('version') == DIGEST_VERSION and isinstance(data.get('files'), list) else {}
+    if (isinstance(data, dict) and data.get('version') == DIGEST_VERSION
+            and isinstance(data.get('files'), list) and isinstance(data.get('sources'), list)):
+        return data
+    return {}
+
+
+def read_digest(project_dir: str) -> dict:
+    """Return a saved full-project digest only while its source inventory and bytes still match."""
+    saved = _saved_digest(project_dir)
+    if saved.get('scope') != 'materials':
+        return {}
+    try:
+        return saved if saved['sources'] == _snapshot(project_dir, None) else {}
+    except DrawError:
+        return {}
 
 
 def project_digest(project_dir: str, files=None, cache_dir: str = '') -> dict:
-    """Read the schemes of the project once: every PDF of materials/ (or `files`), written to _work/drawing.
-    A file whose content did not change since the last pass is not read again (its sha256 is the key), so a second
-    call — after a restart, on «Продолжить» — costs nothing.
-    -> {'version', 'files': [digest + tables], 'read': [files read now], 'kept': [files taken from the last pass],
-        'errors': [{file, error}]}"""
+    """Read local PDF / DOCX sources, reusing successful extraction only for matching bytes."""
     project_dir = os.path.abspath(project_dir)
     if not os.path.isdir(project_dir):
         raise DrawError(f'нет папки проекта: {project_dir}')
     out_dir = os.path.join(project_dir, DIGEST_DIR)
     cache_dir = cache_dir or os.path.join(out_dir, 'cache')
-    paths = [os.path.abspath(os.path.join(project_dir, f)) for f in files] if files else pdfs(os.path.join(project_dir, 'materials'))
-    before = {x['file']: x for x in read_digest(project_dir).get('files', [])}
+    sources = _snapshot(project_dir, files)
+    before = {x['file']: x for x in _saved_digest(project_dir).get('files', [])}
     result, read, kept, errors = [], [], [], []
-    for path in paths:
-        rel = os.path.relpath(path, project_dir).replace(os.sep, '/')
-        try:
-            digest_of = sha256(path)
-        except OSError as exc:
-            errors.append({'file': rel, 'error': f'файл не читается: {exc}'})
-            continue
+    for source in sources:
+        rel, digest_of = source['file'], source['sha256']
+        path = os.path.join(project_dir, rel)
         old = before.get(rel)
         if old and old.get('sha256') == digest_of:
             item = old
             kept.append(rel)
         else:
             try:
-                item = digest(load(path, cache_dir), rel)
-            except DrawError as exc:
-                errors.append({'file': rel, 'error': str(exc)})
+                if digest_of is None:
+                    raise DrawError('файл не читается')
+                ext = os.path.splitext(rel)[1].lower()
+                if ext == '.pdf':
+                    item = digest(load(path, cache_dir), rel)
+                elif ext == '.docx':
+                    item = _docx_digest(path, rel, digest_of)
+                else:
+                    raise DrawError(f'формат {ext or "(?)"} не поддерживается: нужен PDF или DOCX')
+                if item['sha256'] != digest_of or sha256(path) != digest_of:
+                    raise DrawError('файл изменился во время чтения, повторите прогон')
+            except (DrawError, OSError) as exc:
+                errors.append({**source, 'error': str(exc)})
                 continue
             read.append(rel)
-        item = {**item, 'tables': {k: os.path.relpath(v, project_dir).replace(os.sep, '/')
-                                   for k, v in write_tables(out_dir, item).items()}}
+        if item['kind'] == 'pdf':
+            item = {**item, 'tables': {k: os.path.relpath(v, project_dir).replace(os.sep, '/')
+                                       for k, v in write_tables(out_dir, item).items()}}
+        else:
+            item = {**item, 'tables': {}}
         result.append(item)
-    data = {'version': DIGEST_VERSION, 'files': result}
+    data = {'version': DIGEST_VERSION, 'scope': 'materials' if files is None else 'explicit',
+            'sources': sources, 'files': result, 'errors': errors}
     _write(os.path.join(out_dir, DIGEST_FILE), json.dumps(data, ensure_ascii=False, separators=(',', ':')))
-    return {**data, 'read': read, 'kept': kept, 'errors': errors}
+    return {**data, 'read': read, 'kept': kept}

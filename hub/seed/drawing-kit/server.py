@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import drawkit  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 PAGE = 60
 PAGE_MAX = 500
 FILE = {"type": "string", "description": r"Файл PDF: схема Э3, технологическая схема, спецификация, например "
@@ -48,12 +48,12 @@ def _rw(name, title, description, props, required):
 
 TOOLS = [
     _rw("draw_project", "Все схемы проекта одним прогоном",
-        "Все PDF materials/ за один прогон → _work/drawing: scheme.json и на файл <файл>.channels.tsv (канал, модуль, "
+        "Все PDF и DOCX materials/ за один прогон → _work/drawing: scheme.json и на файл <файл>.channels.tsv (канал, модуль, "
         "устройство, подпись) и <файл>.mechanisms.tsv. Неизменённый файл не читается снова. Сигналы всех видов бери "
         "из этих таблиц за раз; draw_text — только где таблица сомнительна.",
         {"project_dir": {"type": "string", "description": "Папка проекта (в ней materials/)"},
          "files": {"type": "array", "items": {"type": "string"},
-                   "description": "Только эти PDF (пути от папки проекта); без него — все PDF materials/"}},
+                   "description": "Только эти источники (пути от папки проекта); без него — PDF и DOCX из materials/"}},
         ("project_dir",)),
     _ro("draw_sheets", "Листы схемы",
         "Что в файле PDF, лист за листом: название листа из основной надписи, сколько текста, какие устройства (по видам: "
@@ -146,15 +146,16 @@ def _call(name, args):
         return _text(said, True)
     try:
         if name == "draw_project":
-            got = drawkit.project_digest(args["project_dir"], args.get("files") or None, _cache())
+            got = drawkit.project_digest(args["project_dir"], args.get("files"), _cache())
             files = [{"file": f["file"], "title": f["title"], "pages": f["pages"], "scans": f["scans"],
-                      "channel_style": f["channel_style"], "mechanisms": len(f["mechanisms"]), "with_drive": f["with_drive"],
+                      "kind": f["kind"], "sha256": f["sha256"], "inventory_status": f["inventory_status"],
+                      "references": len(f.get("references", [])), "channel_style": f["channel_style"], "mechanisms": len(f["mechanisms"]), "with_drive": f["with_drive"],
                       "channels": len(f["channels"]), "with_device": f["with_device"], "modules": f["modules"],
                       "tables": f["tables"]} for f in got["files"]]
             return _text(_json({"written": os.path.join(drawkit.DIGEST_DIR, drawkit.DIGEST_FILE).replace(os.sep, "/"),
                                 "read_now": got["read"], "from_last_pass": got["kept"], "errors": got["errors"], "files": files,
-                                "next": "заполняй спецификацию по таблицам *.channels.tsv и *.mechanisms.tsv — все виды "
-                                        "сигналов за один раз; контроллеры шкафов — plc_units {project_dir}"}))
+                                "next": "сверяй наблюдения с исходниками; таблицы не подтверждают полноту I/O. "
+                                        "Упоминания DOCX не привязаны к шкафам; контроллеры — plc_units {project_dir}"}))
         if name == "draw_sheets":
             if args.get("dir") and not args.get("file"):
                 rows = []

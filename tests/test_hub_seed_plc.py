@@ -1132,8 +1132,10 @@ def test_the_specification_check_reads_the_scheme_from_the_one_pass(tmp_path, mo
     pdf.parent.mkdir()
     pdf.write_bytes(b"%PDF-1.4 not really read")
     (tmp_path / "_work" / "drawing").mkdir(parents=True)
-    (tmp_path / "_work" / "drawing" / "scheme.json").write_text(json.dumps({"version": dk.DIGEST_VERSION, "files": [
-        {"file": "materials/E3.pdf", "sha256": dk.sha256(str(pdf)), "mechanisms": [{"mechanism": "10", "drive": True}]}]}),
+    source = {"file": "materials/E3.pdf", "sha256": dk.sha256(str(pdf))}
+    (tmp_path / "_work" / "drawing" / "scheme.json").write_text(json.dumps({"version": dk.DIGEST_VERSION,
+        "scope": "materials", "sources": [source], "files": [
+        {**source, "mechanisms": [{"mechanism": "10", "drive": True}]}]}),
         encoding="utf-8")
     monkeypatch.setattr(dk, "read_pages", lambda path: (_ for _ in ()).throw(AssertionError("схема читается заново")))
     assert srv._drawn(str(pdf), str(tmp_path)) == [{"mechanism": "10", "drive": True}]
@@ -1199,8 +1201,13 @@ def test_the_server_keeps_the_findings_and_asks_about_cabinets_once(tmp_path):
     srv = __import__("importlib.util").util.module_from_spec(spec)
     spec.loader.exec_module(srv)
     dk = srv._drawkit()
-    (proj / "_work" / "drawing" / "scheme.json").write_text(json.dumps({"version": dk.DIGEST_VERSION, "files": [
-        {"file": "materials/Э3.pdf", "sha256": "x", "title": "Э3", "sheets": [{"title": "Схема"}],
+    pdf = proj / "materials" / "Э3.pdf"
+    pdf.parent.mkdir()
+    pdf.write_bytes(b"%PDF-1.4 test scheme with precomputed observations")
+    source = {"file": "materials/Э3.pdf", "sha256": dk.sha256(str(pdf))}
+    (proj / "_work" / "drawing" / "scheme.json").write_text(json.dumps({"version": dk.DIGEST_VERSION,
+        "scope": "materials", "sources": [source], "files": [
+        {**source, "title": "Э3", "sheets": [{"title": "Схема"}],
          "parts": {"TM241CE40T": {"count": 3, "pages": [4, 20, 33]}},
          "channels": [{"page": 12, "module": "A1", "channel": "I0", "dir": "in", "device": "", "distance": 0}]}]}),
         encoding="utf-8")

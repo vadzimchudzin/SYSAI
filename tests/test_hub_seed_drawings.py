@@ -21,7 +21,7 @@ TOOLS = ["draw_project", "draw_sheets", "draw_devices", "draw_channels", "draw_f
 
 
 # the advance of a Helvetica glyph, 1/1000 of the size: letters of a word stand as a CAD puts them
-_WIDTH = {" ": 278, ".": 278, "(": 333, ")": 333, "I": 278, "F": 611, "T": 611, "L": 556, "M": 833, "Q": 778, "O": 778,
+_WIDTH = {"-": 333, " ": 278, ".": 278, "(": 333, ")": 333, "I": 278, "F": 611, "T": 611, "L": 556, "M": 833, "Q": 778, "O": 778,
           "W": 944, "i": 222, "l": 222, "r": 333, "t": 278, "f": 278, "w": 722, "m": 833, "s": 500, "c": 500, "v": 500, "k": 500}
 
 
@@ -127,7 +127,7 @@ def test_the_server_answers_in_pages(scheme, tmp_path):
                          capture_output=True, text=True, timeout=120, encoding="utf-8",
                          env={**os.environ, "SYSAI_DRAWING_CACHE": str(tmp_path / "c")}).stdout.splitlines()
     replies = [json.loads(x) for x in out]
-    assert replies[0]["result"]["serverInfo"] == {"name": "drawing-kit", "title": "Схемы и чертежи в PDF", "version": "1.2.0"}
+    assert replies[0]["result"]["serverInfo"] == {"name": "drawing-kit", "title": "Схемы и чертежи в PDF", "version": "1.3.0"}
     assert [t["name"] for t in replies[1]["result"]["tools"]] == TOOLS
     assert len(json.dumps(replies[1]["result"]["tools"], ensure_ascii=False)) < 7000     # the definitions stay small
     data = [json.loads(r["result"]["content"][0]["text"]) for r in replies[2:8]]
@@ -214,3 +214,118 @@ def test_plc_units_finds_the_cabinets_on_the_schemes_in_one_pass(tmp_path):
     assert units["materials/ShU1.pdf"]["panel"] == "cMT3072XH" and units["materials/ShU1.pdf"]["links"]
     assert units["materials/ShU2.pdf"]["program"] == "haiwell_happy" and any("H40DI" in a for a in data["ask_scheme"])
     assert (tmp_path / "_work" / "drawing" / "scheme.json").is_file()
+
+
+def test_mixed_drawing_keeps_sheet_locators_and_repairs_overprinted_glyphs(tmp_path):
+    mat = tmp_path / 'materials'
+    mat.mkdir()
+    pdf = mat / 'combined.pdf'
+    first = [(100, 100, 'TM241CE40T'), (300, 100, 'A1'), (100, 400, 'I0'), (300, 200, 'Electrical control drawing with discrete inputs')]
+    second = [(100, 100, 'T60S0P-E'), (300, 100, 'A2'), (300, 200, 'Electrical control drawing with discrete inputs')]
+    second += [(100 + 40 * i, 400, f'X{i}') for i in range(10)]
+    pdf.write_bytes(_pdf([first * 2, second * 2, []]))
+    f = drawkit.project_digest(str(tmp_path))['files'][0]
+    assert f['scans'] == 1 and f['inventory_status'] == 'needs_review'
+    assert f['parts']['TM241CE40T']['count'] == 1
+    assert f['parts']['TM241CE40T']['locations'][0]['page'] == 1
+    assert f['parts']['T60S0P-E']['locations'][0]['page'] == 2
+    assert f['sheets'][0]['component_refs'][0]['ref'] == 'A1'
+    assert f['sheets'][1]['component_refs'][0]['ref'] == 'A2'
+    assert {(c['page'], c['channel']) for c in f['channels']} == {(1, 'I0')} | {(2, f'X{i}') for i in range(10)}
+    assert all('x' in c and 'y' in c for c in f['channels'])
+
+
+def test_intake_reports_bad_files_and_keeps_docx_mentions_unassigned(tmp_path):
+    import zipfile
+
+    mat = tmp_path / 'materials'
+    mat.mkdir()
+    docx = mat / 'ambiguous.docx'
+    with zipfile.ZipFile(docx, 'w') as z:
+        z.writestr('word/document.xml', '''<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+            <w:body><w:p><w:r><w:t>TM241CE40T or T60S0P-E</w:t></w:r></w:p>
+            <w:tbl><w:tr><w:tc><w:p><w:r><w:t>TM3DI32K</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>module</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+            </w:body></w:document>''')
+    (mat / 'broken.docx').write_bytes(b'broken')
+    (mat / 'broken.pdf').write_bytes(b'%PDF-1.4\nnot a PDF')
+    (mat / 'drawing.dwg').write_bytes(b'AC1032')
+    got = drawkit.project_digest(str(tmp_path))
+    assert {e['file'] for e in got['errors']} == {'materials/broken.docx', 'materials/broken.pdf', 'materials/drawing.dwg'}
+    assert [f['file'] for f in got['files']] == ['materials/ambiguous.docx']
+    f = got['files'][0]
+    assert f['sha256'] == drawkit.sha256(docx) and f['parts'] == {} and f['tables'] == {}
+    assert f['references'] == [{'model': 'TM241CE40T', 'block': 1}, {'model': 'T60S0P-E', 'block': 1},
+                               {'model': 'TM3DI32K', 'block': 2, 'row': 1, 'column': 1}]
+    assert drawkit.read_digest(str(tmp_path))['errors'] == got['errors']
+
+
+def test_encrypted_pdf_has_no_extracted_observations(tmp_path):
+    pypdf = pytest.importorskip('pypdf')
+    mat = tmp_path / 'materials'
+    mat.mkdir()
+    pdf = mat / 'protected.pdf'
+    writer = pypdf.PdfWriter()
+    writer.add_blank_page(100, 100)
+    writer.encrypt('local-test-password')
+    with pdf.open('wb') as f:
+        writer.write(f)
+    r = drawkit.project_digest(str(tmp_path))
+    assert r['files'] == [] and r['errors'][0]['file'] == 'materials/protected.pdf'
+    assert r['errors'][0]['sha256'] == drawkit.sha256(pdf)
+
+
+def test_saved_digest_invalidates_changed_removed_and_added_sources(scheme):
+    project = str(scheme.parent.parent)
+    first = drawkit.project_digest(project)['files'][0]
+    scheme.write_bytes(_pdf([[(100, 100, 'T60S0P-E')]]))
+    assert drawkit.read_digest(project) == {}
+    second = drawkit.project_digest(project)['files'][0]
+    assert second['sha256'] != first['sha256'] and set(second['parts']) == {'T60S0P-E'}
+    scheme.write_bytes(b'broken replacement')
+    assert drawkit.read_digest(project) == {}
+    assert drawkit.project_digest(project)['files'] == []
+    scheme.unlink()
+    assert drawkit.read_digest(project) == {}
+    drawkit.project_digest(project)
+    scheme.with_suffix('.dwg').write_bytes(b'AC1032')
+    assert drawkit.read_digest(project) == {}
+
+
+def test_explicit_digest_never_masquerades_as_complete_intake_and_tables_do_not_alias(tmp_path):
+    mat = tmp_path / 'materials'
+    (mat / 'one').mkdir(parents=True)
+    for pdf in (mat / 'one' / 'two.pdf', mat / 'one__two.pdf'):
+        pdf.write_bytes(_pdf([[(100, 100, 'I0')]]))
+    assert len(drawkit.project_digest(str(tmp_path), ['materials/one__two.pdf'])['files']) == 1
+    assert drawkit.read_digest(str(tmp_path)) == {}
+    got = drawkit.project_digest(str(tmp_path))
+    assert len({f['tables']['channels'] for f in got['files']}) == 2
+
+
+def test_small_dot_of_module_designator_stays_with_original_baseline():
+    glyphs = [('A', 10, 10, 12, 20, 30, False, 0), ('1', 22, 10, 9, 20, 30, False, 1),
+              ('.', 30, 28, 2, 2, 30, False, 2), ('5', 34, 10, 9, 20, 30, False, 3)]
+    assert [w['t'] for w in drawkit._words(glyphs)] == ['A1.5']
+
+
+def test_private_bugry_observations_match_ground_truth_without_claiming_cabinets():
+    path = os.environ.get('SYSAI_INTAKE_GROUNDTRUTH')
+    if not path:
+        pytest.skip('private fixture manifest not configured')
+    import re
+
+    manifest = json.loads(Path(path).read_text(encoding='utf-8'))
+    source = manifest['sources']['bugry_e3']
+    doc = drawkit.load(source['path'])
+    assert doc['sha256'] == source['sha256']
+    f = drawkit.digest(doc)
+    assert not any(s['cabinets'] for s in f['sheets'])
+    for group in manifest['bugry_551_01']['controller_groups']:
+        assert group['physical_cabinet_id'] is None and group['line_id'] is None
+        observations = [{'ref': group['controller_ref'], 'model': group['model'], 'locator': group['locator']},
+                        *group['modules']]
+        for observation in observations:
+            page = int(re.search(r'PDF page (\d+)', observation['locator'])[1])
+            assert page in f['parts'][observation['model']]['pages']
+            assert observation['ref'] in {r['ref'] for r in f['sheets'][page - 1]['component_refs']}
+    assert f['channels'] and f['mechanisms'] and f['inventory_status'] == 'needs_review'
