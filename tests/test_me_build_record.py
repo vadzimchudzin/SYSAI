@@ -85,8 +85,7 @@ def test_a_build_with_errors_removes_the_record_and_the_fixed_one_writes_it_agai
     update = [("me_update", {"file": str(project), "src_dir": str(src)})]
     r = _server(tmp_path, update, **ONE)[0]
     assert r["structuredContent"]["build"]["verdict"] == "errors" and not path.exists()
-    assert "Прежняя запись о чистой сборке удалена" in r["content"][0]["text"]
-    assert r["structuredContent"]["record"] == {"path": str(path), "written": False, "dropped": True}
+    assert r["structuredContent"]["record"] == {"path": str(path), "written": False}
     (src / "Main.st").write_text(WARN_MAIN + "\n", encoding="utf-8")
     r = _server(tmp_path, update, **ONE)[0]
     rec = _record(project)
@@ -103,7 +102,6 @@ def test_an_unconfirmed_build_removes_the_record_and_writes_none(tmp_path, mode)
     text = r["content"][0]["text"]
     assert r["structuredContent"]["build"]["verdict"] == "unconfirmed" and r.get("isError") is True
     assert not path.exists() and "Запись о чистой сборке сделана" not in text
-    assert "Прежняя запись о чистой сборке удалена" in text
 
 
 def test_a_build_that_is_not_clean_and_had_no_record_says_nothing_about_one(tmp_path):
@@ -117,13 +115,13 @@ def test_a_record_that_could_not_be_written_is_said_and_is_not_there(tmp_path):
     """The folder does not take the record (here its name is held by a folder that is not empty): the build was
     clean, the record is not made, and the answer says both — without a record the stage does not close."""
     held = tmp_path / "out" / "Line.project.build.json"
-    (held / "x").mkdir(parents=True)
+    (held.parent / (held.name + ".tmp")).mkdir(parents=True)
     _, project, made = _create(tmp_path)
     text, said = made["content"][0]["text"], made["structuredContent"]["record"]
     assert made["structuredContent"]["build"]["verdict"] == "clean"
     assert "Сборка чистая, запись не сделана:" in text and "Запись о чистой сборке сделана" not in text
-    assert said["written"] is False and said["error"] and held.is_dir()
-    assert not (tmp_path / "out" / "Line.project.build.json.tmp").exists()
+    assert said["written"] is False and said["error"] and not held.exists()
+
 
 
 def test_a_record_that_could_not_be_removed_is_said(tmp_path):
@@ -132,10 +130,8 @@ def test_a_record_that_could_not_be_removed_is_said(tmp_path):
     held = tmp_path / "out" / "Line.project.build.json"
     (held / "x").mkdir(parents=True)
     _, project, made = _create(tmp_path, BAD_MAIN)
-    text, said = made["content"][0]["text"], made["structuredContent"]["record"]
-    assert made["structuredContent"]["build"]["verdict"] == "errors"
-    assert "Прежняя запись о чистой сборке не удалилась" in text and str(held) in text
-    assert said["written"] is False and said["dropped"] is False and said["error"]
+    assert made.get("isError") and "Сборка не начата" in made["content"][0]["text"]
+    assert not project.exists()
 
 
 def test_the_record_is_only_of_a_clean_build(tmp_path):
@@ -153,10 +149,27 @@ def test_me_online_removes_the_record_when_its_build_is_not_clean(tmp_path):
     but a build that was not clean takes the record away whoever ran it."""
     _, project, _ = _create(tmp_path)
     path = project.parent / "Line.project.build.json"
-    kept = path.read_bytes()
     call = [("me_online", {"file": str(project), "simulation": True})]
     r = _server(tmp_path, call, **ONE)[0]
-    assert r["structuredContent"]["logged_in"] is True and path.read_bytes() == kept       # clean: the record stays
+    assert r["structuredContent"]["logged_in"] is True and not path.exists()
     r = _server(tmp_path, call, FAKE_ME_BUILD="cancelled", **ONE)[0]
     assert r.get("isError") is True and r["structuredContent"]["logged_in"] is False
-    assert not path.exists() and "Прежняя запись о чистой сборке удалена" in r["content"][0]["text"]
+    assert not path.exists()
+
+
+def test_transport_failure_after_dispatch_cannot_keep_old_record(tmp_path, monkeypatch):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('me_evidence_server', SEED / 'server.py')
+    server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(server)
+    _, project, _ = _create(tmp_path)
+    sidecar = project.with_name(project.name + '.build.json')
+
+    def fail(*args):
+        assert not sidecar.exists()
+        raise server.mehost.HostError('job lost')
+
+    monkeypatch.setattr(server.mehost, 'run', fail)
+    with pytest.raises(server.mehost.HostError, match='job lost'):
+        server._run({'action': 'build', 'file': str(project)}, {})
+    assert not sidecar.exists()

@@ -181,3 +181,21 @@ def test_a_zip_suffix_is_not_part_of_the_name(tmp_path):
     first = plcpackage.build(str(root), name="release.zip")
     second = plcpackage.build(str(root), name="release")
     assert first["archive"] == second["archive"] == "_package/release.zip"
+
+
+def test_package_copy_must_match_compile_snapshot(tmp_path, monkeypatch):
+    root = _project(tmp_path)
+    _spec(root)
+    _mark_all_done(root)
+    original = plcpackage.shutil.copy2
+
+    def copy(src, dst):
+        original(src, dst)
+        if str(src).endswith('.project'):
+            Path(dst).write_bytes(b'CHANGED DURING COPY')
+
+    monkeypatch.setattr(plcpackage.shutil, 'copy2', copy)
+    got = plcpackage.build(str(root))
+    assert not got['ready']
+    manifest = json.loads((root / got['folder'] / 'manifest.json').read_text(encoding='utf-8'))
+    assert manifest['build_evidence'][0]['copied_match'] is False

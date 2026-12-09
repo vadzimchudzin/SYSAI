@@ -214,6 +214,11 @@ def _record(project_file: str, build: dict) -> tuple:
 
 
 def _run(job: dict, args: dict) -> dict:
+    if job["action"] in ("create", "update", "build") or (job["action"] == "online" and (job.get("download") or job.get("simulation"))):
+        try:
+            merecord.drop(job["file"])
+        except OSError as exc:
+            raise mehost.HostError(f"Сборка не начата: не удалось удалить прежнюю запись: {exc}") from exc
     out = mehost.run(job, float(args.get("timeout_s") or mehost.DEFAULT_TIMEOUT))
     if not out.get("ok"):
         raise mehost.HostError(str(out.get("error") or "Machine Expert вернул ошибку без текста")
@@ -366,6 +371,14 @@ def _call(name, args):
                 model, modules = controller, []
                 if not args.get("template_file"):
                     model, modules, note = _me_tree(controller)
+                elif controller:
+                    if _catalog() is None:
+                        raise HardwareError("Для сверки состава шаблона нужен plc-kit")
+                    import plcproj
+                    try:
+                        plcproj.verify_template_hardware(str(args["template_file"]), controller)
+                    except (ValueError, OSError) as exc:
+                        raise HardwareError(f"Не удалось проверить шаблон: {exc}") from exc
                 job.update(file=os.path.abspath(out_file), template_file=str(args.get("template_file") or ""),
                            controller=model, modules=modules, device_name=str(args.get("device_name") or ""),
                            overwrite=bool(args.get("overwrite")))

@@ -336,6 +336,24 @@ def _bind(p: meproject.MEProject, io_map) -> dict:
     return {'bound': bound, 'failed': failed}
 
 
+def verify_template_hardware(template_file: str, declared: str) -> None:
+    """Reject a template that cannot be verified against the declared hardware."""
+    if not declared.strip():
+        return
+    import hwcat
+    import plctpl
+    found = hwcat.find_controller(declared)
+    cpu = found.get('cpu')
+    if not cpu or cpu.get('vendor') != 'Schneider Electric' or found['unknown'] or found['problems']:
+        raise ProjectFileError(f'Не удалось сверить заявленный состав шаблона: {declared}')
+    have = plctpl.describe(template_file)
+    expected = [plctpl.model(m['model']) for m in found['modules']]
+    actual = [plctpl.model(m) for m in have['modules']]
+    if (not have['order_known'] or plctpl.model(have['controller']) != plctpl.model(cpu['model'])
+            or actual != expected):
+        raise ProjectFileError(f'Состав шаблона не совпадает: нужно {declared}; найдено {have["controller"]} {actual}')
+
+
 def create(source, template_file: str, out_file: str, overwrite=False, keep_program=False, io_mode='keep',
            io_map=None) -> dict:
     """A new `.project`: the template (controller, modules, libraries, settings) with the program of `source` (the
@@ -343,6 +361,7 @@ def create(source, template_file: str, out_file: str, overwrite=False, keep_prog
     `io_mode` — what to do with the variables the template keeps on its channels (IO_MODES)."""
     if io_mode not in IO_MODES:
         raise ProjectFileError(f"io: {io_mode} — нужно одно из {', '.join(IO_MODES)}")
+    verify_template_hardware(template_file, str(getattr(source, 'controller', '') or ''))
     p = open_project(template_file)
     try:
         rep = p.apply(source, clean=not keep_program)

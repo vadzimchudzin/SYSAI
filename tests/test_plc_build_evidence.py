@@ -355,3 +355,15 @@ def test_the_window_and_plc_kit_say_the_same_about_one_folder(tmp_path):
         assert f"{state}: '{short}'" in js
     for source, title in plcrecord.SOURCES.items():
         assert f"{source}: '{title}'" in js
+
+
+def test_named_project_must_match_controller_format_and_stay_inside_project(tmp_path):
+    root = tmp_path / 'project'
+    root.mkdir()
+    d = _upto_program(root)
+    wrong = _project(root, 'plc/Line.gpc')
+    outside = _project(tmp_path, 'Outside.project')
+    for path in (wrong, outside):
+        compiled(path)
+        with pytest.raises(plcstage.StageError, match='не соответствует папке или формату'):
+            plcstage.update(d, 'build', 'done', facts={'project_file': str(path)})

@@ -86,7 +86,7 @@ def files(project_dir: str) -> list:
 
 def _token(uid: str):
     """The id of a cabinet as a word of its own in a path: PLC1 does not find PLC10."""
-    return re.compile(r'(^|[^A-Za-z0-9])' + re.escape(uid) + r'(?![0-9])', re.I)
+    return re.compile(r'(^|[^A-Za-z0-9])' + re.escape(uid) + r'(?![A-Za-z0-9])', re.I)
 
 
 def unit_file(project_dir: str, facts: dict, unit: str = '') -> str:
@@ -118,6 +118,15 @@ def unit_file(project_dir: str, facts: dict, unit: str = '') -> str:
     named = str(facts.get('project_file') or '').strip()
     if named:
         full = named if os.path.isabs(named) else os.path.join(project_dir, named)
+        expected = program_of(units[0] if units else {'controller': facts.get('controller')})
+        allowed = FORMATS[expected] if expected else tuple(x for xs in FORMATS.values() for x in xs)
+        root, target = os.path.realpath(project_dir), os.path.realpath(full)
+        try:
+            inside = os.path.commonpath([root, target]) == root
+        except ValueError:
+            inside = False
+        if not inside or not full.lower().endswith(allowed) or not target.lower().endswith(allowed):
+            raise RecordError(f'project_file не соответствует папке или формату проекта контроллера: {named}')
         if not os.path.isfile(full):
             raise RecordError(f'факт project_file называет «{named}», а такого файла нет')
         rel = os.path.relpath(full, project_dir)
@@ -146,7 +155,7 @@ def check(path: str) -> dict:
         return {'state': 'missing', 'record': None}
     except (OSError, ValueError):
         return {'state': 'broken', 'record': None}
-    if not isinstance(rec, dict) or not isinstance(rec.get('sha256'), str) or rec.get('source') not in SOURCES:
+    if not isinstance(rec, dict) or not isinstance(rec.get('sha256'), str) or not isinstance(rec.get('source'), str) or rec.get('source') not in SOURCES:
         return {'state': 'broken', 'record': None}
     if rec.get('verdict') != 'clean':
         return {'state': 'not_clean', 'record': rec}

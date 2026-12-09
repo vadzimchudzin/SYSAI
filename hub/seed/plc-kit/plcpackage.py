@@ -15,6 +15,7 @@ import shutil
 import zipfile
 
 import plcstage
+import plcrecord
 import plcspec
 
 PACKAGE_DIR = '_package'
@@ -66,6 +67,10 @@ def collect(project_dir: str) -> dict:
                 if name.startswith(('.', '~$')) or not name.lower().endswith(exts):
                     continue
                 found[part].append(os.path.relpath(os.path.join(base, name), project_dir).replace(os.sep, '/'))
+    for base, dirs, names in os.walk(os.path.join(project_dir, 'hawell')):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(('.', '_')))
+        found['plc'].extend(os.path.relpath(os.path.join(base, n), project_dir).replace(os.sep, '/')
+                            for n in sorted(names) if n.lower().endswith('.gpc'))
     for note in NOTES:
         # the working copy of a note wins: the verdict checks _work/spec/project.spec.json, so the customer gets
         # exactly the specification that was checked
@@ -161,6 +166,18 @@ def build(project_dir: str, name: str = '') -> dict:
     if not any(found[p] for p in ('plc', 'hmi', 'docs')):
         raise PackageError('в папках plc/, hmi/, docs/ нет результатов: собирать нечего')
     verdict = check(project_dir, pipeline, found)
+    audit = []
+    if 'build' not in plcstage.skipped(pipeline['facts']):
+        units = plcstage.units_of(pipeline)
+        for uid in ([u['id'] for u in units] if units else ['']):
+            try:
+                rel = plcrecord.unit_file(project_dir, pipeline['facts'], uid)
+            except plcrecord.RecordError:
+                continue
+            got = plcrecord.check(os.path.join(project_dir, rel))
+            if got['state'] == 'fresh':
+                rec = got['record']
+                audit.append(dict(unit=uid, path=rel, sha256=rec['sha256'].strip().lower(), source=rec['source']))
     pname = _name(project_dir, name)
     out_root = os.path.join(project_dir, PACKAGE_DIR)
     out = os.path.join(out_root, pname)
@@ -179,11 +196,19 @@ def build(project_dir: str, name: str = '') -> dict:
         shutil.copy2(src, dst)
         files.append({'path': dst_rel, 'bytes': os.path.getsize(dst), 'sha256': _sha256(dst)})
 
+    copied = {f['path']: f['sha256'] for f in files}
+    audit = [dict(row, copied_match=copied.get(row['path']) == row['sha256']) for row in audit]
+    expected = len(plcstage.units_of(pipeline)) or 1
+    if 'build' not in plcstage.skipped(pipeline['facts']) and (len(audit) != expected or not all(row['copied_match'] for row in audit)):
+        if not any(i['stage'] == 'build' for i in verdict['issues']):
+            verdict['issues'].append(dict(stage='build', title=STAGE_TITLES['build'], state='problem',
+                                         note='копия проекта не соответствует записи о чистой сборке'))
+        verdict.update(ready=False, status='черновик')
     report = _report(pname, verdict, files, now)
     with open(os.path.join(out, 'PACKAGE.md'), 'w', encoding='utf-8', newline='\n') as f:
         f.write(report)
     manifest = {'name': pname, 'built': now, 'status': verdict['status'], 'scope': verdict['scope'],
-                'issues': verdict['issues'], 'manual': verdict['manual'], 'files': files}
+                'issues': verdict['issues'], 'manual': verdict['manual'], 'files': files, 'build_evidence': audit}
     with open(os.path.join(out, 'manifest.json'), 'w', encoding='utf-8', newline='\n') as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
         f.write('\n')
