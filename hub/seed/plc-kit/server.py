@@ -86,12 +86,15 @@ INTAKE_UNIT = {"type": "string", "minLength": 1, "description": "Точный id
 INTAKE_SNAPSHOT = {"type": "string", "minLength": 1, "description": "Точный snapshot текущей карточки приёма"}
 INTAKE_ANSWERS = {
     "type": "object",
-    "description": "Одно решение инженера из текущей карточки: язык, среда разработки или ответ на её открытый вопрос",
+    "description": "Одно решение инженера из текущей карточки: язык, среда разработки, принадлежность к шкафу и линии или ответ на её открытый вопрос",
     "oneOf": [
         {"properties": {"language": {"type": "string", "enum": ["st", "ld"]}},
          "required": ["language"], "additionalProperties": False},
         {"properties": {"ide": {"type": "string", "enum": ["machine_expert", "haiwell_happy"]}},
          "required": ["ide"], "additionalProperties": False},
+        {"properties": {"cabinet_id": {"type": "string", "minLength": 1, "maxLength": 120},
+                        "line_id": {"type": "string", "minLength": 1, "maxLength": 120}},
+         "required": ["cabinet_id", "line_id"], "additionalProperties": False},
         {"properties": {"question": {"type": "string", "minLength": 1},
                         "answer": {"type": ["array", "integer"], "items": {"type": "string"}}},
          "required": ["question", "answer"], "additionalProperties": False},
@@ -1190,12 +1193,14 @@ def _call_intake(name, args):
             return _text(f"Нужна непустая строка: {key}.", True)
     if name == "plc_intake_clarify":
         answer = args["answers"]
-        if not isinstance(answer, dict) or set(answer) not in ({"language"}, {"ide"}, {"question", "answer"}):
-            return _text('Нужен один ответ инженера: {"language": "st"} или {"ide": "machine_expert"} или {"question": "ключ", "answer": значение}.', True)
+        if not isinstance(answer, dict) or set(answer) not in ({"language"}, {"ide"}, {"cabinet_id", "line_id"}, {"question", "answer"}):
+            return _text('Нужен один ответ инженера: {"language": "st"} или {"ide": "machine_expert"} или {"cabinet_id": "шкаф", "line_id": "линия"} или {"question": "ключ", "answer": значение}.', True)
         if "language" in answer and answer["language"] not in ("st", "ld"):
             return _text("В answers.language нужен код st или ld из текущей карточки.", True)
         if "ide" in answer and answer["ide"] not in ("machine_expert", "haiwell_happy"):
             return _text("В answers.ide нужен код среды из ide_options текущей карточки.", True)
+        if "cabinet_id" in answer and any(not isinstance(v, str) or not v.strip() for v in answer.values()):
+            return _text("В answers.cabinet_id и answers.line_id нужны непустые строки.", True)
         if "question" in answer:
             value = answer["answer"]
             if (not isinstance(answer["question"], str) or not answer["question"].strip()

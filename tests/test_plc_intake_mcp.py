@@ -116,6 +116,10 @@ class IntakeMcpTests(unittest.TestCase):
         ide, = [candidate for candidate in alternatives if candidate["required"] == ["ide"]]
         self.assertFalse(ide["additionalProperties"])
         self.assertEqual(ide["properties"]["ide"]["enum"], ["machine_expert", "haiwell_happy"])
+        ownership, = [c for c in alternatives if set(c["required"]) == {"cabinet_id", "line_id"}]
+        self.assertFalse(ownership["additionalProperties"])
+        for prop in ownership["properties"].values():
+            self.assertEqual(prop, {"type": "string", "minLength": 1, "maxLength": 120})
         self.tool_error(self.plc("start", facts={"units": []}), "Лишние параметры")
         self.tool_error(call("plc-kit", "plc_intake_read", project_dir=[str(self.project)]), "непустая строка")
         self.tool_error(self.plc("clarify", unit="PLC1", snapshot="stale", answers={"language": "ST"}), "код st или ld")
@@ -167,6 +171,42 @@ class IntakeMcpTests(unittest.TestCase):
         self.assertTrue(result["references"])
         for ref in result["references"]:
             self.assertEqual(ref["source"]["sha256"], sha)
+
+    def test_engineer_ownership_answers_persist_and_reset_on_source_change(self):
+        source = self.pdf([self.sheet(1, "A1 TM241CE40T")[1:]])
+        source = source.rename(self.materials / "first.pdf")
+        self.pdf([self.sheet(2, "A2 T60S0T")[1:]])
+        self.assertEqual(self.scan()["errors"], [])
+        first = self.payload(self.plc("start"))
+        a, b = first["units"]
+        for card in (a, b):
+            self.assertTrue(any(q.get("accepts_ownership") for q in card["intake_questions"]))
+            self.assertFalse(card["evidence"].get("ownership"))
+        answer = {"cabinet_id": "Panel A", "line_id": "Line 1"}
+        self.tool_error(self.plc("clarify", unit=a["id"], snapshot=first["snapshot"],
+                                 answers={"cabinet_id": "Panel A"}), "Нужен один ответ")
+        self.tool_error(self.plc("clarify", unit=a["id"], snapshot=first["snapshot"],
+                                 answers={**answer, "line_id": "  "}), "непустые строки")
+        self.assertEqual(self.payload(self.plc("read")), first)
+        mapped = self.payload(self.plc("clarify", unit=a["id"], snapshot=first["snapshot"], answers=answer))
+        left, right = mapped["units"]
+        self.assertEqual({k: left[k] for k in answer}, answer)
+        self.assertEqual(left["evidence"]["ownership"]["kind"], "engineer_confirmation")
+        self.assertEqual(left["evidence"]["ownership"]["basis"], a["evidence"]["controller"])
+        self.assertEqual(left["evidence"]["cabinet"], a["evidence"]["cabinet"])
+        self.assertEqual(mapped["sources"], first["sources"])
+        self.assertEqual(right, b)
+        self.tool_error(self.plc("clarify", unit=b["id"], snapshot=mapped["snapshot"],
+                                 answers={"cabinet_id": "panel a", "line_id": "Line 2"}), "уже используется")
+        self.assertEqual(self.payload(self.plc("read")), mapped)
+        source.write_bytes(source.read_bytes() + b"\n% revised source\n")
+        self.assertEqual(self.payload(self.plc("read"))["status"], "stale")
+        self.tool_error(self.plc("clarify", unit=a["id"], snapshot=mapped["snapshot"], answers=answer), "устарел")
+        self.assertEqual(self.scan()["errors"], [])
+        revised = self.payload(self.plc("start"))
+        self.assertEqual([u["id"] for u in revised["units"]], [a["id"], b["id"]])
+        self.assertEqual([u.get("cabinet_id") for u in revised["units"]], [a.get("cabinet_id"), b.get("cabinet_id")])
+        self.assertFalse(any(u["evidence"].get("ownership") for u in revised["units"]))
 
     def test_document_to_two_cards_and_saved_language_with_source_revalidation(self):
         pages = [
