@@ -177,24 +177,43 @@ def require_fixed_period(scans, period_ms):
             raise DraftError(f'Scan {i}: duration_ms must equal fixed task period {period_ms} ms')
 
 
+def _input_binding(value, typ):
+    """Return the declared symbol and whether to negate its Boolean value."""
+    if typ == 'BOOL' and type(value) is dict:
+        _object(value, 'symbol', 'invert')
+        if type(value['invert']) is not bool:
+            raise DraftError('Boolean binding invert must be a bool')
+        return _identifier(value['symbol']), value['invert']
+    return _identifier(value), False
+
+
 def _check_roles(name, inputs, feedback):
-    # Bindings are direct, non-inverted logical values (not channel polarity).
-    # Check whether either start edge can coexist with a healthy scan AND a
-    # preceding ready image. Same-polarity duplicates remain valid.
-    high = set(inputs['permits'].values())
-    low = set(inputs['stops'].values()) | set(inputs['faults'].values()) | {inputs['Reset']}
-    if high & low:
-        raise DraftError(f'{name}: contradictory logical bindings: {", ".join(sorted(high & low))}')
-    if all(inputs[pin] in high | low for pin in ('ManualStart', 'AutoStart')):
+    required = {}
+
+    def require(binding, logical):
+        symbol, invert = binding
+        raw = logical ^ invert
+        if symbol in required and required[symbol] != raw:
+            raise DraftError(f'{name}: contradictory logical bindings: {symbol}')
+        required[symbol] = raw
+
+    for group, logical in [('permits', True), ('stops', False), ('faults', False)]:
+        for binding in inputs[group].values():
+            require(binding, logical)
+    require(inputs['Reset'], False)
+    if all(inputs[pin][0] in required for pin in ('ManualStart', 'AutoStart')):
         raise DraftError(f'{name}: neither start edge can coexist with readiness')
-    if feedback and inputs['Feedback'] in low:
-        raise DraftError(f'{name}: asserted feedback contradicts healthy running')
+    if feedback:
+        symbol, invert = inputs['Feedback']
+        if symbol in required and required[symbol] == invert:
+            raise DraftError(f'{name}: asserted feedback contradicts healthy running')
 
 
 def render(project):
     """Render a closed project envelope as relative paths and UTF-8 bytes.
 
-    Each instance owns a runtime contract and explicit logical bindings. Task
+    Each instance owns a runtime contract and explicit logical bindings. BOOL
+    inputs allow an identifier or a closed {symbol, invert} expression. Task
     period_ms is the explicit draft scan duration, *not* measured execution time.
     Call require_fixed_period before comparing an interpreter trace to this draft.
     No physical hardware, retain-memory configuration, or vendor build is inferred.
@@ -270,12 +289,20 @@ def render(project):
                 locals_[name] = fb_type
                 fixed = dict(_FIXED, Feedback='BOOL') if feedback else _FIXED
                 inputs = _object(inst['inputs'], *fixed, 'stops', 'permits', 'faults')
-                args = {pin: bind(inputs[pin], typ) for pin, typ in fixed.items()}
+                normalized = {pin: _input_binding(inputs[pin], typ) for pin, typ in fixed.items()}
+
+                def expression(binding, typ):
+                    symbol, invert = binding
+                    ref = bind(symbol, typ)
+                    return f'NOT {ref}' if invert else ref
+
+                args = {pin: expression(normalized[pin], typ) for pin, typ in fixed.items()}
                 for group, pin, op in [('stops', 'StopAsserted', ' OR '), ('permits', 'Permitted', ' AND '), ('faults', 'PhysicalFault', ' OR ')]:
                     ids = contract['signals'][group]
                     group_bindings = _object(inputs[group], *ids)
-                    args[pin] = '(' + op.join(bind(group_bindings[i], 'BOOL') for i in ids) + ')'
-                _check_roles(name, inputs, feedback)
+                    normalized[group] = {i: _input_binding(group_bindings[i], 'BOOL') for i in ids}
+                    args[pin] = '(' + op.join(expression(normalized[group][i], 'BOOL') for i in ids) + ')'
+                _check_roles(name, normalized, feedback)
                 p = contract['policy']
                 supported = dict(authority='selected_start_all_stop', startup='fresh_edge_after_ready',
                                  stop='immediate', fault='latch_until_reset', reset='clear_only_when_inactive',

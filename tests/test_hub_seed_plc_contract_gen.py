@@ -126,3 +126,29 @@ class ContractRenderTests(unittest.TestCase):
         plccontractgen.require_fixed_period([{'duration_ms': 10}, {'duration_ms': 10}], timing['duration_ms'])
         with self.assertRaisesRegex(plccontractgen.DraftError, 'Scan 1.*10 ms'):
             plccontractgen.require_fixed_period([{'duration_ms': 10}, {'duration_ms': 9}], timing['duration_ms'])
+
+    def test_explicit_inversion_and_alias_constraints(self):
+        inst = _instance('Belt')
+        project = dict(controllers=[_controller('Cabinet', inst)])
+        inst['inputs']['permits']['enable'] = dict(symbol='BeltLocal', invert=True)
+        files = plccontractgen.render(project)
+        self.assertIn(b'Permitted := (NOT ContractInputs.BeltLocal)', files['Cabinet/Programs/Main.st'])
+        self.assertEqual(files['Cabinet/IO/ContractInputs.st'].count(b'BeltLocal : BOOL;'), 1)
+        inst['inputs']['permits']['enable']['invert'] = False
+        with self.assertRaisesRegex(plccontractgen.DraftError, 'contradictory'):
+            plccontractgen.render(project)
+        inst['inputs']['stops']['local'] = dict(symbol='BeltLocal', invert=True)
+        self.assertIn(b'StopAsserted := (NOT ContractInputs.BeltLocal OR',
+                      plccontractgen.render(project)['Cabinet/Programs/Main.st'])
+
+    def test_polarity_rejects_untyped_input_and_output_expressions(self):
+        for field, value in [('ManualStart', {'symbol': 'X', 'invert': 1}),
+                             ('ManualStart', {'symbol': 'X', 'invert': True, 'operator': 'AND'}),
+                             ('ManualStart', {'symbol': 'X'}),
+                             ('ManualStart', {'symbol': 'X OR Y', 'invert': False}),
+                             ('ManualStart', 'NOT X'), ('Mode', {'symbol': 'X', 'invert': False}),
+                             ('DriveCommand', {'symbol': 'X', 'invert': True})]:
+            inst = _instance('Belt')
+            inst['results' if field == 'DriveCommand' else 'inputs'][field] = value
+            with self.subTest(field=field, value=value), self.assertRaises(plccontractgen.DraftError):
+                plccontractgen.render(dict(controllers=[_controller('Cabinet', inst)]))
