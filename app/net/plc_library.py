@@ -27,7 +27,7 @@ def read(operation, **arguments):
         process = subprocess.run([sys.executable, str(runtime), '--family-library', path,
                                   '--deep-evidence-registry', registry],
                                  input=json.dumps(request) + '\n', text=True, cwd=runtime.parent,
-                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=True)
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30, check=True)
         result = json.loads(process.stdout)['result']
         if result.get('isError') or not isinstance(result.get('structuredContent'), dict):
             raise LibraryUnavailable
