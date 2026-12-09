@@ -118,3 +118,27 @@ def test_plc_check_explicit_opt_in_uses_existing_program_validation(tmp_path):
     assert opted['mechanism_review']['generation_allowed'] is False
     declaration = [i['text'] for i in opted['issues'] if 'no declaration at' in i['text']]
     assert declaration == ['absent: no declaration at the planned physical address with type BOOL.']
+
+
+def test_mcp_tool_lists_are_disjoint_and_new_plan_name_dispatches():
+    import subprocess
+
+    seed = Path(__file__).resolve().parents[1] / 'hub' / 'seed'
+    listing = dict(jsonrpc='2.0', id=1, method='tools/list')
+    invoke = dict(jsonrpc='2.0', id=2, method='tools/call', params={
+        'name': 'plc_mechanism_plan_review', 'arguments': {'plan': plan()}})
+
+    def call(bundle, *messages):
+        output = subprocess.run([sys.executable, str(seed / bundle / 'server.py')],
+                                input=''.join(json.dumps(m) + '\n' for m in messages),
+                                capture_output=True, check=True, encoding='utf-8', timeout=20)
+        return [json.loads(line)['result'] for line in output.stdout.splitlines()]
+
+    kit_list, review = call('plc-kit', listing, invoke)
+    catalog_list, = call('plc-mechanisms', listing)
+    kit_names = {row['name'] for row in kit_list['tools']}
+    catalog_names = {row['name'] for row in catalog_list['tools']}
+    assert kit_names.isdisjoint(catalog_names)
+    assert 'plc_mechanism_plan_review' in kit_names
+    assert 'plc_mechanism_review' in catalog_names
+    assert review['structuredContent']['generation_allowed'] is False

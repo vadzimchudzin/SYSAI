@@ -1,5 +1,8 @@
 """Review-only PLC binding plans. No generator, compiler or controller access.
 
+The PLC-kit MCP exposes project-wide review as `plc_mechanism_plan_review`.
+The sibling catalog reserves `plc_mechanism_review` for one exact contract.
+
 The co-installed sibling `plc-mechanisms` is trusted package code, not a path
 provided by a tool caller. If unavailable, opted-in checks fail closed.
 """

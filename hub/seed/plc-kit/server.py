@@ -78,7 +78,7 @@ def _rw(name, title, description, props, required):
 
 
 TOOLS = [
-    _ro("plc_mechanism_review", "Проверка привязок механизмов",
+    _ro("plc_mechanism_plan_review", "Проверка привязок механизмов",
         "Проверить закреплённые контракты поведения, точки I/O и связи всего проекта. "
         "Профиль имён не является контрактом поведения. Не разрешает генерацию.",
         {"plan": plcmechanisms.PLAN}, required=("plan",)),
@@ -1143,7 +1143,7 @@ def _call(name, args):
     if said:
         return _text(said, True)
     try:
-        if name == "plc_mechanism_review":
+        if name == "plc_mechanism_plan_review":
             result = plcmechanisms.review(args["plan"])
             return _text(_json(result), data=result)
         if name == "plc_mechanism_save_draft":
