@@ -51,11 +51,18 @@ def test_new_recording_becomes_meeting_once(tn):
     assert len(meetings()) == 1
 
 
-def test_history_before_switch_on_and_other_types_are_ignored(tn):
+def test_history_before_switch_on_unrelated_types_and_failed_recordings_are_ignored(tn):
     tn["nodes"] = [node("old", T0 - 1), node("live", T0 + 1, ftype="listen_translation"),
-                   node("upl", T0 + 1, ftype="upload_recording"), node("failed", T0 + 1, status=3)]
+                   node("failed", T0 + 1, status=3)]
     assert ticnote_ingest.scan(force=True) == []
     assert meetings() == []
+
+
+def test_uploaded_ticnote_recording_is_imported(tn):
+    tn["nodes"] = [node("upl", T0 + 1, ftype="upload_recording")]
+    queued = ticnote_ingest.scan(force=True)
+    assert len(queued) == 1 and tn["submitted"] == queued
+    assert meetings()[0].source == "ticnote"
 
 
 def test_offline_recording_uploaded_later_is_taken(tn):
