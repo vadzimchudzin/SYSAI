@@ -4196,6 +4196,36 @@ def meeting_confirm_speaker_clip(request: Request, mid: int, speaker: str = Form
         return _meeting_redirect(mid, message[status])
 
 
+@app.post("/employees/{eid}/voice-samples/upload")
+async def employee_voice_sample_upload(request: Request, eid: int, sample: UploadFile = File(...),
+                                       consent: str = Form("")):
+    """Upload one short voice sample; a manager confirms the employee's consent."""
+    _voice_write_guard(request)
+    if consent != "yes":
+        return _voice_redirect(eid, "Подтвердите согласие сотрудника перед загрузкой голоса.")
+    raw = await sample.read(speaker_id.MAX_PROFILE_UPLOAD_BYTES + 1)
+    if len(raw) > speaker_id.MAX_PROFILE_UPLOAD_BYTES:
+        return _voice_redirect(eid, "Файл превышает лимит 25 МБ.")
+    with SessionLocal() as session:
+        employee = session.query(Employee).filter_by(id=eid, active=True).with_for_update().one_or_none()
+        if employee is None:
+            return _voice_redirect(eid, "Активный сотрудник не найден.")
+        try:
+            row = speaker_id.store_manual_sample(
+                session, employee_id=eid, raw_audio=raw,
+                confirmed_by=str(current_user(request)["id"]),
+            )
+        except speaker_id.SpeakerIdentityError as exc:
+            return _voice_redirect(eid, str(exc)[:300])
+        session.commit()
+        status = row.embedding_status
+    message = {"ready": "Образец голоса загружен и распознавательные признаки сохранены.",
+               "pending": "Аудио сохранено. Сервис голосов не настроен, признаки можно получить позже.",
+               "failed": "Аудио сохранено, но извлечь признаки не удалось. Попробуйте позже."}.get(
+                   status, "Образец голоса загружен.")
+    return _voice_redirect(eid, message)
+
+
 def _voice_sample(session, request, eid, sid):
     guard_admin(request)
     row = session.query(EmployeeVoiceSample).filter_by(employee_id=eid, id=sid).with_for_update().one_or_none()
