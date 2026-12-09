@@ -10,6 +10,8 @@ Machine Expert (ST or LD), the other on Haiwell Happy (only LD). Each such contr
 the controller is made in, the languages that program accepts (Haiwell Happy — LD only, so ST is not offered), the
 links the panel and the controller can both do with the one to recommend, the screen of the panel; and what is wrong
 or missing — never a guess."""
+import hashlib
+import json
 import os
 import re
 
@@ -74,10 +76,13 @@ def _clean(units) -> list:
     for n, u in enumerate(units, 1):
         if not isinstance(u, dict):
             raise UnitError(f'контроллер {n}: нужен объект {{"controller", "panel", …}}')
-        extra = sorted(set(u) - set(FIELDS))
+        extra = sorted(set(u) - (set(FIELDS) | {'evidence', 'intake_questions', 'controller_ref'}))
         if extra:
             raise UnitError(f'контроллер {n}: нет полей {", ".join(extra)}; поля: {", ".join(FIELDS)}')
         x = {k: str(u.get(k) or '').strip() for k in FIELDS}
+        for key in ('evidence', 'intake_questions', 'controller_ref'):
+            if key in u:
+                x[key] = u[key]
         x['id'] = x['id'] or f'PLC{n}'
         if not ID.match(x['id']):
             raise UnitError(f'контроллер {n}: id «{x["id"]}» — латиница и цифры, например PLC{n}')
@@ -229,7 +234,7 @@ def keep_ids(units, before) -> list:
 
 
 # what the cabinet of a scheme is called on its sheets: «ШУ-1», «ШУ1», «Шкаф управления 2», «ЩУ-3»
-_CABINET = re.compile(r'\b(Ш[УКС]|Щ[УС]|ШАУ|ШУН)[\s\-№]*\d{1,2}(?:\.\d)?\b')
+_CABINET = re.compile(r'\b(Ш[УКС]|Щ[УС]|ШАУ|ШУН|ШКАФ УПРАВЛЕНИЯ|CABINET)[\s\-№]*(\d+(?:[.-]\d+)*)\b', re.I)
 
 
 # the findings key of the modules of one cabinet as the engineer said them: «modules:<src of the unit>»
@@ -392,7 +397,7 @@ def _modules_of(src: str, cpu: str, mods: list, known: dict, out: dict, drawn=No
     return cpu
 
 
-def from_digest(dig: dict, known=None) -> dict:
+def _legacy_digest(dig: dict, known=None) -> dict:
     """The controllers of the object from the one pass over its schemes (drawing-kit project_digest): every processor
     the catalog knows, named on the sheets of a file, is a cabinet — with the modules and the panel named in the same
     file. A proposal for the first pass of plc_units, not a decision: what can be read two ways goes to `ask`.
@@ -483,13 +488,321 @@ def from_digest(dig: dict, known=None) -> dict:
     return {'units': units, 'modules': modules, 'ask': ask, 'questions': questions, 'bus': out['bus'], 'read': out['read']}
 
 
+_LINE = re.compile(r'\b(?:линия|line)[\s№-]*(\d+(?:\.\d+)?)\b', re.I)
+_IO_GROUPS = ('di', 'do', 'ai', 'ao', 'unclassified')
+
+
+def _locator(f, pages):
+    return {'file': f['file'], 'sha256': f.get('sha256', ''), 'pages': sorted(set(pages))}
+
+
+def _scoped(f, pages):
+    """Slice only explicitly attributed pages; never copy whole-file rows into both units."""
+    sheets = [r for r in f.get('sheets', []) if r.get('page') in pages]
+    parts = {m: {**v, 'pages': sorted(pages.intersection(v.get('pages', [])))}
+             for m, v in f.get('parts', {}).items() if pages.intersection(v.get('pages', []))}
+    mechanisms = [{**r, 'sheets': sorted(pages.intersection(r.get('sheets', [])))}
+                  for r in f.get('mechanisms', []) if pages.intersection(r.get('sheets', []))]
+    if f.get('devices'):
+        instances = {}
+        for row in f['devices']:
+            mid = row.get('mechanism')
+            if row.get('page') not in pages or not mid or row.get('kind') in ('X', 'XT', 'XS', 'XP'):
+                continue
+            g = instances.setdefault(mid, {'mechanism': mid, 'device_kinds': {}, 'sheets': set()})
+            g['device_kinds'][row['name']] = row['kind']
+            g['sheets'].add(row['page'])
+        mechanisms = []
+        for g in instances.values():
+            kinds = {}
+            for kind in g['device_kinds'].values():
+                kinds[kind] = kinds.get(kind, 0) + 1
+            mechanisms.append({'mechanism': g['mechanism'], 'drive': 'M' in kinds, 'kinds': kinds,
+                               'devices': sorted(g['device_kinds']), 'sheets': sorted(g['sheets'])})
+    else:
+        # The old digest aggregates devices over the whole file; preserve
+        # the position and locator, not unproven device ownership.
+        cross = {r['mechanism'] for r in f.get('mechanisms', []) if set(r.get('sheets', [])) - pages}
+        mechanisms = [{**r, **({'unscoped_devices': True, 'devices': [], 'kinds': {}, 'drive': None}
+                               if r['mechanism'] in cross else {})} for r in mechanisms]
+    return {**f, 'sheets': sheets, 'parts': parts, 'mechanisms': mechanisms,
+            'channels': [r for r in f.get('channels', []) if r.get('page') in pages],
+            'module_slots': [r for r in f.get('module_slots', []) if r.get('page') in pages]}
+
+
+def _cpus(f):
+    cpus = {}
+    for model, hit in f.get('parts', {}).items():
+        r = hwcat.find_controller(model)
+        if r['cpu'] and not r['unknown'] and not r['modules']:
+            cpus.setdefault(r['cpu']['model'], set()).update(hit.get('pages', []))
+    return cpus
+
+
+def _ordered_config(cpu, f, mods, answer, finding):
+    """Do not equate the PDF's sheet order with physical expansion order."""
+    if answer is not None:
+        models, problem = _said_modules(cpu, answer)
+        if models is None:
+            return cpu, [], problem
+        config = config_of(cpu, models)
+        check = hwcat.find_controller(config)
+        if not check['ok']:
+            return cpu, [], '; '.join(check['problems'])
+        slots = [{'model': m, 'finding': finding} for m in models]
+    elif not mods:
+        return cpu, [], ''
+    else:
+        slots_by_number = {}
+        for hit in f.get('module_slots', []):
+            bucket = slots_by_number.setdefault(hit['slot'], {})
+            bucket.setdefault(hit['model'], set()).add(hit['page'])
+        numbers = sorted(slots_by_number)
+        drawn = {m for by_number in slots_by_number.values() for m in by_number}
+        if (numbers and numbers == list(range(1, len(numbers) + 1)) and
+                all(len(b) == 1 for b in slots_by_number.values()) and drawn == {r['model'] for r in mods}):
+            slots = [{'model': model, 'pages': sorted(pages)} for n in numbers
+                     for model, pages in slots_by_number[n].items()]
+        else:
+            # A complete, solitary layout can support one expansion. Multiple instances
+            # need a slot list, or a revision-bound answer from the engineer.
+            bus = bus_of(f, hwcat.find_controller(cpu)['cpu'], mods)
+            slots = bus['modules'] if not bus['doubts'] and len(bus['modules']) == 1 else []
+            if not slots:
+                return cpu, [], 'уточните количество и порядок модулей на шине: ' + ', '.join(
+                    f"{r['model']} (листы {r['pages']})" for r in mods)
+        config = config_of(cpu, [r['model'] for r in slots])
+        check = hwcat.find_controller(config)
+        if not check['ok']:
+            return cpu, [], '; '.join(check['problems'])
+    devices = {r['device']: r for r in bus_names(cpu, slots, 'ответ инженера' if answer is not None else 'листы схемы')}
+    by_index = {}
+    try:
+        by_index = {r['slot']: devices[r['device']]['device'] for r in plcchan.channels(config)['devices']
+                    if r.get('slot') and r['device'] in devices}
+    except plcchan.ChannelError:
+        pass
+    return config, [{**r, 'slot': n, 'device': by_index.get(n, '')} for n, r in enumerate(slots, 1)], ''
+
+
+def _attach(unit, f, bus, questions, revision, anchors=()):
+    cpu = str(unit.get('controller', '')).split(' + ')[0]
+    cpus = _cpus(f)
+    lines = {}
+    cabinets = []
+    for row in f.get('sheets', []):
+        for line in _LINE.findall(row.get('title') or ''):
+            lines.setdefault(line, []).append(row['page'])
+        if _cabinets({'sheets': [row]}):
+            cabinets.append(row['page'])
+    if len(lines) == 1:
+        unit['line_id'], = lines
+    elif len(lines) > 1:
+        questions.append(('lines', 'названы разные линии — какие листы принадлежат этой линии?'))
+    if unit.get('cabinet'):
+        unit['cabinet_id'] = unit['cabinet']
+    io = {key: [] for key in _IO_GROUPS}
+    for row in f.get('channels', []):
+        label = str(row.get('channel') or '').upper().lstrip('%')
+        category = str(row.get('group') or '').lower()
+        if category not in io:
+            category = next((g for prefix, g in (('IW', 'ai'), ('QW', 'ao'), ('AI', 'ai'), ('AO', 'ao'),
+                                                 ('IX', 'di'), ('QX', 'do'), ('DI', 'di'), ('DO', 'do'),
+                                                 ('I', 'di'), ('X', 'di'), ('Q', 'do'), ('Y', 'do'))
+                             if re.fullmatch(prefix + r'\d+(?:\.\d+)*', label)), 'unclassified')
+        io[category].append({**row, 'association': 'candidate' if row.get('distance') is not None else 'unverified',
+                             'source': _locator(f, [row['page']] if row.get('page') else [])})
+    if not any(io.values()):
+        questions.append(('io', 'каналы PLC не найдены — укажите источник списка входов и выходов'))
+    elif io['unclassified'] or any(not r.get('device') and not r.get('caption') for group in io.values() for r in group):
+        questions.append(('io-binding', 'есть каналы без ясного типа или назначения — сверить с таблицей I/O'))
+    if cpu:
+        config = hwcat.find_controller(unit['controller'])
+        if not config['ok'] or not program_of(cpu)['program']:
+            questions.append(('hardware', 'точная конфигурация не поддержана: ' + '; '.join(config['problems'] or [program_of(cpu)['note']])))
+    if any(r.get('unscoped_devices') for r in f.get('mechanisms', [])):
+        questions.append(('mechanisms', 'позиция механизма встречается в нескольких шкафах; подтвердите отдельные ведомости'))
+    if not cpu:
+        questions.append(('cpu', 'модель PLC не найдена — укажите точную модель и лист'))
+    unit['revision'] = revision
+    unit['evidence'] = {
+        'controller': {**_locator(f, [a['page'] for a in anchors] if anchors else cpus.get(cpu, [])),
+                       'locations': list(anchors) or [loc for model, hit in f.get('parts', {}).items()
+                                                      if hwcat.norm(model) == hwcat.norm(cpu)
+                                                      for loc in hit.get('locations', []) if loc['page'] in cpus.get(cpu, [])]},
+        'cabinet': _locator(f, cabinets),
+        'line': _locator(f, lines.get(unit.get('line_id'), [])),
+        'modules': [{**r, 'source': _locator(f, r.get('pages', [])) if r.get('pages') else
+                     {'finding': r.get('finding', MODULES_KEY + unit['src'])}} for r in bus],
+        'mechanisms': [{**r, 'source': _locator(f, r.get('sheets', []))} for r in f.get('mechanisms', [])],
+        'io': io,
+    }
+    return unit
+
+
+def from_digest(dig: dict, known=None, *, source_bound=False) -> dict:
+    """Source-backed intake. The legacy MCP call keeps its existing findings protocol unless source_bound=True.
+
+    Revision-bound findings must be re-confirmed after a source change. The caller must supply a fresh digest.
+    `evidence` and `intake_questions` are card data; existing stage facts use the scalar `revision`.
+    """
+    files = dig.get('files') or []
+    if not source_bound:
+        return _legacy_digest(dig, known)
+    known = known or {}
+    result = {'units': [], 'modules': {}, 'bus': {}, 'read': [], 'ask': [], 'questions': [], 'references': []}
+    revision = hashlib.sha256(json.dumps(sorted((f['file'], f.get('sha256', '')) for f in files),
+                                        ensure_ascii=False).encode()).hexdigest()
+
+    def key(kind, src):
+        return f'{kind}:{src}@{revision}'
+
+    def question(kind, src, detail):
+        q = {'key': key(kind, src), 'question': f'{src}: {detail}'}
+        if q not in result['questions']:
+            result['questions'].append(q)
+            result['ask'].append(q['question'])
+        return q
+
+    global_questions = [question('file', e['file'], 'документ не прочитан: ' + e['error'])
+                        for e in dig.get('errors', [])]
+    for f in files:
+        path = f['file']
+        if f.get('kind') == 'docx':
+            result['references'].extend({**r, 'source': _locator(f, [])} for r in f.get('references', []))
+            continue
+        cab = _cabinets(f)
+        cpus = _cpus(f)
+        anchored = {}
+        for hit in f.get('controller_anchors', []):
+            anchored.setdefault(hit['ref'], []).append(hit)
+        split_refs = len(anchored) > 1
+        split = len(cab) > 1 and not split_refs
+        page_cabs = {r['page']: _cabinets({'sheets': [r]}) for r in f.get('sheets', [])}
+        scoped = [('cabinet', name, _scoped(f, {p for p, names in page_cabs.items() if names == [name]}))
+                  for name in cab] if split else [('cabinet', cab[0] if cab else '', f)]
+        if split_refs:
+            scoped = []
+            for ref, hits in sorted(anchored.items()):
+                slots = [s for s in f.get('module_slots', []) if s.get('owner') == ref]
+                pages = {h['page'] for h in hits} | {s['page'] for s in slots}
+                # A shared page can prove individual model+designator records but not all its channel wiring.
+                rival_pages = {h['page'] for other, records in anchored.items() if other != ref for h in records} | {
+                    s['page'] for s in f.get('module_slots', []) if s.get('owner') not in (None, ref)}
+                scope = _scoped(f, pages - rival_pages)
+                scope['module_slots'] = slots
+                scoped.append(('controller', ref, scope))
+        elif not cpus:
+            # Enclosures, indexes and technology PDFs aren't CPU cards. Preserve the evidence as context.
+            result['references'].append({'kind': 'drawing_context', 'title': f.get('title', ''),
+                                         'source': _locator(f, []), 'cabinets_as_drawn': cab,
+                                         'mechanisms': f.get('mechanisms', [])})
+            if f.get('module_slots') or any(r.get('module') for r in f.get('channels', [])):
+                global_questions.append(question('unmapped-source', path, 'есть каналы или модули, но не установлен их PLC'))
+            continue
+        shared = []
+        if split:
+            attributed = {p for p, names in page_cabs.items() if len(names) == 1}
+            relevant = ({r.get('page') for r in f.get('channels', [])} |
+                        {p for r in f.get('mechanisms', []) for p in r.get('sheets', [])} |
+                        {p for r in f.get('parts', {}).values() for p in r.get('pages', [])})
+            unowned = sorted(p for p in relevant - attributed if p is not None)
+            if unowned:
+                shared.append(question('ownership', path, f'листы {unowned} не привязаны однозначно к шкафу'))
+        for scope_kind, name, sheet in scoped:
+            src = f'{path} · {name}' if split or split_refs else path
+            local = list(shared)
+            rules = []
+            anchors = anchored.get(name, []) if split_refs else next(iter(anchored.values()), [])
+            models = {a['model'] for a in anchors} if split_refs else _cpus(sheet)
+            if split_refs:
+                rules.append(('ownership', 'контроллер ' + name + ' найден; подтвердите физический шкаф и линию по источнику'))
+                all_models = {a['model'] for values in anchored.values() for a in values}
+                if set(cpus) - all_models:
+                    rules.append(('controller', 'есть модели без явной привязки к позиционному обозначению'))
+            if len(models) > 1:
+                rules.append(('controller', 'несколько моделей PLC без однозначной привязки: ' + ', '.join(models)))
+            if not split and not split_refs and not anchors and len(cpus) == 1 and not name and len(next(iter(cpus.values()))) > 1:
+                if str(known.get(key('cabinets', src))) != '1':
+                    rules.append(('cabinets', 'PLC назван на нескольких листах — подтвердите один шкаф ответом 1 или укажите принадлежность листов'))
+            if any(r.get('scan') for r in sheet.get('sheets', [])):
+                rules.append(('scan', 'есть листы без читаемого текста; проверьте их вручную'))
+            title = f.get('title') or os.path.splitext(os.path.basename(path))[0]
+            u, bus = {'title': title, 'controller': ''}, []
+            if len(models) == 1:
+                cpu, = models
+                mod_cache = {}
+                mods = [{'model': row['model'], 'pages': hit['pages'], 'count': hit.get('count', 0)}
+                        for model, hit in sheet.get('parts', {}).items()
+                        if (row := _module_row(model, mod_cache)) is not None]
+                finding = key('modules', src)
+                if split_refs:
+                    mods = [{'model': s['model'], 'pages': [s['page']]} for s in sheet['module_slots']]
+                    if not mods:
+                        rules.append(('module-ownership', 'нет явных пар позиция/артикул для модулей этого контроллера'))
+                config, bus, problem = _ordered_config(cpu, sheet, mods, known.get(finding), finding)
+                u['controller'] = config
+                result['modules'][src] = mods
+                if problem:
+                    rules.append(('modules', problem))
+                if bus:
+                    result['bus'][src] = bus
+                panels = [p['panel']['model'] for model in sheet.get('parts', {})
+                          if (p := hwcat.find_panel(model))['found'] and not p.get('note')]
+                if len(set(panels)) == 1:
+                    u['panel'] = panels[0]
+            u.update(src=src)
+            if scope_kind == 'cabinet' and name:
+                u.update(cabinet=name)
+            if anchors and len({a['ref'] for a in anchors}) == 1:
+                u['controller_ref'] = anchors[0]['ref']
+            if split or split_refs:
+                u['title'] = f"{u['title']} · {name}"
+            if split_refs:
+                # A title block does not establish the physical line for separately named CPU references.
+                sheet = {**sheet, 'sheets': []}
+            _attach(u, sheet, bus, rules, revision, anchors)
+            if split_refs:
+                u['evidence']['cabinets_as_drawn'] = cab
+                u['evidence']['unassigned_pages'] = sorted({r['page'] for r in f.get('channels', [])} -
+                                                          {r['page'] for s in scoped for r in s[2].get('channels', [])})
+            u['intake_questions'] = local + [question(kind, src, msg) for kind, msg in rules]
+            for q in u['intake_questions']:
+                if q['key'] == key('modules', src):
+                    q['allowed_models'] = sorted({m['model'] for m in result['modules'].get(src, [])})
+                if q['key'] == key('cabinets', src):
+                    q['allowed_answers'] = [1]
+            result['units'].append(u)
+    if not result['units']:
+        question('sources', 'materials', 'контроллер в схемах не подтверждён — уточните лист с PLC и точной моделью')
+    by_name = {}
+    for u in result['units']:
+        if u.get('cabinet'):
+            by_name.setdefault(_key(u['cabinet']), []).append(u)
+    for name, rows in by_name.items():
+        if len(rows) > 1:
+            q = question('duplicate', name, 'имя шкафа повторяется в разных документах — подтвердите идентичность или исправьте имена: '
+                         + ', '.join(u['src'] for u in rows))
+            for u in rows:
+                u['intake_questions'].append(q)
+    for u in result['units']:
+        u['intake_questions'] += global_questions
+    result['ok'] = bool(result['units']) and not result['questions']
+    return result
+
+
 def _cabinets(f: dict) -> list:
     found = []
     for r in f.get('sheets') or []:
+        seen = False
         for m in _CABINET.finditer(r.get('title') or ''):
-            name = re.sub(r'[\s№]+', '', m.group(0)).replace('--', '-')
+            seen = True
+            label = m.group(1).upper().replace('ШКАФ УПРАВЛЕНИЯ', 'ШУ')
+            name = label + '-' + m.group(2)
             if name not in found:
                 found.append(name)
+        if not seen:
+            found.extend(n for n in r.get('cabinets', []) if n not in found)
     return found
 
 
@@ -533,7 +846,8 @@ def plan(units, order: str = 'parallel', library: str = '', before=None) -> dict
         raise UnitError('order: parallel (все контроллеры сразу, этап за этапом) или sequential (по очереди)')
     rows, problems = [], []
     for u in units:
-        bad, ask = [], []
+        bad = [q['question'] for q in u.get('intake_questions', [])]
+        ask = []
         prog = program_of(u['controller'])
         pr = PROGRAMS.get(prog['program'])
         if not pr:

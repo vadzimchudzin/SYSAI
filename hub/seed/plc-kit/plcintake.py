@@ -1,0 +1,415 @@
+"""Local documents → PLC unit cards. Does not run a build, IDE, connection or approval.
+
+Use start after uploads change, read for the stored projection, clarify with the
+exact returned snapshot. Only supported PLC choices are written to pipeline facts.
+"""
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+import re
+
+import hwcat
+import plcstage
+import plcunits
+
+STATE = Path('_work/drawing/plc-intake.json')
+VERSION = 1
+
+
+class IntakeError(ValueError):
+    pass
+
+
+def _drawkit():
+    path = Path(__file__).resolve().parent.parent / 'drawing-kit' / 'drawkit.py'
+    spec = importlib.util.spec_from_file_location('drawkit_for_intake', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _root(project_dir):
+    root = Path(project_dir).resolve()
+    if not root.is_dir():
+        raise IntakeError(f'папка проекта не найдена: {root}')
+    return root
+
+
+def _manifest(root):
+    """Hash uploads, not paths or mtime alone. No network and no symlink traversal."""
+    files = {}
+    if (root / 'materials').is_symlink():
+        raise IntakeError('materials не может быть символической ссылкой')
+    for base, dirs, names in os.walk(root / 'materials'):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(('.', '_')) and not (Path(base) / d).is_symlink())
+        for name in sorted(names):
+            if name.startswith(('.', '~$')):
+                continue
+            path = Path(base) / name
+            key = path.relative_to(root).as_posix()
+            if path.is_symlink() or not path.is_file():
+                files[key] = None
+                continue
+            try:
+                with path.open('rb') as f:
+                    files[key] = hashlib.file_digest(f, 'sha256').hexdigest()
+            except OSError:
+                files[key] = None
+    return files
+
+
+def _load(root):
+    try:
+        data = json.loads((root / STATE).read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise IntakeError('состояние PLC intake не читается') from exc
+    if not isinstance(data, dict) or data.get('version') != VERSION:
+        raise IntakeError('неподдерживаемая версия состояния PLC intake')
+    return data
+
+
+def _save(root, data):
+    path = root / STATE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix='.plc-intake-')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def _supplement(dk, root, f, cache):
+    """Reuse the cached PDF words for mixed IQ/XY sheets and explicit analog labels.
+
+    Geometry can locate candidates, not prove wiring. Scoped titles and labels
+    are retained verbatim; unresolved analog bindings stay open.
+    """
+    doc = dk.load(str(root / f['file']), str(cache))
+    by_page = {s['page']: s for s in f.get('sheets', [])}
+    for page in doc['pages']:
+        sheet = by_page[page['page']]
+        phrases = [r['text'] for r in dk.lines_of(page)
+                   if r['x'] > page['width'] * .55 and r['y'] > page['height'] * .82]
+        labelled = [t for t in phrases if plcunits._CABINET.search(t) or plcunits._LINE.search(t)]
+        sheet['title'] = ' / '.join(dict.fromkeys([t for t in [sheet['title'], *labelled] if t]))
+    cpus = plcunits._cpus(f)
+    cabinet_styles = {}
+    for model, pages in cpus.items():
+        style = 'xy' if plcunits.program_of(model)['program'] == 'haiwell_happy' else 'iq'
+        for p in pages:
+            for c in plcunits._cabinets({'sheets': [by_page.get(p, {})]}):
+                cabinet_styles.setdefault(c, set()).add(style)
+    channels = []
+    slots, anchors = [], []
+    for page in doc['pages']:
+        p = page['page']
+        labels = plcunits._cabinets({'sheets': [by_page[p]]})
+        local = cabinet_styles.get(labels[0], set()) if len(labels) == 1 else set()
+        if not local and len(cpus) == 1:
+            model, = cpus
+            local = {'xy' if plcunits.program_of(model)['program'] == 'haiwell_happy' else 'iq'}
+        style = next(iter(local)) if len(local) == 1 else f['channel_style']
+        mapped = dk.channel_map(page, style=style)
+        candidates = {model: plcunits._module_row(model, {}) for model, hit in f.get('parts', {}).items()
+                      if p in hit['pages']}
+        candidates = {m: r for m, r in candidates.items() if r}
+        cpu_on_page = any(p in pages for pages in cpus.values())
+        local_parts = {m: hwcat.find_controller(m) for m, hit in f.get('parts', {}).items() if p in hit['pages']}
+        for line in dk.lines_of(page, gap=8):
+            text = line['text']
+            refs = set(re.findall(r'(?<![\w.])[AА](\d{1,3}(?:\.\d{1,3})?)(?![\w.])', text.upper()))
+            matches = [r for m, r in local_parts.items()
+                       if re.search(r'(?<![\w-])' + re.escape(m) + r'(?![\w-])', text, re.I)]
+            slots_named = set(re.findall(r'\b(?:module|модуль|slot|слот)[ _№-]*(\d+)\b', text, re.I))
+            if len(matches) != 1:
+                continue
+            hit, = matches
+            locator = {'page': p, 'x': round(line['x']), 'y': round(line['y']), 'literal': text}
+            if hit['cpu'] and len(refs) == 1 and '.' not in next(iter(refs)):
+                anchors.append({'ref': 'A' + next(iter(refs)), 'model': hit['cpu']['model'], **locator})
+            if hit['modules']:
+                model = hit['modules'][0]['model']
+                named = next(iter(refs)) if len(refs) == 1 else ''
+                if '.' in named:
+                    prefix, suffix = named.split('.')
+                    slots.append({'owner': 'A' + prefix, 'slot': int(suffix), 'model': model, **locator})
+                elif len(slots_named) == 1:
+                    slots.append({'slot': int(next(iter(slots_named))), 'model': model, **locator})
+        if not cpu_on_page and len(candidates) == 1:
+            module, = candidates
+            for row in mapped:
+                if not row.get('module'):
+                    row['module'] = module
+        channels.extend({'page': p, **{k: v for k, v in row.items() if k not in ('x', 'y')}} for row in mapped)
+        for w in page['words']:
+            for label in re.split(r'[\s,;()]+', w['t'].upper()):
+                if re.fullmatch(r'%?(?:IW|QW|AI|AO)\d+(?:\.\d+)*', label):
+                    channels.append({'page': p, 'channel': label.lstrip('%'), 'x': round(w['x']), 'y': round(w['y']),
+                                     'zone': dk.zone(w['x'], page['width'])})
+    f['channels'] = channels
+    f['module_slots'] = slots
+    f['controller_anchors'] = anchors
+
+
+def _digest(root, manifest):
+    dk = _drawkit()
+    cache = root / '_work/drawing/cache'
+    kinds = {'.pdf', '.docx'} if dk.DIGEST_VERSION >= 2 else {'.pdf'}
+    supported = [p for p, sha in manifest.items() if sha and Path(p).suffix.lower() in kinds]
+    if supported:
+        try:
+            if dk.DIGEST_VERSION >= 2 and len(supported) == len(manifest):
+                dig = dk.project_digest(str(root), cache_dir=str(cache))
+            else:
+                dig = dk.project_digest(str(root), files=supported, cache_dir=str(cache))
+            for f in dig['files']:
+                if f.get('kind', 'pdf') == 'pdf':
+                    _supplement(dk, root, f, cache)
+        except (ImportError, OSError, dk.DrawError) as exc:
+            raise IntakeError(f'не удалось прочитать документы локально: {exc}') from exc
+    else:
+        dig = {'files': [], 'errors': []}
+    dig['errors'] += [{'file': p, 'error': 'нет поддерживаемого локального разбора для этого файла' if sha else
+                       'файл не читается или является ссылкой'} for p, sha in manifest.items() if p not in supported]
+    return dig
+
+
+def _prepared_digest(root, manifest):
+    """The managed drawing-kit MCP owns extraction in the installed application."""
+    path = root / '_work/drawing/scheme.json'
+    try:
+        dig = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
+        raise IntakeError('сначала вызовите draw_project для этой папки') from exc
+    if not isinstance(dig, dict) or dig.get('scope') != 'materials' or dig.get('version', 0) < 2:
+        raise IntakeError('нужен актуальный полный индекс draw_project (версия 2 или новее)')
+    known = {r['file']: r['sha256'] for r in dig.get('sources', [])}
+    omitted = {p: sha for p, sha in manifest.items() if p not in known}
+    if any(manifest.get(p) != sha or p not in manifest for p, sha in known.items()) or any(
+            not sha or Path(p).suffix.lower() in ('.pdf', '.docx') for p, sha in omitted.items()):
+        raise IntakeError('индекс документов устарел или неполон — вызовите draw_project снова')
+    files, errors = dig.get('files', []), dig.get('errors', [])
+    if {r['file'] for r in files + errors} != set(known):
+        raise IntakeError('индекс не покрывает все загруженные документы')
+    errors = [*errors, *({'file': p, 'sha256': sha, 'error': 'формат не поддержан в draw_project'}
+                         for p, sha in omitted.items())]
+    return {**dig, 'files': files, 'errors': errors}
+
+
+def _token(obj):
+    return hashlib.sha256(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def _identity(row):
+    # A source locator, not serial number or display order. Two identical CPU models are distinct.
+    return '\n'.join((row['evidence']['controller']['file'], (row.get('controller_ref') or row.get('cabinet_id', '')).casefold()))
+
+
+def _assign_ids(rows, previous, stage):
+    ids = dict((previous or {}).get('ids', {}))
+    reserved = set(ids.values()) | {u['id'] for u in stage}
+    borrowed = set(ids.values())
+    for row in rows:
+        k = _identity(row)
+        if k not in ids:
+            matches = [u for u in stage if u.get('src') == row['src'] and u['id'] not in borrowed]
+            if not previous and not matches and len(stage) == len(rows) == 1 and not stage[0].get('src'):
+                if plcstage._cpu(stage[0].get('controller')) == plcstage._cpu(row.get('controller')):
+                    matches = stage
+            if len(matches) == 1:
+                ids[k] = matches[0]['id']
+            else:
+                n = 1
+                while f'plc{n}' in {x.lower() for x in reserved}:
+                    n += 1
+                ids[k] = f'PLC{n}'
+            reserved.add(ids[k])
+            borrowed.add(ids[k])
+        row['id'] = ids[k]
+    return ids
+
+
+def _project(data, stale=False):
+    if data is None:
+        return {'snapshot': '', 'status': 'not_started', 'units': [], 'questions': [], 'problems': [], 'sources': {}, 'references': []}
+    return {**{k: data[k] for k in ('snapshot', 'status', 'units', 'questions', 'problems')},
+            'sources': data['manifest'], 'references': data.get('references', []), **({'status': 'stale'} if stale else {})}
+
+
+def read(project_dir):
+    """Read the persisted card projection; compare source bytes without re-running PDF extraction."""
+    root = _root(project_dir)
+    with plcstage.locked(str(root)):
+        data = _load(root)
+        return _project(data, bool(data and _manifest(root) != data['manifest']))
+
+
+def _plan(dig, manifest, base, pipeline, answers=None, picks=None):
+    answers = answers or {}
+    picks = picks or {}
+    found = plcunits.from_digest(dig, answers, source_bound=True)
+    rows = found['units']
+    ids = _assign_ids(rows, base, pipeline.get('units', []))
+    revision = _token({'sources': manifest, 'answers': answers})
+    questions = list(found['questions'])
+    for row in rows:
+        row['revision'] = revision
+        row.update(picks.get(row['id'], {}))
+    if len(rows) <= plcunits.MAX_UNITS and rows:
+        plan = plcunits.plan(rows, pipeline.get('order') or 'parallel')
+        cards, facts, problems = plan['units'], plan['facts']['units'], plan['problems']
+    else:
+        cards, facts, problems = rows, [], ['нет поддерживаемого списка PLC (1–8 шкафов)']
+    for card in cards:
+        if card.get('languages') and not card.get('language'):
+            questions.append({'key': 'language', 'unit': card['id'], 'question': 'выберите язык PLC'})
+        card['status'] = 'needs_clarification' if (card.get('intake_questions') or card.get('problems') or
+                                                    not card.get('language')) else 'ready'
+    snapshot = _token({'revision': revision, 'picks': picks, 'units': cards, 'questions': questions})
+    return {'version': VERSION, 'snapshot': snapshot, 'manifest': manifest, 'digest': dig,
+            'status': 'ready' if cards and not questions and not problems else 'needs_clarification',
+            'questions': questions, 'problems': problems, 'units': cards, 'ids': ids,
+            'answers': answers, 'picks': picks, 'facts_units': facts, 'references': found['references']}
+
+
+def _publish(root, pipe, state):
+    """Replace only the intake-owned roster, never import legacy picks into a changed revision.
+
+    Uses the existing pipeline serializer/lock. Do not save unresolved cabinet
+    configuration as generation-ready; revision invalidations still reach facts.
+    """
+    if pipe.get('unit_roster_error'):
+        raise IntakeError('исправьте некорректный список шкафов в pipeline.json')
+    facts = pipe['facts']
+    before = {u['id']: u for u in facts.get('units', [])}
+    owned = set(state['ids'].values())
+    retain = [u for u in before.values() if u['id'] not in owned]
+    rows = plcstage._units(state['facts_units'])
+    current = {u['id']: u for u in rows}
+    for uid, row in current.items():
+        old = before.get(uid, {})
+        if old.get('revision') == row.get('revision'):
+            for k in ('panel_program', 'link'):
+                if k in old:
+                    row[k] = old[k]
+    invalid = {uid for uid in set(current) | set(before) if uid in owned and any(
+        current.get(uid, {}).get(k) != before.get(uid, {}).get(k) for k in
+        ('revision', 'controller', 'language', 'style', 'cabinet_id', 'line_id'))}
+    for k in ('language', 'style'):
+        if invalid:
+            facts.pop(k, None)
+    if rows or retain:
+        facts['units'] = rows + retain
+    else:
+        facts.pop('units', None)
+    for uid in invalid:
+        pipe.get('units', {}).pop(uid, None)
+    if invalid and not pipe.get('units'):
+        for k in ('plc', 'build'):
+            pipe['stages'][k] = {'state': 'todo', 'note': '', 'updated': ''}
+    plcstage._save(str(root), plcstage._rebuild(pipe))
+    _save(root, state)
+
+
+def start(project_dir, *, prepared=False):
+    root = _root(project_dir)
+    with plcstage.locked(str(root)):
+        before = _load(root)
+        manifest = _manifest(root)
+        dig = _prepared_digest(root, manifest) if prepared else _digest(root, manifest)
+        if manifest != _manifest(root) or any(manifest.get(f['file']) != f['sha256'] for f in dig['files']):
+            raise IntakeError('документы меняются во время чтения; запустите снова')
+        pipe = plcstage.checked(str(root))
+        same = before and before['manifest'] == manifest
+        state = _plan(dig, manifest, before, pipe['facts'], before['answers'] if same else {}, before['picks'] if same else {})
+        _publish(root, pipe, state)
+        return _project(state)
+
+
+def clarify(project_dir, unit, snapshot, answers):
+    """Apply one displayed PLC choice or one source-bound cabinet/bus answer.
+
+    Choose `{"language": "st"}` or submit `{"question": key, "answer": ...}`
+    for the exact current card. Unsupported questions need corrected documents.
+    """
+    if not isinstance(answers, dict) or set(answers) not in ({'language'}, {'question', 'answer'}):
+        raise IntakeError('answers: {"language": "st"} или {"question": "ключ карточки", "answer": ...}')
+    root = _root(project_dir)
+    with plcstage.locked(str(root)):
+        before = _load(root)
+        if not before or snapshot != before['snapshot'] or _manifest(root) != before['manifest']:
+            raise IntakeError('снимок устарел — перечитайте карточки или запустите разбор снова')
+        card = next((c for c in before['units'] if c['id'].lower() == str(unit).lower()), None)
+        if card is None:
+            raise IntakeError('неизвестный unit')
+        picks, clarifications = dict(before['picks']), dict(before['answers'])
+        if 'language' in answers:
+            if not isinstance(answers['language'], str):
+                raise IntakeError('язык должен быть строкой')
+            language = answers['language'].strip().lower()
+            if language not in {x['language'] for x in card.get('languages', [])}:
+                raise IntakeError(f'{card["id"]}: язык {language!r} недоступен')
+            picks[card['id']] = {'language': language}
+        else:
+            q = next((q for q in card.get('intake_questions', []) if q['key'] == answers['question']), None)
+            if q is None:
+                raise IntakeError('этот вопрос не открыт для данного шкафа')
+            answer = answers['answer']
+            if 'allowed_models' in q:
+                if not isinstance(answer, list) or not all(isinstance(m, str) for m in answer):
+                    raise IntakeError('укажите список артикулов в порядке шины ([] — без модулей)')
+                if any(m not in q['allowed_models'] for m in answer):
+                    raise IntakeError('артикул отсутствует среди кандидатов из этого шкафа')
+                cpu = hwcat.find_controller(card['controller'])['cpu']['model']
+                check = hwcat.find_controller(plcunits.config_of(cpu, answer))
+                if not check['ok']:
+                    raise IntakeError('; '.join(check['problems']))
+                answer = answer if answer else 'нет'
+            elif 'allowed_answers' in q:
+                if type(answer) is not int or answer not in q['allowed_answers']:
+                    raise IntakeError('подтвердите один шкаф (1) или добавьте однозначные подписи на листах')
+            else:
+                raise IntakeError('ответ не подтверждается текущими материалами — уточните документы и начните снова')
+            clarifications[q['key']] = answer
+            # A bus or cabinet answer changes engineering inputs for this unit.
+            picks.pop(card['id'], None)
+        pipe = plcstage.checked(str(root))
+        state = _plan(before['digest'], before['manifest'], before, pipe['facts'], clarifications, picks)
+        _publish(root, pipe, state)
+        return _project(state)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=('start', 'read', 'clarify'))
+    parser.add_argument('project_dir')
+    parser.add_argument('--prepared', action='store_true', help='consume managed draw_project digest without PDF dependencies')
+    parser.add_argument('--unit')
+    parser.add_argument('--snapshot')
+    parser.add_argument('--answers')
+    args = parser.parse_args()
+    try:
+        if args.action == 'clarify':
+            result = clarify(args.project_dir, args.unit, args.snapshot, json.loads(args.answers or '{}'))
+        elif args.action == 'start':
+            result = start(args.project_dir, prepared=args.prepared)
+        else:
+            result = read(args.project_dir)
+    except (IntakeError, plcstage.StageError, plcunits.UnitError, OSError, json.JSONDecodeError) as exc:
+        print(json.dumps({'status': 'error', 'error': str(exc)}, ensure_ascii=False))
+        return 2
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
