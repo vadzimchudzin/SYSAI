@@ -601,6 +601,12 @@ def _readiness(project_dir, data, builds):
         config = next((u for u in data['facts'].get('units', []) if u['id'] == uid), {}) if uid else (
             (data['facts'].get('units') or [data['facts']])[0])
         identity = config.get('id', '')
+        # Import lazily: intake uses the pipeline serializer and lock.
+        import plcintake
+        try:
+            plcintake.require_ownership_ready(project_dir, identity)
+        except (plcintake.IntakeError, OSError, KeyError) as exc:
+            issue('ownership', str(exc))
         spec_hash = ''
         try:
             spec_path = plcspec.path_of(project_dir, identity)

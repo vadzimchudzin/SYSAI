@@ -15,10 +15,11 @@ import unicodedata
 
 import hwcat
 import plcstage
+import plcownership
 import plcunits
 
 STATE = Path('_work/drawing/plc-intake.json')
-VERSION = 3
+VERSION = 4
 
 
 class IntakeError(ValueError):
@@ -70,7 +71,7 @@ def _load(root):
         return None
     except (OSError, ValueError) as exc:
         raise IntakeError('состояние PLC intake не читается') from exc
-    if not isinstance(data, dict) or data.get('version') not in (1, 2, VERSION):
+    if not isinstance(data, dict) or data.get('version') not in (1, 2, 3, VERSION):
         raise IntakeError('неподдерживаемая версия состояния PLC intake')
     return data
 
@@ -279,9 +280,9 @@ def _assign_ids(rows, previous, stage):
 
 def _project(data, stale=False):
     if data is None:
-        return {'snapshot': '', 'status': 'not_started', 'units': [], 'questions': [], 'problems': [], 'sources': {}, 'references': []}
+        return {'snapshot': '', 'status': 'not_started', 'units': [], 'questions': [], 'problems': [], 'sources': {}, 'references': [], 'mechanism_ownership': {}}
     return {**{k: data[k] for k in ('snapshot', 'status', 'units', 'questions', 'problems')},
-            'sources': data['manifest'], 'references': data.get('references', []), **({'status': 'stale', **({'units': [], 'snapshot': ''} if data['version'] != VERSION else {})} if stale else {})}
+            'mechanism_ownership': {} if stale else data.get('mechanism_ownership', {}), 'sources': data['manifest'], 'references': data.get('references', []), **({'status': 'stale', **({'units': [], 'snapshot': ''} if data['version'] != VERSION else {})} if stale else {})}
 
 
 def read(project_dir):
@@ -292,17 +293,50 @@ def read(project_dir):
         return _project(data, bool(data and (data['version'] != VERSION or _manifest(root) != data['manifest'])))
 
 
-def _plan(dig, manifest, base, pipeline, answers=None, picks=None):
+def require_ownership_ready(project_dir, unit=None):
+    """Guard existing intake-owned projects without changing state or acquiring the pipeline lock.
+
+    Legacy projects with no intake state retain their existing stage rules.
+    """
+    root = _root(project_dir)
+    data = _load(root)
+    if data is None:
+        return
+    uid = str(unit or '').upper()
+    known = {row['id'].upper() for row in data.get('units', [])}
+    if uid and uid not in known:
+        return
+    if data['version'] != VERSION or _manifest(root) != data['manifest']:
+        raise IntakeError('источники принадлежности механизмов устарели; повторите разбор документов')
+    ownership = data['mechanism_ownership']
+    unowned = {s['id'] for s in ownership['signals'] if not s['unit']}
+    if any(not uid or q['unit'].upper() in ('', uid) or q['subject'] in unowned
+           for q in ownership['questions']):
+        raise IntakeError('есть неподтверждённые привязки механизмов или сигналов к PLC')
+
+
+def _plan(dig, manifest, base, pipeline, answers=None, picks=None, ownership_answers=None):
     answers = answers or {}
     picks = picks or {}
+    ownership_answers = ownership_answers or {}
     found = plcunits.from_digest(dig, answers, source_bound=True)
     rows = found['units']
     ids = _assign_ids(rows, base, pipeline.get('units', []))
     revision = _token({'sources': manifest, 'evidence': dig['files'], 'answers': answers})
     questions = list(found['questions'])
+    ownership = plcownership.project(dig['files'], rows, ownership_answers)
+    questions.extend(ownership['questions'])
     for row in rows:
+        uid = row['id']
+        local = [q for q in ownership['questions'] if q['unit'] == uid]
+        row['intake_questions'].extend({k: q[k] for k in ('key', 'unit', 'question')} for q in local)
+        inputs = [s for s in ownership['signals'] if s['unit'] == uid]
+        row['evidence']['mechanism_ownership'] = {
+            'signal_ids': [s['id'] for s in inputs],
+            'mechanism_ids': [m['id'] for m in ownership['mechanisms'] if m['unit'] == uid],
+        }
         pick = picks.get(row['id'], {})
-        row['revision'] = _token([revision, pick.get('ide', ''), pick.get('ownership')])
+        row['revision'] = _token([revision, pick.get('ide', ''), pick.get('ownership'), inputs, [q['key'] for q in local]])
         if mapping := pick.get('ownership'):
             row.update(cabinet_id=mapping['cabinet_id'], cabinet=mapping['cabinet_id'], line_id=mapping['line_id'])
             row['evidence']['ownership'] = mapping
@@ -332,7 +366,7 @@ def _plan(dig, manifest, base, pipeline, answers=None, picks=None):
     return {'version': VERSION, 'snapshot': snapshot, 'manifest': manifest, 'digest': dig,
             'status': 'ready' if cards and not questions and not problems else 'needs_clarification',
             'questions': questions, 'problems': problems, 'units': cards, 'ids': ids,
-            'answers': answers, 'picks': picks, 'facts_units': facts, 'references': found['references']}
+            'answers': answers, 'picks': picks, 'ownership_answers': ownership_answers, 'mechanism_ownership': ownership, 'facts_units': facts, 'references': found['references']}
 
 
 def _publish(root, pipe, state):
@@ -383,8 +417,9 @@ def start(project_dir, *, prepared=False):
         if manifest != _manifest(root) or any(manifest.get(f['file']) != f['sha256'] for f in dig['files']):
             raise IntakeError('документы меняются во время чтения; запустите снова')
         pipe = plcstage.checked(str(root))
-        same = before and before['version'] == VERSION and before['manifest'] == manifest
-        state = _plan(dig, manifest, before, pipe['facts'], before['answers'] if same else {}, before['picks'] if same else {})
+        same = before and before['version'] in (3, VERSION) and before['manifest'] == manifest
+        same_evidence = same and before.get('digest') == dig
+        state = _plan(dig, manifest, before, pipe['facts'], before['answers'] if same else {}, before['picks'] if same else {}, before.get('ownership_answers', {}) if same_evidence else {})
         _publish(root, pipe, state)
         return _project(state)
 
@@ -406,6 +441,7 @@ def clarify(project_dir, unit, snapshot, answers):
         if card is None:
             raise IntakeError('неизвестный unit')
         picks, clarifications = dict(before['picks']), dict(before['answers'])
+        ownership_answers = dict(before.get('ownership_answers', {}))
         if 'language' in answers:
             if not isinstance(answers['language'], str):
                 raise IntakeError('язык должен быть строкой')
@@ -442,6 +478,25 @@ def clarify(project_dir, unit, snapshot, answers):
             provenance = {'kind': 'engineer_confirmation', 'unit': card['id'],
                           'basis': card['evidence']['controller'], **mapping}
             picks[card['id']] = {**picks.get(card['id'], {}), 'ownership': provenance}
+        elif any(q['key'] == answers['question'] for q in (*before['mechanism_ownership']['questions'],
+                                                            *before['mechanism_ownership']['reviews'])):
+            current = before['mechanism_ownership']
+            q = next(q for q in (*current['questions'], *current['reviews']) if q['key'] == answers['question'])
+            if q['unit'] != card['id']:
+                raise IntakeError('этот вопрос относится к другому PLC')
+            answer = answers['answer']
+            if answer is None and q['key'] in ownership_answers:
+                ownership_answers.pop(q['key'])
+            elif isinstance(answer, str) and answer in {c['id'] for c in q['choices']}:
+                ownership_answers[q['key']] = answer
+            else:
+                raise IntakeError('выберите допустимый вариант из текущих данных источника')
+            if ownership_answers.get(q['key']) != before['ownership_answers'].get(q['key']):
+                for prefix, dependent in (('signal-unit:', ('signal-mechanism:', 'signal-role:')),
+                                          ('signal-mechanism:', ('signal-role:',))):
+                    if q['key'].startswith(prefix):
+                        for part in dependent:
+                            ownership_answers.pop(part + q['subject'], None)
         else:
             q = next((q for q in card.get('intake_questions', []) if q['key'] == answers['question']), None)
             if q is None:
@@ -479,7 +534,12 @@ def clarify(project_dir, unit, snapshot, answers):
                 if 'ownership' in prior:
                     picks[card['id']] = {'ownership': prior['ownership']}
         pipe = plcstage.checked(str(root))
-        state = _plan(before['digest'], before['manifest'], before, pipe['facts'], clarifications, picks)
+        state = _plan(before['digest'], before['manifest'], before, pipe['facts'], clarifications, picks, ownership_answers)
+        old_conflicts = {q['key'] for q in before['mechanism_ownership']['questions'] if 'conflict:' in q['key']}
+        if ownership_answers != before.get('ownership_answers', {}) and any(
+            'conflict:' in q['key'] and q['key'] not in old_conflicts for q in state['mechanism_ownership']['questions']
+        ):
+            raise IntakeError('привязка конфликтует с другим сигналом или PLC')
         _publish(root, pipe, state)
         return _project(state)
 

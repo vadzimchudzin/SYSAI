@@ -181,15 +181,19 @@ class IntakeMcpTests(unittest.TestCase):
         candidates = [("A1", "TM241CE40T", "TM3DI16", "I0", "machine_expert", "st"),
                       ("A2", "T60S0T", "H16DI", "X0", "haiwell_happy", "ld")]
         digest = {"file": rel, "sha256": sha, "parts": {}, "controller_anchors": [],
-                  "module_slots": [], "wiring_rows": []}
+                  "module_slots": [], "wiring_rows": [], "mechanism_observations": []}
         for page, (ref, cpu, module, channel, _, _) in enumerate(candidates, 1):
             digest["parts"][cpu] = {"pages": [page]}
             digest["controller_anchors"].append({"ref": ref, "model": cpu, "page": page,
                                                   "association": "candidate", "x": 80, "y": 80})
             digest["module_slots"].append({"owner": ref, "slot": 1, "model": module, "page": page,
                                            "x": 100, "y": 200, "literal": f"{ref}.1 {module}"})
-            digest["wiring_rows"].append({"owner": ref, "page": page, "channel": channel,
-                                           "x": 100, "y": 400, "device": f"{page}0SQ1", "pin": "1"})
+            wiring = {"owner": ref, "page": page, "channel": channel,
+                      "x": 100, "y": 400, "device": ref, "pin": channel, "wire": "X0",
+                      "caption": f"Local stop (position {page}0)", "group": "di"}
+            digest["wiring_rows"].append(wiring)
+            digest["mechanism_observations"].append({**wiring, "sha256": sha, "status": "explicit_position",
+                                                       "position": f"{page}0", "role": "local_stop"})
         index = self.project / "_work/drawing/scheme.json"
         index.parent.mkdir(parents=True)
         index.write_text(json.dumps({"version": 2, "scope": "materials", "files": [digest], "errors": [],
@@ -219,6 +223,8 @@ class IntakeMcpTests(unittest.TestCase):
                            {"cabinet_id": f"Panel {page}", "line_id": f"Line {page}"}):
                 state = self.payload(self.plc("clarify", unit=unit["id"], snapshot=state["snapshot"], answers=answer))
         self.assertEqual((state["status"], state["questions"], state["problems"]), ("ready", [], []))
+        self.assertEqual({s["unit"] for s in state["mechanism_ownership"]["signals"]}, {a["id"], b["id"]})
+        self.assertTrue(all(s["mechanism_id"] for s in state["mechanism_ownership"]["signals"]))
         for card, (_, _, _, _, ide, language) in zip(state["units"], candidates, strict=True):
             self.assertEqual((card["status"], card["ide"], card["language"]), ("ready", ide, language))
             self.assertEqual(card["evidence"]["controller_review"]["source"]["sha256"], sha)
