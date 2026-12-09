@@ -11,7 +11,8 @@ SYSAI_PLC_MECHANISM_INVENTORY, SYSAI_PLC_MECHANISM_SCHEME_TRACE and optional
 SYSAI_PLC_MECHANISM_SOURCE_MAP and SYSAI_PLC_MECHANISM_BEHAVIOR_EVIDENCE
 are absolute paths. Behavior observations are never approval. The map is a JSON object
 from source IDs to absolute artifact paths. Keep these files immutable during
-review. Tool arguments cannot select or override the trusted paths.
+review. Optional style evidence uses SYSAI_PLC_FAMILY_LIBRARY and
+SYSAI_PLC_DEEP_EVIDENCE_REGISTRY for the same configured project. Tool arguments cannot select or override the trusted paths.
 """
 import builtins
 from collections import Counter, defaultdict, deque
@@ -46,6 +47,12 @@ def enum(*values):
 
 
 PIN = obj(dict(family=ID, variant=ID, revision={'type': 'integer', 'minimum': 1}))
+STYLE_SIGNAL = obj(dict(id=ID, direction=enum('input', 'output'),
+                        plc_type=enum('BOOL', 'INT', 'UINT', 'DINT', 'UDINT', 'REAL', 'TIME'),
+                        polarity=enum('high', 'low', 'not_applicable', 'unknown')))
+STYLE = obj(dict(**PIN['properties'], environment=enum('Machine Expert', 'Haiwell Happy'),
+                 language=enum('LD', 'ST'), features=arr(obj(dict(id=ID, value=TEXT)))),
+            signals=arr(STYLE_SIGNAL))
 SCOPE = dict(line=ID, cabinet=ID, controller=ID)
 PLAN = obj(dict(schema_version=enum(1), project_id=ID,
                 controllers=arr(obj(SCOPE)),
@@ -55,14 +62,14 @@ PLAN = obj(dict(schema_version=enum(1), project_id=ID,
                                polarity=enum('high', 'low', 'not_applicable', 'unknown'))),
                 instances=arr(obj(dict(id=ID, controller=ID, contract=PIN,
                                        bindings=arr(obj(dict(role=ID, point=ID, access=enum('read', 'write'))))),
-                                  naming_profile=TEXT, features=arr(obj(dict(id=ID, value=TEXT))))),
+                                  style=STYLE, naming_profile=TEXT, features=arr(obj(dict(id=ID, value=TEXT))))),
                 links=arr(obj(dict(id=ID, source=ID, target=ID, reference=TEXT))),
                 dependencies=arr(obj(dict(source=ID, requirement=ID, target=ID,
                                           kind=enum('route', 'interlock', 'shared_resource'), relationship=TEXT), link=ID, links=arr(ID))),
                 resources=arr(obj(dict(id=ID, members=arr(ID), reference=TEXT)))))
 
 
-def _api(*, project_id=None):
+def _api(*, project_id=None, styles=False):
     sibling = Path(__file__).resolve().parent.parent / 'plc-mechanisms'
     if not (sibling / 'contracts.py').is_file() or not (sibling / 'catalog.json').is_file():
         raise BindingError('Install the trusted plc-mechanisms bundle alongside plc-kit; no fallback contract is used.')
@@ -80,7 +87,7 @@ def _api(*, project_id=None):
     def sibling_import(name, globals=None, locals=None, fromlist=(), level=0):
         # Upstream standalone modules use absolute imports. Resolve just their
         # local dependencies without mutating sys.path or sys.modules.
-        if not level and name in {'contracts', 'inventory', 'scheme', 'behavior'}:
+        if not level and name in {'contracts', 'inventory', 'scheme', 'behavior', 'deep_evidence', 'family_library'}:
             return load(name)
         return builtins.__import__(name, globals, locals, fromlist, level)
 
@@ -92,13 +99,16 @@ def _api(*, project_id=None):
                  for name in ('inventory', 'scheme_trace', 'source_map', 'behavior_evidence')}
         if project_id is None or not configured_project or configured_project != project_id:
             return module, module.Catalog()
+        if styles:
+            paths.update({key: os.environ.get('SYSAI_PLC_' + key.upper())
+                          for key in ('family_library', 'deep_evidence_registry')})
         if any(path is not None and not Path(path).is_absolute() for path in paths.values()):
             raise ValueError('Evidence paths must be absolute')
         sources = json.loads(Path(paths['source_map']).read_bytes()) if paths['source_map'] else {}
         if not isinstance(sources, dict) or any(not isinstance(p, str) or not Path(p).is_absolute()
                                                 for p in sources.values()):
             raise ValueError('Expected source IDs mapped to absolute artifact paths')
-        kwargs = {k: Path(paths[k]) for k in ('inventory', 'scheme_trace', 'behavior_evidence') if paths[k]}
+        kwargs = {k: Path(path) for k, path in paths.items() if k != 'source_map' and path}
         return module, module.Catalog(source_files=sources, **kwargs)
     except (OSError, ImportError, ValueError, TypeError, KeyError, AttributeError) as exc:
         raise BindingError('Cannot load the local plc-mechanisms bundle or operator-provisioned evidence.') from exc
@@ -134,6 +144,12 @@ def review(plan, *, api=None):
         module.validate(plan, PLAN)
     except ValueError as exc:
         raise BindingError(str(exc)) from exc
+    style_catalog, style_error = catalog, False
+    if api is None and any('style' in row for row in plan['instances']):
+        try:
+            _, style_catalog = _api(project_id=project_id, styles=True)
+        except BindingError:
+            style_error = True
     issues, details, cache = [], [], {}
 
     def issue(code, subject, message, level='error'):
@@ -256,6 +272,39 @@ def review(plan, *, api=None):
                     issue('multiple_writers', key, f'{point_id} already written by {writers[point_id]}.')
                 else:
                     writers[point_id] = key
+        if 'style' in row:
+            selection = row['style']
+            inputs = {k: v for k, v in selection.items() if k != 'signals'}
+            bound = defaultdict(list)
+            for b in row['bindings']:
+                bound[b['role']].append(points.get(b['point'].lower()))
+            signals = {}
+            for role_id, candidates in bound.items():
+                if len(candidates) != 1 or candidates[0] is None:
+                    issue('style_binding_unresolved', key, f'Cannot resolve a unique point for {role_id}.')
+                    continue
+                point = candidates[0]
+                signals[role_id] = dict(id=role_id, direction=point['direction'], plc_type=point['plc_type'],
+                                        polarity=point.get('polarity', 'unknown'))
+            claimed = set()
+            for signal in selection.get('signals', []):
+                role_id = signal['id']
+                if role_id in claimed or signals.get(role_id) != signal:
+                    issue('style_signal_mismatch', key, f'{role_id}: selection disagrees with actual plan binding.')
+                claimed.add(role_id)
+            style_result = None
+            try:
+                if not style_error:
+                    style_result = style_catalog.call('style_review', {**inputs, 'signals': list(signals.values())})
+            except (ValueError, KeyError):
+                issue('style_invalid_request', key, 'Cannot review the exact style with these inputs.')
+            if not style_result or not style_result.get('style'):
+                issue('style_unverified', key, 'Provision project-scoped evidence for this exact style revision.')
+            for message in (style_result or {}).get('blockers', []):
+                issue('style_blocker', key, message)
+            for message in (style_result or {}).get('questions', []):
+                issue('style_question', key, message, 'question')
+            details[-1]['style_review'] = {**(style_result or {'status': 'blocked'}), 'generation_allowed': False}
         for role_id in sorted(roles.keys() - seen):
             if roles[role_id]['required']:
                 issue('missing_role', key, role_id)

@@ -236,3 +236,61 @@ def test_behavior_loader_imports_real_sibling_and_rejects_unpinned_artifact(tmp_
     assert isinstance(exc.value.__cause__, ValueError)
     assert 'pinned' in str(exc.value.__cause__).lower()
     binding._api(project_id='different-project')
+
+
+def test_private_style_selection_actual_binding_and_atomic_failure(tmp_path, monkeypatch):
+    def put(name, data):
+        path = tmp_path / name
+        path.write_bytes(binding._json(data))
+        return str(path)
+
+    native = put('native', 'source')
+    digest = binding._hash('source')
+    locator = dict(source_id='plc', source_instance='Drive', location='line:1')
+    evidence = dict(id='e/[1]', kind='decoded_code', locator=locator, literal='Run request')
+    artifact = dict(schema_version='1.0.0', project_id='donor', sources=[dict(source_id='plc', sha256=digest)],
+                    mechanisms=[dict(id='drive', family='noria', source_locator=locator, roles=[], rules=[],
+                                     dependencies=[], gaps=[], evidence=[evidence])])
+    registry = dict(projects=[dict(project_id='donor', path=put('artifact', artifact), sha256=binding._hash(artifact),
+                                   source_paths={'plc': native})], links=[])
+    citations = [dict(donor_id='d', evidence_ids=['e/[1]'])]
+    donor = dict(id='d', project_id='donor', mechanism_id='drive', artifact_sha256=binding._hash(artifact),
+                 source_locator_sha256=binding._hash(locator))
+    signal = dict(id='sensor', direction='input', plc_type='BOOL', polarity='high')
+    style = dict(id='tested', donors=[donor], distinguishing_features=[], dependencies=[], differences=[], gaps=[],
+                 clauses=[dict(id='a', phase='startup', guard='request', effects=['start'], citations=citations)],
+                 targets=[dict(environment='Haiwell Happy', language='LD', citations=citations)],
+                 signals=[dict(**signal, citations=citations)])
+    library = dict(schema_version='1.0.0', families=[dict(family='noria', revision=1,
+                   status='observed_unqualified', variants=[style])])
+    monkeypatch.setenv('SYSAI_PLC_MECHANISM_PROJECT_ID', 'mill')
+    monkeypatch.setenv('SYSAI_PLC_DEEP_EVIDENCE_REGISTRY', put('registry', registry))
+    monkeypatch.setenv('SYSAI_PLC_FAMILY_LIBRARY', put('family', library))
+    p = plan()
+    row = instance('N1')
+    selection = dict(family='noria', revision=1, variant='tested', environment='Haiwell Happy', language='LD',
+                     features=[], signals=[signal])
+    row.update(style=selection, bindings=[dict(role='sensor', point='I1', access='read')])
+    p['instances'] = [row]
+    p['points'] = [dict(id='I1', controller='PLC1', address='%IW1', direction='input', plc_type='INT', polarity='low')]
+    r = binding.review(p)
+    assert r['instances'][0]['style_review']['status'] == 'blocked'
+    assert not r['instances'][0]['style_review']['generation_allowed']
+    assert {i['code'] for i in r['issues']} >= {'style_signal_mismatch', 'style_blocker', 'project_evidence_unverified'}
+    assert len(r['instances'][0]['style_review']['blockers']) == 2
+    p['points'][0].update(address='%IX1.0', plc_type='BOOL', polarity='high')
+    assert binding.review(p)['instances'][0]['style_review']['status'] == 'needs_clarification'
+    selection['language'] = 'ST'
+    assert 'Haiwell Happy supports LD only.' in binding.review(p)['instances'][0]['style_review']['blockers']
+    selection.update(language='LD', revision=2)
+    out = tmp_path / 'must-not-exist.json'
+    assert binding.save_draft(p, out)['status'] == 'blocked'
+    assert not out.exists()
+    assert 'style_unverified' in {i['code'] for i in binding.review(p)['issues']}
+    selection['revision'] = 1
+    p['project_id'] = 'other'
+    assert 'style_unverified' in {i['code'] for i in binding.review(p)['issues']}
+    p['project_id'] = 'mill'
+    donor['artifact_sha256'] = '0' * 64
+    put('family', library)
+    assert 'style_unverified' in {i['code'] for i in binding.review(p)['issues']}
