@@ -4,7 +4,7 @@ The package takes what the project already holds: the program (plc/), the panel 
 the specification and the notes — and writes _package/<name>/ with a manifest (sha256 of every file), PACKAGE.md (what
 is in it, what the machine checked, what the engineer must still check by hand) and <name>.zip. The status is decided
 from the pipeline: «готов к отправке» only when every stage in the scope is done, the compilation in Machine Expert is
-confirmed by the engineer (stage build done) and nothing is left open; everything else is a draft with the reasons.
+confirmed, and the specification, tests and connection are verified for each PLC; otherwise it is a draft.
 """
 import datetime
 import hashlib
@@ -32,6 +32,8 @@ MANUAL = {
     'plc': 'Проверка логики программы на контроллере или в симуляторе.',
 }
 STAGE_TITLES = {k: t for k, t, _ in plcstage.STAGES}
+GATE_TITLES = dict(STAGE_TITLES, spec='Спецификация', verification='Подтверждения ПЛК',
+                   test='Испытания ПЛК', connection='Подключение ПЛК')
 
 
 class PackageError(ValueError):
@@ -130,9 +132,17 @@ def check(project_dir: str, pipeline: dict, found: dict | None = None) -> dict:
     if not specs:
         issues.append({'stage': 'materials', 'title': STAGE_TITLES['materials'], 'state': 'problem',
                        'note': 'нет спецификации (_work/spec/project.spec.json)'})
-    ready = not issues
+    for gate in pipeline.get('plc_gates', []):
+        who = gate['unit']
+        for issue in gate['issues']:
+            key = issue['stage']
+            issues.append(dict(issue, unit=who, title=GATE_TITLES[key],
+                               note=f'{who}: {issue["note"]}' if who else issue['note']))
+    plc_ready = pipeline.get('plc_ready', False)
+    ready = not issues and ('build' in skip or plc_ready)
     return {'ready': ready, 'status': 'готов к отправке' if ready else 'черновик', 'scope': scope,
-            'issues': issues, 'manual': manual, 'spec': spec}
+            'issues': issues, 'manual': manual, 'spec': spec, 'plc_ready': plc_ready,
+            'hmi_allowed': pipeline.get('hmi_allowed', False), 'plc_gates': pipeline.get('plc_gates', [])}
 
 
 def _report(name: str, verdict: dict, files: list, now: str) -> str:
@@ -189,7 +199,8 @@ def build(project_dir: str, name: str = '') -> dict:
     now = datetime.datetime.now().replace(microsecond=0).isoformat()
 
     files = []
-    sources = [(p, os.path.join(project_dir, p)) for part in ('plc', 'hmi', 'docs') for p in found[part]]
+    parts = ('hmi', 'docs') if verdict['scope'] == 'hmi' else ('plc', 'hmi', 'docs')
+    sources = [(p, os.path.join(project_dir, p)) for part in parts for p in found[part]]
     sources += [(n, os.path.join(project_dir, n)) for n in found['notes']]
     for rel, src in sources:
         dst_rel = rel.replace('_work/spec/', 'spec/')
@@ -206,11 +217,26 @@ def build(project_dir: str, name: str = '') -> dict:
             verdict['issues'].append(dict(stage='build', title=STAGE_TITLES['build'], state='problem',
                                          note='копия проекта не соответствует записи о чистой сборке'))
         verdict.update(ready=False, status='черновик')
+    snapshots_match = all(copied.get(g.get('file')) == g.get('sha256')
+                          and copied.get(g.get('spec_file', '').replace('_work/spec/', 'spec/')) == g.get('spec_sha256')
+                          and any(row['path'] == g.get('file') and row['sha256'] == g.get('sha256') for row in audit)
+                          for g in verdict['plc_gates'])
+    if verdict['ready'] and verdict['plc_ready']:
+        current = plcstage.seen(project_dir)
+        snapshots_match = (snapshots_match and current['plc_ready'] and
+                           current['plc_gates'] == verdict['plc_gates'] and
+                           all(st['state'] == 'done' for key, st in current['stages'].items()
+                               if key not in plcstage.skipped(current['facts'])))
+    if verdict['plc_ready'] and not snapshots_match:
+        verdict['issues'].append(dict(stage='verification', title=GATE_TITLES['verification'], state='problem',
+                                     note='копия или текущие подтверждения проекта не соответствуют проверенным данным'))
+        verdict.update(ready=False, status='черновик')
     report = _report(pname, verdict, files, now)
     with open(os.path.join(out, 'PACKAGE.md'), 'w', encoding='utf-8', newline='\n') as f:
         f.write(report)
     manifest = {'name': pname, 'built': now, 'status': verdict['status'], 'scope': verdict['scope'],
-                'issues': verdict['issues'], 'manual': verdict['manual'], 'files': files, 'build_evidence': audit}
+                'issues': verdict['issues'], 'manual': verdict['manual'], 'files': files, 'build_evidence': audit,
+                **{k: verdict[k] for k in ('plc_ready', 'hmi_allowed', 'plc_gates')}}
     with open(os.path.join(out, 'manifest.json'), 'w', encoding='utf-8', newline='\n') as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
         f.write('\n')
@@ -223,4 +249,4 @@ def build(project_dir: str, name: str = '') -> dict:
                 z.write(full, os.path.join(pname, os.path.relpath(full, out)).replace(os.sep, '/'))
     return {'status': verdict['status'], 'ready': verdict['ready'], 'folder': os.path.join(PACKAGE_DIR, pname),
             'archive': os.path.join(PACKAGE_DIR, pname + '.zip'), 'files': len(files), 'issues': verdict['issues'],
-            'manual': verdict['manual']}
+            'manual': verdict['manual'], **{k: verdict[k] for k in ('plc_ready', 'hmi_allowed', 'plc_gates')}}

@@ -184,7 +184,9 @@ def test_stages_are_the_same_in_the_tool_and_in_the_window():
     results = re.search(r"const RESULTS = \{(.+?)\};", js).group(1)
     assert {k: tuple(re.findall(r"'([^']+)'", v)) for k, v in re.findall(r"(\w+): \[([^\]]+)\]", results)} == plcstage.RESULTS
     service = re.search(r"const SERVICE = \[([^\]]+)\];", js).group(1)
-    assert tuple(re.findall(r"'([^']+)'", service)) == plcstage.SERVICE
+    # The Hub has one extra service receipt until the separately owned Desktop integration lands.
+    assert set(plcstage.SERVICE) - set(re.findall(r"'([^']+)'", service)) <= {plcstage.GATE_SUFFIX}
+    assert set(re.findall(r"'([^']+)'", service)) <= set(plcstage.SERVICE)
     # the scope of a project and the stages it leaves out: the window shows them skipped, the tool lets the later close
     skip = re.search(r"const SKIP = \{(.+?)\};", js).group(1)
     assert {k: tuple(re.findall(r"'([^']+)'", v)) for k, v in re.findall(r"(\w+): \[([^\]]*)\]", skip)} == plcstage.SKIP
@@ -210,7 +212,10 @@ def test_the_scope_of_a_project_skips_the_stages_it_leaves_out(tmp_path):
     plc = tmp_path / "plc"
     plc.mkdir()
     from test_plc_build_evidence import _project, compiled
-    compiled(_project(plc))     # the build closes by the record of a clean build of the project file, not by a word
+    from test_plc_stage_gates import fixture_spec, fixture_verification
+    native = _project(plc)
+    compiled(native)
+    fixture_verification(plc, native, fixture_spec(plc))
     for stage in ("materials", "decisions", "plc", "build"):
         v = plcstage.update(str(plc), stage, "done", facts={"scope": "plc"} if stage == "materials" else None)
     assert v["next"] == "docs" and [r["stage"] for r in v["stages"] if r["skipped"]] == ["hmi"]
@@ -517,8 +522,10 @@ def test_opcua_tags_checks_and_stages(tmp_path):
     v = plcstage.update(str(proj), "decisions", "done", facts={"controller": "TM241CE40R", "link": "opcua"})
     assert v["next"] == "plc" and v["facts"] == {"controller": "TM241CE40R", "link": "opcua"}
     plcstage.update(str(proj), "plc", "done")
-    v = plcstage.update(str(proj), "hmi", "done")            # screens may be closed before the engineer compiles
-    assert [r["state"] for r in v["stages"]] == ["done", "done", "done", "todo", "done", "todo"] and v["next"] == "build"
+    with pytest.raises(plcstage.StageError, match="не готовы build"):
+        plcstage.update(str(proj), "hmi", "done")
+    v = plcstage.update(str(proj))
+    assert [r["state"] for r in v["stages"]] == ["done", "done", "done", "todo", "todo", "todo"] and v["next"] == "build"
     with pytest.raises(plcstage.StageError, match="нет такого поля"):
         plcstage.update(str(proj), facts={"password": "x"})
     replies = _server([("plc_hmi_tags", {"path": str(src), "out_file": str(tmp_path / "tags.csv")}),
@@ -716,18 +723,15 @@ def test_two_controllers_go_stage_by_stage_or_one_after_another(tmp_path):
         plcstage.update(d, "docs", "work", unit="PLC1")
     v = plcstage.update(d, "plc", "done", unit="plc1")
     assert (v["next"], v["next_unit"]) == ("build", "PLC1")
-    with pytest.raises(plcstage.StageError, match="PLC1: hmi"):     # by turns: the second waits for the first
+    with pytest.raises(plcstage.StageError, match="PLC1: build"):
         plcstage.update(d, "plc", "done", unit="PLC2")
     v = plcstage.update(d, "build", "problem", "нет Machine Expert на этом ПК", unit="PLC1")
-    assert (v["next"], v["next_unit"]) == ("hmi", "PLC1"), "компиляция у инженера не держит работу"
-    plcstage.update(d, "hmi", "done", unit="PLC1")
-    v = plcstage.update(d, "plc", "done", unit="PLC2")
-    assert [(s["title"], s["state"]) for s in v["steps"][2:4]] == [("ПЛК 1", "problem"), ("ПЛК 2", "work")]
-    assert v["stages"][2]["state"] == "done" and [u["state"] for u in v["stages"][2]["units"]] == ["done", "done"]
-    with pytest.raises(plcstage.StageError, match="PLC2: hmi"):
+    assert not v["hmi_allowed"]
+    with pytest.raises(plcstage.StageError, match="PLC1: build"):
+        plcstage.update(d, "hmi", "done", unit="PLC1")
+    assert [u["state"] for u in v["stages"][2]["units"]] == ["done", "todo"]
+    with pytest.raises(plcstage.StageError, match="PLC1: build"):
         plcstage.update(d, "docs", "done")
-    plcstage.update(d, "hmi", "done", unit="PLC2")
-    assert plcstage.update(d, "docs", "done")["stages"][5]["state"] == "done"
     # together: the strip keeps the six stages, each with a mark per controller
     v = plcstage.update(d, facts={"order": "parallel"})
     assert [s["stage"] for s in v["steps"]] == [k for k, _, _ in plcstage.STAGES]

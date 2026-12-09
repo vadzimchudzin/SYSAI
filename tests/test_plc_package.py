@@ -20,6 +20,7 @@ import plcstage  # noqa: E402
 import plcspec  # noqa: E402
 
 from test_plc_build_evidence import compiled  # noqa: E402
+from test_plc_stage_gates import fixture_verification  # noqa: E402
 
 
 def _project(tmp_path: Path, scope: str = "full") -> Path:
@@ -54,7 +55,11 @@ def _spec(root: Path, complete: bool = True) -> None:
 def _mark_all_done(root: Path, except_: tuple = ()) -> None:
     if "build" not in except_:
         # the build closes by the record of a clean build of the project file, not by a word (OD-1, item 3)
-        compiled(root / "plc" / "Линия1.project")
+        artifact = root / "plc" / "Линия1.project"
+        compiled(artifact)
+        spec = Path(plcspec.path_of(str(root)))
+        if spec.is_file():
+            fixture_verification(root, artifact, spec)
     for key, _, _ in plcstage.STAGES:
         if key not in except_:
             plcstage.update(str(root), stage=key, state="done")
@@ -102,8 +107,8 @@ def test_a_project_file_changed_after_the_compilation_keeps_the_package_a_draft(
     (root / "plc" / "Линия1.project").write_bytes(b"PROJECT-BYTES-EDITED")
     got = plcpackage.build(str(root))
     assert got["ready"] is False and got["status"] == "черновик"
-    assert [(i["stage"], i["state"], i["note"]) for i in got["issues"]] == [
-        ("build", "todo", "файл проекта изменён после компиляции")]
+    assert any((i["stage"], i["state"], i["note"]) ==
+               ("build", "todo", "файл проекта изменён после компиляции") for i in got["issues"])
     assert json.loads((root / "pipeline.json").read_text(encoding="utf-8"))["stages"]["build"]["state"] == "done"
     manifest = json.loads((root / got["folder"] / "manifest.json").read_text(encoding="utf-8"))
     assert not any(f["path"].endswith(".build.json") for f in manifest["files"])
@@ -111,10 +116,12 @@ def test_a_project_file_changed_after_the_compilation_keeps_the_package_a_draft(
 
 def test_missing_specification_blocks_ready(tmp_path):
     root = _project(tmp_path)
-    _mark_all_done(root)
+    _mark_all_done(root, except_=("hmi", "docs"))
+    with pytest.raises(plcstage.StageError, match="спецификац"):
+        plcstage.update(str(root), "hmi", "done")
     got = plcpackage.build(str(root))
     assert got["ready"] is False
-    assert any(i["stage"] == "materials" and "спецификац" in i["note"] for i in got["issues"])
+    assert any(i["stage"] == "spec" for i in got["issues"])
 
 
 def test_scope_plc_skips_hmi_stage(tmp_path):
@@ -216,3 +223,24 @@ def test_duplicate_cabinet_ids_cannot_make_package_ready(tmp_path, monkeypatch):
     got = plcpackage.build(str(root))
     assert not got['ready']
     assert any(item['stage'] == 'build' for item in got['issues'])
+
+
+@pytest.mark.parametrize('mutation', ['changed_spec_copy', 'lost_verification'])
+def test_package_rechecks_verification_during_copy(tmp_path, monkeypatch, mutation):
+    root = _project(tmp_path)
+    _spec(root)
+    _mark_all_done(root)
+    original = plcpackage.shutil.copy2
+
+    def copy(src, dst):
+        original(src, dst)
+        if str(src).endswith('project.spec.json'):
+            if mutation == 'changed_spec_copy':
+                Path(dst).write_bytes(b'UNREVIEWED SPECIFICATION')
+            else:
+                (root / 'plc' / 'Линия1.project.plc-verification.json').unlink()
+
+    monkeypatch.setattr(plcpackage.shutil, 'copy2', copy)
+    result = plcpackage.build(str(root))
+    assert not result['ready'] and result['status'] == 'черновик'
+    assert any(issue['stage'] == 'verification' for issue in result['issues'])
