@@ -13,6 +13,8 @@ import re
 import time
 import tempfile
 
+import hwcat
+import plcchan
 import plcrecord
 import plcspec
 
@@ -540,6 +542,11 @@ def _observation_error(key, record):
     return ''
 
 
+def _hardware_signature(config):
+    """CPU and ordered module instances; normalize notation, not model suffixes."""
+    return tuple(item.strip().casefold() for item in hwcat._split_config(plcchan.VENDOR.sub('', config.strip())))
+
+
 def _verification_config(root, config, identity, multi, ide, controller):
     """Bind effective engineering inputs, not presentation labels, menu options or workflow order."""
     picked = {key: str(config.get(key) or '').strip() for key in (
@@ -629,7 +636,11 @@ def _readiness(project_dir, data, builds):
                 if (receipt['state'] != 'fresh' or plcrecord.sha256_of(build_path) != build_hash
                         or receipt['record'].get('errors', 0) != 0):
                     raise ValueError('нет актуальной записи чистой сборки проекта')
-                controller = str(config.get('controller') or spec.get('project', {}).get('controller') or '')
+                specified = str(spec.get('project', {}).get('controller') or '').strip()
+                controller = str(config.get('controller') or specified).strip()
+                declared_bom = _hardware_signature(specified)
+                if not declared_bom or _hardware_signature(controller) != declared_bom:
+                    raise ValueError('состав ПЛК и порядок модулей в настройках шкафа и спецификации не совпадают')
                 ide = next(k for k, exts in plcrecord.FORMATS.items() if actual.lower().endswith(exts))
                 if plcrecord.program_of(config) not in ('', ide):
                     raise ValueError('файл не соответствует выбранной среде шкафа')

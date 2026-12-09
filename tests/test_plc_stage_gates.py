@@ -311,6 +311,12 @@ def test_receipts_expire_on_effective_configuration_changes(tmp_path, mutation):
     first, second = status['plc_gates']
     assert not status['plc_ready'] and not status['hmi_allowed'] and second['ready'] and not first['ready']
     assert status['next_unit'] == 'PLC1'
+    if mutation == 'modules' and first['binding'] is None:
+        assert any('спецификации не совпадают' in i['note'] for i in first['issues'])
+        assert not plcpackage.build(project)['ready']
+        with pytest.raises(plcstage.StageError):
+            plcstage.record_verification(project, old_record)
+        return
     assert first['binding']['version'] == 2
     if mutation == 'language':
         assert first['binding']['language'] == 'ld'
@@ -377,3 +383,53 @@ def test_engineering_identifiers_are_retained_and_bound(tmp_path, key):
     assert not status['plc_gates'][0]['ready'] and status['plc_gates'][1]['ready']
     update('', '', facts={'units': [{'id': 'PLC1', 'title': 'New title'}]})
     assert plcstage.read(str(tmp_path))['facts']['units'][0][key] == 'A2'
+
+
+def test_conflicting_spec_hardware_cannot_be_reapproved(tmp_path):
+    update, files = fixtures(tmp_path, 2)
+    config = 'TM241CE40R + TM3DI32K'
+    update('', '', facts={'units': [{'id': 'PLC1', 'controller': config}]})
+    native, spec, _, _ = files[0]
+    spec_data = json.loads(spec.read_bytes())
+    spec_data['project']['controller'] = 'TM241CE40R'
+    spec.write_text(json.dumps(spec_data))  # model-assignment writes can synchronize the spec automatically
+    receipt = fixture_verification(tmp_path, native, spec, 'PLC1', config)
+    with pytest.raises(plcstage.StageError):
+        plcstage.record_verification(str(tmp_path), json.loads(receipt.read_bytes()))
+    spec_data['project']['controller'] = 'Schneider Electric TM241CE40R, TM3DI32K'
+    spec.write_text(json.dumps(spec_data))
+    receipt = fixture_verification(tmp_path, native, spec, 'PLC1', config)
+    assert plcstage.record_verification(str(tmp_path), json.loads(receipt.read_bytes()))['plc_ready']
+
+
+def test_package_snapshot_race_clears_exported_ready_flags(tmp_path, monkeypatch):
+    update, files = fixtures(tmp_path, 2)
+    for uid in ('PLC1', 'PLC2'):
+        update('hmi', 'done', unit=uid)
+    update('docs', 'done')
+    original_seen = plcstage.seen
+    calls = 0
+
+    def see_then_change(root):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            files[0][3].unlink()
+        return original_seen(root)
+
+    monkeypatch.setattr(plcstage, 'seen', see_then_change)
+    package = plcpackage.build(str(tmp_path))
+    manifest = json.loads((tmp_path / package['folder'] / 'manifest.json').read_bytes())
+    assert not package['ready']
+    for output in (package, manifest):
+        assert not output['plc_ready'] and not output['hmi_allowed']
+        assert not any(gate['ready'] for gate in output['plc_gates'])
+
+
+def test_hardware_signature_retains_bus_order_quantity_and_sku_suffix():
+    signature = plcstage._hardware_signature
+    expected = signature('TM241CE40R + 2×TM3DI32K + TM3DQ16T')
+    assert signature('Schneider Electric TM241CE40R, TM3DI32K, TM3DI32K, TM3DQ16T') == expected
+    assert signature('TM241CE40R + TM3DQ16T + 2×TM3DI32K') != expected
+    assert signature('TM241CE40R + TM3DI32K + TM3DQ16T') != expected
+    assert signature('TM241CE40T + 2×TM3DI32K + TM3DQ16T') != expected

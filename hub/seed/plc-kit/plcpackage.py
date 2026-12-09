@@ -236,7 +236,8 @@ def build(project_dir: str, name: str = '') -> dict:
     if verdict['plc_ready'] and not snapshots_match:
         verdict['issues'].append(dict(stage='verification', title=GATE_TITLES['verification'], state='problem',
                                      note='копия или текущие подтверждения проекта не соответствуют проверенным данным'))
-        verdict.update(ready=False, status='черновик')
+        verdict.update(ready=False, status='черновик', plc_ready=False, hmi_allowed=False,
+                       plc_gates=[dict(g, ready=False) for g in verdict['plc_gates']])
     report = _report(pname, verdict, files, now)
     with open(os.path.join(out, 'PACKAGE.md'), 'w', encoding='utf-8', newline='\n') as f:
         f.write(report)
