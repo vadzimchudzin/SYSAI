@@ -32,9 +32,9 @@ def files(tmp_path):
         for position in (1, 2):
             locator = dict(source_id='native', source_instance='Transport', location={'box': position})
             mechanisms.append(dict(id=f'CV[{position}]', family='transports/conveyors', source_locator=locator,
-                                   roles=[], rules=[{'evidence_ids': ['e'], 'disabled': True, 'pins': [3, 1]}],
+                                   roles=[], rules=[{'evidence_ids': ['e/[1]'], 'disabled': True, 'pins': [3, 1]}],
                                    dependencies=[], gaps=['unresolved call'],
-                                   evidence=[dict(id='e', kind='unresolved_reachability', locator=locator,
+                                   evidence=[dict(id='e/[1]', kind='unresolved_reachability', locator=locator,
                                                   literal={'instruction_ids': [2, 1]})]))
         doc = dict(schema_version='1.0.0', project_id=project, mechanisms=mechanisms,
                    sources=[dict(source_id='native', sha256=digest, path='private-metadata')])
@@ -129,7 +129,7 @@ def test_style_review_and_invalid_citation(files):
     path, registry, _ = files
     put(path, registry)
     donor = {k: registry['donors'][0][k] for k in ('project_id', 'mechanism_id', 'artifact_sha256', 'source_locator_sha256')}
-    cites = [dict(donor_id='d', evidence_ids=['e'])]
+    cites = [dict(donor_id='d', evidence_ids=['e/[1]'])]
     style = dict(id='drive', distinguishing_features=[], donors=[dict(id='d', **donor)],
                  clauses=[dict(id='stop', phase='stop', guard='unknown', effects=['observed write'], citations=cites)],
                  dependencies=[], differences=[], gaps=['Unresolved task reachability'])

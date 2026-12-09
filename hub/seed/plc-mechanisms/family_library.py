@@ -9,7 +9,7 @@ from inventory import canonical_digest
 PIN = dict(family=ID, revision=REV, variant=ID)
 TARGET = obj(dict(environment=enum('Haiwell Happy', 'Machine Expert'), language=enum('LD', 'ST')))
 SIGNAL = obj(dict(id=ID, direction=enum('input', 'output'), plc_type=PLC_TYPE, polarity=LEVEL))
-CITATION = obj(dict(donor_id=ID, evidence_ids=arr(ID)))
+CITATION = obj(dict(donor_id=ID, evidence_ids=arr(TEXT)))
 DONOR = obj(dict(id=ID, project_id=ID, mechanism_id=INSTANCE_ID, artifact_sha256=HASH, source_locator_sha256=HASH))
 CLAIM = obj(dict(id=ID, description=TEXT, citations=arr(CITATION)))
 CLAUSE = obj(dict(id=ID, phase=enum('startup', 'stop', 'reset', 'interlock', 'restart', 'sequence', 'mode'),
