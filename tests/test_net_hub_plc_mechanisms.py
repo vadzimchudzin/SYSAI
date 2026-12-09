@@ -162,7 +162,7 @@ def test_mechanism_hub_install_remove_and_recover(client, pc, monkeypatch, tmp_p
 
 def test_binding_kit_uses_hub_installed_sibling(client, pc, tmp_path):
     kit = "plc-kit"
-    review = "plc_mechanism_review"
+    review = "plc_mechanism_plan_review"
     save = "plc_mechanism_save_draft"
     for name in (kit, TOOL):
         response = client.post(f"/hub/bundled/{name}/install", follow_redirects=False)
@@ -199,6 +199,12 @@ def test_binding_kit_uses_hub_installed_sibling(client, pc, tmp_path):
                                    tool_request(save, plan=plan, out_file=str(output)))
     names = {item["name"] for item in listing["tools"]}
     assert {review, save} <= set(spec["tools"]) <= names
+    sibling = home / "tools" / TOOL
+    rpc = json.dumps(dict(jsonrpc="2.0", id=1, method="tools/list", params={})) + "\n"
+    catalog = subprocess.run([sys.executable, "-E", "server.py"], cwd=sibling, input=rpc, text=True,
+                             capture_output=True, check=True, timeout=10)
+    catalog_tools = {row["name"] for row in json.loads(catalog.stdout)["result"]["tools"]}
+    assert catalog_tools == TOOLS and not names.intersection(catalog_tools)
     assert not reviewed.get("isError") and not saved.get("isError")
     payload = json.loads(reviewed["content"][0]["text"])
     assert payload["instances"][0]["contract_sha256"] and not payload["generation_allowed"]
