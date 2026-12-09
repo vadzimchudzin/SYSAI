@@ -9,6 +9,7 @@ import csv
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 
@@ -84,6 +85,7 @@ def _rw(name, title, description, props, required):
 INTAKE_PROJECT = {"type": "string", "minLength": 1, "description": "Папка проекта с загруженными materials/"}
 INTAKE_UNIT = {"type": "string", "minLength": 1, "description": "Точный id шкафа из текущей карточки приёма"}
 INTAKE_SNAPSHOT = {"type": "string", "minLength": 1, "description": "Точный snapshot текущей карточки приёма"}
+OWNERSHIP_QUESTION_PATTERN = r"^signal-(unit|mechanism|role):"
 INTAKE_ANSWERS = {
     "type": "object",
     "description": "Одно решение инженера из текущей карточки: язык, среда разработки, принадлежность к шкафу и линии или ответ на её открытый вопрос",
@@ -99,7 +101,11 @@ INTAKE_ANSWERS = {
                         "answer": {"type": "string", "minLength": 1,
                                    "description": "Точная модель из expected_cpu открытого вопроса карточки"}},
          "required": ["question", "answer"], "additionalProperties": False},
-        {"properties": {"question": {"type": "string", "minLength": 1, "not": {"pattern": "^cpu-binding:"}},
+        {"properties": {"question": {"type": "string", "pattern": OWNERSHIP_QUESTION_PATTERN},
+                        "answer": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "null"}],
+                                   "description": "Точный id из choices или null для отзыва сохранённого ответа"}},
+         "required": ["question", "answer"], "additionalProperties": False},
+        {"properties": {"question": {"type": "string", "minLength": 1, "not": {"anyOf": [{"pattern": "^cpu-binding:"}, {"pattern": OWNERSHIP_QUESTION_PATTERN}]}},
                         "answer": {"type": ["array", "integer"], "items": {"type": "string"}}},
          "required": ["question", "answer"], "additionalProperties": False},
     ],
@@ -1210,8 +1216,12 @@ def _call_intake(name, args):
             if not isinstance(question, str) or not question.strip():
                 return _text("В answers нужны ключ открытого вопроса и допустимый ответ из карточки.", True)
             # The backend validates the open key and exact expected_cpu atomically against the snapshot.
-            valid = (isinstance(value, str) and bool(value.strip()) if question.startswith("cpu-binding:") else
-                     type(value) is int or (isinstance(value, list) and all(isinstance(x, str) for x in value)))
+            if re.match(OWNERSHIP_QUESTION_PATTERN, question):
+                valid = value is None or (isinstance(value, str) and bool(value.strip()))
+            elif question.startswith("cpu-binding:"):
+                valid = isinstance(value, str) and bool(value.strip())
+            else:
+                valid = type(value) is int or (isinstance(value, list) and all(isinstance(x, str) for x in value))
             if not valid:
                 return _text("В answers нужны ключ открытого вопроса и допустимый ответ из карточки.", True)
     import plcintake  # server startup/listing does not load the intake implementation
