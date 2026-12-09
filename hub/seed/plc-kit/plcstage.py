@@ -6,6 +6,7 @@ this order; a stage is `todo`, `work`, `done` or `problem` (something the engine
 """
 import contextlib
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -536,6 +537,33 @@ def _observation_error(key, record):
     return ''
 
 
+def _verification_config(root, config, identity, multi, ide, controller):
+    """Bind effective engineering inputs, not presentation labels, menu options or workflow order."""
+    picked = {key: str(config.get(key) or '').strip() for key in (
+        'language', 'style', 'link', 'panel', 'panel_program', 'resolution', 'cabinet', 'src')}
+    picked.update(controller=controller, ide=ide)
+    # An unspecified Machine Expert language remains unselected (projects can contain both ST and LD).
+    picked['language'] = picked['language'].lower() or ('ld' if ide == 'haiwell_happy' else '')
+    st_dir = os.path.join(root, '_work', 'st')
+    dirs = [os.path.join(st_dir, identity)] if identity else [st_dir]
+    if identity and not multi:
+        dirs.append(st_dir)  # legacy one-cabinet source layout and named one-cabinet layout
+    sources = {}
+    for folder in dirs:
+        for name in ('project.json', 'io_map.json'):
+            file = os.path.join(folder, name)
+            if os.path.commonpath((root, os.path.realpath(file))) != root:
+                raise ValueError('настройки программы находятся вне папки проекта')
+            if not os.path.lexists(file):
+                continue  # explicitly optional for native-only projects
+            if not os.path.isfile(file):
+                raise ValueError('настройки программы не являются файлом')
+            sources[os.path.relpath(file, root).replace(os.sep, '/')] = plcrecord.sha256_of(file)
+    serialized = json.dumps({'picked': picked, 'sources': sources}, sort_keys=True,
+                            ensure_ascii=True, separators=(',', ':')).encode('ascii')
+    return picked, hashlib.sha256(serialized).hexdigest()
+
+
 def _readiness(project_dir, data, builds):
     """Read externally produced verification; stage updates never write it."""
     gates = []
@@ -599,7 +627,9 @@ def _readiness(project_dir, data, builds):
                 ide = next(k for k, exts in plcrecord.FORMATS.items() if actual.lower().endswith(exts))
                 if plcrecord.program_of(config) not in ('', ide):
                     raise ValueError('файл не соответствует выбранной среде шкафа')
-                binding = dict(version=1, controller=controller, ide=ide, link=config.get('link') or '', unit=identity,
+                picked, config_hash = _verification_config(root, config, identity, bool(uid), ide, controller)
+                binding = dict(version=2, controller=controller, ide=ide, link=picked['link'], unit=identity,
+                               language=picked['language'], style=picked['style'], config_sha256=config_hash,
                                file=ev['file'], sha256=receipt['record']['sha256'].strip().lower(), build_sha256=build_hash,
                                spec_file=spec_rel, spec_sha256=spec_hash)
                 evidence_path = native + GATE_SUFFIX
@@ -608,7 +638,7 @@ def _readiness(project_dir, data, builds):
                 with open(evidence_path, encoding='utf-8-sig') as f:
                     evidence = json.load(f)
                 if not isinstance(evidence, dict) or not _binding_matches(evidence.get('binding'), binding):
-                    raise ValueError('неверная версия или не совпадает шкаф, файл, сборка или спецификация')
+                    raise ValueError('неверная версия или не совпадает шкаф, файл, сборка, спецификация или настройки')
             except FileNotFoundError:
                 issue('verification', f'нет квитанции {ev["file"]}{GATE_SUFFIX}')
                 evidence = None

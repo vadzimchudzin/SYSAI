@@ -33,11 +33,16 @@ def fixture_spec(root, unit='', controller='TM241CE40R'):
 def fixture_verification(root, artifact, spec, unit='', controller='TM241CE40R', link=''):
     """Create consistent test data; not a production receipt writer."""
     receipt = Path(str(artifact) + '.plc-verification.json')
-    binding = dict(version=1, unit=unit, controller=controller, link=link,
-                    ide='haiwell_happy' if artifact.suffix == '.gpc' else 'machine_expert',
-                    file=artifact.relative_to(root).as_posix(), sha256=digest(artifact),
-                    build_sha256=digest(Path(str(artifact) + '.build.json')),
-                    spec_file=spec.relative_to(root).as_posix(), spec_sha256=digest(spec))
+    ide = 'haiwell_happy' if artifact.suffix == '.gpc' else 'machine_expert'
+    state = plcstage.read(str(root))
+    config = next((u for u in state['facts'].get('units', []) if u['id'] == unit), state['facts'])
+    picked, config_hash = plcstage._verification_config(str(root.resolve()), config, unit,
+                                                       bool(plcstage.units_of(state)), ide, controller)
+    binding = dict(version=2, unit=unit, controller=controller, link=link, ide=ide,
+                   language=picked['language'], style=picked['style'], config_sha256=config_hash,
+                   file=artifact.relative_to(root).as_posix(), sha256=digest(artifact),
+                   build_sha256=digest(Path(str(artifact) + '.build.json')),
+                   spec_file=spec.relative_to(root).as_posix(), spec_sha256=digest(spec))
     provenance = dict(source='engineer', actor='Synthetic fixture', at='2026-12-08T14:20:11+03:00')
     evidence = dict(binding=binding, spec=dict(verdict='approved', reference='fixture:spec-review', **provenance),
                     test=dict(verdict='verified', method='simulator', reference='fixture:test-run', **provenance),
@@ -263,3 +268,63 @@ def test_plc_only_does_not_offer_hmi_and_hmi_only_package_does_not_export_plc(tm
     assert not result['plc_ready'] and result['hmi_allowed'] and result['plc_gates'] == []
     package = plcpackage.build(str(alone))
     assert package['ready'] and not (alone / package['folder'] / 'plc').exists()
+
+
+@pytest.mark.parametrize('mutation', ['language', 'style', 'modules', 'cabinet', 'source_reference',
+                                      'create_io', 'change_io', 'remove_io', 'project_metadata', 'legacy_binding'])
+def test_receipts_expire_on_effective_configuration_changes(tmp_path, mutation):
+    update, files = fixtures(tmp_path, 2)
+    folder = tmp_path / '_work' / 'st' / 'PLC1'
+    folder.mkdir(parents=True)
+    io_map = folder / 'io_map.json'
+    native, spec, build, receipt = files[0]
+    project = str(tmp_path)
+    if mutation in ('change_io', 'remove_io'):
+        io_map.write_text('[{"channel":"I0"}]')
+    update('', '', facts={'units': [{'id': 'PLC1', 'language': 'st', 'style': '630-01-LD',
+                                      'src': 'sheet 1', 'cabinet': 'Cabinet 1'}]})
+    fixture_verification(tmp_path, native, spec, 'PLC1')
+    baseline = plcstage.update(project)
+    assert baseline['plc_ready'] and baseline['plc_gates'][0]['binding']['language'] == 'st'
+    for uid in ('PLC1', 'PLC2'):
+        update('hmi', 'done', unit=uid)
+    update('docs', 'done')
+    choices = {'language': {'language': 'ld'}, 'style': {'style': '630-02-LD'},
+               'modules': {'controller': 'TM241CE40R + TM3DI32K'}, 'cabinet': {'cabinet': 'Cabinet A'},
+               'source_reference': {'src': 'sheet 1 rev B'}}
+    old_record = json.loads(receipt.read_bytes())
+    if mutation in choices:
+        unit = dict(plcstage.read(project)['facts']['units'][0], **choices[mutation])
+        update('', '', facts={'units': [unit]})
+    elif mutation in ('change_io', 'create_io'):
+        io_map.write_text('[{"channel":"I1"}]')
+    elif mutation == 'remove_io':
+        io_map.unlink()
+    elif mutation == 'project_metadata':
+        (folder / 'project.json').write_text('{"controller":"TM241CE40R + TM3DI32K"}')
+    else:
+        old_record['binding']['version'] = 1
+        for field in ('language', 'style', 'config_sha256'):
+            del old_record['binding'][field]
+        receipt.write_text(json.dumps(old_record))
+    status = plcstage.update(project)
+    first, second = status['plc_gates']
+    assert not status['plc_ready'] and not status['hmi_allowed'] and second['ready'] and not first['ready']
+    assert status['next_unit'] == 'PLC1'
+    assert first['binding']['version'] == 2
+    if mutation == 'language':
+        assert first['binding']['language'] == 'ld'
+    if mutation != 'legacy_binding':
+        assert first['binding']['config_sha256'] != baseline['plc_gates'][0]['binding']['config_sha256']
+    assert (first['binding']['sha256'], first['binding']['spec_sha256'], first['binding']['build_sha256']) == (
+        digest(native), digest(spec), digest(build))
+    assert any(i['stage'] == 'verification' for i in first['issues'])
+    assert not plcpackage.build(project)['ready']
+    with pytest.raises(plcstage.StageError):
+        plcstage.record_verification(project, old_record)
+
+
+def test_cosmetic_updates_do_not_invalidate_verified_config(tmp_path):
+    update, _ = fixtures(tmp_path, 2)
+    status = update('', '', facts={'units': [{'id': 'PLC1', 'title': 'New display title'}], 'order': 'sequential'})
+    assert status['plc_ready'] and status['hmi_allowed']
