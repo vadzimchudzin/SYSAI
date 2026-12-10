@@ -15,10 +15,11 @@ from test_net_sync import core, hubsync, pc  # noqa: F401 — shared connected-a
 
 TOOL = "plc-mechanisms"
 SKILL = "plc-mechanism-engineering"
-TOOLS = {f"plc_mechanism_{operation}" for operation in ("search", "detail", "review", "applicability", "observation", "family_list", "style_detail", "style_review")}
+TOOLS = {f"plc_mechanism_{operation}" for operation in ("search", "detail", "review", "applicability", "observation", "family_list", "style_detail", "style_review", "implementation_plan")}
 CONTENTS = {
-    TOOL: {"TOOL.md", "server.py", "contracts.py", "inventory.py", "scheme.py", "scheme-coverage.json", "behavior.py", "catalog.json"},
-    SKILL: {"SKILL.md", "references/review.md"},
+    TOOL: {"implementation_plan.py", "executable_contracts.py", "executable-contracts.schema.json",
+           "TOOL.md", "server.py", "contracts.py", "inventory.py", "scheme.py", "scheme-coverage.json", "behavior.py", "catalog.json"},
+    SKILL: {"SKILL.md", "references/review.md", "references/implementation.md"},
 }
 
 
@@ -36,6 +37,7 @@ def test_release_excludes_local_donor_files(tmp_path, monkeypatch):
         (seed / "source-map.json").write_text('{"fixture": "/private/donors/project.project"}')
         (seed / "project.project").write_text("private fixture")
         (seed / "behavior-evidence.json").write_text("private behavior evidence fixture")
+        (seed / "implementation-registry.json").write_text("private implementation registry fixture")
     monkeypatch.setattr(hub_bundles, "ROOT", tmp_path)
     for name, expected in CONTENTS.items():
         files = hub.read_zip(hub_bundles.package(name)["blob"])
@@ -74,6 +76,7 @@ def test_mechanism_hub_install_remove_and_recover(client, pc, monkeypatch, tmp_p
         assert skill == skill_dir / "SKILL.md"
         assert hub.parse_skill_md(skill.read_text(encoding="utf-8"))[0]["name"] == SKILL
         assert (skill_dir / "references/review.md").is_file()
+        assert (skill_dir / "references/implementation.md").is_file()
 
         meta, _ = hub.parse_skill_md((tool_dir / "TOOL.md").read_text(encoding="utf-8"))
         spec = hub.tool_spec(meta)

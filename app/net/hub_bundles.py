@@ -53,12 +53,13 @@ def _pack_plc_equipment(files: dict) -> dict:
 # or test artifacts that happen to live beside these seeds.
 _MECHANISM_FILES = {
     "plc-mechanisms": (hub.TOOL_DOC, "server.py", "contracts.py", "inventory.py", "scheme.py", "scheme-coverage.json", "behavior.py", "catalog.json"),
-    "plc-mechanism-engineering": (hub.SKILL_DOC, "references/review.md"),
+    "plc-mechanism-engineering": (hub.SKILL_DOC, "references/review.md", "references/implementation.md"),
 }
 
 
 # Server modules only. The operator library and evidence registries must never ship.
 _PLC_LIBRARY_RUNTIME = ("deep_evidence.py", "deep-evidence.schema.json", "family_library.py")
+_EXECUTABLE_CONTRACT_RUNTIME = ("executable_contracts.py", "executable-contracts.schema.json")
 
 
 def _mechanism_files(root: Path, names: tuple[str, ...]) -> dict:
@@ -88,6 +89,8 @@ def package(name: str):
                 names += _PLC_LIBRARY_RUNTIME
             elif "plc_mechanism_observation" in tools:
                 names += _PLC_LIBRARY_RUNTIME[:2]
+            if "plc_mechanism_implementation_plan" in tools:
+                names += ("implementation_plan.py",) + _EXECUTABLE_CONTRACT_RUNTIME
         files = _mechanism_files(root, names)
     else:
         files = {}
@@ -105,7 +108,7 @@ def package(name: str):
         runtime = ROOT / "plc-mechanisms"
         if runtime.is_symlink():
             raise hub.HubError("Ссылки в пакете не допускаются")
-        for path, data in _mechanism_files(runtime, ("executable_contracts.py", "executable-contracts.schema.json")).items():
+        for path, data in _mechanism_files(runtime, _EXECUTABLE_CONTRACT_RUNTIME).items():
             files[f"_contract_runtime/{path}"] = data
     files = hub.safe_files(files)
     doc = hub.doc_of(files)
