@@ -617,22 +617,27 @@ def require_st(language):
                        'Для готового LD используйте plc_project_build.')
 
 
+def _managed_ancestors(path):
+    """Find persisted intake boundaries on both the supplied and resolved paths."""
+    import plcintake
+
+    for candidate in (Path(os.path.abspath(path)), Path(path).resolve()):
+        for root in (candidate, *candidate.parents):
+            if os.path.lexists(root / plcintake.STATE):
+                yield root.resolve()
+
+
 def generate(spec_file: str, out_dir: str, card=None) -> dict:
     """Writes the folder of ST files from the specification. Files of the generator are replaced; a file of yours with
     one of its names stops the run; other files of the folder are not touched. -> the report with what was written.
 
     `card` — the card of the picked style (plccard.load): a kind of mechanism the style has a block of its own for
     is then not written with the general block (see _blocks). Nothing is written when it refuses."""
-    import plcintake
-
     data = plcspec.load(spec_file)
     # Presence is intentional: empty/malformed stamps must not turn managed input into legacy input.
     if ('source_ownership' in data or
             any(isinstance(row, dict) and 'source_behavior' in row for row in data.get('mechanisms', []) or []) or
-            any(os.path.lexists(root / plcintake.STATE)
-                for path in (spec_file, out_dir)
-                for candidate in (Path(os.path.abspath(path)), Path(path).resolve())
-                for root in (candidate, *candidate.parents))):
+            any(root for path in (spec_file, out_dir) for root in _managed_ancestors(path))):
         raise GenError('Source-managed specifications require reviewed generation; generic ST fallback is refused')
 
     out = Path(out_dir)
@@ -688,6 +693,15 @@ def generate_reviewed(spec_file, out_dir, *, project_dir, unit, schedule):
     spec = plcspec.load(spec_file)
     if not project_dir or not unit or not spec.get('source_ownership'):
         raise GenError('Reviewed generation requires an explicit source-bound project and PLC')
+    project_root = Path(project_dir).resolve()
+
+    def checked_destination():
+        destination = Path(out_dir).resolve()
+        if any(root != project_root for root in _managed_ancestors(out_dir)):
+            raise GenError('Reviewed generation cannot write inside a different managed project')
+        return destination
+
+    destination = checked_destination()
     request = plcspec.source_behavior_request(project_dir, unit, spec)
     if request is None:
         raise GenError('This PLC has no reviewed source behavior to generate')
@@ -696,7 +710,9 @@ def generate_reviewed(spec_file, out_dir, *, project_dir, unit, schedule):
         if (plcspec.load(spec_file) != spec or
                 plcspec.source_behavior_request(project_dir, unit, spec) != request):
             raise GenError('The source specification or PLC review changed during generation')
-        written = plccontractgen._write_new(files, out_dir)
+        if checked_destination() != destination:
+            raise GenError('Reviewed generation destination changed during generation')
+        written = plccontractgen._write_new(files, destination)
     except (plccontractgen.DraftError, plcmechanisms.BindingError) as exc:
         raise GenError(str(exc)) from exc
     return dict(**evidence, out_dir=str(out_dir), written=list(written))

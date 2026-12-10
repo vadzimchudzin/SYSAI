@@ -237,6 +237,17 @@ def test_persisted_review_generates_st_and_rejects_stale_spec(tmp_path, monkeypa
     action = dict(project_dir=tmp_path, unit=unit, schedule=schedule)
     result = plcgen.generate_reviewed(spec_file, output, **action)
     assert result['compiled'] is False and result['deployment_approved'] is False
+    foreign = tmp_path / 'other-managed-project'
+    foreign_state = foreign / plcintake.STATE
+    foreign_state.parent.mkdir(parents=True)
+    foreign_state.write_bytes((tmp_path / plcintake.STATE).read_bytes())
+    alias = tmp_path / 'alias-to-other-project'
+    alias.symlink_to(foreign, target_is_directory=True)
+    for parent in (foreign, alias):
+        with pytest.raises(plcgen.GenError, match='different managed project'):
+            plcgen.generate_reviewed(spec_file, parent / 'foreign-output', **action)
+    assert not (foreign / 'foreign-output').exists()
+    assert foreign_state.read_bytes() == (tmp_path / plcintake.STATE).read_bytes()
     files = [p for p in output.rglob('DriveScan.st')]
     program, = files
     original = program.read_text()
