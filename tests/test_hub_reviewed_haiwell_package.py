@@ -234,6 +234,95 @@ for warm, cold in [('retain', 'clear'), ('clear', 'retain'), ('retain', 'retain'
 '''
 
 
+_RETENTION = '''
+import json
+from pathlib import Path
+import sys
+
+root = Path.cwd()
+sys.path.insert(0, str(root / 'plc-kit'))
+import plcreviewedhaiwell as reviewed
+assert Path(reviewed.__file__).parent == root / 'plc-kit'
+payload = json.load(sys.stdin)
+project, config = payload['project'], payload['config']
+config['scratch_bits'] = [f'M{100 + i}' for i in range(reviewed.SCRATCH_BITS_PER_INSTANCE)]
+instance = project['controllers'][0]['tasks'][0]['instances'][0]
+policy = instance['contract']['policy']
+policy.update(warm_fault='retain', cold_fault='clear')
+binding = dict(schema='sysai.haiwell.offline-retention.v1', instances={'Belt': dict(
+    retained_fault_input='V20', retained_fault_snapshot='V21', fault_state_bit='M151',
+    restore_pending_bit='M153',
+)})
+timing = dict(schema='haiwell-offline-start-delay-v1', elapsed_ms_input='V10',
+              elapsed_ms_snapshot='V11',
+              instances={'Belt': dict(eligible_bit='M150', remaining_ms_word='V12')})
+files = reviewed._render_offline_retention(project, native_config=config, offline_retention=binding)
+policy['start_delay_ms'] = 7
+try:
+    reviewed._render_offline_start_delay(project, native_config=config, offline_timing=timing)
+except reviewed.HaiwellQualificationError as exc:
+    assert 'retained fault storage' in str(exc), str(exc)
+else:
+    raise AssertionError('Older private start-delay renderer accepted a retained fault policy')
+timed_files = reviewed._render_offline_retention(project, native_config=config,
+                                                offline_retention=binding, offline_timing=timing)
+instance['contract']['profile'] = 'single_drive_feedback'
+policy['feedback_timeout_ms'] = 11
+instance['inputs']['Feedback'] = 'BeltFeedback'
+config['addresses']['BeltFeedback'] = 'M3'
+feedback = dict(schema='sysai.haiwell.offline-feedback.v1', elapsed_ms_input='V10',
+                elapsed_ms_snapshot='V11', instances={'Belt': dict(
+                    eligible_bit='M150', remaining_ms_word='V12', monitor_bit='M152',
+                    feedback_remaining_ms_word='V13',
+                )})
+try:
+    reviewed._render_offline_feedback(project, native_config=config, offline_timing=feedback)
+except reviewed.HaiwellQualificationError as exc:
+    assert 'retained fault storage' in str(exc), str(exc)
+else:
+    raise AssertionError('Older private feedback renderer accepted a retained fault policy')
+feedback_files = reviewed._render_offline_retention(project, native_config=config,
+                                                   offline_retention=binding, offline_timing=feedback)
+
+native = reviewed._gpcprog()
+assert Path(native.__file__).parent == Path(reviewed._gpcaddress().__file__).parent == root / 'haiwell-happy'
+validator = sys.modules['_sysai_contractgen_executable_contracts']
+assert Path(validator.__file__).parent == root / 'plc-kit' / '_contract_runtime'
+for outputs, offline_timing in [(files, None), (timed_files, timing), (feedback_files, feedback)]:
+    assert set(outputs) == {'offline-retention.gpc', 'offline-retention.json'}
+    meta = json.loads(outputs['offline-retention.json'])
+    assert meta['status'] == 'offline_proof'
+    assert meta['compiled'] is meta['engineering_qualified'] is meta['deployment_approved'] is False
+    assert meta['native_clock_qualified'] is meta['native_retention_qualified'] is False
+    assert meta['offline_retention'] == binding
+    assert meta['retained_fault_word_range'] == [0, 1]
+    assert meta['requires_coherent_restart_image'] is True
+    assert meta['restart_input']['vendor_detection'] is False
+    assert meta['valid_looking_stale_snapshot_detectable'] is False
+    assert meta.get('offline_timing') == offline_timing
+    reopened = native.read(outputs['offline-retention.gpc'])
+    assert reopened['complete'] and reopened['project'] == 'Cabinet'
+    assert [row['name'] for row in reopened['modules']] == ['AC10S0R']
+    main, = reopened['blocks']
+    assert main['language'] == 'LD' and main['name'] == 'Main'
+    networks = main['networks']
+    snapshot_rung = ['LD= V1, K1', 'OR= V1, K2', 'LD= V0, K0', 'OR= V0, K1',
+                     'OR= V0, K2', 'ANDB', 'MOV V20, V21']
+    if offline_timing is None:
+        assert networks[0] == snapshot_rung
+    else:
+        assert meta['elapsed_ms_range'] == [1, 32767]
+        assert meta['requires_coherent_injected_elapsed'] is True
+        assert networks[:2] == [['LD SM0', 'MOV V10, V11'], snapshot_rung]
+        assert any('SUB V12, V11, V12' in rung for rung in networks)
+    assert any('OUT M151' in rung for rung in networks)
+    assert any('OUT M153' in rung for rung in networks)
+    assert any('LD= V21, K0' in rung and 'OR= V21, K1' in rung for rung in networks)
+    if offline_timing == feedback:
+        assert any('SUB V13, V11, V13' in rung for rung in networks)
+'''
+
+
 def _clear_untimed_payload():
     contract = dict(
         schema_version='1.0.0', contract_id='Belt', revision=1, family='conveyor', profile='single_drive',
@@ -307,6 +396,7 @@ def test_installed_reviewed_haiwell_zip_pair(tmp_path, seeds):
     render(_TIMER)
     render(_FEEDBACK)
     render(_PUBLIC_RETENTION_BOUNDARY)
+    render(_RETENTION)
     (installed / 'haiwell-happy' / 'gpcaddress.py').unlink()
     render(_RENDER, 'missing')
 
