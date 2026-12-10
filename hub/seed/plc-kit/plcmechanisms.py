@@ -403,6 +403,59 @@ def review(plan, *, api=None):
                 physical_verification_required=True)
 
 
+def local_dependency_issues(plan, controller):
+    """Check the graph a local generator can honor, after structural review.
+
+    The project review may describe remote transports and resource arbitration;
+    neither can be lowered to a local running contact. Only explicit supported
+    positive running relationships participate in the cycle graph. A stop
+    cascade has the opposite prerequisite direction from requires_running.
+    """
+    scope = controller.lower()
+    owners = {row['id'].lower(): row['controller'].lower() for row in plan['instances']}
+    waiting = {mid: set() for mid, owner in owners.items() if owner == scope}
+    issues = []
+
+    def issue(code, subject, message):
+        issues.append(dict(code=code, subject=subject, message=message, level='error'))
+
+    if scope not in {row['controller'].lower() for row in plan['controllers']}:
+        issue('unknown_controller', controller, 'Select a declared controller.')
+        return issues
+    for edge in plan['dependencies']:
+        source, target = edge['source'].lower(), edge['target'].lower()
+        if source not in waiting and (edge['kind'] == 'shared_resource' or target not in waiting):
+            continue
+        direction = edge['kind'], edge['relationship']
+        if direction[0] == 'shared_resource':
+            issue('unsupported_local_dependency', source, 'Resource arbitration cannot become a running contact.')
+            continue
+        if source not in waiting or target not in waiting:
+            issue('nonlocal_dependency', source, f'{source} → {target} is not local to {controller}.')
+            continue
+        if direction in (('route', 'feeds'), ('interlock', 'requires_running')):
+            waiting[source].add(target)
+        elif direction == ('interlock', 'stops'):
+            waiting[target].add(source)
+        else:
+            issue('unsupported_local_dependency', source, f'No running semantics for {direction!r}.')
+    dependents = defaultdict(list)
+    for mid, needs in waiting.items():
+        for need in needs:
+            dependents[need].append(mid)
+    ready = deque(mid for mid, needs in waiting.items() if not needs)
+    while ready:
+        satisfied = ready.popleft()
+        for mid in dependents[satisfied]:
+            waiting[mid].remove(satisfied)
+            if not waiting[mid]:
+                ready.append(mid)
+    blocked = sorted(mid for mid, needs in waiting.items() if needs)
+    if blocked:
+        issue('local_running_cycle', controller, 'Cyclic running prerequisites block: ' + ', '.join(blocked))
+    return issues
+
+
 def save_draft(plan, out_file, *, api=None):
     """Publish a new immutable-name snapshot only after validation and complete write.
 
