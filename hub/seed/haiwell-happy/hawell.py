@@ -915,7 +915,8 @@ def read_program_spec(spec_file, out_dir=None, unit=None):
             raise SpecError("unit не соответствует подтверждённой принадлежности спецификации PLC")
     except (IntakeError, SpecError, OSError) as exc:
         raise HawellError(str(exc)) from exc
-    return spec
+    # The legacy initializer is not a reviewed Haiwell LD adapter.
+    raise HawellError("Генерация согласованного поведения PLC для Haiwell Happy (LD) пока недоступна.")
 
 
 def export(spec_file, out_dir, unit=None) -> dict:

@@ -144,17 +144,13 @@ def test_managed_haiwell_export_recovers_after_ownership_edit(tmp_path):
     def export(filename):
         return call("haiwell-happy", "hawell_export", spec_file=str(filename), out_dir=str(project))
 
-    def check_export(result):
-        assert not result.get("isError"), result
-        data = result["structuredContent"]
-        gpc = Path(data["gpc"])
-        assert gpc.parent == project / "hawell" / unit["id"] and gpc.is_file()
-        assert {"X0", "Y0"} <= set(data["addresses"].values())
-        return gpc
+    def check_unsupported(filename):
+        for result in (export(filename), call("haiwell-happy", "hawell_program", spec_file=str(filename))):
+            assert result.get("isError") and "Haiwell Happy (LD) пока недоступна" in result["content"][0]["text"], result
+        assert not (project / "hawell").exists()
 
     filename = create(current)
-    gpc = check_export(export(filename))
-    original = gpc.read_bytes()
+    check_unsupported(filename)
     authored = filename.read_bytes()
     wrong_pin = json.loads(authored)
     assert wrong_pin["mechanisms"][0]["in"]["monitor"] == "X0"
@@ -163,11 +159,10 @@ def test_managed_haiwell_export_recovers_after_ownership_edit(tmp_path):
     edited = filename.read_bytes()
     wrong = export(filename)
     assert wrong.get("isError") and "X0" in wrong["content"][0]["text"], wrong
-    assert gpc.read_bytes() == original
+    assert not (project / "hawell").exists()
     assert filename.read_bytes() == edited
     filename.write_bytes(authored)
-    assert check_export(export(filename)) == gpc
-    original = gpc.read_bytes()
+    check_unsupported(filename)
     q = next(row for row in current["mechanism_ownership"]["reviews"] if row["key"].startswith("signal-role:"))
     current = choose(current, q, None)
     failed = export(filename)
@@ -175,5 +170,5 @@ def test_managed_haiwell_export_recovers_after_ownership_edit(tmp_path):
     current = choose(current, q, q["choices"][0]["id"])
     failed = export(filename)
     assert failed.get("isError") and "ревизи" in failed["content"][0]["text"], failed
-    assert gpc.read_bytes() == original
-    assert check_export(export(create(current, overwrite=True))) == gpc
+    assert not (project / "hawell").exists()
+    check_unsupported(create(current, overwrite=True))

@@ -68,10 +68,10 @@ TOOLS = [
     _ro("hawell_program", "Программа для Haiwell из спецификации (без записи)",
         "Собирает программу контроллера из спецификации проекта и показывает её, ничего не записывая: схемы "
         "списком инструкций, таблицу сигналов и адресов X/Y/M/T/V, замечания. Годится, чтобы посмотреть "
-        "до записи и согласовать с инженером.",
+        "до записи и согласовать с инженером. Только legacy: генерация согласованного поведения для Haiwell пока недоступна.",
         {"spec_file": SPEC}, ("spec_file",)),
     _rw("hawell_export", "Записать проект Haiwell Happy из спецификации",
-        "Пишет папку hawell/ рядом с проектом: <проект>.gpc — готовый проект Haiwell Happy (программа, подписи "
+        "Только legacy (без приёма документов). Пишет папку hawell/ рядом с проектом: <проект>.gpc — готовый проект Haiwell Happy (программа, подписи "
         "адресов, заголовки сетей; открывается File → Open), program.il (та же программа списком инструкций), "
         "program.ld.txt (лестница текстом), io.csv (сигналы и адреса), comments.txt и README.txt. Если для "
         "процессора или модуля из project.controller нет данных конфигурации — одна ошибка со списком таких "
@@ -90,7 +90,7 @@ TOOLS = [
         {"text": {"type": "string", "description": "Текст, где названы модели: «ПЛК T60S0T, модули H40DI, 2×H64XDT»"}},
         ("text",)),
     _rw("hawell_write", "Записать .gpc из сетей или блоков",
-        "Только для legacy-проектов без приёма документов; для проекта с карточками PLC используйте hawell_export. Пишет проект Haiwell Happy (.gpc) из сетей IL (networks — один блок MAIN) или из блоков (blocks — "
+        "Только для legacy-проектов без приёма документов. Пишет проект Haiwell Happy (.gpc) из сетей IL (networks — один блок MAIN) или из блоков (blocks — "
         "[{name, networks, network_comments}], основные блоки по порядку выполнения: блок на механизм), под "
         "контроллер объекта (controller: «T60S0T + H40DI»), с подписями адресов (comments: {\"X0\": \"Пуск\"}) и "
         "заголовками сетей (network_comments: {\"1\": \"Самоподхват\"}). Сразу читает файл обратно и возвращает, "
@@ -168,7 +168,7 @@ def _call(name, args):
             candidates = (Path(os.path.abspath(path)), path.resolve())
             if any(os.path.lexists(parent / "_work/drawing/plc-intake.json")
                    for candidate in candidates for parent in candidate.parents):
-                return _text("Для проекта с приёмом документов используйте hawell_export из проверенной спецификации PLC.", True)
+                return _text("hawell_export и hawell_write доступны только для legacy-проектов без приёма документов.", True)
             if args.get("networks") in (None, "") and args.get("blocks") in (None, ""):
                 return _text("инструменту hawell_write нужны networks (один блок) или blocks (несколько)", True)
             return _both(hawell.write(args["path"], args.get("networks"), project=args.get("project"),
