@@ -3,15 +3,17 @@
 Elapsed time belongs to the current input image; these are offline checks,
 not claims about a Haiwell clock, vendor execution, or hardware.
 """
+import json
 import operator
 import re
 
 import pytest
 
 from test_plc_reviewed_haiwell import _configured, _scan, gen, gpcprog, hh
+from test_plc_reviewed_haiwell_independent import _write_inputs
 
 
-SIGNED_MAX = 2**31 - 1
+SIGNED_MAX = 2**15 - 1
 
 
 def _row(expected=False, *, alarm=False, **inputs):
@@ -270,3 +272,85 @@ _SM2_REARM = [
     (True, _row(manual=True, duration_ms=100)),  # RUN also drops stale ON.
     (False, _row(manual=True, duration_ms=100)),
 ]
+
+
+def _offline_fixture(preset):
+    project, config = _configured()
+    inst, = project['controllers'][0]['tasks'][0]['instances']
+    inst['contract']['policy']['start_delay_ms'] = preset
+    timing = {
+        'schema': 'haiwell-offline-start-delay-v1',
+        'elapsed_ms_input': 'V20',
+        'elapsed_ms_snapshot': 'V21',
+        'instances': {'Belt': {'eligible_bit': 'M150', 'remaining_ms_word': 'V22'}},
+    }
+    return project, config, timing, inst
+
+
+def _render_offline(project, config, timing):
+    files = hh._render_offline_start_delay(project, native_config=config, offline_timing=timing)
+    assert set(files) == {'offline-start-delay.gpc', 'offline-start-delay.json'}
+    audit = json.loads(files['offline-start-delay.json'])
+    assert audit['status'] == 'offline_proof'
+    for flag in ('compiled', 'engineering_qualified', 'deployment_approved', 'native_clock_qualified'):
+        assert audit[flag] is False
+    assert audit['requires_coherent_injected_elapsed'] is True
+    assert audit['elapsed_ms_range'] == [1, SIGNED_MAX]
+    return _decoded(files['offline-start-delay.gpc'])
+
+
+def _dirty_memory(instances, config, timing):
+    addresses = config['addresses']
+    outputs = [addresses[symbol] for inst in instances for symbol in inst['results'].values()]
+    memory = dict.fromkeys([*config['scratch_bits'], *outputs], True)
+    memory[timing['elapsed_ms_snapshot']] = 0xabcd
+    for binding in timing['instances'].values():
+        memory[binding['remaining_ms_word']] = SIGNED_MAX
+        memory[binding['eligible_bit']] = True
+    return memory
+
+
+def _scan_decoded(networks, config, timing, memory, sm2, scans):
+    first = scans[0][1]
+    addrs = config['addresses']
+    memory[addrs['OperatingMode']] = {'off': 0, 'manual': 1, 'auto': 2}[first['mode']]
+    memory[addrs['RestartImage']] = {'none': 0, 'warm': 1, 'cold': 2}[first['restart']]
+    memory.update(SM0=True, SM2=sm2)
+    memory[timing['elapsed_ms_input']] = first['duration_ms'] & 0xffff
+    for inst, scan, _ in scans:
+        for key in ('mode', 'restart', 'duration_ms'):
+            assert scan[key] == first[key], key
+        _write_inputs(memory, scan, inst, addrs)
+    _execute(networks, memory)
+    for inst, scan, expected in scans:
+        actual = tuple(memory[addrs[inst['results'][key]]] for key in ('DriveCommand', 'FaultLatched'))
+        assert actual == expected, (inst['name'], sm2, scan, actual, expected)
+
+
+def _replay_decoded(project, config, timing, inst, rows):
+    networks = _render_offline(project, config, timing)
+    memory = _dirty_memory([inst], config, timing)
+    for sm2, (scan, expect) in rows:
+        _scan_decoded(networks, config, timing, memory, sm2, [(inst, scan, expect)])
+
+
+@pytest.mark.parametrize('preset, rows', [param for param in _TRACES if param.values[0]])
+def test_private_decoded_delay_matches_hand_authored_trace(preset, rows):
+    _replay_decoded(*_offline_fixture(preset), [(i == 0, row) for i, row in enumerate(rows)])
+
+
+@pytest.mark.parametrize('elapsed', [0, -1, -2**15], ids=['zero', 'negative-one', 'signed-min'])
+@pytest.mark.parametrize('running', [False, True], ids=['pending', 'running'])
+def test_private_decoded_invalid_elapsed_cancels_and_requires_fresh_start(elapsed, running):
+    rows = _invalid_elapsed_case(elapsed, running=running)
+    _replay_decoded(*_offline_fixture(10), [(i == 0, row) for i, row in enumerate(rows)])
+
+
+def test_private_decoded_sm2_at_expiry_drops_countdown_and_requires_rearm():
+    _replay_decoded(*_offline_fixture(10), _SM2_REARM)
+
+
+def test_private_renderer_rejects_preset_one_past_signed_max():
+    project, config, timing, _ = _offline_fixture(SIGNED_MAX + 1)
+    with pytest.raises(hh.HaiwellQualificationError, match='signed word limit'):
+        hh._render_offline_start_delay(project, native_config=config, offline_timing=timing)
