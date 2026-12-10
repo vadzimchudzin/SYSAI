@@ -29,6 +29,8 @@ python -m pytest -q \
  tests/test_plc_haiwell_timer_independent.py \
  tests/test_plc_reviewed_haiwell_feedback_adapter.py \
  tests/test_plc_haiwell_feedback_independent.py \
+ tests/test_plc_reviewed_haiwell_retention_adapter.py \
+ tests/test_plc_haiwell_retention_independent.py \
  tests/test_plc_reviewed_haiwell_route.py tests/test_hub_reviewed_haiwell_package.py \
  tests/test_plc_haiwell_build_boundary.py \
  tests/test_plc_implementation_plan.py tests/test_plc_generator_local_dependencies.py \
