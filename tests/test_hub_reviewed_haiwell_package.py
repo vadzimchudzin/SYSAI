@@ -16,7 +16,7 @@ RUNTIME = (
     'gpcprog.py', 'gpchw.py', 'gpcops.py', 'gpc.py', 'gpcaddress.py',
     'templates/empty_ac10s0r.gpc', 'templates/cpu_s1.json',
 )
-VERSIONS = {'plc-kit': ('2.22.0', '2.23.0'), 'haiwell-happy': ('1.11.0', '1.12.0')}
+VERSIONS = {'plc-kit': ('2.23.0', '2.23.1'), 'haiwell-happy': ('1.11.0', '1.12.0')}
 
 
 @pytest.fixture
@@ -47,10 +47,11 @@ def test_packager_rejects_missing_reviewed_adapter(seeds, dependency):
 
 
 def test_legacy_standalone_seeds_do_not_require_reviewed_runtime(seeds):
-    for name, (old, current) in VERSIONS.items():
+    legacy = {'plc-kit': '2.22.0', 'haiwell-happy': '1.11.0'}
+    for name, (_, current) in VERSIONS.items():
         manifest = seeds / name / 'TOOL.md'
         manifest.write_bytes(manifest.read_bytes().replace(
-            f'version: {current}'.encode(), f'version: {old}'.encode(), 1))
+            f'version: {current}'.encode(), f'version: {legacy[name]}'.encode(), 1))
     (seeds / 'plc-kit' / 'plcreviewedhaiwell.py').unlink()
     (seeds / 'haiwell-happy' / 'gpcaddress.py').unlink()
     assert hub_bundles.package('haiwell-happy')['version'] == '1.11.0'
@@ -92,6 +93,56 @@ else:
     main, = decoded['blocks']
     assert main['language'] == 'LD' and main['name'] == 'Main'
     assert main['networks'][0] == ['LDI X3', 'LD X4', 'ORB', 'OUT M100']
+'''
+
+
+_TIMER = '''
+import json
+from pathlib import Path
+import sys
+
+root = Path.cwd()
+sys.path.insert(0, str(root / 'plc-kit'))
+import plcreviewedhaiwell as reviewed
+assert Path(reviewed.__file__).parent == root / 'plc-kit'
+payload = json.load(sys.stdin)
+project, config = payload['project'], payload['config']
+config['scratch_bits'] = [f'M{100 + i}' for i in range(reviewed.SCRATCH_BITS_PER_INSTANCE)]
+policy = project['controllers'][0]['tasks'][0]['instances'][0]['contract']['policy']
+policy['start_delay_ms'] = 32767
+try:
+    reviewed.render(project, native_config=config)
+except reviewed.HaiwellQualificationError as exc:
+    assert 'start delay needs current-scan elapsed time' in str(exc), str(exc)
+else:
+    raise AssertionError('Public renderer accepted a timed policy')
+
+binding = dict(schema='haiwell-offline-start-delay-v1', elapsed_ms_input='V10', elapsed_ms_snapshot='V11',
+               instances={'Belt': dict(eligible_bit='M150', remaining_ms_word='V12')})
+files = reviewed._render_offline_start_delay(project, native_config=config, offline_timing=binding)
+assert set(files) == {'offline-start-delay.gpc', 'offline-start-delay.json'}
+meta = json.loads(files['offline-start-delay.json'])
+assert meta['status'] == 'offline_proof'
+assert meta['compiled'] is meta['engineering_qualified'] is meta['deployment_approved'] is False
+assert meta['native_clock_qualified'] is False
+assert meta['elapsed_ms_range'] == [1, 32767]
+assert meta['requires_coherent_injected_elapsed'] is True
+assert meta['offline_timing'] == binding
+native = reviewed._gpcprog()
+assert Path(native.__file__).parent == Path(reviewed._gpcaddress().__file__).parent == root / 'haiwell-happy'
+reopened = native.read(files['offline-start-delay.gpc'])
+assert reopened['complete'] and reopened['project'] == 'Cabinet'
+main, = reopened['blocks']
+assert main['language'] == 'LD'
+assert main['networks'][0] == ['LD SM0', 'MOV V10, V11']
+assert any('SUB V12, V11, V12' in rung for rung in main['networks'])
+policy['start_delay_ms'] = 32768
+try:
+    reviewed._render_offline_start_delay(project, native_config=config, offline_timing=binding)
+except reviewed.HaiwellQualificationError as exc:
+    assert 'signed word limit 32767 ms' in str(exc), str(exc)
+else:
+    raise AssertionError('Private offline renderer accepted a delay outside the signed-word limit')
 '''
 
 
@@ -152,14 +203,15 @@ def test_installed_reviewed_haiwell_zip_pair(tmp_path, seeds):
 
     payload = _clear_untimed_payload()
 
-    def render(*args):
-        proc = subprocess.run([sys.executable, '-I', '-c', _RENDER, *args], cwd=installed,
+    def render(script, *args):
+        proc = subprocess.run([sys.executable, '-I', '-c', script, *args], cwd=installed,
                               text=True, input=payload, capture_output=True, timeout=15)
         assert proc.returncode == 0, proc.stderr
 
-    render()
+    render(_RENDER)
+    render(_TIMER)
     (installed / 'haiwell-happy' / 'gpcaddress.py').unlink()
-    render('missing')
+    render(_RENDER, 'missing')
 
 
 _LOADER = """
