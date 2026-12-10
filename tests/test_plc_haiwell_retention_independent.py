@@ -161,13 +161,16 @@ def _retention_model(*instances):
     project, config = _project(*instances)
     bindings = {
         inst['name']: dict(retained_fault_input=f'V{40 + 2*i}',
-                           retained_fault_snapshot=f'V{41 + 2*i}', fault_state_bit=f'M{180 + i}')
+                           retained_fault_snapshot=f'V{41 + 2*i}', fault_state_bit=f'M{180 + i}',
+                           restore_pending_bit=f'M{190 + i}')
         for i, inst in enumerate(instances)
     }
     retention = dict(schema='sysai.haiwell.offline-retention.v1', instances=bindings)
     timing = _timing(instances)
     if not timing['instances']:
         timing = None
+    elif not any('Feedback' in inst['inputs'] for inst in instances):
+        timing['schema'] = 'haiwell-offline-start-delay-v1'
     files = hh._render_offline_retention(project, native_config=config, offline_retention=retention,
                                          offline_timing=timing)
     assert set(files) == {'offline-retention.json', 'offline-retention.gpc'}
@@ -187,6 +190,7 @@ def _dirty(model, instances, *, old_fault=True):
     for inst in instances:
         memory[bindings[inst['name']]['retained_fault_snapshot']] = 0x8000
         memory[bindings[inst['name']]['fault_state_bit']] = old_fault
+        memory[bindings[inst['name']]['restore_pending_bit']] = True
         memory[config['addresses'][inst['results']['DriveCommand']]] = True
         memory[config['addresses'][inst['results']['FaultLatched']]] = old_fault
         if timing:
@@ -194,7 +198,7 @@ def _dirty(model, instances, *, old_fault=True):
                 memory[addr] = 1 if addr.startswith('V') else True
 
 
-def _scan_retention(model, instances, rows, seeds, *, sm2=False):
+def _scan_retention(model, instances, rows, seeds, *, sm2=False, pending=False):
     networks, memory, config, bindings, timing = model
     restart = rows[0][0]['restart'] != 'none'
     prior_samples = []
@@ -208,7 +212,9 @@ def _scan_retention(model, instances, rows, seeds, *, sm2=False):
         binding = bindings[inst['name']]
         assert memory[binding['retained_fault_input']] == seed, 'source must remain read-only'
         assert memory[binding['retained_fault_snapshot']] == (seed if restart else prior)
-        if timing and (sm2 or restart):
+        blocked = pending if isinstance(pending, bool) else inst['name'] in pending
+        assert memory[binding['restore_pending_bit']] is blocked, inst['name']
+        if timing and (sm2 or restart or blocked):
             for key, addr in timing['instances'].get(inst['name'], {}).items():
                 if key.endswith('_word'):
                     assert memory[addr] == 0, (inst['name'], key)
@@ -273,25 +279,26 @@ def test_decoded_fault_reset_and_restart_policy_are_instance_local():
 
 
 @pytest.mark.parametrize('word', (2, 0x7fff, 0x8000, 0xffff))
+@pytest.mark.parametrize('restart', ('warm', 'cold'))
 @pytest.mark.parametrize('sm2', (False, True), ids=('already-armed', 'new-run'))
-def test_invalid_restore_disarms_until_valid_explicit_retry(word, sm2):
+def test_invalid_restore_disarms_until_valid_explicit_retry(word, restart, sm2):
     inst = _instance_for('retain', 'clear', timed=True)
     model = _retention_model(inst)
     _dirty(model, [inst])
 
-    def step(seed=0, *, first=False, **kw):
-        _scan_retention(model, [inst], [_row(feedback=False, **kw)], [seed], sm2=first)
+    def step(seed=0, *, first=False, pending=False, **kw):
+        _scan_retention(model, [inst], [_row(feedback=False, **kw)], [seed], sm2=first, pending=pending)
 
     if not sm2:
         step(restart='cold', first=True)
         step(manual=True)
         step(drive=True, duration_ms=7)
-    step(word, first=sm2, restart='warm', alarm=True, reset=True, manual=True)
-    step(alarm=True, reset=True, manual=True)
-    step(alarm=True)
-    step(alarm=True, reset=True)
-    step(alarm=True, manual=True)
-    step(restart='warm', manual=True)
+    step(word, first=sm2, restart=restart, pending=True, reset=True, manual=True)
+    step(pending=True, reset=True, manual=True)
+    step(pending=True)
+    step(pending=True, reset=True)
+    step(pending=True, manual=True)
+    step(restart=restart, manual=True)
     step(manual=True)
     step()
     step(manual=True)
@@ -303,7 +310,7 @@ def test_physical_trip_while_restore_pending_survives_false_retain_retry():
     model = _retention_model(inst)
     _dirty(model, [inst], old_fault=False)
     rows = [
-        (_row(alarm=True, restart='warm'), 2),
+        (_row(restart='warm'), 2),
         (_row(alarm=True, fault=True, reset=True), 0),  # real fault, not the restore diagnostic
         (_row(alarm=True), 0),  # the trip is no longer standing at retry
         (_row(alarm=True, restart='warm', reset=True, manual=True), 0),
@@ -314,7 +321,7 @@ def test_physical_trip_while_restore_pending_survives_false_retain_retry():
         (_row(True, manual=True), 0),
     ]
     for i, (row, seed) in enumerate(rows):
-        _scan_retention(model, [inst], [row], [seed], sm2=i == 0)
+        _scan_retention(model, [inst], [row], [seed], sm2=i == 0, pending=i < 3)
 
 
 def test_sm2_without_explicit_restart_cannot_use_dirty_run_or_restore_snapshot():
@@ -331,4 +338,83 @@ def test_sm2_without_explicit_restart_cannot_use_dirty_run_or_restore_snapshot()
         (_row(True, manual=True), 1),
     ]
     for i, (row, seed) in enumerate(rows):
+        _scan_retention(model, [inst], [row], [seed], sm2=i == 0, pending=i < 3)
+
+
+@pytest.mark.parametrize('retry', ('warm', 'cold'))
+def test_bad_later_restore_preserves_known_trip_until_valid_retry_policy(retry):
+    inst = _instance_for('retain', 'clear')
+    model = _retention_model(inst)
+    _dirty(model, [inst])
+    should_retain = retry == 'warm'
+    rows = [
+        (_row(restart='cold'), 0),
+        (_row(alarm=True, fault=True), 0),
+        (_row(alarm=True, restart='warm'), 0xffff),
+        (_row(alarm=True, reset=True), 0),
+        (_row(alarm=True), 0),
+        (_row(alarm=should_retain, restart=retry, manual=True), 0),
+        (_row(alarm=should_retain, manual=True), 0),
+        (_row(reset=True), 0),
+        (_row(), 0),
+        (_row(True, manual=True), 0),
+    ]
+    for i, (row, seed) in enumerate(rows):
+        _scan_retention(model, [inst], [row], [seed], sm2=i == 0, pending=2 <= i < 5)
+
+
+def test_each_consecutive_restart_uses_its_own_explicit_snapshot():
+    inst = _instance_for('retain', 'clear')
+    model = _retention_model(inst)
+    _dirty(model, [inst], old_fault=False)
+    rows = [
+        (_row(alarm=True, restart='warm', manual=True), 1),
+        (_row(restart='cold', manual=True), 1),
+        (_row(restart='warm', manual=True, reset=True), 0),
+        (_row(manual=True, reset=True), 1),
+        (_row(), 0),
+        (_row(reset=True), 1),
+        (_row(), 1),
+        (_row(True, manual=True), 1),
+    ]
+    for i, (row, seed) in enumerate(rows):
         _scan_retention(model, [inst], [row], [seed], sm2=i == 0)
+
+
+def test_invalid_restore_is_instance_local_with_a_valid_neighbor():
+    lift = _instance_for('retain', 'clear')
+    feed = _instance_for('clear', 'retain', name='Feed')
+    instances = [lift, feed]
+    model = _retention_model(*instances)
+    _dirty(model, instances)
+    rows = [
+        ([_row(restart='cold'), _row(restart='cold')], [0, 2]),
+        ([_row(True, manual=True), _row(manual=True)], [1, 0]),
+        ([_row(True), _row()], [1, 0]),
+        ([_row(True), _row(manual=True)], [1, 0]),
+        ([_row(restart='warm'), _row(restart='warm', manual=True)], [0, 0]),
+        ([_row(True, manual=True), _row(manual=True)], [1, 1]),
+        ([_row(True), _row()], [1, 1]),
+        ([_row(True), _row(True, manual=True)], [1, 1]),
+    ]
+    for i, (images, seeds) in enumerate(rows):
+        _scan_retention(model, instances, images, seeds, sm2=i == 0,
+                        pending={'Feed'} if i < 4 else set())
+
+
+def test_decoded_retention_composes_with_delay_only_schema():
+    inst = _instance_for('retain', 'clear')
+    inst['contract']['policy']['start_delay_ms'] = 7
+    rows = [
+        _row(restart='cold'),
+        _row(manual=True),
+        _row(duration_ms=6),
+        _row(restart='warm', manual=True, duration_ms=1),
+        _row(manual=True, duration_ms=99),
+        _row(),
+        _row(manual=True),
+        _row(duration_ms=6),
+        _row(True, duration_ms=1),
+    ]
+    _check_reference(inst, rows)
+    _replay_retention(inst, rows, [0] * len(rows))
