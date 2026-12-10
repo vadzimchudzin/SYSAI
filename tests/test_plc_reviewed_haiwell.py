@@ -201,3 +201,35 @@ def test_shared_binding_rules_are_enforced_for_native_render():
     inst['inputs']['Restart'] = 'OperatingMode'
     with pytest.raises(gen.DraftError, match='Mode and Restart require separate symbols'):
         hh.render(project, native_config=config)
+
+
+def test_native_binding_uses_written_s1_and_rejects_expansion_alignment_holes(monkeypatch):
+    project, config = _configured()
+    config['modules'] = ['H64XDT']
+    config['addresses'].update(BeltLocal='X8', BeltDrive='Y8')
+    native = hh._gpcprog()
+    address_tools = hh._gpcaddress()
+    actual_build_s1 = native.gpchw.build_s1
+    actual_reservations = address_tools.AddressReservations
+    encoded, reserved = [], []
+
+    def build_s1(rows):
+        s1 = actual_build_s1(rows)
+        encoded.append(s1)
+        return s1
+
+    def reservations(native_arg, s1):
+        assert native_arg is native and s1 is encoded[-1]
+        reserved.append(s1)
+        return actual_reservations(native_arg, s1)
+
+    monkeypatch.setattr(native.gpchw, 'build_s1', build_s1)
+    monkeypatch.setattr(address_tools, 'AddressReservations', reservations)
+    files = hh.render(project, native_config=config)
+    assert native.gpc.loads(files['Cabinet/Main.gpc']).section('hardware') == reserved[0]
+    assert len(reserved) == 1
+    for symbol, point in [('BeltLocal', 'X6'), ('BeltDrive', 'Y7')]:
+        addresses = config['addresses'] | {symbol: point}
+        with pytest.raises(gen.DraftError, match=f'{symbol}: {point} is not a configured physical channel'):
+            hh.render(project, native_config=config | {'addresses': addresses})
+    assert len(reserved) == 3

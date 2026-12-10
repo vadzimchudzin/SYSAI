@@ -36,16 +36,25 @@ def validate_policy(contract):
 SCRATCH_BITS_PER_INSTANCE = 10
 
 
-@lru_cache(maxsize=1)
-def _gpcprog():
-    path = Path(__file__).resolve().parent.parent / 'haiwell-happy' / 'gpcprog.py'
-    spec = spec_from_file_location('_sysai_reviewed_haiwell_gpcprog', path)
+def _load_native(name):
+    path = Path(__file__).resolve().parent.parent / 'haiwell-happy' / f'{name}.py'
+    spec = spec_from_file_location(f'_sysai_reviewed_haiwell_{name}', path)
     module = module_from_spec(spec)
     try:
         spec.loader.exec_module(module)
     except (ImportError, OSError) as exc:
         raise HaiwellQualificationError('Native Haiwell GPC tooling is unavailable') from exc
     return module
+
+
+@lru_cache(maxsize=1)
+def _gpcprog():
+    return _load_native('gpcprog')
+
+
+@lru_cache(maxsize=1)
+def _gpcaddress():
+    return _load_native('gpcaddress')
 
 
 def _check_target(target, language):
@@ -76,35 +85,24 @@ def _hardware(native, cpu, modules):
     return s1, planned
 
 
-def _address_map(native, ir, config, planned):
+def _address_map(native, ir, config, s1):
     addresses, scratch = config['addresses'], config['scratch_bits']
     symbols = ir['inputs'].keys() | ir['outputs'].keys()
     if type(addresses) is not dict or addresses.keys() != symbols:
         raise gen.DraftError('Haiwell addresses must cover every validated input and output symbol exactly')
     if type(scratch) is not list or len(scratch) != SCRATCH_BITS_PER_INSTANCE * len(ir['audit']):
         raise gen.DraftError(f'Haiwell scratch_bits requires {SCRATCH_BITS_PER_INSTANCE} M bits per instance')
-    owned = set()
-    def claim(label, address, areas):
-        if type(address) is not str or not re.fullmatch(f'[{areas}](0|[1-9][0-9]{{0,4}})', address):
-            raise gen.DraftError(f'{label}: expected a canonical Haiwell address in {areas}')
-        area, index = address[0], int(address[1:])
-        try:
-            encoded = native.encode_address(address)
-        except ValueError as exc:
-            raise gen.DraftError(f'{label}: {exc}') from exc
-        if area in 'XY':
-            offset, count = ('first_x', 'di') if area == 'X' else ('first_y', 'do')
-            if not any(row[offset] <= index < row[offset] + row[count] for row in planned):
-                raise gen.DraftError(f'{label}: {address} is not a configured physical channel')
-        if encoded in owned:
-            raise gen.DraftError(f'{label}: overlapping Haiwell allocation {address}')
-        owned.add(encoded)
-    for access, fields in [('input', ir['inputs']), ('output', ir['outputs'])]:
-        for symbol, typ in fields.items():
-            areas = 'V' if typ == 'USINT' else ('XM' if access == 'input' else 'YM')
-            claim(symbol, addresses[symbol], areas)
-    for index, address in enumerate(scratch):
-        claim(f'scratch_bits[{index}]', address, 'M')
+    address_tools = _gpcaddress()
+    try:
+        reservations = address_tools.AddressReservations(native, s1)
+        for access, fields in [('input', ir['inputs']), ('output', ir['outputs'])]:
+            for symbol, typ in fields.items():
+                areas = 'V' if typ == 'USINT' else ('XM' if access == 'input' else 'YM')
+                reservations.claim(symbol, addresses[symbol], areas=areas)
+        for index, address in enumerate(scratch):
+            reservations.claim(f'scratch_bits[{index}]', address, areas='M')
+    except address_tools.AddressError as exc:
+        raise gen.DraftError(str(exc)) from exc
     return addresses, scratch
 
 
@@ -151,7 +149,7 @@ def render(project, *, reviewed_running_permits=(), native_config=None):
     config = gen._object(native_config, 'cpu', 'modules', 'addresses', 'scratch_bits')
     native = _gpcprog()
     s1, planned = _hardware(native, config['cpu'], config['modules'])
-    addresses, scratch = _address_map(native, ir, config, planned)
+    addresses, scratch = _address_map(native, ir, config, s1)
     (program, _, calls), = ir['programs']
     if len(program) > 60:
         raise gen.DraftError('Haiwell main LD block name must be at most 60 characters')
