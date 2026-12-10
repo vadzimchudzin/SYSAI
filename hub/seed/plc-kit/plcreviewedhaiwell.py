@@ -26,7 +26,7 @@ def validate_policy(contract):
     _validate_policy(contract, offline_start_delay=False)
 
 
-def _validate_policy(contract, *, offline_start_delay, offline_feedback=False):
+def _validate_policy(contract, *, offline_start_delay, offline_feedback=False, offline_retention=False):
     feedback = gen._validate_policy(contract, gen._validator(), 'Haiwell Happy LD')
     policy = contract['policy']
     gaps = []
@@ -38,7 +38,7 @@ def _validate_policy(contract, *, offline_start_delay, offline_feedback=False):
         gaps.append('feedback timeout needs current-scan elapsed time with stop/fault/permit priority')
     if feedback and offline_feedback and policy['feedback_timeout_ms'] > _MAX_OFFLINE_MS:
         gaps.append(f'offline feedback timeout exceeds signed word limit {_MAX_OFFLINE_MS} ms')
-    if policy['warm_fault'] == 'retain' or policy['cold_fault'] == 'retain':
+    if not offline_retention and 'retain' in (policy['warm_fault'], policy['cold_fault']):
         gaps.append('retained fault storage before the first logical restart scan is unqualified')
     if gaps:
         raise HaiwellQualificationError('Reviewed Haiwell LD: ' + '; '.join(gaps))
@@ -48,6 +48,9 @@ SCRATCH_BITS_PER_INSTANCE = 11
 _MAX_OFFLINE_MS = 32767
 _OFFLINE_TIMING_SCHEMA = 'haiwell-offline-start-delay-v1'
 _OFFLINE_FEEDBACK_SCHEMA = 'sysai.haiwell.offline-feedback.v1'
+_OFFLINE_RETENTION_SCHEMA = 'sysai.haiwell.offline-retention.v1'
+_RETENTION_BINDINGS = {'retained_fault_input': 'V', 'retained_fault_snapshot': 'V',
+                       'fault_state_bit': 'M', 'restore_pending_bit': 'M'}
 _DELAY_BINDINGS = {'eligible_bit': 'M', 'remaining_ms_word': 'V'}
 _FEEDBACK_BINDINGS = {'monitor_bit': 'M', 'feedback_remaining_ms_word': 'V'}
 
@@ -101,7 +104,7 @@ def _hardware(native, cpu, modules):
     return s1, planned
 
 
-def _address_map(native, ir, config, s1, offline_timing=None):
+def _address_map(native, ir, config, s1, offline_timing=None, offline_retention=None):
     addresses, scratch = config['addresses'], config['scratch_bits']
     symbols = ir['inputs'].keys() | ir['outputs'].keys()
     if type(addresses) is not dict or addresses.keys() != symbols:
@@ -124,6 +127,10 @@ def _address_map(native, ir, config, s1, offline_timing=None):
                 for key, area in (_DELAY_BINDINGS | _FEEDBACK_BINDINGS).items():
                     if key in binding:
                         reservations.claim(f'{instance}.{key}', binding[key], areas=area)
+        if offline_retention is not None:
+            for instance, binding in offline_retention['instances'].items():
+                for key, area in _RETENTION_BINDINGS.items():
+                    reservations.claim(f'{instance}.{key}', binding[key], areas=area)
     except address_tools.AddressError as exc:
         raise gen.DraftError(str(exc)) from exc
     return addresses, scratch
@@ -193,7 +200,40 @@ def _render_offline_feedback(project, *, native_config, offline_timing):
                    offline_timing=offline_timing, offline_feedback=True)
 
 
-def _render(project, *, reviewed_running_permits, native_config, offline_timing, offline_feedback=False):
+def _render_offline_retention(project, *, native_config, offline_retention, offline_timing=None):
+    """Prove fault-only restart behavior with an externally supplied snapshot.
+
+    The harness starts each RUN session with SM2, coherent Mode and explicit
+    warm/cold Restart. The pre-restart fault word is 0 for no fault/history or
+    1 for a fault, supplied freshly by the caller for every explicit handoff.
+    Invalid mode does not consume the word. Ordinary scans ignore it. Inputs
+    must be stable throughout the image; plausible stale words cannot be
+    detected. Never write owned snapshot, scratch, latch, pending or outputs.
+    Failed handoff disarms until a valid explicit restart, even for a clear
+    policy. Pending is separate from fault. A retain handoff merges the
+    injected latch with known fault evidence from the current session; only a
+    valid clear restart or ordinary armed reset can clear that evidence.
+    SM2 starts a new session, ignoring old state; if prior session evidence
+    must survive, the caller is responsible for its inclusion in the handoff.
+    No persistence producer, RUN classification or vendor behavior is proved.
+    Optional timing uses the existing offline injection contracts unchanged.
+    """
+    gen._object(offline_retention, 'schema', 'instances')
+    if offline_retention['schema'] != _OFFLINE_RETENTION_SCHEMA:
+        raise gen.DraftError('Expected Haiwell offline retention binding schema')
+    feedback = False
+    if offline_timing is not None:
+        gen._object(offline_timing, 'schema', 'elapsed_ms_input', 'elapsed_ms_snapshot', 'instances')
+        feedback = offline_timing['schema'] == _OFFLINE_FEEDBACK_SCHEMA
+        if not feedback and offline_timing['schema'] != _OFFLINE_TIMING_SCHEMA:
+            raise gen.DraftError('Expected Haiwell offline start-delay or feedback binding schema')
+    return _render(project, reviewed_running_permits=(), native_config=native_config,
+                   offline_timing=offline_timing, offline_feedback=feedback,
+                   offline_retention=offline_retention)
+
+
+def _render(project, *, reviewed_running_permits, native_config, offline_timing, offline_feedback=False,
+            offline_retention=None):
     gen._object(project, 'controllers')
     controllers = gen._sequence(project['controllers'])
     if len(controllers) != 1:
@@ -211,7 +251,7 @@ def _render(project, *, reviewed_running_permits, native_config, offline_timing,
     for row in ir['audit']:
         contract = row['contract']
         _validate_policy(contract, offline_start_delay=offline_timing is not None,
-                         offline_feedback=offline_feedback)
+                         offline_feedback=offline_feedback, offline_retention=offline_retention is not None)
         fields = dict(_DELAY_BINDINGS) if contract['policy']['start_delay_ms'] else {}
         if contract['profile'] == 'single_drive_feedback':
             has_feedback = True
@@ -227,12 +267,18 @@ def _render(project, *, reviewed_running_permits, native_config, offline_timing,
             raise gen.DraftError(f'Offline timing instances must cover exactly the {scope}')
         for name, fields in expected_bindings.items():
             gen._object(bindings[name], *fields)
+    if offline_retention is not None:
+        bindings = offline_retention['instances']
+        if type(bindings) is not dict or bindings.keys() != {row['name'] for row in ir['audit']}:
+            raise gen.DraftError('Offline retention instances must cover every drive exactly')
+        for binding in bindings.values():
+            gen._object(binding, *_RETENTION_BINDINGS)
     if native_config is None:
         raise HaiwellQualificationError('Reviewed Haiwell LD requires exact native binding and hardware configuration')
     config = gen._object(native_config, 'cpu', 'modules', 'addresses', 'scratch_bits')
     native = _gpcprog()
     s1, planned = _hardware(native, config['cpu'], config['modules'])
-    addresses, scratch = _address_map(native, ir, config, s1, offline_timing)
+    addresses, scratch = _address_map(native, ir, config, s1, offline_timing, offline_retention)
     (program, _, calls), = ir['programs']
     if len(program) > 60:
         raise gen.DraftError('Haiwell main LD block name must be at most 60 characters')
@@ -241,6 +287,14 @@ def _render(project, *, reviewed_running_permits, native_config, offline_timing,
     if offline_timing is not None:
         elapsed = offline_timing['elapsed_ms_snapshot']
         networks.append(['LD SM0', f'MOV {offline_timing["elapsed_ms_input"]}, {elapsed}'])
+    if offline_retention is not None:
+        # Capture every pre-restart value before any instance reads its state.
+        for (_, name, _, args, _, _) in calls:
+            restart = addresses[args['Restart'][1].split('.', 1)[1]]
+            mode = addresses[args['Mode'][1].split('.', 1)[1]]
+            binding = offline_retention['instances'][name]
+            networks.append([*_explicit_restart(restart), *_valid_mode(mode), 'ANDB',
+                             f'MOV {binding["retained_fault_input"]}, {binding["retained_fault_snapshot"]}'])
     for i, ((kind, name, _, args, _, outputs), row) in enumerate(zip(calls, ir['audit'], strict=True)):
         assert kind == 'call' and name == row['name']
         first = i * SCRATCH_BITS_PER_INSTANCE
@@ -260,17 +314,24 @@ def _render(project, *, reviewed_running_permits, native_config, offline_timing,
         timing = dict(kind='untimed_scan', requested_period_ms=task['period_ms'],
                       requested_priority=task['priority'], schedule_programmed=False)
         timeout = row['contract']['policy']['feedback_timeout_ms']
+        retention = None
+        if offline_retention is not None:
+            policy = row['contract']['policy']
+            retention = (offline_retention['instances'][name], policy['warm_fault'], policy['cold_fault'])
         if delay or timeout:
             binding = offline_timing['instances'][name]
             countdown = (delay, elapsed, binding) if delay else None
             monitor = (timeout, elapsed, binding) if timeout else None
-            networks.extend(_clear_networks(pins, state_bits, countdown=countdown, monitor=monitor))
+            networks.extend(_clear_networks(pins, state_bits, countdown=countdown, monitor=monitor,
+                                            retention=retention))
             timing.update(kind='offline_injected_feedback' if timeout else 'offline_injected_start_delay',
                           **binding)
             if delay:
                 timing.update(delay_ms=delay)
             if timeout:
                 timing.update(feedback_timeout_ms=timeout)
+        elif retention is not None:
+            networks.extend(_clear_networks(pins, state_bits, retention=retention))
         else:
             networks.extend(_clear_untimed_networks(pins, state_bits))
         audit.append(row | {'native_scratch_bits': scratch[first:first + SCRATCH_BITS_PER_INSTANCE],
@@ -287,6 +348,25 @@ def _render(project, *, reviewed_running_permits, native_config, offline_timing,
             blocks[0]['name'] != program or blocks[0]['kind'] != 'main' or blocks[0]['language'] != 'LD' or
             blocks[0]['networks'] != expected or reopened['modules'] != native.gpchw.modules(s1)):
         raise HaiwellQualificationError('Native Haiwell GPC readback did not preserve the reviewed program and hardware')
+    if offline_retention is not None:
+        manifest = dict(status='offline_proof', compiled=False, engineering_qualified=False,
+                        deployment_approved=False, native_clock_qualified=False,
+                        native_retention_qualified=False, native_config=config,
+                        offline_retention=offline_retention, instances=audit,
+                        restart_input=dict(codes=dict(none=0, warm=1, cold=2),
+                            initial_image_requires_explicit_restart=True,
+                            sm2_invalidates_prior_arming=True, vendor_detection=False),
+                        requires_coherent_restart_image=True, retained_fault_word_range=[0, 1],
+                        retained_fault_source='externally_injected_pre_restart_latch',
+                        invalid_restore='pending_without_fabricating_fault_and_require_valid_explicit_restart',
+                        pending_evidence='preserve_known_fault_and_current_physical_fault_within_run_session',
+                        retain_merge='snapshot_or_known_session_fault',
+                        session_boundary='SM2_discards_prior_scratch_authority',
+                        valid_looking_stale_snapshot_detectable=False)
+        if offline_timing is not None:
+            manifest.update(offline_timing=offline_timing, elapsed_ms_range=[1, _MAX_OFFLINE_MS],
+                            requires_coherent_injected_elapsed=True)
+        return {'offline-retention.gpc': program_bytes, 'offline-retention.json': gen._json(manifest)}
     if offline_timing is not None:
         # Deliberately not the package/project naming consumed by the public route.
         stem = 'offline-feedback' if offline_feedback else 'offline-start-delay'
@@ -333,7 +413,15 @@ def _clear_untimed_networks(pins, scratch):
     return _clear_networks(pins, scratch)
 
 
-def _clear_networks(pins, scratch, *, countdown=None, monitor=None):
+def _explicit_restart(restart):
+    return [f'LD= {restart}, K1', f'OR= {restart}, K2']
+
+
+def _valid_mode(mode):
+    return [f'LD= {mode}, K0', f'OR= {mode}, K1', f'OR= {mode}, K2']
+
+
+def _clear_networks(pins, scratch, *, countdown=None, monitor=None, retention=None):
     mode, restart = pins['Mode'], pins['Restart']
     manual, auto = pins['ManualStart'], pins['AutoStart']
     reset, stop, permit = pins['Reset'], pins['StopAsserted'], pins['Permitted']
@@ -343,14 +431,28 @@ def _clear_networks(pins, scratch, *, countdown=None, monitor=None):
         return f"{op}{'I' if negate ^ invert else ''} {addr}"
 
     pmode, amode, pmanual, pauto, preset, pready, old_fault, armed = scratch
-    networks = [
-        # Discard stale arming on entry to RUN. A valid explicit restart
-        # can arm on this scan, but the drive rung still requires restart=0.
-        [f'LD= {restart}, K1', f'OR= {restart}, K2',
-         f'LD= {mode}, K0', f'OR= {mode}, K1', f'OR= {mode}, K2', 'ANDB',
-         'LDI SM2', f'AND {armed}', 'ORB', f'OUT {armed}'],
-        [f'LD {fault}', f'OUT {old_fault}'],
-    ]
+    if retention is None:
+        networks = [
+            # Discard stale arming on entry to RUN. A valid explicit restart
+            # can arm on this scan, but the drive rung still requires restart=0.
+            [f'LD= {restart}, K1', f'OR= {restart}, K2',
+             f'LD= {mode}, K0', f'OR= {mode}, K1', f'OR= {mode}, K2', 'ANDB',
+             'LDI SM2', f'AND {armed}', 'ORB', f'OUT {armed}'],
+            [f'LD {fault}', f'OUT {old_fault}'],
+        ]
+    else:
+        binding, warm, cold = retention
+        snapshot, owned_fault = binding['retained_fault_snapshot'], binding['fault_state_bit']
+        pending = binding['restore_pending_bit']
+        networks = [
+            [*_explicit_restart(restart), *_valid_mode(mode), 'ANDB',
+             f'LD= {snapshot}, K0', f'OR= {snapshot}, K1', 'ANDB',
+             f'LDI SM2', f'AND= {restart}, K0', f'AND {armed}', 'ORB', f'OUT {armed}'],
+            [f'LDI {armed}', f'OUT {pending}'],
+            # Same-session evidence is trustworthy even while unarmed. SM2
+            # invalidates scratch authority before any result can use it.
+            ['LDI SM2', f'AND {owned_fault}', f'OUT {old_fault}'],
+        ]
     stable = [f'LD= {mode}, K1', f'AND {pmode}', f'LD= {mode}, K2', f'AND {amode}', 'ORB',
               f'AND= {restart}, K0', f'AND {armed}', f'ANDI {stop}', f'AND {permit}']
     fault_now = [f'LD {physical}']
@@ -369,9 +471,25 @@ def _clear_networks(pins, scratch, *, countdown=None, monitor=None):
         ])
         fault_now += [f'LD {enabled}', f'AND>= {elapsed}, {missing}', 'ORB']
     # Physical and feedback faults win over both restart clearing and reset.
-    networks.append([*fault_now, f'LD {old_fault}', f'AND<> {restart}, K1', f'AND<> {restart}, K2',
-                     contact('LD', reset, True), f'OR {preset}', f'OR<> {restart}, K0', 'ANDB', 'ORB',
-                     f'OUT {fault}'])
+    if retention is None:
+        networks.append([*fault_now, f'LD {old_fault}', f'AND<> {restart}, K1', f'AND<> {restart}, K2',
+                         contact('LD', reset, True), f'OR {preset}', f'OR<> {restart}, K0', 'ANDB', 'ORB',
+                         f'OUT {fault}'])
+    else:
+        # Physical evidence is independent of handoff validity. Invalid
+        # handoffs leave all known evidence intact without fabricating any.
+        latch = [*fault_now]
+        for code, policy in ((1, warm), (2, cold)):
+            if policy == 'retain':
+                latch.extend([f'LD= {snapshot}, K1', f'OR {old_fault}',
+                              f'AND= {restart}, K{code}', f'AND {armed}', 'ORB'])
+        # While pending, preserve old evidence on any image. In an armed
+        # ordinary scan, only a rising reset can clear it. An armed explicit
+        # clear deliberately drops old evidence while still honoring physical.
+        latch.extend([contact('LD', reset, True), f'OR {preset}', f'AND= {restart}, K0',
+                      f'OR {pending}', f'AND {old_fault}', 'ORB', f'OUT {owned_fault}'])
+        networks.extend([latch, [f'LD {owned_fault}', f'OUT {fault}']])
+        fault = owned_fault
     if monitor is not None:
         networks.extend([
             # No signed wrap: subtraction runs only for 0 < elapsed < missing.
