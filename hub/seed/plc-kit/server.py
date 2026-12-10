@@ -973,6 +973,22 @@ def _picked_of_folder(src_dir: str) -> dict:
     return _picked(base, unit)
 
 
+def _reject_offline_haiwell_build(src_dir):
+    """An offline Haiwell draft is not a Machine Expert source folder."""
+    meta_path = os.path.join(src_dir, "project.json")
+    if not os.path.isfile(meta_path):
+        return
+    try:
+        with open(meta_path, encoding="utf-8-sig") as stream:
+            meta = json.load(stream)
+    except ValueError:
+        return  # The existing source loader reports malformed metadata.
+    if (isinstance(meta, dict) and meta.get("artifact_kind") == "haiwell_native_ld_draft"
+            and meta.get("status") == "offline_reviewed_draft"):
+        raise plcme.PlcError("Offline-черновик Haiwell Happy нельзя собрать или экспортировать "
+                             "как проект Machine Expert. Файл не записан.")
+
+
 def _reviewed_build_language(src_dir, source):
     meta_path = os.path.join(src_dir, "project.json")
     if not os.path.isfile(meta_path):
@@ -1364,6 +1380,7 @@ def _call(name, args):
             result = plcmechanisms.save_draft(args["plan"], args["out_file"])
             return _text(_json(result), result["status"] == "blocked", result)
         if name == "plc_build":
+            _reject_offline_haiwell_build(args["src_dir"])
             p = plcbuild.load_dir(args["src_dir"])
             issues = p.check()
             errors = [i for i in issues if i["level"] == "error"]
@@ -1746,6 +1763,7 @@ def _call(name, args):
                              True, {"format": fmt["id"], "ready": False, "note": fmt["note"], "written": False})
             name = "plc_project_build"      # me: тот же сборщик, что и раньше
         if name == "plc_project_build":
+            _reject_offline_haiwell_build(args["src_dir"])
             p = plcbuild.load_dir(args["src_dir"])
             io_map = plcgen.load_io_map(args["src_dir"])
             reviewed_language = _reviewed_build_language(args["src_dir"], p)
