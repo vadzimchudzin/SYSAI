@@ -123,6 +123,30 @@ def test_draft_isolated_output_without_approval_or_overwrite(command, tmp_path):
     assert before == {p.relative_to(dest).as_posix(): p.read_bytes() for p in dest.rglob('*') if p.is_file()}
 
 
+def test_offline_draft_cannot_write_into_managed_project(command, tmp_path):
+    managed = tmp_path / 'managed'
+    drawing = managed / '_work/drawing'
+    drawing.mkdir(parents=True)
+    (drawing / 'scheme.json').write_text(json.dumps(dict(version=2, scope='materials', sources=[],
+                                                        files=[], errors=[])), encoding='utf-8')
+    [started] = _rpc(command, tmp_path, _call('plc_intake_start', project_dir=str(managed)))
+    assert started['structuredContent']['status'] == 'needs_clarification', started
+    marker = managed / '_work/drawing/plc-intake.json'
+    before = marker.read_bytes()
+    project = dict(controllers=[_controller('CabinetA', _instance('Belt'))])
+    dest = managed / '_work' / 'nested' / 'draft'
+    dest.parent.mkdir()
+    offline = tmp_path / 'offline'
+    denied, allowed = _rpc(command, tmp_path, _call(DRAFT, project=project, out_dir=str(dest)),
+                           _call(DRAFT, project=project, out_dir=str(offline)))
+    assert denied['isError'], denied
+    assert 'plc_generate' in denied['content'][0]['text']
+    assert not list(dest.parent.iterdir())
+    assert marker.read_bytes() == before
+    assert not allowed['structuredContent']['deployment_approved']
+    assert (offline / 'CabinetA/Programs/Main.st').is_file()
+
+
 def test_opt_in_plan_review_and_explicit_candidate_generation(command, tmp_path):
     from test_hub_seed_plc_contract_plan import fixture
     from app.net import hub, hub_bundles

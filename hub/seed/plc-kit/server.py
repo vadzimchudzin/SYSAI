@@ -1316,6 +1316,12 @@ def _call(name, args):
         return _call_intake(name, args)
     if name in (plccontracttools.VALIDATE, plccontracttools.TRACE, plccontracttools.DRAFT,
                 plccontracttools.PLAN_REVIEW):
+        if name == plccontracttools.DRAFT:
+            dest = args.get("out_dir")
+            if isinstance(dest, str) and "\0" not in dest and os.path.isabs(dest) and _spec_roots(None, dest):
+                return _text("Offline contract drafts cannot be written inside a managed PLC project. "
+                             "Choose an offline folder outside the project, or use plc_generate with "
+                             "the current reviewed project specification.", True)
         text, error, data = plccontracttools.call(name, args)
         return _text(text if data is None else f"{text}\n{_json(data)}", error, data)
     said = _missing(name, args)
