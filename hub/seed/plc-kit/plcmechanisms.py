@@ -137,7 +137,7 @@ def _address(value):
     return area, range(start, start + size)
 
 
-def review(plan, *, api=None):
+def review(plan, *, api=None, generation_controller=None):
     project_id = plan.get('project_id') if isinstance(plan, dict) else None
     module, catalog = _api(project_id=project_id) if api is None else api
     try:
@@ -392,6 +392,9 @@ def review(plan, *, api=None):
                 ready.append(target)
     if any(indegree.values()):
         issue('route_cycle', plan['project_id'], 'Route graph contains a cycle.')
+
+    if generation_controller is not None:
+        issues.extend(local_dependency_issues(plan, generation_controller))
 
     pins = Counter(tuple(row['pin'][k] for k in ('family', 'variant', 'revision')) for row in details)
     summary = [dict(family=f, variant=v, revision=r, instances=count)
