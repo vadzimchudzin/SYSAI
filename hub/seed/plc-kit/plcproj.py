@@ -206,6 +206,24 @@ def _verify(back, source) -> list:
         if want and got is not None and got.lower() != want.lower():
             bad.append(f"{x['name']}: в проекте в папке «{got}», а файл лежит в «{want}»" if got else
                        f"{x['name']}: в проекте вне папок, а файл лежит в «{want}»")
+    tasks = {t['name'].lower(): t for t in back.tasks}
+    # A controller-less archive can be used as a source/layout container. The
+    # documented no-task-configuration warning still covers that case.
+    planned_tasks = source.tasks if tasks or back.controller else ()
+    for planned in planned_tasks:
+        name = planned['name']
+        actual = tasks.get(name.lower())
+        if actual is None:
+            bad.append(f'Task {name}: missing from native project')
+            continue
+        kind = planned.get('kind') or 'Cyclic'
+        interval = planned.get('interval')
+        priority = planned.get('priority')
+        if (actual['kind'] != kind or
+                (interval and meproject.MEProject._interval(actual['interval']) != meproject.MEProject._interval(interval)) or
+                (priority not in (None, '') and str(actual['priority']) != str(priority)) or
+                [x.lower() for x in actual['pous']] != [x.lower() for x in planned.get('pous') or []]):
+            bad.append(f'Task {name}: native kind, period, priority, or program order differs from plan')
     return bad
 
 

@@ -98,6 +98,15 @@ def _identifier(value):
     return value
 
 
+def _sample_name(name):
+    stem = 'RunFb_' + name
+    if len(stem) <= 63:
+        return stem
+    from hashlib import sha256
+    suffix = sha256(name.lower().encode('ascii')).hexdigest()[:16]
+    return f'{stem[:46]}_{suffix}'
+
+
 def _object(obj, *keys):
     if type(obj) is not dict or obj.keys() != set(keys):
         raise DraftError(f'Expected exactly these fields: {", ".join(keys)}')
@@ -417,7 +426,7 @@ def _render(project, reviewed_running_permits, adapter_language, emit_body):
                 _check_roles(name, normalized, feedback)
                 if name in producers_used:
                     # Sample the same assertion used by the producer FB once.
-                    sampled = _identifier('RunFb_' + name)
+                    sampled = _sample_name(name)
                     claim(sampled)
                     locals_[sampled] = 'BOOL'
                     calls.append(('sample', sampled, args['Feedback']))

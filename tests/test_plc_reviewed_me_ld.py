@@ -359,3 +359,40 @@ def test_native_network_and_reopened_st_fb_follow_reviewed_scan_policy(tmp_path)
     assert [tuple(row[k] for k in output_keys) for row in actual] == [a + b for a, b in zip(lift_results, belt_results)]
     sample, lift, belt = meldtyped.from_readback(meld.read(body))
     assert _native_frames(back, body, raw, networks=[sample, belt, lift]) != actual  # late producer is observable
+
+
+def test_event_template_cannot_masquerade_as_planned_cyclic_task(tmp_path):
+    _, src, native, _ = _assemble(tmp_path, _begin(), EDGE)
+    task = native.find('MAST', 'task')[0]
+    obj = native.object(task)
+    assert obj['Kindoftask'] == 'Cyclic'
+    obj['Kindoftask'] = 'Event'
+    obj['Event'] = 'Trigger'
+    native.a.store(task.guid + '.object', obj)
+    template = tmp_path / 'event.project'
+    native.save(template)
+    assert plcproj.load(str(template)).tasks[0]['kind'] == 'Event'
+    assert plcproj._read_back(str(template), src)['verify'] == [
+        'Task MAST: native kind, period, priority, or program order differs from plan']
+    destination = tmp_path / 'rejected.project'
+    with pytest.raises(plcproj.ProjectFileError, match='Task MAST: template kind Event differs from planned Cyclic'):
+        plcproj.create(src, str(template), str(destination), io_mode='clear')
+    assert not destination.exists()
+
+
+def test_long_producer_has_deterministic_native_sample_name(tmp_path):
+    project = _begin()
+    long_name = 'Lift' + 'A' * 54
+    other = 'Lift' + 'A' * 53 + 'B'
+    project['controllers'][0]['tasks'][0]['instances'][1]['name'] = long_name
+    edges = [('Belt', long_name, 'enable')]
+    files, _, _, body = _assemble(tmp_path, project, edges)
+    assert files == ld.render(project, reviewed_running_permits=edges)
+    sample, producer, consumer = meldtyped.from_readback(meld.read(body))
+    local = sample['coils'][0]['var']
+    assert len(local) == 63 and local != gen._sample_name(other)
+    assert producer['call'][1]['instance'] == long_name
+    assert ('var', local) in producer['call'][1]['inputs']
+    permit = consumer['call'][1]['inputs'][consumer['call'][1]['pins'].index('Permitted')]
+    assert permit == ('and', [('var', 'ContractInputs.BeltEnable'),
+                              ('and', [('var', f'{long_name}.DriveCommand'), ('var', local)])])

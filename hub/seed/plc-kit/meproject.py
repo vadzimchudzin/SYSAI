@@ -719,14 +719,20 @@ class MEProject:
         items = [M.Obj(T_POUCALL, [('Name', M.F_STRING, None, x), ('Comment', M.F_STRING, None, '')]) for x in names]
         return M.Coll(M.F_HOM_LIST, C_POULIST, (M.F_ARCHIVABLE, None) if items else (M.F_NULL, None), items)
 
-    def set_task(self, name, interval=None, priority=None, pous=None) -> Node:
+    def set_task(self, name, interval=None, priority=None, pous=None, *, kind=None) -> Node:
         """Set the period, the priority and the programs of a task; the task is created if the configuration has none
-        with this name (a cyclic one, laid out as Machine Expert lays it)."""
+        with this name (a cyclic one, laid out as Machine Expert lays it). An explicit kind is a requirement,
+        not a conversion: changing a trigger also requires replacing its vendor-specific parameters."""
         found = self.find(name, 'task')
         if found:
             n = found[0]
             o = self.object(n)
+            if kind and o['Kindoftask'] != kind:
+                raise ProjectError(f"Task {name}: template kind {o['Kindoftask']} differs from planned {kind}; "
+                                   "use a template with the planned task kind or remove the conflicting task")
         else:
+            if kind and kind != 'Cyclic':
+                raise ProjectError(f'Task {name}: cannot create native task kind {kind}; only Cyclic is supported')
             cfgs = [x for x in self.nodes.values() if x.kind == 'task_configuration']
             if not cfgs:
                 raise ProjectError('в проекте нет «Конфигурации задач»: нужен шаблон с контроллером')
@@ -1135,7 +1141,8 @@ class MEProject:
                 missing = [x for x in t.get('pous') or [] if x.lower() not in programs]
                 if missing:
                     rep['warnings'].append(f"задача {t['name']}: в проекте нет программ {', '.join(missing)}")
-                self.set_task(t['name'], t.get('interval') or None, t.get('priority') or None, t.get('pous') or [])
+                self.set_task(t['name'], t.get('interval') or None, t.get('priority') or None, t.get('pous') or [],
+                              kind=t.get('kind') or 'Cyclic')
                 rep['tasks'].append(t['name'])
         elif source.tasks:
             rep['warnings'].append('в проекте нет «Конфигурации задач» (нет контроллера): задачи не записаны')
