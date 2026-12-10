@@ -22,6 +22,8 @@ without the mark is never overwritten: the run stops and says so.
 
 The same specification always gives the same text, byte for byte."""
 import json
+import math
+from collections import deque
 import os
 import re
 
@@ -128,12 +130,40 @@ def raw_name(device: str, channel: str, direction: str) -> str:
 
 
 def _seconds(value, default: float) -> str:
+    if value is None:
+        value = default
     try:
         v = float(value)
-    except (TypeError, ValueError):
-        v = default
-    v = max(0.0, min(3600.0, v))
+    except (TypeError, ValueError, OverflowError):
+        raise GenError(f'Invalid timer duration: {value!r}') from None
+    if isinstance(value, bool) or not math.isfinite(v) or not 0 <= v <= 3600:
+        raise GenError(f'Invalid timer duration: {value!r}; expected 0–3600 seconds')
     return f'T#{int(round(v * 1000))}ms'
+
+
+def _validate_dependencies(mechs, routes):
+    """Validate positive running prerequisites, not arbitrary signal feedback."""
+    waiting = {m['id']: set(m['requires']) for m in mechs}
+    for m in mechs:
+        for stopped in m['stops']:
+            waiting[stopped].add(m['id'])
+    for route in routes:
+        for upstream, downstream in zip(route['chain'], route['chain'][1:]):
+            waiting[upstream].add(downstream)
+    dependents = {m: [] for m in waiting}
+    for node, prerequisites in waiting.items():
+        for other in prerequisites:
+            dependents[other].append(node)
+    ready = deque(node for node, prerequisites in waiting.items() if not prerequisites)
+    while ready:
+        current = ready.popleft()
+        for node in dependents[current]:
+            waiting[node].remove(current)
+            if not waiting[node]:
+                ready.append(node)
+    blocked = sorted(node for node, prerequisites in waiting.items() if prerequisites)
+    if blocked:
+        raise GenError('Cyclic running prerequisites block: ' + ', '.join(blocked))
 
 
 def _comment(text) -> str:
@@ -177,6 +207,13 @@ def _model(data: dict) -> dict:
         run = kind['run'] or ('run' if 'run' in outs else (outs[0] if outs else ''))
         params = m.get('params') if isinstance(m.get('params'), dict) else {}
         locks = m.get('interlocks') if isinstance(m.get('interlocks'), dict) else {}
+        for protection in kind['faults'] + kind['pulse']:
+            role = protection.lstrip('!')
+            if not any(x['role'] == role and x['dir'] == 'in' and x['type'] == 'BOOL' for x in sig):
+                raise GenError(f"{m['id']}: protection {protection} requires a bound BOOL input")
+        for rule, targets in locks.items():
+            if rule not in ('requires_running', 'stops') or not isinstance(targets, list):
+                raise GenError(f"{m['id']}: invalid interlock {rule}; expected a list of local mechanisms")
         mechs.append({'id': m['id'], 'type': m['type'], 'title': str(m.get('title') or m['id']), 'signals': sig, 'run': run,
                       'kind': kind, 'params': params, 'requires': [str(x) for x in locks.get('requires_running') or []],
                       'stops': [str(x) for x in locks.get('stops') or []], 'src': str(m.get('src') or '')})
@@ -186,6 +223,10 @@ def _model(data: dict) -> dict:
         own.append({'id': s['id'], 'dir': s['dir'], 'type': role_of('x:' + str(s.get('type') or 'BOOL'))[1], 'channel': channel_of(s.get('channel')),
                     'title': str(s.get('title') or s['id']), 'role': str(s.get('role') or '')})
     routes = []
+    canonical = {mid.lower(): mid for mid in ids}
+    for m in mechs:
+        for rule in ('requires', 'stops'):
+            m[rule] = [canonical[mid.lower()] for mid in m[rule]]
     for r in data.get('routes') or []:
         if not isinstance(r, dict) or not _ID.match(str(r.get('id') or '')):
             raise GenError('routes: у маршрута нужен id латиницей: {"id": "R1", "title": "…", "mechanisms": ["N1", "C1"]}')
@@ -202,6 +243,7 @@ def _model(data: dict) -> dict:
     for r in routes:
         if r['id'].lower() in names:
             raise GenError(f"routes.{r['id']}: такой id уже есть у механизма или сигнала")
+    _validate_dependencies(mechs, routes)
     project = data.get('project') or {}
     programs = [str(p) for p in project.get('programs') or [] if _ID.match(str(p))]
     return {'project': project, 'mechs': mechs, 'signals': own, 'routes': routes, 'programs': programs,

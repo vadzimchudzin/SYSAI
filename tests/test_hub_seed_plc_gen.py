@@ -177,3 +177,37 @@ def test_the_server_generates_and_says_what_is_left_to_a_person(tmp_path):
     bad = base._server([("plc_generate", {"project_dir": str(tmp_path / "нет")})])[2]["result"]
     # no specification yet: the answer names the call that makes one — never «give me a template»
     assert bad["isError"] and "plc_spec_new" in bad["content"][0]["text"] and "не нужен" in bad["content"][0]["text"]
+
+
+def test_missing_explicit_protection_never_becomes_false(tmp_path):
+    spec = _spec()
+    spec['expected']['signals'] -= 1
+    del spec['mechanisms'][0]['in']['ready']
+    file, out = _write(tmp_path, spec)
+    with pytest.raises(plcgen.GenError, match=r'N1: protection !ready requires a bound BOOL input'):
+        plcgen.generate(str(file), str(out))
+    assert not list(out.iterdir())
+
+
+def test_running_cycle_combines_route_and_stop_semantics():
+    spec = _spec()
+    # The route requires C1 to wait for N1, whereas stopping N1 when C1
+    # stops adds the opposite running prerequisite.
+    spec['mechanisms'][1]['interlocks'] = {'stops': ['n1']}
+    with pytest.raises(plcgen.GenError, match=r'Cyclic running prerequisites block: C1, N1'):
+        plcgen.render(spec)
+
+
+def test_unknown_interlock_does_not_disappear():
+    spec = _spec()
+    spec['mechanisms'][0]['interlocks'] = {'unknown': []}
+    with pytest.raises(plcgen.GenError, match=r'N1: invalid interlock unknown'):
+        plcgen.render(spec)
+
+
+@pytest.mark.parametrize('duration', ['unknown', 'NaN', -1, 3601, True])
+def test_invalid_timer_does_not_fall_back_or_clamp(duration):
+    spec = _spec()
+    spec['mechanisms'][0]['params']['speed_timeout_s'] = duration
+    with pytest.raises(plcgen.GenError, match='Invalid timer duration'):
+        plcgen.render(spec)
