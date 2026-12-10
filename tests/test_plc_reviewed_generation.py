@@ -1,5 +1,7 @@
 """Exercise actual registry policy resolution, ST rendering and write gates."""
 from copy import deepcopy
+from hashlib import sha256
+import json
 from pathlib import Path
 import sys
 
@@ -54,8 +56,18 @@ def test_exact_registry_policy_becomes_st_and_preserves_original_files(tmp_path,
                                  plan=changed, targets=targets, schedule=schedule)
     assert not rejected.exists()
     monkeypatch.setattr(plcmechanisms, '_api', original_api)
-    monkeypatch.setenv('SYSAI_PLC_MECHANISM_PROJECT_ID', plan['project_id'])
-    monkeypatch.setenv('SYSAI_PLC_MECHANISM_IMPLEMENTATION_REGISTRY', str(registry))
-    monkeypatch.setenv('SYSAI_PLC_MECHANISM_IMPLEMENTATION_REGISTRY_SHA256', digest)
+    evidence = tmp_path / 'review.txt'
+    evidence.write_bytes(b'test only')
+    project_map = tmp_path / 'project-map.json'
+    project_map.write_text(json.dumps(dict(schema_version=1, projects=[dict(project_id=plan['project_id'],
+        implementation_registry=dict(path=str(registry), sha256=digest),
+        review_evidence=[dict(path=str(evidence), sha256=sha256(evidence.read_bytes()).hexdigest())])])))
+    monkeypatch.setenv('SYSAI_PLC_MECHANISM_IMPLEMENTATION_MAP', str(project_map))
+    monkeypatch.setenv('SYSAI_PLC_MECHANISM_IMPLEMENTATION_MAP_SHA256', sha256(project_map.read_bytes()).hexdigest())
     _, loaded = original_api(project_id=plan['project_id'], implementations=True)
     assert loaded.call('implementation_plan', dict(plan=plan, targets=targets))['status'] == 'draft_candidate'
+    with pytest.raises(plcmechanisms.BindingError, match='No operator implementation configuration'):
+        original_api(project_id='another-project', implementations=True)
+    evidence.write_bytes(b'new unreviewed bytes')
+    with pytest.raises(plcmechanisms.BindingError, match='Cannot load'):
+        original_api(project_id=plan['project_id'], implementations=True)

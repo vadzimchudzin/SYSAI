@@ -95,12 +95,19 @@ def _api(*, project_id=None, styles=False, implementations=False):
     try:
         module = load('contracts')
         env = 'SYSAI_PLC_MECHANISM_'
+        if implementations:
+            map_path = os.environ.get(env + 'IMPLEMENTATION_MAP')
+            digest = os.environ.get(env + 'IMPLEMENTATION_MAP_SHA256')
+            if not project_id or not map_path or not Path(map_path).is_absolute() or not digest:
+                raise BindingError('Reviewed generation requires a trusted project ID and pinned implementation map.')
+            catalog = load('implementation_plan').ProjectImplementationCatalogs(map_path, digest).open(project_id)
+            if catalog is None:
+                raise BindingError('No operator implementation configuration for this project identity.')
+            return module, catalog
         configured_project = os.environ.get(env + 'PROJECT_ID')
         paths = {name: os.environ.get(env + name.upper())
                  for name in ('inventory', 'scheme_trace', 'source_map', 'behavior_evidence')}
         if project_id is None or not configured_project or configured_project != project_id:
-            if implementations:
-                raise BindingError('No operator implementation configuration for this project identity.')
             return module, module.Catalog()
         if styles:
             paths.update({key: os.environ.get('SYSAI_PLC_' + key.upper())
@@ -112,12 +119,6 @@ def _api(*, project_id=None, styles=False, implementations=False):
                                                 for p in sources.values()):
             raise ValueError('Expected source IDs mapped to absolute artifact paths')
         kwargs = {k: Path(path) for k, path in paths.items() if k != 'source_map' and path}
-        if implementations:
-            registry = os.environ.get(env + 'IMPLEMENTATION_REGISTRY')
-            digest = os.environ.get(env + 'IMPLEMENTATION_REGISTRY_SHA256')
-            if not registry or not Path(registry).is_absolute() or not digest:
-                raise BindingError('Configure the absolute implementation registry and pinned SHA-256.')
-            kwargs.update(implementation_registry=Path(registry), implementation_registry_sha256=digest)
         return module, module.Catalog(source_files=sources, **kwargs)
     except BindingError:
         raise
