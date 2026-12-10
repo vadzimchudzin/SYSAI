@@ -41,3 +41,145 @@ def test_behavior_review_keeps_unit_snapshot_and_source_identity(tmp_path):
     source.write_bytes(source.read_bytes() + b'\n% updated diagram\n')
     assert _ok(plc('read'))['status'] == 'stale'
     assert respond(withdrawn, first, choice).get('isError')
+
+
+def test_prepared_review_generates_offline_st_in_fresh_mcp(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    from pathlib import Path
+
+    from test_plc_intake_backend import plcintake, _mixed, _source
+    from test_plc_mechanism_ownership import _row
+    from test_plc_implementation_plan import instance, map_project, digest
+
+    def pinned(name, value):
+        blob = json.dumps(value).encode()
+        path = tmp_path / (name + '.json')
+        path.write_bytes(blob)
+        monkeypatch.setenv(name, str(path))
+        monkeypatch.setenv(name + '_SHA256', hashlib.sha256(blob).hexdigest())
+
+    def tool(name, **args):
+        return call('plc-kit', name, project_dir=str(tmp_path), **args)
+
+    # Synthetic parser output, not persisted reviews or a fake resolver. The
+    # source manifest, opaque IDs, review state and specs use production code.
+    _source(tmp_path, _mixed())
+    source_manifest = plcintake._manifest(tmp_path)
+    prepared = plcintake._digest(tmp_path, source_manifest)
+    file = prepared['files'][0]
+    _, _, points, inst, record = instance('placeholder', 'PLC1', 'noria', 'ordinary')
+    rows = []
+    for j, point in enumerate(points):
+        output = point['direction'] == 'output'
+        channel = f'{"Q" if output else "I"}{j - 7 if output else j}'
+        rows.append({**_row(pin=channel, caption=f'Documented terminal {j}'),
+                     'group': 'do' if output else 'di', 'wire': f'W{j}', 'x': 12 + j})
+    file['wiring_rows'] = rows
+    file['mechanism_observations'] = [{**row, 'sha256': file['sha256'], 'status': 'explicit_position',
+                                      'position': '101', 'family': 'elevator', 'variant': 'ordinary'} for row in rows]
+    (tmp_path / '_work/drawing/scheme.json').write_text(json.dumps(prepared))
+    view = _ok(tool('plc_intake_start'))
+    unit = view['units'][0]['id']
+    for selection in ({'ide': 'machine_expert'}, {'language': 'st'}):
+        view = _ok(tool('plc_intake_clarify', unit=unit, snapshot=view['snapshot'], answers=selection))
+
+    def answer(view, q, value):
+        return _ok(tool('plc_intake_clarify', unit=unit, snapshot=view['snapshot'],
+                        answers={'question': q['key'], 'answer': value}))
+
+    for _ in range(50):
+        questions = view['mechanism_ownership']['questions']
+        if not questions:
+            break
+        q = questions[0]
+        valid = [c for c in q['choices'] if c['id'] in (unit, 'other_documented')]
+        assert len(valid) == 1, q
+        view = answer(view, q, valid[0]['id'])
+    _, (mechanism,), signals = plcintake.ownership_context(tmp_path, unit)
+    by_channel = {signal['pin']: signal for signal in signals}
+    mid = mechanism['id']
+    card = view['units'][0]
+    record.update(instance=mid, controller=unit, line=card['line_id'], cabinet=card['cabinet_id'],
+                  contract_pin={'family': 'noria', 'variant': 'ordinary', 'revision': 1})
+    pins, hashed_bindings = {}, {}
+    for row, point, b in zip(rows, points, inst['bindings']):
+        signal = by_channel[row['channel']]
+        sid = signal['id']
+        pins[sid] = {k: point[k] for k in ('address', 'plc_type', 'polarity')} | {'unit': unit, 'ide_channel': signal['ide_channel']}
+        hashed_bindings[b['role']] = {'binding': {**b, 'point': sid}, 'point': {**point, 'id': sid, 'controller': unit}}
+    record['bindings_sha256'] = digest(hashed_bindings)
+    monkeypatch.setenv('SYSAI_PLC_MECHANISM_PROJECT_ID', record['project_id'])
+    pinned('SYSAI_PLC_PROJECT_EVIDENCE', {'project_id': record['project_id'], 'sources': source_manifest, 'points': pins})
+    pinned('SYSAI_PLC_MECHANISM_IMPLEMENTATION_MAP', {'schema_version': 1, 'projects': [map_project(tmp_path, [record])]})
+    view = _ok(tool('plc_intake_start'))
+    def confirm_behavior(view):
+        for _ in range(50):
+            questions = view['mechanism_ownership']['behaviors']['questions']
+            if not questions:
+                break
+            q = questions[0]
+            key = q['key'].split(':')
+            if key[0] == 'behavior-role':
+                choice = hashed_bindings[key[1]]['point']['id']
+            else:
+                assert len(q['choices']) == 1, q
+                choice = q['choices'][0]['id']
+            view = answer(view, q, choice)
+        assert not view['mechanism_ownership']['behaviors']['questions']
+        return view
+
+    view = confirm_behavior(view)
+    assert view == _ok(tool('plc_intake_read'))
+
+    def author(overwrite=False):
+        path = Path(_ok(tool('plc_spec_new', unit=unit, overwrite=overwrite))['file'])
+        spec = json.loads(path.read_bytes())
+        _, (mechanism,), _ = plcintake.ownership_context(tmp_path, unit)
+        declaration = {k: mechanism['behavior'][k] for k in ('selection', 'bindings', 'dependencies', 'style')}
+        authored = {'id': 'M1', 'source_mechanism_id': mid, 'source_behavior': declaration, 'source_signals': {}}
+        for direction in ('in', 'out'):
+            roles = [r for r in declaration['bindings'] if r['direction'] == {'in': 'input', 'out': 'output'}[direction]]
+            authored[direction] = {r['role']: r['channel'] for r in roles}
+            authored['source_signals'][direction] = {r['role']: r['signal'] for r in roles}
+        spec['mechanisms'] = [authored]
+        path.write_text(json.dumps(spec), encoding='utf-8')
+        return path
+
+    path = author()
+    schedule = dict(tasks=[dict(name='Cyclic', program='DriveScan', period_ms=25, priority=10)],
+                    instances={mid: dict(task='Cyclic', fb_type='ReviewedDrive', mode='DriveMode', restart='DriveRestart')})
+    output = tmp_path / 'generated'
+    def generate(**args):
+        return tool('plc_generate', unit=unit, schedule=schedule, out_dir=str(output), **args)
+
+    original = path.read_bytes()
+    missing_schedule = tool('plc_generate', unit=unit, out_dir=str(output))
+    assert missing_schedule.get('isError') and 'schedule' in missing_schedule['content'][0]['text']
+    assert not output.exists() and path.read_bytes() == original
+    result = _ok(generate())
+    assert result['status'] == 'offline_reviewed_draft'
+    assert result['compiled'] is False and result['deployment_approved'] is False
+    program = next(output.rglob('DriveScan.st'))
+    assert 'DelayMs := UDINT#75' in program.read_text()
+    assert path.read_bytes() == original
+    program.write_bytes(program.read_bytes() + b'\n(* manual edit *)\n')
+    edited = program.read_bytes()
+    assert generate().get('isError') and program.read_bytes() == edited
+    assert generate(style='unreviewed').get('isError') and program.read_bytes() == edited
+
+    q = next(r for r in view['mechanism_ownership']['behaviors']['reviews'] if r['key'].startswith('behavior-style:'))
+    only_choice, = q['choices']
+    view = answer(view, q, None)
+    output = tmp_path / 'recovered'
+    assert generate().get('isError') and not output.exists()
+    view = confirm_behavior(answer(view, q, only_choice['id']))
+    assert view == _ok(tool('plc_intake_read'))
+    author(overwrite=True)
+    assert _ok(generate())['status'] == 'offline_reviewed_draft'
+
+    source = tmp_path / next(iter(source_manifest))
+    source.write_bytes(source.read_bytes() + b'\n% edited source\n')
+    output = tmp_path / 'changed-source'
+    assert _ok(tool('plc_intake_read'))['status'] == 'stale'
+    assert generate().get('isError') and not output.exists()
