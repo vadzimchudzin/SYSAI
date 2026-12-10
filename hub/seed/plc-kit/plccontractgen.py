@@ -91,6 +91,31 @@ def _validator():
     return sys.modules[name].validate_contract
 
 
+def _validate_policy(contract, validate, name):
+    checked = validate(contract)
+    if not checked['runnable']:
+        issues = checked['errors'] + checked['blockers']
+        raise DraftError(f'{name}: contract not runnable: ' + ', '.join(f'{i["path"]}: {i["code"]}' for i in issues))
+    if contract['origin']['kind'] != 'specified_policy' or contract['family'] not in ('conveyor', 'bucket-elevator'):
+        raise DraftError(f'{name}: only specified conveyor/elevator policies are supported')
+    profile = contract['profile']
+    if profile not in ('single_drive', 'single_drive_feedback'):
+        raise DraftError(f'{name}: unsupported drive profile')
+    p = contract['policy']
+    supported = dict(authority='selected_start_all_stop', startup='fresh_edge_after_ready',
+                     stop='immediate', fault='latch_until_reset', reset='clear_only_when_inactive',
+                     permit_loss='drop_and_require_fresh_edge', mode_change='drop_and_require_fresh_edge',
+                     run_retention='never')
+    if (p.keys() != supported.keys() | {'warm_fault', 'cold_fault', 'start_delay_ms', 'feedback_timeout_ms'}
+            or any(p[k] != v for k, v in supported.items())
+            or any(p[k] not in ('retain', 'clear') for k in ('warm_fault', 'cold_fault'))):
+        raise DraftError(f'{name}: unsupported policy')
+    for key in ('start_delay_ms', 'feedback_timeout_ms'):
+        if p[key] is not None and p[key] > 4294967295:
+            raise DraftError(f'{name}: {key} exceeds UDINT')
+    return profile == 'single_drive_feedback'
+
+
 def _json(value):
     import json
     return (json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False) + '\n').encode('utf-8')
@@ -100,11 +125,16 @@ def _vars(kind, declarations):
     return f'{kind}\n' + ''.join(f'    {n} : {t};\n' for n, t in declarations.items()) + 'END_VAR\n'
 
 
-def _fb(name, feedback):
+def _fb_inputs(feedback):
     inputs = dict(_FIXED, StopAsserted='BOOL', Permitted='BOOL', PhysicalFault='BOOL',
                   ScanMs='UDINT', DelayMs='UDINT', ClearWarm='BOOL', ClearCold='BOOL')
     if feedback:
         inputs.update(Feedback='BOOL', TimeoutMs='UDINT')
+    return inputs
+
+
+def _fb(name, feedback):
+    inputs = _fb_inputs(feedback)
     state = dict(phase='USINT', prevMode='USINT', prevManual='BOOL', prevAuto='BOOL',
                  prevReset='BOOL', prevReady='BOOL', delayElapsed='UDINT', feedbackElapsed='UDINT',
                  inhibit='BOOL', faultNow='BOOL', wasFaulted='BOOL', readyNow='BOOL')
@@ -243,6 +273,11 @@ def render(project, *, reviewed_running_permits=()):
     Call require_fixed_period before comparing an interpreter trace to this draft.
     No physical hardware, retain-memory configuration, or vendor build is inferred.
     """
+    return _render(project, reviewed_running_permits, 'ST', _st_body)
+
+
+def _render(project, reviewed_running_permits, adapter_language, emit_body):
+    """Internal common validation, binding, and scheduling for Machine Expert adapters."""
     _object(project, 'controllers')
     if reviewed_running_permits and (len(project['controllers']) != 1 or
                                       len(project['controllers'][0]['tasks']) != 1):
@@ -261,9 +296,9 @@ def render(project, *, reviewed_running_permits=()):
             raise DraftError('Haiwell Happy does not support ST')
         if target not in ('Machine Expert', 'Haiwell Happy'):
             raise DraftError(f'Unsupported target: {target!r}')
-        if language == 'LD':
+        if language == 'LD' and adapter_language == 'ST':
             raise DraftError('LD draft serialization is unavailable')
-        if language != 'ST':
+        if language != adapter_language or target != 'Machine Expert':
             raise DraftError(f'Unsupported draft language: {language!r}')
         names = {'contractinputs', 'contractoutputs'}
         variables, outputs, fb_types, tasks, audit = {}, {}, {}, [], []
@@ -303,17 +338,8 @@ def render(project, *, reviewed_running_permits=()):
                 name, fb_type = _identifier(inst['name']), _identifier(inst['fb_type'])
                 claim(name)
                 contract = inst['contract']
-                checked = validate(contract)
-                if not checked['runnable']:
-                    issues = checked['errors'] + checked['blockers']
-                    raise DraftError(f'{name}: contract not runnable: ' + ', '.join(f'{i["path"]}: {i["code"]}' for i in issues))
-                if contract['origin']['kind'] != 'specified_policy' or contract['family'] not in ('conveyor', 'bucket-elevator'):
-                    raise DraftError(f'{name}: only specified conveyor/elevator policies are supported')
-                profile = contract['profile']
-                if profile not in ('single_drive', 'single_drive_feedback'):
-                    raise DraftError(f'{name}: unsupported drive profile')
-                feedback = profile == 'single_drive_feedback'
-                signature = (contract['family'], profile)
+                feedback = _validate_policy(contract, validate, name)
+                signature = (contract['family'], contract['profile'])
                 if fb_type not in fb_types:
                     claim(fb_type)
                     fb_types[fb_type] = signature
@@ -328,10 +354,10 @@ def render(project, *, reviewed_running_permits=()):
                 def expression(binding, typ):
                     symbol, invert = binding
                     ref = bind(symbol, typ)
-                    return f'NOT {ref}' if invert else ref
+                    return ('not' if invert else 'var', ref) if typ == 'BOOL' else ('value', ref, typ)
 
                 args = {pin: expression(normalized[pin], typ) for pin, typ in fixed.items()}
-                for group, pin, op in [('stops', 'StopAsserted', ' OR '), ('permits', 'Permitted', ' AND '), ('faults', 'PhysicalFault', ' OR ')]:
+                for group, pin, op in [('stops', 'StopAsserted', 'or'), ('permits', 'Permitted', 'and'), ('faults', 'PhysicalFault', 'or')]:
                     ids = contract['signals'][group]
                     group_bindings = _object(inputs[group], *ids)
                     normalized[group] = {i: _input_binding(group_bindings[i], 'BOOL') for i in ids}
@@ -339,42 +365,31 @@ def render(project, *, reviewed_running_permits=()):
                     for i in ids:
                         term = expression(normalized[group][i], 'BOOL')
                         if group == 'permits' and (producer := incoming.get(name, {}).get(i)) is not None:
-                            term = f'({term} AND {running[producer]})'
+                            term = ('and', [term, running[producer]])
                         terms.append(term)
-                    args[pin] = '(' + op.join(terms) + ')'
+                    args[pin] = (op, terms)
                 _check_roles(name, normalized, feedback)
                 if name in producers_used:
                     # Sample the same assertion used by the producer FB once.
                     sampled = _identifier('RunFb_' + name)
                     claim(sampled)
                     locals_[sampled] = 'BOOL'
-                    calls.append(f"{sampled} := {args['Feedback']};\n")
-                    args['Feedback'] = sampled
-                    running[name] = f'({name}.DriveCommand AND {sampled})'
+                    calls.append(('sample', sampled, args['Feedback']))
+                    args['Feedback'] = ('var', sampled)
+                    running[name] = ('and', [('var', f'{name}.DriveCommand'), ('var', sampled)])
                 p = contract['policy']
-                supported = dict(authority='selected_start_all_stop', startup='fresh_edge_after_ready',
-                                 stop='immediate', fault='latch_until_reset', reset='clear_only_when_inactive',
-                                 permit_loss='drop_and_require_fresh_edge', mode_change='drop_and_require_fresh_edge',
-                                 run_retention='never')
-                if (p.keys() != supported.keys() | {'warm_fault', 'cold_fault', 'start_delay_ms', 'feedback_timeout_ms'}
-                        or any(p[k] != v for k, v in supported.items())
-                        or any(p[k] not in ('retain', 'clear') for k in ('warm_fault', 'cold_fault'))):
-                    raise DraftError(f'{name}: unsupported policy')
-                for key in ('start_delay_ms', 'feedback_timeout_ms'):
-                    if p[key] is not None and p[key] > 4294967295:
-                        raise DraftError(f'{name}: {key} exceeds UDINT')
-                args.update(ScanMs=f'UDINT#{period}', DelayMs=f'UDINT#{p["start_delay_ms"]}',
-                            ClearWarm=str(p['warm_fault'] == 'clear').upper(), ClearCold=str(p['cold_fault'] == 'clear').upper())
+                args.update(ScanMs=('value', f'UDINT#{period}', 'UDINT'),
+                            DelayMs=('value', f'UDINT#{p["start_delay_ms"]}', 'UDINT'),
+                            ClearWarm=('const', p['warm_fault'] == 'clear'), ClearCold=('const', p['cold_fault'] == 'clear'))
                 if feedback:
-                    args['TimeoutMs'] = f'UDINT#{p["feedback_timeout_ms"]}'
+                    args['TimeoutMs'] = ('value', f'UDINT#{p["feedback_timeout_ms"]}', 'UDINT')
                 result = _object(inst['results'], *_RESULTS)
-                calls.append(f'{name}(' + ', '.join(f'{pin} := {expr}' for pin, expr in args.items()) + ');\n')
-                for pin, typ in _RESULTS.items():
-                    calls.append(f'{bind(result[pin], typ, output=True)} := {name}.{pin};\n')
+                outputs_bound = {pin: bind(result[pin], typ, output=True) for pin, typ in _RESULTS.items()}
+                calls.append(('call', name, fb_type, args, _fb_inputs(feedback), outputs_bound))
                 audit.append(dict(task=tname, program=program, timing=dict(kind='fixed_task_period',
                                   duration_ms=period, requires_matching_trace_durations=True), **inst))
             files[f'{cid}/Programs/{program}.st'] = (_MARK + f'PROGRAM {program}\n' + _vars('VAR', locals_) +
-                                                    '\n' + ''.join(calls)).encode('utf-8')
+                                                    '\n' + emit_body(calls)).encode('utf-8')
         for gvl, declarations in [('ContractInputs', variables), ('ContractOutputs', outputs)]:
             files[f'{cid}/IO/{gvl}.st'] = (_MARK + _vars('VAR_GLOBAL', declarations)).encode('utf-8')
         files[f'{cid}/project.json'] = _json(dict(name=cid, controller=cid, tasks=tasks, generated=True))
@@ -386,6 +401,29 @@ def render(project, *, reviewed_running_permits=()):
                                 'Fixed cyclic period substitutes for elapsed scan duration',
                                 'No donor replay or equivalence established']))
     return dict(sorted(files.items()))
+
+
+def _st_expr(expr):
+    kind, *values = expr
+    if kind == 'not':
+        return 'NOT ' + values[0]
+    if kind == 'const':
+        return str(values[0]).upper()
+    if kind in ('and', 'or'):
+        return '(' + f' {kind.upper()} '.join(_st_expr(t) for t in values[0]) + ')'
+    return values[0]
+
+
+def _st_body(operations):
+    lines = []
+    for kind, name, *args in operations:
+        if kind == 'sample':
+            lines.append(f'{name} := {_st_expr(args[0])};\n')
+        else:
+            _, inputs, _, outputs = args
+            lines.append(f'{name}(' + ', '.join(f'{pin} := {_st_expr(expr)}' for pin, expr in inputs.items()) + ');\n')
+            lines.extend(f'{dest} := {name}.{pin};\n' for pin, dest in outputs.items())
+    return ''.join(lines)
 
 
 def generate(project, out_dir):

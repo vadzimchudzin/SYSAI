@@ -220,8 +220,26 @@ def shown_in_folders(model) -> dict:
 
 def _read_back(out_file: str, source) -> dict:
     """The written file as it reads: {'verify': how it differs from what was asked, 'folders': what it shows where}."""
-    back = load(out_file)
-    return {'verify': _verify(back, source), 'folders': shown_in_folders(back)}
+    import meld
+    import meldtyped
+    import plcld
+
+    reopened = open_project(out_file)
+    back = model(reopened, out_file)
+    bad = _verify(back, source)
+    typed = [x for x in source.pous if x.get('language') == 'ld' and meldtyped.is_typed(x.get('ladder'))]
+    if typed:
+        nodes = {n.name.lower(): n for n in reopened.objects() if n.kind == 'pou'}
+        for x in typed:
+            node = nodes.get(x['name'].lower())
+            if node is None or reopened.text(node) != (meproject.MEProject._norm(x['declaration']), None, meld.T_LD):
+                bad.append(f"{x['name']}: expected native LD POU and matching declaration")
+                continue
+            actual = reopened.object(node)['Implementation']
+            expected, _, _ = meld.build(plcld.parse(x['ladder']))
+            if meldtyped.native_signature(actual) != meldtyped.native_signature(expected):
+                bad.append(f"{x['name']}: typed LD network, order, or pin data differs after native readback")
+    return {'verify': bad, 'folders': shown_in_folders(back)}
 
 
 IO_MODES = ('keep', 'drop_undeclared', 'clear')

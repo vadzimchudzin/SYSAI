@@ -46,7 +46,7 @@ def _ladder_names(t):
     if not isinstance(t, tuple):
         return out
     kind = t[0]
-    if kind in ('var', 'not', 'edge'):
+    if kind in ('var', 'not', 'edge', 'value'):
         out.append(t[1])
     elif kind in ('and', 'or'):
         for x in t[1]:
@@ -437,13 +437,77 @@ class Project:
         return out
 
     # ------------------------------------------------------------------------------------------------ checks
+    def _check_typed_ladder(self, pou, nets, add):
+        """Resolve typed LD connections and exact FB signatures in the draft model."""
+        name = pou['name']
+
+        def error(text):
+            add('error', name, text, None)
+
+        def declarations(obj):
+            return plcst.parse_declaration(obj['declaration'])['vars']
+
+        locals_ = {v['name'].lower(): v['type'].upper() for v in declarations(pou)}
+        scopes = {g['name'].lower(): {v['name'].lower(): v['type'].upper() for v in declarations(g)}
+                  for g in self.gvls}
+        blocks = {p['name'].lower(): p for p in self.pous if p['kind'] == 'function_block'}
+
+        def resolve(symbol, *, writable=False):
+            owner, dot, member = symbol.lower().partition('.')
+            if not dot:
+                return locals_.get(owner)
+            if owner in scopes:
+                return scopes[owner].get(member)
+            if not writable and (fb := blocks.get(locals_.get(owner, '').lower())) is not None:
+                return next((v['type'].upper() for v in declarations(fb)
+                             if v['section'] == 'VAR_OUTPUT' and v['name'].lower() == member), None)
+            return None
+
+        def check_expr(expr, typ):
+            op, value, *_ = expr
+            if op in ('and', 'or'):
+                for child in value:
+                    check_expr(child, typ)
+            elif op != 'const' and not (op == 'value' and value.startswith('UDINT#')) and resolve(value) != typ:
+                error(f'{value}: expected {typ} typed LD input')
+
+        for net in nets:
+            if 'call' not in net:
+                coil = net['coils'][0]
+                if resolve(coil['var'], writable=True) != 'BOOL':
+                    error(f"{coil['var']}: expected BOOL typed LD sample target")
+                check_expr(coil['expr'], 'BOOL')
+                continue
+            spec = net['call'][1]
+            instance, block_name = spec['instance'], spec['type']
+            fb = blocks.get(block_name.lower())
+            if fb is None or locals_.get(instance.lower()) != block_name.upper():
+                error(f'{instance}: absent or mismatching typed LD FB declaration {block_name}')
+                continue
+            interface = declarations(fb)
+            for section, pins, types in [('VAR_INPUT', 'pins', 'pin_types'),
+                                         ('VAR_OUTPUT', 'out_pins', 'out_pin_types')]:
+                expected = [(v['name'].lower(), v['type'].upper()) for v in interface if v['section'] == section]
+                actual = list(zip((pin.lower() for pin in spec[pins]), spec[types]))
+                if actual != expected:
+                    error(f'{instance}: typed LD pins differ from FB {section} declaration/order')
+            for expr, typ in zip(spec['inputs'], spec['pin_types']):
+                check_expr(expr, typ)
+            for dest, typ in zip(spec['outputs'], spec['output_types']):
+                if dest is not None and resolve(dest, writable=True) != typ:
+                    error(f'{dest}: expected {typ} typed LD output')
+
     def _check_ladder(self, x, add):
         """A ladder POU: the rungs must parse, every name on them must be something the project knows."""
+        import meldtyped
         import plcld
         try:
             nets = plcld.parse(x['ladder']) if isinstance(x['ladder'], str) else x['ladder']
         except plcld.LdSourceError as exc:
             add('error', x['name'], str(exc), None)
+            return
+        if meldtyped.is_typed(x['ladder']):
+            self._check_typed_ladder(x, nets, add)
             return
         declared = {v['name'].lower() for v in plcst.parse_declaration(x['declaration'])['vars']}
         known = set(declared)
