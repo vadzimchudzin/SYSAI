@@ -308,6 +308,11 @@ def test_native_network_and_reopened_st_fb_follow_reviewed_scan_policy(tmp_path)
         (_scan(feedback=True), {}, (1, 0, 0, 0)),
         (_scan(feedback=True), {'start': True}, (1, 0, 0, 0)),
         (_scan(feedback=True), {}, (1, 0, 1, 0)),
+        (_scan(feedback=False), {}, (1, 0, 0, 0)),  # feedback alone removes permit before producer timeout
+        (_scan(feedback=True), {'start': True}, (1, 0, 0, 0)),  # permit restoration does not accept this edge
+        (_scan(feedback=True), {}, (1, 0, 0, 0)),
+        (_scan(feedback=True), {'start': True}, (1, 0, 0, 0)),
+        (_scan(feedback=True), {}, (1, 0, 1, 0)),
         (_scan(feedback=True), {'enable': False}, (1, 0, 0, 0)),  # physical permit still required
         (_scan(feedback=True), {}, (1, 0, 0, 0)),
         (_scan(feedback=True), {'start': True}, (1, 0, 0, 0)),
