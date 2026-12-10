@@ -8,6 +8,7 @@ Haiwell Happy.
 """
 import json
 import os
+from pathlib import Path
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -89,7 +90,7 @@ TOOLS = [
         {"text": {"type": "string", "description": "Текст, где названы модели: «ПЛК T60S0T, модули H40DI, 2×H64XDT»"}},
         ("text",)),
     _rw("hawell_write", "Записать .gpc из сетей или блоков",
-        "Пишет проект Haiwell Happy (.gpc) из сетей IL (networks — один блок MAIN) или из блоков (blocks — "
+        "Только для legacy-проектов без приёма документов; для проекта с карточками PLC используйте hawell_export. Пишет проект Haiwell Happy (.gpc) из сетей IL (networks — один блок MAIN) или из блоков (blocks — "
         "[{name, networks, network_comments}], основные блоки по порядку выполнения: блок на механизм), под "
         "контроллер объекта (controller: «T60S0T + H40DI»), с подписями адресов (comments: {\"X0\": \"Пуск\"}) и "
         "заголовками сетей (network_comments: {\"1\": \"Самоподхват\"}). Сразу читает файл обратно и возвращает, "
@@ -163,6 +164,11 @@ def _call(name, args):
         if name == "hawell_models":
             return _both(hawell.models(args["text"]))
         if name == "hawell_write":
+            path = Path(str(args["path"]))
+            candidates = (Path(os.path.abspath(path)), path.resolve())
+            if any(os.path.lexists(parent / "_work/drawing/plc-intake.json")
+                   for candidate in candidates for parent in candidate.parents):
+                return _text("Для проекта с приёмом документов используйте hawell_export из проверенной спецификации PLC.", True)
             if args.get("networks") in (None, "") and args.get("blocks") in (None, ""):
                 return _text("инструменту hawell_write нужны networks (один блок) или blocks (несколько)", True)
             return _both(hawell.write(args["path"], args.get("networks"), project=args.get("project"),

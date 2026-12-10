@@ -48,6 +48,12 @@ def test_haiwell_direct_calls_require_managed_ownership(printed_ownership, tmp_p
     assert not call("drawing-kit", "draw_project", project_dir=str(managed)).get("isError")
     started = call("plc-kit", "plc_intake_start", project_dir=str(managed))
     assert started["structuredContent"]["mechanism_ownership"]["questions"]
+    raw = managed / "manual.gpc"
+    raw.write_bytes(b"existing file")
+    rejected = call("haiwell-happy", "hawell_write", path=str(raw), overwrite=True,
+                    networks=[["LD X0", "OUT Y0"]])
+    assert rejected.get("isError") and "hawell_export" in rejected["content"][0]["text"], rejected
+    assert raw.read_bytes() == b"existing file"
     managed_spec = _spec(managed)
     denied(managed_spec, managed, "установите или обновите соседний пакет plc-kit")
     install("plc-kit")
