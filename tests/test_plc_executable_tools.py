@@ -203,7 +203,9 @@ def test_opt_in_plan_review_and_explicit_candidate_generation(command, tmp_path)
 def test_hub_packages_reviewed_me_ld_as_an_atomic_runtime(tmp_path, monkeypatch):
     from app.net import hub, hub_bundles
 
-    for name in ('plc-kit', 'plc-mechanisms'):
+    # Since 4291bdb packaging plc-kit with the reviewed Haiwell adapter also checks that the
+    # haiwell-happy sibling seed is complete, so the sibling is part of this fixture too.
+    for name in ('plc-kit', 'plc-mechanisms', 'haiwell-happy'):
         shutil.copytree(SEED / name, tmp_path / name, ignore=shutil.ignore_patterns('__pycache__'))
     monkeypatch.setattr(hub_bundles, 'ROOT', tmp_path)
     monkeypatch.setattr(hub, 'allowed_hosts', lambda: hub.DEFAULT_HOSTS)
