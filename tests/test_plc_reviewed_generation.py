@@ -119,3 +119,117 @@ def test_managed_catalog_uses_exact_reviewed_style_on_unqualified_family(tmp_pat
     for environment in ('Machine Expert', 'Haiwell Happy'):
         with pytest.raises(plcreviewedgen.gen.DraftError, match='LD is unsupported'):
             plcreviewedgen.prepare(plan, [dict(controller='PLC1', environment=environment, language='LD')], schedule)
+
+
+def test_persisted_review_generates_st_and_rejects_stale_spec(tmp_path, monkeypatch):
+    from test_plc_intake_backend import plcintake, _mixed, _source
+    from test_plc_mechanism_ownership import _row
+    from plcgen import plcspec
+    import hashlib
+    from test_plc_implementation_plan import instance, map_project, digest
+
+    def pinned(name, value):
+        blob = json.dumps(value).encode()
+        path = tmp_path / (name + '.json')
+        path.write_bytes(blob)
+        monkeypatch.setenv(name, str(path))
+        monkeypatch.setenv(name + '_SHA256', hashlib.sha256(blob).hexdigest())
+
+    _source(tmp_path, _mixed())
+    source_manifest = plcintake._manifest(tmp_path)
+    prepared = plcintake._digest(tmp_path, source_manifest)
+    file = prepared['files'][0]
+    _, _, points, inst, record = instance('placeholder', 'PLC1', 'noria', 'ordinary')
+    rows = []
+    for j, point in enumerate(points):
+        output = point['direction'] == 'output'
+        channel = f'{"Q" if output else "I"}{j - 7 if output else j}'
+        rows.append({**_row(pin=channel, caption=f'Documented terminal {j}'),
+                     'group': 'do' if output else 'di', 'wire': f'W{j}', 'x': 12 + j})
+    file['wiring_rows'] = rows
+    file['mechanism_observations'] = [{**row, 'sha256': file['sha256'], 'status': 'explicit_position',
+                                      'position': '101', 'family': 'elevator', 'variant': 'ordinary'} for row in rows]
+    (tmp_path / '_work/drawing/scheme.json').write_text(json.dumps(prepared))
+    view = plcintake.start(tmp_path, prepared=True)
+    unit = view['units'][0]['id']
+    for selection in ({'ide': 'machine_expert'}, {'language': 'st'}):
+        view = plcintake.clarify(tmp_path, unit, view['snapshot'], selection)
+
+    def answer(view, q, value):
+        return plcintake.clarify(tmp_path, unit, view['snapshot'], {'question': q['key'], 'answer': value})
+
+    for _ in range(50):
+        questions = view['mechanism_ownership']['questions']
+        if not questions:
+            break
+        q = questions[0]
+        valid = [c for c in q['choices'] if c['id'] in (unit, 'other_documented')]
+        assert len(valid) == 1, q
+        view = answer(view, q, valid[0]['id'])
+    binding, (mechanism,), signals = plcintake.ownership_context(tmp_path, unit)
+    by_channel = {signal['pin']: signal for signal in signals}
+    mid = mechanism['id']
+    card = view['units'][0]
+    record.update(instance=mid, controller=unit, line=card['line_id'], cabinet=card['cabinet_id'],
+                  contract_pin={'family': 'noria', 'variant': 'ordinary', 'revision': 1})
+    pins, hashed_bindings = {}, {}
+    for row, point, b in zip(rows, points, inst['bindings']):
+        signal = by_channel[row['channel']]
+        sid = signal['id']
+        pins[sid] = {k: point[k] for k in ('address', 'plc_type', 'polarity')} | {'unit': unit, 'ide_channel': signal['ide_channel']}
+        hashed_bindings[b['role']] = {'binding': {**b, 'point': sid}, 'point': {**point, 'id': sid, 'controller': unit}}
+    record['bindings_sha256'] = digest(hashed_bindings)
+    monkeypatch.setenv('SYSAI_PLC_MECHANISM_PROJECT_ID', record['project_id'])
+    pinned('SYSAI_PLC_PROJECT_EVIDENCE', {'project_id': record['project_id'], 'sources': source_manifest, 'points': pins})
+    pinned('SYSAI_PLC_MECHANISM_IMPLEMENTATION_MAP', {'schema_version': 1, 'projects': [map_project(tmp_path, [record])]})
+    view = plcintake.start(tmp_path, prepared=True)
+    for _ in range(50):
+        questions = view['mechanism_ownership']['behaviors']['questions']
+        if not questions:
+            break
+        q = questions[0]
+        key = q['key'].split(':')
+        if key[0] == 'behavior-role':
+            choice = hashed_bindings[key[1]]['point']['id']
+        else:
+            assert len(q['choices']) == 1, q
+            choice = q['choices'][0]['id']
+        view = answer(view, q, choice)
+    assert view == plcintake.read(tmp_path)
+    binding, (mechanism,), signals = plcintake.ownership_context(tmp_path, unit)
+    declaration = {k: mechanism['behavior'][k] for k in ('selection', 'bindings', 'dependencies', 'style')}
+    authored = {'id': 'M1', 'source_mechanism_id': mid, 'source_behavior': declaration, 'source_signals': {}}
+    for direction in ('in', 'out'):
+        roles = [r for r in declaration['bindings'] if r['direction'] == {'in': 'input', 'out': 'output'}[direction]]
+        authored[direction] = {r['role']: r['channel'] for r in roles}
+        authored['source_signals'][direction] = {r['role']: r['signal'] for r in roles}
+    spec = {'source_ownership': binding, 'mechanisms': [authored]}
+    spec_file = tmp_path / 'managed.json'
+    spec_file.write_text(json.dumps(spec))
+    schedule = dict(tasks=[dict(name='Cyclic', program='DriveScan', period_ms=25, priority=10)],
+                    instances={mid: dict(task='Cyclic', fb_type='ReviewedDrive', mode='DriveMode', restart='DriveRestart')})
+    output = tmp_path / 'generated'
+    action = dict(project_dir=tmp_path, unit=unit, schedule=schedule)
+    result = plcgen.generate_reviewed(spec_file, output, **action)
+    assert result['compiled'] is False and result['deployment_approved'] is False
+    files = [p for p in output.rglob('DriveScan.st')]
+    program, = files
+    original = program.read_text()
+    assert 'DelayMs := UDINT#75' in original
+    assert 'ScanMs := UDINT#25' in original
+    assert plcintake.read(tmp_path) == view
+    program.write_text(original + '\n(* manual edit *)\n')
+    edited_files = {p: p.read_bytes() for p in output.rglob('*') if p.is_file()}
+    with pytest.raises(plcgen.GenError, match='already exists'):
+        plcgen.generate_reviewed(spec_file, output, **action)
+    assert edited_files == {p: p.read_bytes() for p in output.rglob('*') if p.is_file()}
+
+    q = next(r for r in view['mechanism_ownership']['behaviors']['reviews'] if r['key'].startswith('behavior-style:'))
+    answer(view, q, None)
+    rejected = tmp_path / 'stale-output'
+    with pytest.raises(plcspec.SpecError, match='ревизии'):
+        plcgen.generate_reviewed(spec_file, rejected, **action)
+    assert not rejected.exists()
+    with pytest.raises(plcspec.SpecError, match='ревизии'):
+        plcgen.generate_reviewed(spec_file, output, **action)
+    assert edited_files == {p: p.read_bytes() for p in output.rglob('*') if p.is_file()}
