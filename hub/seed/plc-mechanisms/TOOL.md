@@ -5,7 +5,7 @@ description: Read-only PLC mechanism contracts with exact variant and revision s
 version: 1.0.0
 run: python server.py
 platform: any
-tools: plc_mechanism_search, plc_mechanism_detail, plc_mechanism_review, plc_mechanism_applicability, plc_mechanism_observation, plc_mechanism_family_list, plc_mechanism_style_detail, plc_mechanism_style_review, plc_mechanism_implementation_plan
+tools: plc_mechanism_search, plc_mechanism_detail, plc_mechanism_review, plc_mechanism_applicability, plc_mechanism_observation, plc_mechanism_family_list, plc_mechanism_style_detail, plc_mechanism_style_review, plc_mechanism_implementation_plan, plc_mechanism_implementation_choices
 requires: python>=3.11
 ---
 # PLC mechanism style library
@@ -204,3 +204,9 @@ plan and provision the registry, see `implementation_plan.py` and the
 `plc-mechanism-engineering` skill's implementation reference. The existing
 policy supports Machine Expert ST offline drafts only. No dependency execution,
 compiler, physical wiring, hardware safety, or donor equivalence is verified.
+
+`plc_mechanism_implementation_choices` takes `project_id`, `instance`, `line`,
+`cabinet`, `controller`, `contract_pin`, `environment`, and `language`. It lists
+only exact reviewed style choices for this scope without authorizing generation.
+Managed consumers should open the operator-pinned exact project map as described
+in the skill; do not choose evidence by folders or cabinet names.

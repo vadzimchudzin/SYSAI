@@ -139,7 +139,8 @@ def feature_diff(contract, requested):
 class Catalog:
     def __init__(self, contracts=None, *, source_files=None, inventory=None, scheme_trace=None, behavior_evidence=None,
                  deep_evidence_registry=None, family_library=None, implementation_registry=None,
-                 implementation_registry_sha256=None):
+                 implementation_registry_sha256=None, implementation_project_id=None,
+                 implementation_evidence_digests=None):
         """source_files: trusted operator mapping from inventory source ID to local immutable artifact path."""
         if contracts is None:
             bundle = json.loads((HERE / 'catalog.json').read_text(encoding='utf-8'))
@@ -200,9 +201,10 @@ class Catalog:
             self._contracts[key(contract)] = contract
 
         self._implementations = None
-        if implementation_registry is not None or implementation_registry_sha256 is not None:
+        if any(x is not None for x in (implementation_registry, implementation_registry_sha256, implementation_project_id)):
             from implementation_plan import ImplementationRegistry
-            self._implementations = ImplementationRegistry(implementation_registry, implementation_registry_sha256)
+            self._implementations = ImplementationRegistry(implementation_registry, implementation_registry_sha256,
+                                                             project_id=implementation_project_id, evidence_digests=implementation_evidence_digests)
 
         self._families = None
         if family_library is not None:
@@ -216,6 +218,9 @@ class Catalog:
         return deepcopy(observed)
 
     def call(self, operation, args):
+        if operation == 'implementation_choices':
+            from implementation_plan import ImplementationRegistry
+            return (self._implementations or ImplementationRegistry()).choices(args)
         if operation == 'implementation_plan':
             from implementation_plan import ImplementationRegistry, REQUEST
             validate(args, REQUEST)

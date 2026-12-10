@@ -144,7 +144,7 @@ class MechanismContractTest(unittest.TestCase):
                                 input='\n'.join(map(json.dumps, messages)), text=True,
                                 capture_output=True, check=True)
         tools, unknown, wrong_type, extra_field, approve = [json.loads(x)['result'] for x in result.stdout.splitlines()]
-        self.assertEqual(len(tools['tools']), 9)
+        self.assertEqual(len(tools['tools']), 10)
         self.assertIn('plc_mechanism_implementation_plan', {t['name'] for t in tools['tools']})
         self.assertTrue(all(t['annotations']['readOnlyHint'] for t in tools['tools']))
         self.assertFalse(unknown['structuredContent']['generation_allowed'])

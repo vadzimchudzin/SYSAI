@@ -7,12 +7,14 @@ import sys
 from contracts import Catalog, SCHEMAS as CONTRACT_SCHEMAS
 from family_library import SCHEMAS as FAMILY_SCHEMAS
 
-from implementation_plan import REQUEST as IMPLEMENTATION_REQUEST
+from implementation_plan import CHOICE_REQUEST, REQUEST as IMPLEMENTATION_REQUEST
 
-SCHEMAS = {**CONTRACT_SCHEMAS, **FAMILY_SCHEMAS, 'implementation_plan': IMPLEMENTATION_REQUEST}
+SCHEMAS = {**CONTRACT_SCHEMAS, **FAMILY_SCHEMAS, 'implementation_plan': IMPLEMENTATION_REQUEST,
+           'implementation_choices': CHOICE_REQUEST}
 
 PREFIX = 'plc_mechanism_'
 DESCRIPTIONS = {
+    'implementation_choices': 'List exact reviewed style choices for a specific project, mechanism and PLC.',
     'implementation_plan': 'Resolve an exact reviewed style as a local draft candidate, without authorization to deploy.',
     'family_list': 'List observed family style variants without selecting one.',
     'style_detail': 'Read an exact source-observed style revision.',

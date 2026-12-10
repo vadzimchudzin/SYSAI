@@ -29,12 +29,20 @@ PLAN = obj(dict(schema_version=enum(1), project_id=ID, controllers=arr(obj(SCOPE
                 links=arr(obj(dict(id=ID, source=ID, target=ID, reference=TEXT))),
                 resources=arr(obj(dict(id=ID, members=arr(ID), reference=TEXT)))))
 REQUEST = obj(dict(plan=PLAN, targets=arr(obj(dict(controller=ID, **TARGET)))))
+CHOICE_REQUEST = obj(dict(project_id=ID, instance=ID, **SCOPE, contract_pin=PIN, **TARGET))
 REQUIRED_EDGE = obj(dict(id=ID, kind=KIND, relationship=TEXT, target_contract=PIN, target_instance=ID))
 PORT = obj(dict(pin=ID, role=ID, assertion=enum('active', 'inactive')), ['pin', 'role'])
 RECORD = obj(dict(project_id=ID, instance=ID, **SCOPE, style=STYLE, contract_pin=PIN,
                   review_reference=TEXT, evidence_sha256=HASH, bindings_sha256=HASH, executable={}, ports=arr(PORT),
                   dependencies=arr(REQUIRED_EDGE)))
 REGISTRY = obj(dict(schema_version=enum(1), records=arr(RECORD)))
+FILE_PIN = obj(dict(path=TEXT, sha256=HASH))
+_EVIDENCE_FILES = ('inventory', 'scheme_trace', 'behavior_evidence', 'family_library',
+                   'deep_evidence_registry', 'source_map')
+PROJECT_RECORD = obj(dict(project_id=ID, implementation_registry=FILE_PIN, review_evidence=arr(FILE_PIN),
+                          **{k: FILE_PIN for k in _EVIDENCE_FILES}),
+                     ['project_id', 'implementation_registry', 'review_evidence'])
+PROJECT_MAP = obj(dict(schema_version=enum(1), projects=arr(PROJECT_RECORD)))
 SCHEMA_VERSION = 1
 _ENGINE = ('Machine Expert', 'ST')
 
@@ -61,6 +69,16 @@ def _pairs(pairs):
     return obj
 
 
+def _read_pinned(path, expected_sha256, label):
+    if path is None or expected_sha256 is None or not Path(path).is_absolute():
+        raise ValueError(f'{label} requires a trusted absolute path and SHA-256')
+    validate(expected_sha256, HASH)
+    content = Path(path).read_bytes()
+    if sha256(content).hexdigest() != expected_sha256:
+        raise ValueError(f'{label} SHA-256 mismatch')
+    return content
+
+
 def _target(row):
     return row['environment'], row['language']
 
@@ -69,9 +87,12 @@ def _pin(row):
     return tuple(row[k] for k in KEY)
 
 
+def _scope_key(row):
+    return row['project_id'], row['instance'], *(row[k] for k in SCOPE), _pin(row['contract_pin'])
+
+
 def _record_key(row):
-    return (row['project_id'], row['instance'], *(row[k] for k in SCOPE), _pin(row['contract_pin']),
-            _pin(row['style']), _target(row['style']))
+    return *_scope_key(row), _pin(row['style']), _target(row['style'])
 
 
 def _pin_to_direction(executable):
@@ -99,21 +120,24 @@ class ImplementationRegistry:
     input. Packaged catalog installations have no authorized records by default.
     """
 
-    def __init__(self, path=None, expected_sha256=None):
+    def __init__(self, path=None, expected_sha256=None, *, project_id=None, evidence_digests=None):
         self._records = {}
+        self._choices = defaultdict(list)
+        self.project_id = project_id
+        if project_id is not None:
+            validate(project_id, ID)
         self.sha256 = None
         if path is None and expected_sha256 is None:
             return
-        if path is None or expected_sha256 is None or not Path(path).is_absolute():
-            raise ValueError('Implementation registry requires a trusted absolute path and SHA-256')
-        validate(expected_sha256, HASH)
-        content = Path(path).read_bytes()
-        if sha256(content).hexdigest() != expected_sha256:
-            raise ValueError('Implementation registry SHA-256 mismatch')
+        content = _read_pinned(path, expected_sha256, 'Implementation registry')
         bundle = json.loads(content, object_pairs_hook=_pairs)
         validate(bundle, REGISTRY)
         self.sha256 = expected_sha256
         for row in bundle['records']:
+            if project_id is not None and row['project_id'] != project_id:
+                raise ValueError('Implementation registry contains a record for another project')
+            if evidence_digests is not None and row['evidence_sha256'] not in evidence_digests:
+                raise ValueError('Implementation registry cites review evidence not pinned for this project')
             self._load_record(row)
 
     def _load_record(self, row):
@@ -122,6 +146,8 @@ class ImplementationRegistry:
         style, executable = row['style'], row['executable']
         if not validate_contract(executable)['runnable'] or executable['origin']['kind'] != 'specified_policy':
             raise ValueError('Registry requires an existing runnable specified_policy, not a donor candidate')
+        if any((value or 0) > 4294967295 for key, value in executable['policy'].items() if key.endswith('_ms')):
+            raise ValueError('Policy timing exceeds the ST adapter UDINT range')
         if _target(style) != _ENGINE:
             raise ValueError('No reviewed policy adapter for this exact environment and language')
         if style['family'] != row['contract_pin']['family'] or policy_family_for(style['family']) != executable['family']:
@@ -152,7 +178,28 @@ class ImplementationRegistry:
         key = _record_key(row)
         if key in self._records:
             raise ValueError('Duplicate project-scoped implementation record')
-        self._records[key] = deepcopy(row)
+        record = deepcopy(row)
+        self._records[key] = record
+        self._choices[_scope_key(record), _target(style)].append(record)
+
+    def choices(self, selection):
+        """List project-scoped styles before resolving roles; not an approval."""
+        validate(selection, CHOICE_REQUEST)
+        if self.project_id is not None and selection['project_id'] != self.project_id:
+            return dict(status='blocked', reason='project_scope_mismatch', choices=[], generation_allowed=False)
+        if _target(selection) != _ENGINE:
+            reason = ('unsupported_language' if _target(selection) == ('Haiwell Happy', 'ST')
+                      else 'unsupported_target_adapter')
+            return dict(status='blocked', reason=reason, choices=[], generation_allowed=False)
+        records = self._choices.get((_scope_key(selection), _target(selection)), [])
+        choices = [dict(style=deepcopy(row['style']), dependencies=deepcopy(row['dependencies']),
+                        implementation_sha256=_digest(row))
+                   for row in sorted(records, key=lambda record: _pin(record['style']))]
+        result = dict(status='choices_available' if choices else 'needs_clarification',
+                      choices=choices, generation_allowed=False, registry_sha256=self.sha256)
+        if not choices:
+            result['reason'] = 'implementation_unresolved' if self.sha256 else 'implementation_registry_unavailable'
+        return result
 
     def resolve(self, plan, targets):
         """Resolve all selected instances or return no rows. Call again at draft write."""
@@ -170,6 +217,10 @@ class ImplementationRegistry:
                         engineering_qualified=False, deployment_approved=False,
                         human_review_required=True, vendor_compile_required=True,
                         physical_verification_required=True, donor_equivalence='not_established')
+
+        if self.project_id is not None and plan['project_id'] != self.project_id:
+            issue('project_scope_mismatch', plan['project_id'], 'This registry was provisioned for another project.')
+            return result()
 
         try:
             controllers = _check_case_ids(plan['controllers'], 'controller')
@@ -331,3 +382,55 @@ class ImplementationRegistry:
         if plan['dependencies'] or plan['links'] or plan['resources']:
             issue('dependency_execution_unsupported', plan['project_id'],
                   'The current draft adapter does not execute dependencies, links or resource arbitration.')
+
+
+class ProjectImplementationCatalogs:
+    """Operator-only exact project -> evidence/implementation mapping.
+
+    Do not derive the project ID from a path, cabinet caption or config ID.
+    Callers supply the authoritative persisted project ID from server state.
+    """
+
+    def __init__(self, path, expected_sha256):
+        content = _read_pinned(path, expected_sha256, 'Project implementation map')
+        bundle = json.loads(content, object_pairs_hook=_pairs)
+        validate(bundle, PROJECT_MAP)
+        self._projects = _check_case_ids(bundle['projects'], 'project_id')
+        for row in self._projects.values():
+            files = [row[key] for key in set(row) - {'project_id', 'review_evidence'}] + row['review_evidence']
+            if any(not Path(entry['path']).is_absolute() for entry in files):
+                raise ValueError('Project map requires absolute evidence paths')
+
+    def open(self, project_id):
+        """Load only the exact project's pinned artifacts. Never fall back."""
+        from contracts import Catalog
+
+        validate(project_id, ID)
+        row = self._projects.get(project_id)
+        if row is None:
+            return None
+        modules = {}
+        for key in _EVIDENCE_FILES:
+            if key not in row:
+                continue
+            path, digest = row[key]['path'], row[key]['sha256']
+            content = _read_pinned(path, digest, f'Project {key}')
+            if key == 'source_map':
+                source_files = json.loads(content, object_pairs_hook=_pairs)
+                if not isinstance(source_files, dict) or any(not isinstance(v, str) or not Path(v).is_absolute()
+                                                             for v in source_files.values()):
+                    raise ValueError('Project source map requires absolute artifact paths')
+                modules['source_files'] = source_files
+            else:
+                # Existing Catalog loaders verify native evidence hashes and
+                # citations. Trust root and provisioned paths are operator-owned.
+                modules[key] = path
+        evidence_digests = set()
+        for entry in row['review_evidence']:
+            path, digest = entry['path'], entry['sha256']
+            _read_pinned(path, digest, 'Implementation review evidence')
+            evidence_digests.add(digest)
+        registry = row['implementation_registry']
+        return Catalog(**modules, implementation_registry=registry['path'],
+                       implementation_registry_sha256=registry['sha256'], implementation_project_id=project_id,
+                       implementation_evidence_digests=evidence_digests)

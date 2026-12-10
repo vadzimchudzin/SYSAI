@@ -84,3 +84,37 @@ ambiguous roles, incomplete wiring evidence, unverified geometry, and unsupporte
 dependencies remain reasons to withhold generation. Draft candidates are not
 qualified or deployment approved. Vendor compilation, actual task schedule,
 retention and physical I/O verification remain separate gates.
+
+## Managed project trust root and style choices
+
+Both managed consumers should open the **same** catalog via
+`ProjectImplementationCatalogs(map_path, map_sha256).open(authoritative_project_id)`.
+The two map parameters come from operator configuration only. Take the project
+ID from persisted server project state, never a folder name, a cabinet/config
+ID, or a caller's path. An unmapped ID returns `None`; do not substitute another
+project, the unscoped evidence catalog, or a default implementation. Use
+operator-controlled, immutable artifact paths (publish a new pin for edits).
+
+The map shape is `{schema_version:1, projects:[...]}`. Each project record has:
+
+- `project_id`: exact authoritative ID (case-sensitive; ambiguous IDs rejected).
+- `implementation_registry`: `{path, sha256}` for its private registry.
+- `review_evidence`: array of `{path, sha256}` for archived project review
+  artifacts. The registry's `evidence_sha256` must reference one of these files
+  and the current bytes must match the pinned digest. The content's engineering
+  validity remains the reviewer's responsibility.
+- Optional `{path, sha256}` entries named `inventory`, `scheme_trace`,
+  `behavior_evidence`, `family_library`, `deep_evidence_registry`, and
+  `source_map`. The outer map and selected input bytes are checked before the
+  existing evidence loaders validate their domain schemas, source hashes and
+  citations. Unrelated project evidence is not opened. Registry records for
+  another project are rejected even when a registry path was pinned by mistake.
+
+For the backend picker, call `implementation_choices` with `{project_id,
+instance, line, cabinet, controller, contract_pin, environment, language}`.
+It returns `choices_available` and a list of `{style, dependencies,
+implementation_sha256}` or no choices plus a reason. Always keep the exact
+returned style pin, role list and distinguishing features; bind roles to actual
+project signals before `implementation_plan`. Neither choosing a style nor
+confirming a dependency by name proves that the configured behavior is
+executable. The complete plan is mandatory at candidate review and draft write.

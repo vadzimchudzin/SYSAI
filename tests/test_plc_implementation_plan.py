@@ -13,7 +13,7 @@ SEED = ROOT / 'hub' / 'seed' / 'plc-mechanisms'
 sys.path.insert(0, str(SEED))
 from contracts import Catalog
 from executable_contracts import run_trace
-from implementation_plan import ImplementationRegistry
+from implementation_plan import ImplementationRegistry, ProjectImplementationCatalogs
 sys.path.remove(str(SEED))
 
 
@@ -192,6 +192,7 @@ def test_registry_integrity_and_no_implicit_approval(tmp_path):
     lambda r: r['ports'][1].update(role=r['ports'][0]['role']),
     lambda r: r['executable']['policy'].update(feedback_timeout_ms=0),
     lambda r: r['executable']['policy'].update(start_delay_ms=None),
+    lambda r: r['executable']['policy'].update(start_delay_ms=2**32),
     lambda r: r['executable']['policy'].update(reset='unknown'),
 ])
 def test_no_partial_or_unresolved_runtime_contract(tmp_path, mutation):
@@ -246,3 +247,69 @@ def test_resolved_policy_runs_protection_delay_reset_and_fresh_start(tmp_path):
     assert 'accept_start' not in frames[10]['effects']
     assert 'accept_start' in frames[12]['effects']
     assert 'stop_asserted' in frames[13]['effects']
+
+
+def map_for(tmp_path, projects):
+    blob = json.dumps(dict(schema_version=1, projects=projects)).encode()
+    path = tmp_path / 'synthetic-project-map.json'
+    path.write_bytes(blob)
+    return ProjectImplementationCatalogs(path, sha256(blob).hexdigest())
+
+
+def map_project(tmp_path, records, name='test-project'):
+    registry, registry_hash = persist(tmp_path, records)
+    evidence = tmp_path / 'synthetic-evidence.txt'
+    evidence.write_bytes(b'test only')
+    return dict(project_id=name, implementation_registry=dict(path=str(registry), sha256=registry_hash),
+                review_evidence=[dict(path=str(evidence), sha256=sha256(evidence.read_bytes()).hexdigest())])
+
+
+def test_authoritative_project_map_to_choices_and_resolution(tmp_path):
+    plan, targets, records = plan_for(instance())
+    project = map_project(tmp_path, records)
+    other = dict(project, project_id='unrelated-project', inventory=dict(path=str(tmp_path / 'absent'), sha256='a' * 64))
+    catalogs = map_for(tmp_path, [project, other])
+    assert catalogs.open('unknown-project') is None
+    assert catalogs.open('Test-Project') is None
+    catalog = catalogs.open('test-project')
+    controller = plan['controllers'][0]
+    inst = plan['instances'][0]
+    query = dict(project_id=plan['project_id'], **controller, instance=inst['id'],
+                 contract_pin=inst['contract'], environment='Machine Expert', language='ST')
+    choices = catalog.call('implementation_choices', query)
+    assert choices['status'] == 'choices_available'
+    assert choices['generation_allowed'] is False
+    assert choices['choices'][0]['style'] == inst['style']
+    policy = catalog.call('implementation_plan', dict(plan=plan, targets=targets))
+    assert policy['instances'][0]['implementation_sha256'] == choices['choices'][0]['implementation_sha256']
+    assert catalog.call('implementation_choices', dict(query, cabinet='other'))['choices'] == []
+    assert catalog.call('implementation_choices', dict(query, project_id='unrelated-project'))['reason'] == 'project_scope_mismatch'
+    changed = dict(plan, project_id='unrelated-project')
+    assert codes(catalog.call('implementation_plan', dict(plan=changed, targets=targets))) == {'project_scope_mismatch'}
+
+
+def test_project_map_rejects_foreign_or_changed_review_bytes(tmp_path):
+    _, _, records = plan_for(instance())
+    wrong_owner = map_project(tmp_path, records, 'some-other-project')
+    with pytest.raises(ValueError, match='record for another project'):
+        map_for(tmp_path, [wrong_owner]).open('some-other-project')
+    project = map_project(tmp_path, records)
+    catalogs = map_for(tmp_path, [project])
+    Path(project['review_evidence'][0]['path']).write_bytes(b'changed')
+    with pytest.raises(ValueError, match='review evidence SHA-256 mismatch'):
+        catalogs.open('test-project')
+    project['review_evidence'] = []
+    with pytest.raises(ValueError, match='not pinned for this project'):
+        map_for(tmp_path, [project]).open('test-project')
+
+
+def test_project_map_rejects_stale_inventory_and_guessed_or_ambiguous_identity(tmp_path):
+    _, _, records = plan_for(instance())
+    project = map_project(tmp_path, records)
+    inventory = tmp_path / 'synthetic-unparsed-inventory.json'
+    inventory.write_bytes(b'newer revision')
+    project['inventory'] = dict(path=str(inventory), sha256='a' * 64)
+    with pytest.raises(ValueError, match='Project inventory SHA-256 mismatch'):
+        map_for(tmp_path, [project]).open('test-project')
+    with pytest.raises(ValueError, match='Ambiguous project_id'):
+        map_for(tmp_path, [project, dict(project, project_id='TEST-PROJECT')])
