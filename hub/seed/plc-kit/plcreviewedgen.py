@@ -11,6 +11,22 @@ import plccontractplan as translation
 import plcmechanisms as mechanisms
 
 
+def _running_permits(plan, result):
+    """Accept only explicit catalog approval of all exact plan edges."""
+    if plan['links'] or plan['resources']:
+        raise gen.DraftError('Reviewed generation does not execute links or resource arbitration')
+    approved = result.get('running_permits', [])
+    expected = []
+    for edge in plan['dependencies']:
+        if (edge['kind'], edge['relationship']) != ('interlock', 'requires_running') or edge.get('link') or edge.get('links'):
+            raise gen.DraftError('Only reviewed local requires_running interlocks can execute')
+        expected.append({k: edge[k] for k in ('source', 'target', 'requirement')})
+    keys = lambda rows: sorted((r['source'], r['target'], r['requirement']) for r in rows)
+    if keys(expected) != keys(approved):
+        raise gen.DraftError('Catalog did not explicitly approve all exact running permits')
+    return expected
+
+
 def prepare(plan, targets, schedule, *, api=None):
     """Validate and render one controller; no filesystem output.
 
@@ -30,7 +46,8 @@ def prepare(plan, targets, schedule, *, api=None):
     # A draft family may not yet declare its project-specific style roles;
     # the exact style and linked contract constraints are checked by Catalog.
     # Do not waive graph, address, ownership, binding or feature errors.
-    evidence_only = {'project_evidence_unverified', 'contract_blocker', 'style_unverified', 'style_blocker', 'undeclared_role'}
+    evidence_only = {'project_evidence_unverified', 'contract_blocker', 'style_unverified', 'style_blocker',
+                     'undeclared_role', 'undeclared_dependency'}
     errors = [i for i in report['issues'] if i['level'] == 'error' and i['code'] not in evidence_only]
     if errors:
         raise gen.DraftError('; '.join(f"{i['code']}: {i['subject']}: {i['message']}" for i in errors))
@@ -38,6 +55,7 @@ def prepare(plan, targets, schedule, *, api=None):
     if result['status'] != 'draft_candidate':
         raise gen.DraftError('; '.join(f"{i['code']}: {i['message']}" for i in result['issues']))
 
+    permits = _running_permits(plan, result)
     gen._object(schedule, 'tasks', 'instances')
     rows = result['instances']
     if not rows or type(schedule['instances']) is not dict or schedule['instances'].keys() != {r['id'] for r in rows}:
@@ -68,11 +86,13 @@ def prepare(plan, targets, schedule, *, api=None):
         spec['instances'].append(dict(id=iid, task=declaration['task'], fb_type=declaration['fb_type'],
                                       contract=row['contract'], inputs=inputs, results=results))
     compiled = translation._translate(plan, spec, report, reviewed=True)
-    files = gen.render(compiled['project'])
+    executable_edges = [(translation._artifact_id(edge['source'], 'Mechanism'),
+                         translation._artifact_id(edge['target'], 'Mechanism')) for edge in permits]
+    files = gen.render(compiled['project'], reviewed_running_permits=executable_edges)
     artifact = compiled['project']['controllers'][0]['id']
     evidence = dict(artifact_controller=artifact, status='offline_reviewed_draft', project_id=plan['project_id'], controller=controller,
                     compiled=False, deployment_approved=False, provenance=compiled['provenance'],
-                    implementations={r['id']: r['implementation_sha256'] for r in rows},
+                    implementations={r['id']: r['implementation_sha256'] for r in rows}, running_permits=permits,
                     **{k: result[k] for k in ('plan_sha256', 'targets_sha256', 'registry_sha256')})
     files[f'{artifact}/reviewed-generation.json'] = gen._json(evidence)
     return files, evidence
