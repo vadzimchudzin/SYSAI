@@ -1,5 +1,8 @@
 """Native LD draft for the reviewed untimed, clear-on-restart policy.
 
+The private start-delay experiment uses injected elapsed time; no native clock
+or public timed route is qualified.
+
 Mode and Restart are caller-provided logical inputs. SM2 marks entry to RUN
 and inhibits drives until a coherent explicit warm (1) or cold (2) restart.
 SM2 does not classify restarts. No initial memory image or timing is assumed.
@@ -20,11 +23,17 @@ class HaiwellQualificationError(gen.DraftError):
 
 def validate_policy(contract):
     """Fail closed outside the untimed, clear-on-both-restarts proof subset."""
+    _validate_policy(contract, offline_start_delay=False)
+
+
+def _validate_policy(contract, *, offline_start_delay):
     feedback = gen._validate_policy(contract, gen._validator(), 'Haiwell Happy LD')
     policy = contract['policy']
     gaps = []
-    if policy['start_delay_ms'] != 0:
+    if policy['start_delay_ms'] != 0 and not offline_start_delay:
         gaps.append('start delay needs current-scan elapsed time after the accepted start scan')
+    if offline_start_delay and policy['start_delay_ms'] > _MAX_OFFLINE_MS:
+        gaps.append(f'offline start delay exceeds signed word limit {_MAX_OFFLINE_MS} ms')
     if feedback:
         gaps.append('feedback timeout needs current-scan elapsed time with stop/fault/permit priority')
     if policy['warm_fault'] == 'retain' or policy['cold_fault'] == 'retain':
@@ -34,6 +43,8 @@ def validate_policy(contract):
 
 
 SCRATCH_BITS_PER_INSTANCE = 11
+_MAX_OFFLINE_MS = 32767
+_OFFLINE_TIMING_SCHEMA = 'haiwell-offline-start-delay-v1'
 
 
 def _load_native(name):
@@ -85,7 +96,7 @@ def _hardware(native, cpu, modules):
     return s1, planned
 
 
-def _address_map(native, ir, config, s1):
+def _address_map(native, ir, config, s1, offline_timing=None):
     addresses, scratch = config['addresses'], config['scratch_bits']
     symbols = ir['inputs'].keys() | ir['outputs'].keys()
     if type(addresses) is not dict or addresses.keys() != symbols:
@@ -101,6 +112,12 @@ def _address_map(native, ir, config, s1):
                 reservations.claim(symbol, addresses[symbol], areas=areas)
         for index, address in enumerate(scratch):
             reservations.claim(f'scratch_bits[{index}]', address, areas='M')
+        if offline_timing is not None:
+            for key in ('elapsed_ms_input', 'elapsed_ms_snapshot'):
+                reservations.claim(f'offline_timing.{key}', offline_timing[key], areas='V')
+            for instance, binding in offline_timing['instances'].items():
+                reservations.claim(f'{instance}.eligible_bit', binding['eligible_bit'], areas='M')
+                reservations.claim(f'{instance}.remaining_ms_word', binding['remaining_ms_word'], areas='V')
     except address_tools.AddressError as exc:
         raise gen.DraftError(str(exc)) from exc
     return addresses, scratch
@@ -130,6 +147,28 @@ def render(project, *, reviewed_running_permits=(), native_config=None):
     identity and mapping to the physical addresses are verified by the caller
     (the exact reviewed route), not established by this low-level renderer.
     """
+    return _render(project, reviewed_running_permits=reviewed_running_permits,
+                   native_config=native_config, offline_timing=None)
+
+
+def _render_offline_start_delay(project, *, native_config, offline_timing):
+    """Encode a local proof only, not a reviewed route result or deployable package.
+
+    Separate strict binding: schema, elapsed_ms_input (V), elapsed_ms_snapshot
+    (V), instances keyed by each nonzero-delay instance name, each with an
+    eligible_bit (M) and remaining_ms_word (V). Input must be injected as one
+    stable signed word per logical image (1..32767 ms). A signed nonpositive
+    sample inhibits timed drives; a stale positive sample cannot be detected
+    here. No producer, scheduler, freshness or clock proof is implied.
+    """
+    gen._object(offline_timing, 'schema', 'elapsed_ms_input', 'elapsed_ms_snapshot', 'instances')
+    if offline_timing['schema'] != _OFFLINE_TIMING_SCHEMA:
+        raise gen.DraftError('Expected Haiwell offline start-delay binding schema')
+    return _render(project, reviewed_running_permits=(), native_config=native_config,
+                   offline_timing=offline_timing)
+
+
+def _render(project, *, reviewed_running_permits, native_config, offline_timing):
     gen._object(project, 'controllers')
     controllers = gen._sequence(project['controllers'])
     if len(controllers) != 1:
@@ -143,18 +182,28 @@ def render(project, *, reviewed_running_permits=(), native_config=None):
             'Reviewed Haiwell LD current-scan running permits require a qualified feedback producer')
     ir, = gen._binding_schedule(project, (), _check_target)
     for row in ir['audit']:
-        validate_policy(row['contract'])
+        _validate_policy(row['contract'], offline_start_delay=offline_timing is not None)
+    if offline_timing is not None:
+        timed = {row['name'] for row in ir['audit'] if row['contract']['policy']['start_delay_ms']}
+        bindings = offline_timing['instances']
+        if not timed or type(bindings) is not dict or bindings.keys() != timed:
+            raise gen.DraftError('Offline timing instances must cover exactly the nonzero start delays')
+        for binding in bindings.values():
+            gen._object(binding, 'eligible_bit', 'remaining_ms_word')
     if native_config is None:
         raise HaiwellQualificationError('Reviewed Haiwell LD requires exact native binding and hardware configuration')
     config = gen._object(native_config, 'cpu', 'modules', 'addresses', 'scratch_bits')
     native = _gpcprog()
     s1, planned = _hardware(native, config['cpu'], config['modules'])
-    addresses, scratch = _address_map(native, ir, config, s1)
+    addresses, scratch = _address_map(native, ir, config, s1, offline_timing)
     (program, _, calls), = ir['programs']
     if len(program) > 60:
         raise gen.DraftError('Haiwell main LD block name must be at most 60 characters')
     task, = controller['tasks']
     networks, audit = [], []
+    if offline_timing is not None:
+        elapsed = offline_timing['elapsed_ms_snapshot']
+        networks.append(['LD SM0', f'MOV {offline_timing["elapsed_ms_input"]}, {elapsed}'])
     for i, ((kind, name, _, args, _, outputs), row) in enumerate(zip(calls, ir['audit'], strict=True)):
         assert kind == 'call' and name == row['name']
         first = i * SCRATCH_BITS_PER_INSTANCE
@@ -169,10 +218,17 @@ def render(project, *, reviewed_running_permits=(), native_config=None):
             pins[pin] = (addresses[symbol], True) if expr[0] == 'not' else addresses[symbol]
         pins.update({pin: addresses[ref.split('.', 1)[1]] for pin, ref in outputs.items()})
         state_bits = scratch[first + 3:first + SCRATCH_BITS_PER_INSTANCE]
-        networks.extend(_clear_untimed_networks(pins, state_bits))
+        delay = row['contract']['policy']['start_delay_ms']
+        timing = dict(kind='untimed_scan', requested_period_ms=task['period_ms'],
+                      requested_priority=task['priority'], schedule_programmed=False)
+        if delay:
+            binding = offline_timing['instances'][name]
+            networks.extend(_clear_networks(pins, state_bits, countdown=(delay, elapsed, binding)))
+            timing.update(kind='offline_injected_start_delay', delay_ms=delay, **binding)
+        else:
+            networks.extend(_clear_untimed_networks(pins, state_bits))
         audit.append(row | {'native_scratch_bits': scratch[first:first + SCRATCH_BITS_PER_INSTANCE],
-                            'timing': {'kind': 'untimed_scan', 'requested_period_ms': task['period_ms'],
-                                       'requested_priority': task['priority'], 'schedule_programmed': False}})
+                            'timing': timing})
     cid = ir['id']
     try:
         program_bytes = native.build(networks, project=cid, block=program, s1=s1)
@@ -185,6 +241,15 @@ def render(project, *, reviewed_running_permits=(), native_config=None):
             blocks[0]['name'] != program or blocks[0]['kind'] != 'main' or blocks[0]['language'] != 'LD' or
             blocks[0]['networks'] != expected or reopened['modules'] != native.gpchw.modules(s1)):
         raise HaiwellQualificationError('Native Haiwell GPC readback did not preserve the reviewed program and hardware')
+    if offline_timing is not None:
+        # Deliberately not the package/project naming consumed by the public route.
+        return {
+            'offline-start-delay.gpc': program_bytes,
+            'offline-start-delay.json': gen._json(dict(status='offline_proof', compiled=False,
+                engineering_qualified=False, deployment_approved=False, native_clock_qualified=False,
+                native_config=config, offline_timing=offline_timing, instances=audit,
+                elapsed_ms_range=[1, _MAX_OFFLINE_MS], requires_coherent_injected_elapsed=True)),
+        }
     return {
         f'{cid}/{program}.gpc': program_bytes,
         f'{cid}/project.json': gen._json(dict(name=cid, controller=config['cpu'], generated=True,
@@ -218,6 +283,10 @@ def _clear_untimed_networks(pins, scratch):
     ordinary logical scans. Every scratch bit read on an explicit restart
     either was already assigned this scan or is masked out of the result.
     """
+    return _clear_networks(pins, scratch)
+
+
+def _clear_networks(pins, scratch, *, countdown=None):
     mode, restart = pins['Mode'], pins['Restart']
     manual, auto = pins['ManualStart'], pins['AutoStart']
     reset, stop, permit = pins['Reset'], pins['StopAsserted'], pins['Permitted']
@@ -227,7 +296,7 @@ def _clear_untimed_networks(pins, scratch):
         return f"{op}{'I' if negate ^ invert else ''} {addr}"
 
     pmode, amode, pmanual, pauto, preset, pready, old_fault, armed = scratch
-    return [
+    networks = [
         # Discard stale arming on entry to RUN. A valid explicit restart
         # can arm on this scan, but the drive rung still requires restart=0.
         [f'LD= {restart}, K1', f'OR= {restart}, K2',
@@ -237,16 +306,37 @@ def _clear_untimed_networks(pins, scratch):
         # Physical fault wins over both explicit restart and reset edge.
         [f'LD {physical}', f'LD {old_fault}', f'AND<> {restart}, K1', f'AND<> {restart}, K2',
          contact('LD', reset, True), f'OR {preset}', f'OR<> {restart}, K0', 'ANDB', 'ORB', f'OUT {fault}'],
-        # Selected stable mode, no current inhibition, and either run hold
-        # or previous readiness plus a fresh selected start edge.
-        [f'LD= {mode}, K1', f'AND {pmode}', f'LD= {mode}, K2', f'AND {amode}', 'ORB',
-         f'AND= {restart}, K0', f'AND {armed}', f'ANDI {stop}', f'AND {permit}', f'ANDI {fault}',
-         contact('AND', reset, True), f'ANDI {old_fault}',
-         f'LD= {mode}, K1', contact('AND', manual), f'ANDI {pmanual}',
-         f'LD= {mode}, K2', contact('AND', auto), f'ANDI {pauto}', 'ORB',
-         f'AND {pready}', f'OR {drive}', 'ANDB', f'OUT {drive}'],
-        [f'LD= {mode}, K1', f'OR= {mode}, K2', f'ANDI {stop}', f'AND {permit}',
-         f'ANDI {fault}', contact('AND', reset, True), f'OUT {pready}'],
+    ]
+    eligible = [f'LD= {mode}, K1', f'AND {pmode}', f'LD= {mode}, K2', f'AND {amode}', 'ORB',
+                f'AND= {restart}, K0', f'AND {armed}', f'ANDI {stop}', f'AND {permit}', f'ANDI {fault}',
+                contact('AND', reset, True), f'ANDI {old_fault}']
+    fresh = [f'LD= {mode}, K1', contact('AND', manual), f'ANDI {pmanual}',
+             f'LD= {mode}, K2', contact('AND', auto), f'ANDI {pauto}', 'ORB', f'AND {pready}']
+    if countdown is None:
+        networks.append([*eligible, *fresh, f'OR {drive}', 'ANDB', f'OUT {drive}'])
+    else:
+        limit, elapsed, binding = countdown
+        enable, remaining = binding['eligible_bit'], binding['remaining_ms_word']
+        # Work with remaining time rather than summing. A positive previous
+        # countdown identifies the delay phase. Only the strict dt < remaining
+        # branch subtracts, so the signed result is always in 1..32766.
+        networks.extend([
+            [*eligible, f'AND> {elapsed}, K0', f'OUT {enable}'],
+            [f'LD> {remaining}, K0', f'AND>= {elapsed}, {remaining}', f'OR {drive}',
+             f'AND {enable}', f'OUT {drive}'],
+            [f'LD {enable}', f'ANDI {drive}', f'AND> {remaining}, {elapsed}',
+             f'SUB {remaining}, {elapsed}, {remaining}'],
+            # Load last, so the accepting scan never consumes elapsed time.
+            [*fresh, f'AND {enable}', f'ANDI {drive}', f'AND= {remaining}, K0',
+             f'MOV K{limit}, {remaining}'],
+            [f'LDI {enable}', f'OR {drive}', f'MOV K0, {remaining}'],
+        ])
+    ready = [f'LD= {mode}, K1', f'OR= {mode}, K2', f'ANDI {stop}', f'AND {permit}',
+             f'ANDI {fault}', contact('AND', reset, True)]
+    if countdown is not None:
+        ready.append(f'AND> {elapsed}, K0')
+    return networks + [
+        [*ready, f'OUT {pready}'],
         [f'LD= {mode}, K1', f'OUT {pmode}'],
         [f'LD= {mode}, K2', f'OUT {amode}'],
         [contact('LD', manual), f'OUT {pmanual}'],
