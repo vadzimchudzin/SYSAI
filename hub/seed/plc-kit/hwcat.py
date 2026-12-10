@@ -509,19 +509,56 @@ class MeDeviceError(ValueError):
     pass
 
 
+# Devices of the ME 2.2 repository that are not TM3 modules on the IO bus (catalog `me_other_devices`): their
+# identification is known, but a project is not built with them — why, by the bus they go on.
+ME_OTHER_BUS = {
+    'TM2': 'модуль TM2: в новых проектах TM2 не используем (правило каталога)',
+    'TMC4': 'картридж TMC4: ставится в слот картриджа контроллера, а не на шину TM3',
+    'TM4': 'модуль TM4: ставится слева от контроллера, а не на шину TM3',
+}
+
+
+def _me_other(model: str):
+    key = norm(model)
+    return next((r for r in _load('plc_schneider.json').get('me_other_devices', []) if norm(r['model']) == key), None)
+
+
 def me_device(model: str) -> dict:
     """Machine Expert 2.2 device identification for a Schneider model: {'type', 'id', 'version'}.
 
-    From the ME 2.2 device repository (catalog `me_device_source`). Raises MeDeviceError when the model is
-    unknown or the repository has no device for it.
+    From the ME 2.2 device repository (catalog `me_device_source`): controllers, TM3 modules and the other devices of
+    the repository (`me_other_devices`: TM2, TMC4, TM4). Raises MeDeviceError when the model is unknown or the
+    repository has no device for it; when the catalog names the device ME 2.2 has instead (`me_see`), the message
+    names it — the engineer decides, it is not put in silently.
     """
     key = norm(model)
-    for row in _load('plc_schneider.json').get('cpus', []) + _load('plc_schneider.json').get('modules', []):
+    doc = _load('plc_schneider.json')
+    for row in doc.get('cpus', []) + doc.get('modules', []):
         if norm(row['model']) == key:
             if not row.get('me_device'):
+                see = row.get('me_see')
+                if see:
+                    alt = me_device(see)
+                    raise MeDeviceError(
+                        f'{row["model"]}: нет описания устройства в репозитории Machine Expert 2.2; в ME 2.2 есть '
+                        f'{see} (type {alt["type"]}, id {alt["id"]}, version {alt["version"]}) — если ставится '
+                        f'он, укажите {see}')
                 raise MeDeviceError(f'{row["model"]}: нет описания устройства в репозитории Machine Expert 2.2')
             return dict(row['me_device'])
+    other = _me_other(model)
+    if other:
+        return dict(other['me_device'])
     raise MeDeviceError(f'{model}: модели нет в каталоге Schneider')
+
+
+def me_other_note(model: str):
+    """Why a device of the ME 2.2 repository that is not a TM3 module does not go in a project, or None."""
+    row = _me_other(model)
+    if row is None:
+        return None
+    d = row['me_device']
+    return (f'{row["model"]} — {ME_OTHER_BUS[row["bus"]]}; в репозитории ME 2.2 он есть (type {d["type"]}, '
+            f'id {d["id"]}), но в дерево проекта не ставится')
 
 
 def me_device_tree(controller: str, modules: list) -> dict:
@@ -529,12 +566,20 @@ def me_device_tree(controller: str, modules: list) -> dict:
 
     Returns {'controller': {model, type, id, version}, 'io_bus': [{slot, model, type, id, version}, …]}.
     Checks the limits from the catalog: up to 7 TM3 modules locally, 14 with TM3XTRA1 + TM3XREC1; bus
-    modules (TM3XTRA1/TM3XREC1) do not count. Raises MeDeviceError on an unknown model or too many modules.
+    modules (TM3XTRA1/TM3XREC1) do not count. Raises MeDeviceError on an unknown model or too many modules;
+    every model is checked first, so a TM2 / TMC4 / TM4 device or a model without a device says so itself.
     """
     doc = _load('plc_schneider.json')
     cpu = next((c for c in doc.get('cpus', []) if norm(c['model']) == norm(controller)), None)
     if cpu is None:
         raise MeDeviceError(f'{controller}: контроллера нет в каталоге Schneider')
+    known = {norm(x['model']) for x in doc.get('modules', [])}
+    rows = []
+    for slot, m in enumerate(modules, 1):
+        if norm(m) not in known:
+            note = me_other_note(m)
+            raise MeDeviceError(f'{note} (слот {slot})' if note else f'{m}: это не модуль TM3 из каталога (слот {slot})')
+        rows.append(dict(slot=slot, model=norm(m), **me_device(m)))
     bus = [norm(m) for m in modules]
     io = [m for m in bus if m not in ('TM3XTRA1', 'TM3XREC1') and not m.startswith('TM3BC')]
     expanded, problem = _tm3_topology(cpu, bus)
@@ -543,11 +588,4 @@ def me_device_tree(controller: str, modules: list) -> dict:
     limit = cpu.get('max_modules_with_bus_expansion' if expanded else 'max_modules') or 7
     if len(io) > limit:
         raise MeDeviceError(f'{cpu["model"]}: модулей TM3 {len(io)}, можно не больше {limit}')
-    tree = {'controller': dict(model=cpu['model'], **me_device(cpu['model'])), 'io_bus': []}
-    known = {norm(x['model']) for x in doc.get('modules', [])}
-    for slot, m in enumerate(modules, 1):
-        if norm(m) not in known:
-            raise MeDeviceError(f'{m}: это не модуль TM3 из каталога (слот {slot})')
-        row = me_device(m)
-        tree['io_bus'].append(dict(slot=slot, model=norm(m), **row))
-    return tree
+    return {'controller': dict(model=cpu['model'], **me_device(cpu['model'])), 'io_bus': rows}

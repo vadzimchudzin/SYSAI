@@ -332,7 +332,10 @@ def _me_tree(controller: str):
         raise HardwareError(f"{cpu['model']} — контроллер {cpu['vendor']}, не Schneider Electric: проект Machine Expert "
                             f"для него не делается. {NOT_MADE}.")
     if unknown:
-        raise HardwareError(f"{', '.join(unknown)}: в каталоге оборудования такой модели нет. Состав встаёт в проект "
+        other = getattr(hwcat, "me_other_note", None)    # a TM2 / TMC4 / TM4 device of the ME 2.2 repository says why
+        notes = [n for n in (other(m) for m in unknown) if n] if other else []
+        raise HardwareError(f"{', '.join(unknown)}: в каталоге оборудования такой модели нет"
+                            + (f" ({'; '.join(notes)})" if notes else "") + ". Состав встаёт в проект "
                             f"целиком или не встаёт вовсе. {NOT_MADE}: назовите модель точно (hw_plc) или дайте шаблон "
                             f"проекта (template_file), где этот модуль уже стоит.")
     try:

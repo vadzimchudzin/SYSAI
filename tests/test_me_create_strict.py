@@ -66,6 +66,9 @@ def test_the_modules_named_stand_on_the_bus_in_the_order_named(tmp_path):
 
 @pytest.mark.parametrize("controller, named", [
     ("TM241CE40R + TM3DI32K + TM3DIA8", "TM3DIA8"),         # the repository of Machine Expert 2.2 has no device for it
+    ("TM241CE40R + TM3XFHSC202G", "в ME 2.2 есть TM3XFHSC202"),  # … and the error names the device it has instead
+    ("TM241CE40R + TM3DI32K + TM2DDI8DT", "TM2DDI8DT — модуль TM2"),  # in the ME 2.2 repository, not put on the bus
+    ("TM241CE40R + TMC4AI2", "картридж TMC4"),
     ("TM241CE40R + TM3DI32K + TM3XYZ99", "TM3XYZ99"),       # a module outside the catalog
     ("TM299CE40X + TM3DI32K", "TM299CE40X"),                # a processor outside the catalog, and modules with it
     ("T60S0T + H16DI", "T60S0T"),                           # not Schneider
