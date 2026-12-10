@@ -68,6 +68,7 @@ sys.path.insert(0, str(root / 'plc-kit'))
 import plcreviewedhaiwell as reviewed
 assert Path(reviewed.__file__).parent == root / 'plc-kit'
 payload = json.load(sys.stdin)
+payload['config']['scratch_bits'] = [f'M{100 + i}' for i in range(reviewed.SCRATCH_BITS_PER_INSTANCE)]
 try:
     files = reviewed.render(payload['project'], native_config=payload['config'])
 except reviewed.HaiwellQualificationError as exc:
@@ -82,6 +83,7 @@ else:
     assert draft['instances'][0]['timing']['schedule_programmed'] is False
     validator = sys.modules['_sysai_contractgen_executable_contracts']
     assert Path(validator.__file__).parent == root / 'plc-kit' / '_contract_runtime'
+    assert Path(reviewed._gpcaddress().__file__).parent == root / 'haiwell-happy'
     native = reviewed._gpcprog()
     assert Path(native.__file__).parent == root / 'haiwell-happy'
     decoded = native.read(files['Cabinet/Main.gpc'])
@@ -112,7 +114,7 @@ def _clear_untimed_payload():
                     results=dict(DriveCommand='BeltDrive', FaultLatched='BeltAlarm'))
     task = dict(name='MAST', program='Main', period_ms=10, priority=15, instances=[instance])
     project = dict(controllers=[dict(id='Cabinet', target='Haiwell Happy', language='LD', tasks=[task])])
-    config = dict(cpu='AC10S0R', modules=[], scratch_bits=[f'M{i}' for i in range(100, 110)],
+    config = dict(cpu='AC10S0R', modules=[],
                   addresses=dict(OperatingMode='V0', RestartImage='V1', BeltManual='X0', BeltAuto='X1',
                                  BeltReset='X2', BeltLocal='X3', BeltRemote='X4', BeltEnable='M1',
                                  BeltTrip='X5', BeltDrive='Y0', BeltAlarm='M2'))
@@ -156,7 +158,7 @@ def test_installed_reviewed_haiwell_zip_pair(tmp_path, seeds):
         assert proc.returncode == 0, proc.stderr
 
     render()
-    (installed / 'haiwell-happy' / 'gpc.py').unlink()
+    (installed / 'haiwell-happy' / 'gpcaddress.py').unlink()
     render('missing')
 
 
