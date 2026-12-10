@@ -135,6 +135,7 @@ _ME_LD_REQUIRED = pytest.mark.skipif(
     ('st', False, False), ('st', True, False),
     pytest.param('ld', False, False, marks=_ME_LD_REQUIRED),
     pytest.param('ld', False, True, marks=_ME_LD_REQUIRED),
+    pytest.param('ld', True, False, marks=_ME_LD_REQUIRED),
 ])
 def test_persisted_review_generates_and_rejects_stale_spec(tmp_path, monkeypatch, language,
                                                         with_running_permit, low_output):
@@ -256,7 +257,7 @@ def test_persisted_review_generates_and_rejects_stale_spec(tmp_path, monkeypatch
                                for idx, mid in enumerate(ids.values())})
     output = tmp_path / 'generated'
     action = dict(project_dir=tmp_path, unit=unit, schedule=schedule)
-    if not with_running_permit:
+    if language == 'ld' or not with_running_permit:
         kit = Path(plcmechanisms.__file__).resolve().parent
         installed = tmp_path / 'installed'
         for bundle in (kit, kit.parent / 'plc-mechanisms'):
@@ -315,8 +316,19 @@ def test_persisted_review_generates_and_rejects_stale_spec(tmp_path, monkeypatch
         producer = plcreviewedgen.translation._artifact_id(ids['102'], 'Mechanism')
         consumer = plcreviewedgen.translation._artifact_id(ids['101'], 'Mechanism')
         assert (edge['consumer'], edge['producer']) == (ids['101'], ids['102'])
-        assert original.index(producer + '(') < original.index(consumer + '(')
-        assert f'{producer}.DriveCommand AND RunFb_{producer}' in original
+        if language == 'ld':
+            import meldtyped
+
+            sample, producer_net, consumer_net = meldtyped.loads(original.split('{LD}', 1)[1].split('{/LD}', 1)[0])
+            producer_call, consumer_call = producer_net['call'][1], consumer_net['call'][1]
+            assert [producer_call['instance'], consumer_call['instance']] == [producer, consumer]
+            assert sample['coils'][0]['var'] == f'RunFb_{producer}'
+            assert producer_call['inputs'][producer_call['pins'].index('Feedback')] == ('var', f'RunFb_{producer}')
+            permit = consumer_call['inputs'][consumer_call['pins'].index('Permitted')]
+            assert f'{producer}.DriveCommand' in repr(permit) and f'RunFb_{producer}' in repr(permit)
+        else:
+            assert original.index(producer + '(') < original.index(consumer + '(')
+            assert f'{producer}.DriveCommand AND RunFb_{producer}' in original
     if language == 'ld':
         assert '{LD}\n' in original and '{/LD}' in original
         assert 'UDINT#75' in original and 'UDINT#25' in original

@@ -132,7 +132,8 @@ def _api(*, project_id=None, styles=False, implementations=False):
                 raise BindingError('Reviewed generation requires a trusted project ID and pinned implementation map.')
             adapter = _reviewed_me_ld()
             capabilities = {} if adapter is None else dict(
-                policy_validators={_REVIEWED_ME_LD: adapter.validate_policy})
+                policy_validators={_REVIEWED_ME_LD: adapter.validate_policy},
+                running_permit_targets=(_REVIEWED_ME_LD,))
             catalog = load('implementation_plan').ProjectImplementationCatalogs(
                 map_path, digest, **capabilities).open(project_id)
             if catalog is None:
