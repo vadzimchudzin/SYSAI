@@ -167,6 +167,7 @@ def test_config_is_scoped_to_exact_approvals(tmp_path, monkeypatch, mismatch):
     (lambda row: row['offline_ports'].update(DriveMode='V101'), 'overlapping Haiwell allocation'),
     (lambda row: row['offline_ports'].update(DriveMode='V65535'), 'address'),
     (lambda row: row['scratch_bits'].__setitem__(0, 'M101'), 'overlapping Haiwell allocation'),
+    (lambda row: row['scratch_bits'].pop(), f'requires {SCRATCH_BITS_PER_INSTANCE} M bits per instance'),
     (lambda row: row.update(qualification=True), 'Expected exactly these fields'),
 ])
 def test_native_address_and_schema_errors_are_not_waived(tmp_path, monkeypatch, edit, message):
