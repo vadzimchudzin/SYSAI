@@ -2,6 +2,7 @@
 
 No customer project is needed: the test writes a small Machine Expert `.export` in the same shape as the real ones
 (entries with MetaObject / Object, TextBlobForSerialisation for the declaration and the ST body, a cyclic task)."""
+import ast
 import json
 import os
 import subprocess
@@ -23,12 +24,14 @@ import plcproj  # noqa: E402
 import plcst  # noqa: E402
 import plcstage  # noqa: E402
 
+INTAKE_TOOLS = ["plc_intake_start", "plc_intake_read", "plc_intake_clarify"]
 TOOLS = ["plc_info", "plc_pous", "plc_pou", "plc_variables", "plc_addresses", "plc_hmi_tags", "plc_tag_check", "plc_check", "plc_style",
          "plc_style_save", "plc_style_list", "plc_style_show",
          "plc_link", "plc_package", "plc_stage_update", "plc_spec_new", "plc_spec_check", "plc_generate", "plc_export_st", "plc_build",
          "plc_formats", "hw_panel", "hw_plc", "plc_channels", "plc_templates", "me_devices", "plc_units", "hw_modules",
          "plc_export", "plc_project_build", "plc_project_template", "plc_io", "plc_io_list", "plc_refs_build", "plc_refs_find",
          "plc_refs_show", "plc_io_map", "plc_findings"]
+MECHANISM_TOOLS = ["plc_mechanism_plan_review", "plc_mechanism_save_draft"]
 
 GVL = """VAR_GLOBAL
 	PUSK AT %MX0.0:BOOL; //ПУСК
@@ -152,9 +155,18 @@ def test_the_tool_and_the_skill_pass_the_hub_check():
     assert report["errors"] == [] and meta["name"] == "plc-kit" and meta["kind"] == "mcp"
     # XML namespace names are identifiers, not addresses: the check must not report them (the tool opens no connection)
     assert report["warnings"] == []
-    assert [t.strip() for t in meta["tools"].split(",")] == TOOLS
-    assert not any(w in src for src in (f.read_text(encoding="utf-8") for f in SEED.glob("*.py"))
-                   for w in ("import socket", "urllib", "http.client", "requests", "subprocess"))
+    assert [t.strip() for t in meta["tools"].split(",")] == [*TOOLS, *INTAKE_TOOLS, *MECHANISM_TOOLS]
+    for file in SEED.glob("*.py"):
+        imports = set()
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                imports.update(alias.name.split('.')[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imports.add(node.module.split('.')[0])
+        assert not imports.intersection({"socket", "urllib", "http", "requests"}), file.name
+        # The package equipment bridge launches only the installed sibling MCP over local stdio.
+        if file.name != "plcequipmentgate.py":
+            assert "subprocess" not in imports, file.name
     root = SEED.parent / "plc-project"
     files = {str(p.relative_to(root)).replace(os.sep, "/"): p.read_bytes() for p in root.rglob("*") if p.is_file()}
     meta, report = hub.check(files)
@@ -184,7 +196,9 @@ def test_stages_are_the_same_in_the_tool_and_in_the_window():
     results = re.search(r"const RESULTS = \{(.+?)\};", js).group(1)
     assert {k: tuple(re.findall(r"'([^']+)'", v)) for k, v in re.findall(r"(\w+): \[([^\]]+)\]", results)} == plcstage.RESULTS
     service = re.search(r"const SERVICE = \[([^\]]+)\];", js).group(1)
-    assert tuple(re.findall(r"'([^']+)'", service)) == plcstage.SERVICE
+    # The Hub has one extra service receipt until the separately owned Desktop integration lands.
+    assert set(plcstage.SERVICE) - set(re.findall(r"'([^']+)'", service)) <= {plcstage.GATE_SUFFIX}
+    assert set(re.findall(r"'([^']+)'", service)) <= set(plcstage.SERVICE)
     # the scope of a project and the stages it leaves out: the window shows them skipped, the tool lets the later close
     skip = re.search(r"const SKIP = \{(.+?)\};", js).group(1)
     assert {k: tuple(re.findall(r"'([^']+)'", v)) for k, v in re.findall(r"(\w+): \[([^\]]*)\]", skip)} == plcstage.SKIP
@@ -210,7 +224,10 @@ def test_the_scope_of_a_project_skips_the_stages_it_leaves_out(tmp_path):
     plc = tmp_path / "plc"
     plc.mkdir()
     from test_plc_build_evidence import _project, compiled
-    compiled(_project(plc))     # the build closes by the record of a clean build of the project file, not by a word
+    from test_plc_stage_gates import fixture_spec, fixture_verification
+    native = _project(plc)
+    compiled(native)
+    fixture_verification(plc, native, fixture_spec(plc))
     for stage in ("materials", "decisions", "plc", "build"):
         v = plcstage.update(str(plc), stage, "done", facts={"scope": "plc"} if stage == "materials" else None)
     assert v["next"] == "docs" and [r["stage"] for r in v["stages"] if r["skipped"]] == ["hmi"]
@@ -396,8 +413,11 @@ def test_server_reads_checks_and_builds(tmp_path):
         ("plc_build", {"src_dir": str(out / "st"), "out_file": str(out / "plc.xml")}), ("plc_info", {"path": str(out / "st")}),
         ("plc_info", {"path": str(tmp_path / "x.project")}), ("plc_pou", {"path": exp, "name": "Nope"}),
     ])
-    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.19.1"}
-    assert [t["name"] for t in replies[1]["result"]["tools"]] == TOOLS
+    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.23.5"}
+    assert [t["name"] for t in replies[1]["result"]["tools"]] == [
+        *INTAKE_TOOLS, *MECHANISM_TOOLS, *TOOLS,
+        "plc_contract_validate", "plc_contract_trace", "plc_contract_plan_review", "plc_contract_generate_draft",
+    ]
     r = [x["result"] for x in replies[2:]]
     assert json.loads(r[0]["content"][0]["text"])["pous"] == 3
     assert [x["name"] for x in json.loads(r[1]["content"][0]["text"])["pous"]] == ["Noria_class", "Main", "BIND"]
@@ -514,8 +534,10 @@ def test_opcua_tags_checks_and_stages(tmp_path):
     v = plcstage.update(str(proj), "decisions", "done", facts={"controller": "TM241CE40R", "link": "opcua"})
     assert v["next"] == "plc" and v["facts"] == {"controller": "TM241CE40R", "link": "opcua"}
     plcstage.update(str(proj), "plc", "done")
-    v = plcstage.update(str(proj), "hmi", "done")            # screens may be closed before the engineer compiles
-    assert [r["state"] for r in v["stages"]] == ["done", "done", "done", "todo", "done", "todo"] and v["next"] == "build"
+    with pytest.raises(plcstage.StageError, match="не готовы build"):
+        plcstage.update(str(proj), "hmi", "done")
+    v = plcstage.update(str(proj))
+    assert [r["state"] for r in v["stages"]] == ["done", "done", "done", "todo", "todo", "todo"] and v["next"] == "build"
     with pytest.raises(plcstage.StageError, match="нет такого поля"):
         plcstage.update(str(proj), facts={"password": "x"})
     replies = _server([("plc_hmi_tags", {"path": str(src), "out_file": str(tmp_path / "tags.csv")}),
@@ -713,18 +735,15 @@ def test_two_controllers_go_stage_by_stage_or_one_after_another(tmp_path):
         plcstage.update(d, "docs", "work", unit="PLC1")
     v = plcstage.update(d, "plc", "done", unit="plc1")
     assert (v["next"], v["next_unit"]) == ("build", "PLC1")
-    with pytest.raises(plcstage.StageError, match="PLC1: hmi"):     # by turns: the second waits for the first
+    with pytest.raises(plcstage.StageError, match="PLC1: build"):
         plcstage.update(d, "plc", "done", unit="PLC2")
     v = plcstage.update(d, "build", "problem", "нет Machine Expert на этом ПК", unit="PLC1")
-    assert (v["next"], v["next_unit"]) == ("hmi", "PLC1"), "компиляция у инженера не держит работу"
-    plcstage.update(d, "hmi", "done", unit="PLC1")
-    v = plcstage.update(d, "plc", "done", unit="PLC2")
-    assert [(s["title"], s["state"]) for s in v["steps"][2:4]] == [("ПЛК 1", "problem"), ("ПЛК 2", "work")]
-    assert v["stages"][2]["state"] == "done" and [u["state"] for u in v["stages"][2]["units"]] == ["done", "done"]
-    with pytest.raises(plcstage.StageError, match="PLC2: hmi"):
+    assert not v["hmi_allowed"]
+    with pytest.raises(plcstage.StageError, match="PLC1: build"):
+        plcstage.update(d, "hmi", "done", unit="PLC1")
+    assert [u["state"] for u in v["stages"][2]["units"]] == ["done", "todo"]
+    with pytest.raises(plcstage.StageError, match="PLC1: build"):
         plcstage.update(d, "docs", "done")
-    plcstage.update(d, "hmi", "done", unit="PLC2")
-    assert plcstage.update(d, "docs", "done")["stages"][5]["state"] == "done"
     # together: the strip keeps the six stages, each with a mark per controller
     v = plcstage.update(d, facts={"order": "parallel"})
     assert [s["stage"] for s in v["steps"]] == [k for k, _, _ in plcstage.STAGES]
@@ -857,21 +876,88 @@ def test_stage_update_waits_for_the_window_lock_and_takes_over_a_stale_one(tmp_p
     assert not lock.exists()
 
 
-def test_modules_are_picked_economically_and_the_limit_is_kept():
+def test_modules_are_capacity_candidates_and_the_limit_is_kept():
     r = hwcat.pick_modules("TM241CE40R", {"di": 36, "do": 12})
-    assert r["config"] == "TM241CE40R + TM3DI16" and r["ok"], "12 входов сверх своих — 16-канальный, не 32"
+    assert r["candidate_config"] == "TM241CE40R + TM3DI16" and r["capacity_ok"]
+    assert not r["ok"] and r["status"] == "needs_evidence" and r["approved_replacement"] is None
     r = hwcat.pick_modules("T60S0T", {"di": 110, "do": 60})
-    assert r["ok"] and r["io"]["di"] >= 121 and r["io"]["do"] >= 66 and len(r["modules"]) <= 7
+    assert r["capacity_ok"] and r["io"]["di"] >= 121 and r["io"]["do"] >= 66 and len(r["modules"]) <= 7
     assert all(m.startswith("H") for m in r["modules"]) and r["output"] == "transistor"
     assert all(m.startswith("A") for m in hwcat.pick_modules("AT16S0T", {"di": 60, "do": 20})["modules"])
     big = hwcat.pick_modules("TM241CE40R", {"di": 200, "do": 100})
-    assert not big["ok"] and "TM3XTRA1" in big["problems"][0]
+    assert not big["capacity_ok"] and "TM3XTRA1" in big["problems"][0]
     assert "без модулей" in hwcat.pick_modules("C16S2R", {"di": 30})["problems"][0]
-    assert hwcat.pick_modules("C16S2R", {"di": 5})["ok"]
+    assert hwcat.pick_modules("C16S2R", {"di": 5})["capacity_ok"]
     cmp = hwcat.compare_config("T60S0T + H40DI + 3×H64XDT", {"di": 110, "do": 50})
-    assert cmp["saved_channels"] > 0 and cmp["notes"][0].startswith("экономнее")
+    assert cmp["saved_channels"] > 0 and cmp["proposal"] is None and cmp["status"] == "needs_evidence"
     short = hwcat.compare_config("T60S0T + H40DI", {"di": 150})
     assert "не хватает" in short["notes"][0]
+
+
+def test_replacement_retains_bom_and_honors_required_spare_channels():
+    # Channel counts only; these catalog records do not prove real SKU interchangeability.
+    bom = "TM241CE40T + TM3DI32K"
+    four = hwcat.compare_config(bom, {"di": 36}, reserve=0, reserve_channels={"di": 4})
+    assert four["given"]["config"] == bom
+    candidate = four["capacity_candidate"]
+    assert candidate["with_reserve"]["di"] == 40 and candidate["modules"] == ["TM3DI16"]
+    assert candidate["spare"]["di"] == 4  # 24 CPU inputs, 12 expansion inputs in use
+    assert candidate["status"] == "needs_evidence" and not candidate["ok"]
+    assert set(candidate["required_evidence"]) == {
+        "channel_mapping", "electrical", "connector_and_common_groups", "bus_and_slot",
+        "power", "timing", "safety", "price",
+    }
+    five = hwcat.compare_config(bom, {"di": 36}, reserve=0, reserve_channels={"di": 5})
+    assert five["given"]["config"] == bom and five["capacity_candidate"] is None
+    for result in (four, five):
+        assert result["proposal"] is None and result["approved_replacement"] is None
+        assert "эконом" not in " ".join(result["notes"]).lower()
+
+
+@pytest.mark.parametrize("bom,unknown", [
+    ("TM241CE40T + TM3DI32K + UNKNOWN-DO", ["UNKNOWN-DO"]),
+    ("AT16S0T + H40DI", []),
+    ("TM241CE40T + TM3DI8A", []),
+    ("TM241CE40T + TM3DQ16U", []),
+    ("TM241CE40T + TM3DQ16R + TM3DQ16T", []),
+    ("TM241CE40T + TM3DI32K + TM3XTRA1 + TM3XREC1", []),
+])
+def test_uncertain_original_bom_blocks_capacity_comparison(bom, unknown):
+    result = hwcat.compare_config(bom, {"di": 5})
+    assert result["given"]["config"] == bom and result["given"]["unknown"] == unknown
+    assert result["status"] == "blocked" and result["notes"]
+    assert result["proposal"] is result["capacity_candidate"] is result["approved_replacement"] is None
+
+
+@pytest.mark.parametrize("kind", ["relay", "transistor"])
+def test_capacity_search_does_not_swap_relay_and_transistor(kind):
+    result = hwcat.pick_modules("TM241CE40R", {"do": 25}, reserve=0, output=kind)
+    assert result["capacity_ok"] and result["modules"] and not result["ok"]
+    assert all(hwcat._output_kind(m, "Schneider Electric") == kind for m in result["modules"])
+    if kind == "transistor":
+        assert result["cpu_io"]["do"] == 0
+
+
+@pytest.mark.parametrize("output", ["sink", "source", "unknown"])
+def test_unverified_output_filter_fails_closed(output):
+    result = hwcat.pick_modules("TM241CE40T", {"do": 25}, output=output)
+    assert result["status"] == "blocked" and "candidate_config" not in result
+
+
+def test_legacy_module_route_does_not_render_an_economical_bom():
+    bom = "TM241CE40T + TM3DI32K"
+    responses = _server([
+        ("hw_modules", {"controller": "TM241CE40T", "given": bom, "di": 36}),
+        ("hw_modules", {"controller": "TM241CE40T", "given": bom + " + UNKNOWN-DO", "di": 36}),
+        ("hw_modules", {"controller": "TM241CE40T", "di": 36}),
+    ])[2:]
+    text = [r["result"]["content"][0]["text"] for r in responses]
+    assert all("эконом" not in t.lower() for t in text)
+    assert "не замена" in text[0] and "UNKNOWN-DO" in text[1] and "не утверждена" in text[2]
+    known, unknown, direct = [r["result"]["structuredContent"] for r in responses]
+    assert known["proposal"] is None and known["capacity_candidate"]["status"] == "needs_evidence"
+    assert unknown["status"] == "blocked" and unknown["capacity_candidate"] is None
+    assert direct["capacity_ok"] and not direct["ok"] and direct["approved_replacement"] is None
 
 
 def test_every_seed_server_reports_the_version_of_its_tool_md():
@@ -1048,8 +1134,10 @@ def test_the_specification_check_reads_the_scheme_from_the_one_pass(tmp_path, mo
     pdf.parent.mkdir()
     pdf.write_bytes(b"%PDF-1.4 not really read")
     (tmp_path / "_work" / "drawing").mkdir(parents=True)
-    (tmp_path / "_work" / "drawing" / "scheme.json").write_text(json.dumps({"version": dk.DIGEST_VERSION, "files": [
-        {"file": "materials/E3.pdf", "sha256": dk.sha256(str(pdf)), "mechanisms": [{"mechanism": "10", "drive": True}]}]}),
+    source = {"file": "materials/E3.pdf", "sha256": dk.sha256(str(pdf))}
+    (tmp_path / "_work" / "drawing" / "scheme.json").write_text(json.dumps({"version": dk.DIGEST_VERSION,
+        "scope": "materials", "sources": [source], "files": [
+        {**source, "mechanisms": [{"mechanism": "10", "drive": True}]}]}),
         encoding="utf-8")
     monkeypatch.setattr(dk, "read_pages", lambda path: (_ for _ in ()).throw(AssertionError("схема читается заново")))
     assert srv._drawn(str(pdf), str(tmp_path)) == [{"mechanism": "10", "drive": True}]
@@ -1115,8 +1203,13 @@ def test_the_server_keeps_the_findings_and_asks_about_cabinets_once(tmp_path):
     srv = __import__("importlib.util").util.module_from_spec(spec)
     spec.loader.exec_module(srv)
     dk = srv._drawkit()
-    (proj / "_work" / "drawing" / "scheme.json").write_text(json.dumps({"version": dk.DIGEST_VERSION, "files": [
-        {"file": "materials/Э3.pdf", "sha256": "x", "title": "Э3", "sheets": [{"title": "Схема"}],
+    pdf = proj / "materials" / "Э3.pdf"
+    pdf.parent.mkdir()
+    pdf.write_bytes(b"%PDF-1.4 test scheme with precomputed observations")
+    source = {"file": "materials/Э3.pdf", "sha256": dk.sha256(str(pdf))}
+    (proj / "_work" / "drawing" / "scheme.json").write_text(json.dumps({"version": dk.DIGEST_VERSION,
+        "scope": "materials", "sources": [source], "files": [
+        {**source, "title": "Э3", "sheets": [{"title": "Схема"}],
          "parts": {"TM241CE40T": {"count": 3, "pages": [4, 20, 33]}},
          "channels": [{"page": 12, "module": "A1", "channel": "I0", "dir": "in", "device": "", "distance": 0}]}]}),
         encoding="utf-8")

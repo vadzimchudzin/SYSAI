@@ -1,0 +1,181 @@
+{
+  "schema_version": 1,
+  "contracts": [
+    {
+      "family": "noria",
+      "variant": "ordinary",
+      "revision": 1,
+      "title": "Ordinary noria \u2014 unqualified variant",
+      "status": "draft",
+      "unique": false,
+      "features": [],
+      "roles": [],
+      "behavior": {
+        "start": [],
+        "stop": [],
+        "interlocks": [],
+        "fault_reset": [],
+        "sequence": [],
+        "modes": [],
+        "override_authority": [],
+        "timing": [],
+        "restart": {
+          "warm": "unknown",
+          "cold": "unknown",
+          "retains_run_request": null
+        }
+      },
+      "dependencies": [],
+      "evidence": []
+    },
+    {
+      "family": "noria",
+      "variant": "z",
+      "revision": 1,
+      "title": "Z-noria \u2014 unqualified variant",
+      "status": "draft",
+      "unique": false,
+      "features": [],
+      "roles": [],
+      "behavior": {
+        "start": [],
+        "stop": [],
+        "interlocks": [],
+        "fault_reset": [],
+        "sequence": [],
+        "modes": [],
+        "override_authority": [],
+        "timing": [],
+        "restart": {
+          "warm": "unknown",
+          "cold": "unknown",
+          "retains_run_request": null
+        }
+      },
+      "dependencies": [],
+      "evidence": []
+    },
+    {
+      "family": "conveyor",
+      "variant": "unclassified",
+      "revision": 1,
+      "title": "Conveyor \u2014 discovery template",
+      "status": "draft",
+      "unique": false,
+      "features": [],
+      "roles": [],
+      "behavior": {
+        "start": [],
+        "stop": [],
+        "interlocks": [],
+        "fault_reset": [],
+        "sequence": [],
+        "modes": [],
+        "override_authority": [],
+        "timing": [],
+        "restart": {
+          "warm": "unknown",
+          "cold": "unknown",
+          "retains_run_request": null
+        }
+      },
+      "dependencies": [],
+      "evidence": []
+    },
+    {
+      "family": "bin",
+      "variant": "unclassified",
+      "revision": 1,
+      "title": "Bin \u2014 discovery template",
+      "status": "draft",
+      "unique": false,
+      "features": [],
+      "roles": [],
+      "behavior": {
+        "start": [],
+        "stop": [],
+        "interlocks": [],
+        "fault_reset": [],
+        "sequence": [],
+        "modes": [],
+        "override_authority": [],
+        "timing": [],
+        "restart": {
+          "warm": "unknown",
+          "cold": "unknown",
+          "retains_run_request": null
+        }
+      },
+      "dependencies": [],
+      "evidence": []
+    },
+    {
+      "family": "diverter",
+      "variant": "unique",
+      "revision": 1,
+      "title": "Unique diverter \u2014 discovery template",
+      "status": "draft",
+      "unique": true,
+      "features": [],
+      "roles": [],
+      "behavior": {
+        "start": [],
+        "stop": [],
+        "interlocks": [],
+        "fault_reset": [],
+        "sequence": [],
+        "modes": [],
+        "override_authority": [],
+        "timing": [],
+        "restart": {
+          "warm": "unknown",
+          "cold": "unknown",
+          "retains_run_request": null
+        }
+      },
+      "dependencies": [],
+      "evidence": []
+    },
+    {
+      "family": "noria",
+      "variant": "rodina-noria-8",
+      "revision": 1,
+      "title": "Rodina Noria_8 \u2014 export observation",
+      "status": "observed",
+      "unique": false,
+      "features": [
+        {
+          "id": "declared_instance_type",
+          "value": "Transport"
+        }
+      ],
+      "roles": [],
+      "behavior": {
+        "start": [],
+        "stop": [],
+        "interlocks": [],
+        "fault_reset": [],
+        "sequence": [],
+        "modes": [],
+        "override_authority": [],
+        "timing": [],
+        "restart": {
+          "warm": "unknown",
+          "cold": "unknown",
+          "retains_run_request": null
+        }
+      },
+      "dependencies": [],
+      "evidence": [
+        {
+          "source_id": "rodina-project-extract",
+          "sha256": "5340631becc6ecb7ada3b12b34665f18b2528257e15b1be1354a33f0fc4f23a1",
+          "locator": "/pous/4/declaration",
+          "fact": "declared_instance_type",
+          "value": "Transport",
+          "literal": "\tNoria_8: Transport;"
+        }
+      ]
+    }
+  ]
+}

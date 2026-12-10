@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 
 from .. import config, settings_store, storage
 from ..db import Department, Employee, SessionLocal, User
-from . import a2a, access, agents, desktop, memory, enabled, files, gateway, hub, hub_bundles, installer, journal, live, mcp, pictures, soul, spend, trace
+from . import a2a, access, agents, desktop, memory, enabled, files, gateway, hub, hub_bundles, installer, journal, live, mcp, pictures, plc_library, soul, spend, trace
 from .models import NetAgent, NetAgentToken, NetSkill
 
 router = APIRouter()
@@ -701,6 +701,34 @@ def _hub_page(request: Request, me: dict, panel: str = "", selected: str = "", *
 def hub_page(request: Request, q: str = "", upload: str = "", msg: str = "", error: str = ""):
     me = _person(request)
     return _hub_page(request, me, panel="upload" if upload else "", q=q, msg=msg, error=error)
+
+
+@router.get("/hub/plc-library", response_class=HTMLResponse)
+def hub_plc_library(request: Request, family: str = "", revision: str = "", variant: str = ""):
+    _person(request, admin=True)
+    selection = (family, revision, variant)
+    styles, detail, state = [], None, "unconfigured"
+    if any(selection) and not all(selection):
+        state = "incomplete"
+    else:
+        try:
+            result = plc_library.read("family_list")
+            if result is not None:
+                styles = result["variants"]
+                state = "ready" if styles else "empty"
+                if all(selection):
+                    matches = any(row["family"] == family and str(row["revision"]) == revision
+                                  and row["variant"] == variant for row in styles)
+                    if matches:
+                        detail = plc_library.read("style_detail", family=family, revision=int(revision), variant=variant)
+                    else:
+                        state = "not_found"
+        except (KeyError, TypeError, plc_library.LibraryUnavailable):
+            styles, detail, state = [], None, "unavailable"
+    response = _page(request, "net/plc_library.html", styles=styles, detail=detail, state=state,
+                     detail_url=plc_library.detail_url, selection=selection)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @router.post("/hub/upload")

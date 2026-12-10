@@ -155,6 +155,15 @@ def test_two_controllers_go_from_the_first_pass_to_the_program_without_a_templat
 
     # Haiwell Happy puts the signals on the addresses of the specification
     hawell = _load("hawell_chain", ROOT / "hub" / "seed" / "haiwell-happy" / "hawell.py")
+    # The address-mapping fixture does not have a qualified Haiwell pulse-protection variant.
+    # An explicit protection must not be silently treated as a monitor. Test both the refusal and the
+    # intended plain monitoring fixture, without changing the Machine Expert spec.
+    with pytest.raises(hawell.HawellError, match="pulse"):
+        hawell.export(str(spec2), str(proj / "_work" / "hw" / "PLC2"))
+    hw_spec = json.loads(spec2.read_text(encoding="utf-8"))
+    del hw_spec["types"]["conveyor"]["pulse"]
+    hw_spec["types"]["conveyor"]["input_roles"] = {"speed": "monitor"}
+    spec2.write_text(json.dumps(hw_spec, ensure_ascii=False), encoding="utf-8")
     got = hawell.export(str(spec2), str(proj / "_work" / "hw" / "PLC2"))
     table = json.dumps(got, ensure_ascii=False)
     assert "X41" in table and "Y24" in table

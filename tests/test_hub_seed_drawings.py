@@ -21,17 +21,23 @@ TOOLS = ["draw_project", "draw_sheets", "draw_devices", "draw_channels", "draw_f
 
 
 # the advance of a Helvetica glyph, 1/1000 of the size: letters of a word stand as a CAD puts them
-_WIDTH = {" ": 278, ".": 278, "(": 333, ")": 333, "I": 278, "F": 611, "T": 611, "L": 556, "M": 833, "Q": 778, "O": 778,
+_WIDTH = {"-": 333, " ": 278, ".": 278, "(": 333, ")": 333, "I": 278, "F": 611, "T": 611, "L": 556, "M": 833, "Q": 778, "O": 778,
           "W": 944, "i": 222, "l": 222, "r": 333, "t": 278, "f": 278, "w": 722, "m": 833, "s": 500, "c": 500, "v": 500, "k": 500}
 
 
-def _pdf(pages, size=(1191, 842)) -> bytes:
+def _pdf(pages, size=(1191, 842), strokes=None, cad=True) -> bytes:
     """A PDF whose every character is placed on its own, as a CAD exports text: pages — [[(x, y_from_top, text)]]."""
     objs = ["<< /Type /Catalog /Pages 2 0 R >>", None, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
     kids = []
-    for words in pages:
-        ops = ["BT /F1 8 Tf"]
+    for index, words in enumerate(pages):
+        ops = [f"{x0} {size[1]-y0} m {x1} {size[1]-y1} l S"
+               for x0, y0, x1, y1 in (strokes or {}).get(index, [])]
+        ops.append("BT /F1 8 Tf")
         for x, y, text in words:
+            if not cad:
+                esc = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+                ops.append(f"1 0 0 1 {x:.2f} {size[1] - y:.1f} Tm ({esc}) Tj")
+                continue
             cx = x
             for ch in text:
                 if ch != " ":
@@ -127,7 +133,7 @@ def test_the_server_answers_in_pages(scheme, tmp_path):
                          capture_output=True, text=True, timeout=120, encoding="utf-8",
                          env={**os.environ, "SYSAI_DRAWING_CACHE": str(tmp_path / "c")}).stdout.splitlines()
     replies = [json.loads(x) for x in out]
-    assert replies[0]["result"]["serverInfo"] == {"name": "drawing-kit", "title": "Схемы и чертежи в PDF", "version": "1.2.0"}
+    assert replies[0]["result"]["serverInfo"] == {"name": "drawing-kit", "title": "Схемы и чертежи в PDF", "version": "1.5.2"}
     assert [t["name"] for t in replies[1]["result"]["tools"]] == TOOLS
     assert len(json.dumps(replies[1]["result"]["tools"], ensure_ascii=False)) < 7000     # the definitions stay small
     data = [json.loads(r["result"]["content"][0]["text"]) for r in replies[2:8]]
@@ -214,3 +220,320 @@ def test_plc_units_finds_the_cabinets_on_the_schemes_in_one_pass(tmp_path):
     assert units["materials/ShU1.pdf"]["panel"] == "cMT3072XH" and units["materials/ShU1.pdf"]["links"]
     assert units["materials/ShU2.pdf"]["program"] == "haiwell_happy" and any("H40DI" in a for a in data["ask_scheme"])
     assert (tmp_path / "_work" / "drawing" / "scheme.json").is_file()
+
+
+def test_mixed_drawing_keeps_sheet_locators_and_repairs_overprinted_glyphs(tmp_path):
+    mat = tmp_path / 'materials'
+    mat.mkdir()
+    pdf = mat / 'combined.pdf'
+    first = [(100, 100, 'TM241CE40T'), (300, 100, 'A1'), (100, 400, 'I0'), (300, 200, 'Electrical control drawing with discrete inputs')]
+    second = [(100, 100, 'T60S0P-E'), (300, 100, 'A2'), (300, 200, 'Electrical control drawing with discrete inputs')]
+    second += [(100 + 40 * i, 400, f'X{i}') for i in range(10)]
+    pdf.write_bytes(_pdf([first * 2, second * 2, []]))
+    f = drawkit.project_digest(str(tmp_path))['files'][0]
+    assert f['scans'] == 1 and f['inventory_status'] == 'needs_review'
+    assert f['parts']['TM241CE40T']['count'] == 1
+    assert f['parts']['TM241CE40T']['locations'][0]['page'] == 1
+    assert f['parts']['T60S0P-E']['locations'][0]['page'] == 2
+    assert f['sheets'][0]['component_refs'][0]['ref'] == 'A1'
+    assert f['sheets'][1]['component_refs'][0]['ref'] == 'A2'
+    assert {(c['page'], c['channel']) for c in f['channels']} == {(1, 'I0')} | {(2, f'X{i}') for i in range(10)}
+    assert all('x' in c and 'y' in c for c in f['channels'])
+
+
+def test_intake_reports_bad_files_and_keeps_docx_mentions_unassigned(tmp_path):
+    import zipfile
+
+    mat = tmp_path / 'materials'
+    mat.mkdir()
+    docx = mat / 'ambiguous.docx'
+    with zipfile.ZipFile(docx, 'w') as z:
+        z.writestr('word/document.xml', '''<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+            <w:body><w:p><w:r><w:t>TM241CE40T or T60S0P-E</w:t></w:r></w:p>
+            <w:tbl><w:tr><w:tc><w:p><w:r><w:t>TM3DI32K</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>module</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+            </w:body></w:document>''')
+    (mat / 'broken.docx').write_bytes(b'broken')
+    (mat / 'broken.pdf').write_bytes(b'%PDF-1.4\nnot a PDF')
+    (mat / 'drawing.dwg').write_bytes(b'AC1032')
+    got = drawkit.project_digest(str(tmp_path))
+    assert {e['file'] for e in got['errors']} == {'materials/broken.docx', 'materials/broken.pdf', 'materials/drawing.dwg'}
+    assert [f['file'] for f in got['files']] == ['materials/ambiguous.docx']
+    f = got['files'][0]
+    assert f['sha256'] == drawkit.sha256(docx) and f['parts'] == {} and f['tables'] == {}
+    assert f['references'] == [{'model': 'TM241CE40T', 'block': 1}, {'model': 'T60S0P-E', 'block': 1},
+                               {'model': 'TM3DI32K', 'block': 2, 'row': 1, 'column': 1}]
+    assert drawkit.read_digest(str(tmp_path))['errors'] == got['errors']
+
+
+def test_encrypted_pdf_has_no_extracted_observations(tmp_path):
+    pypdf = pytest.importorskip('pypdf')
+    mat = tmp_path / 'materials'
+    mat.mkdir()
+    pdf = mat / 'protected.pdf'
+    writer = pypdf.PdfWriter()
+    writer.add_blank_page(100, 100)
+    writer.encrypt('local-test-password')
+    with pdf.open('wb') as f:
+        writer.write(f)
+    r = drawkit.project_digest(str(tmp_path))
+    assert r['files'] == [] and r['errors'][0]['file'] == 'materials/protected.pdf'
+    assert r['errors'][0]['sha256'] == drawkit.sha256(pdf)
+
+
+def test_saved_digest_invalidates_changed_removed_and_added_sources(scheme):
+    project = str(scheme.parent.parent)
+    first = drawkit.project_digest(project)['files'][0]
+    scheme.write_bytes(_pdf([[(100, 100, 'T60S0P-E')]]))
+    assert drawkit.read_digest(project) == {}
+    second = drawkit.project_digest(project)['files'][0]
+    assert second['sha256'] != first['sha256'] and set(second['parts']) == {'T60S0P-E'}
+    scheme.write_bytes(b'broken replacement')
+    assert drawkit.read_digest(project) == {}
+    assert drawkit.project_digest(project)['files'] == []
+    scheme.unlink()
+    assert drawkit.read_digest(project) == {}
+    drawkit.project_digest(project)
+    scheme.with_suffix('.dwg').write_bytes(b'AC1032')
+    assert drawkit.read_digest(project) == {}
+
+
+def test_explicit_digest_never_masquerades_as_complete_intake_and_tables_do_not_alias(tmp_path):
+    mat = tmp_path / 'materials'
+    (mat / 'one').mkdir(parents=True)
+    for pdf in (mat / 'one' / 'two.pdf', mat / 'one__two.pdf'):
+        pdf.write_bytes(_pdf([[(100, 100, 'I0')]]))
+    assert len(drawkit.project_digest(str(tmp_path), ['materials/one__two.pdf'])['files']) == 1
+    assert drawkit.read_digest(str(tmp_path)) == {}
+    got = drawkit.project_digest(str(tmp_path))
+    assert len({f['tables']['channels'] for f in got['files']}) == 2
+
+
+def test_small_dot_of_module_designator_stays_with_original_baseline():
+    glyphs = [('A', 10, 10, 12, 20, 30, False, 0), ('1', 22, 10, 9, 20, 30, False, 1),
+              ('.', 30, 28, 2, 2, 30, False, 2), ('5', 34, 10, 9, 20, 30, False, 3)]
+    assert [w['t'] for w in drawkit._words(glyphs)] == ['A1.5']
+
+
+def test_private_bugry_observations_match_ground_truth_without_claiming_cabinets():
+    path = os.environ.get('SYSAI_INTAKE_GROUNDTRUTH')
+    if not path:
+        pytest.skip('private fixture manifest not configured')
+    import re
+
+    manifest = json.loads(Path(path).read_text(encoding='utf-8'))
+    source = manifest['sources']['bugry_e3']
+    doc = drawkit.load(source['path'])
+    assert doc['sha256'] == source['sha256']
+    f = drawkit.digest(doc)
+    assert not any(s['cabinets'] for s in f['sheets'])
+    for group in manifest['bugry_551_01']['controller_groups']:
+        assert group['physical_cabinet_id'] is None and group['line_id'] is None
+        observations = [{'ref': group['controller_ref'], 'model': group['model'], 'locator': group['locator']},
+                        *group['modules']]
+        for observation in observations:
+            page = int(re.search(r'PDF page (\d+)', observation['locator'])[1])
+            assert page in f['parts'][observation['model']]['pages']
+            assert observation['ref'] in {r['ref'] for r in f['sheets'][page - 1]['component_refs']}
+    exact_slots = manifest['bugry_551_01']['controller_groups']
+    expected = {r['ref']: r['model'] for g in exact_slots for r in g['modules']}
+    assert len(expected) == 14
+    assert {(r['ref'], r['model']) for r in f['module_slots']} == set(expected.items())
+    main = {r['ref']: r for r in f['module_slots'] if r['page'] in (67, 68)}
+    assert set(main) == set(expected)
+    assert main['A2.6']['block'] != main['A2.7']['block']
+    assert all(r['model_x'] > 0 and r['model_y'] > 0 and r['x'] > 0 and r['y'] > 0 and
+               r['owner'] == r['ref'].split('.')[0] for r in main.values())
+    rows = f['wiring_rows']
+    expected_io = {(r['device'], r['pin'], r['direction'].lower(), r['drawing_wire'])
+                   for g in exact_slots for r in g['drawing_io']}
+    digital = {(r['device'], r['pin'], r['group'], r['wire']) for r in rows if r['group'] in ('di', 'do')}
+    assert len(expected_io) == 480 and digital == expected_io
+    assert {(r['device'], r['channel'], r['wire']) for r in rows if r['group'] == 'ai'} == {
+        ('A2.7', 'A(I0+)', '27/3'), ('A2.7', 'B(I0-)', '28/3'),
+        ('A2.7', 'A(I1+)', '37/3'), ('A2.7', 'B(I1-)', '38/3')}
+    assert any(r['device'] == 'A1' and r['pin'] == 'I0' and r['connected_element'] == '1К1' for r in rows)
+    assert all(r['owner'] == r['device'].split('.')[0] and r['page'] and r['row'] for r in rows)
+    observations = f['mechanism_observations']
+    joined = {(r['owner'], r['device'], r['pin'], r['wire'], r['position']) for r in observations
+              if r['status'] == 'explicit_position'}
+    audited_positions = {(r['device'], r['pin']): {p for v in r['variants']
+                         for p in v['mechanism_positions_literal']}
+                         for g in exact_slots for r in g['drawing_io']}
+    checked = [(device, pin, position) for _, device, pin, _, position in joined
+               if audited_positions.get((device, pin))]
+    assert len(checked) > 200
+    assert all(position in audited_positions[device, pin] for device, pin, position in checked)
+    assert len(joined) == 356
+    assert ("A1", "A1.1", "I5", "1X5", "20015") in joined
+    assert ("A1", "A1.3", "I6", "3X6", "10700") in joined
+    assert {(r["device"], r["pin"], r["role_literal"]) for r in observations if (r["device"], r["pin"]) in {("A1.1", "I5"), ("A1.3", "I6")}} == {
+        ("A1.1", "I5", "ДКС"), ("A1.3", "I6", "Местный Стоп")}
+    assert ('A2', 'A2', 'I0', '2-Х0', '50300') in joined
+    assert {(r['channel'], r['position'], r['wire']) for r in observations if r['group'] == 'ai'} == {
+        ('A(I0+)', '30410', '27/3'), ('B(I0-)', '30410', '28/3'),
+        ('A(I1+)', '30420', '37/3'), ('B(I1-)', '30420', '38/3')}
+    assert all(r['sha256'] == source['sha256'] for r in observations)
+    assert any(r['status'] == 'ambiguous_position' and '20001-20006' in r['position_literals']
+               and not r['position'] for r in observations)
+    assert f['channels'] and f['mechanisms'] and f['inventory_status'] == 'needs_review'
+
+
+def test_mixed_pdf_preserves_explicit_scope_slots_and_sparse_haiwell(tmp_path):
+    def sheet(n, model, io=(), devices=()):
+        return [(900, 790, f'CABINET {n} LINE {n * 10}'), (100, 80, model),
+                (550, 80, 'Electrical equipment installation wiring diagram'), *io, *devices]
+
+    source = tmp_path / 'mixed.pdf'
+    source.write_bytes(_pdf([
+        sheet(1, 'TM241CE40T', [(100, 300, 'I0'), (220, 560, 'Q0')],
+              [(100, 250, '10SQ1'), (220, 610, '10KM1'), (500, 700, '10M1')]),
+        sheet(2, 'T60S0T', [(100, 300, 'X0'), (220, 560, 'Y0')],
+              [(100, 250, '20SQ1'), (220, 610, '20KM1'), (500, 700, '20M1')]),
+        sheet(1, 'Module 2 TM3DQ16TK', [(100, 300, 'Q7')], [(100, 250, '11KM1')]),
+        sheet(1, 'Module 1 TM3DI16', [(100, 300, 'I7')], [(100, 250, '11SQ1'), (500, 700, '11M1')]),
+        sheet(2, 'Module 1 H16DI', [(100, 300, 'X7')], [(100, 250, '21SQ1'), (500, 700, '21M1')]),
+        [(100, 80, 'H16DI'), (100, 300, 'X8')],  # Not scoped by adjacent PDF pages.
+        sheet(1, 'TM3DI16', [(100, 300, 'Y7')]),  # Schneider terminal; no slot label.
+        [(900, 790, 'CABINET 2 LINE 30'), (100, 300, 'X9')],  # Same label, different line.
+    ]))
+    item = drawkit.digest(drawkit.load(str(source)))
+    assert item['sha256'] == drawkit.sha256(str(source))
+    sheets = item['sheets']
+    assert [(s['cabinets'], s['lines']) for s in sheets[:5]] == [
+        ([f'CABINET-{n}'], [str(n * 10)]) for n in (1, 2, 1, 1, 2)]
+    assert (sheets[5]['cabinets'], sheets[5]['lines']) == ([], [])
+    assert [(row['kind'], row['literal'], row['page']) for row in sheets[1]['scope_labels']] == [
+        ('cabinet', 'CABINET 2', 2), ('line', 'LINE 20', 2)]
+    assert [(r['slot'], r['model'], r['page']) for r in item['module_slots']] == [
+        (2, 'TM3DQ16TK', 3), (1, 'TM3DI16', 4), (1, 'H16DI', 5)]
+    assert all(r['literal'] and r['x'] > 0 and r['y'] > 0 for r in item['module_slots'])
+    assert sheets[4]['channel_style_source']['page'] == 2
+    assert {(r['page'], r['channel'], r['device']) for r in item['channels'] if r['channel'].startswith(('X', 'Y'))} == {
+        (2, 'X0', '20SQ1'), (2, 'Y0', '20KM1'), (5, 'X7', '21SQ1')}
+    assert item['inventory_status'] == 'needs_review'
+
+
+def test_conflicting_cpu_conventions_do_not_assign_sparse_terminals(tmp_path):
+    source = tmp_path / 'mixed.pdf'
+    source.write_bytes(_pdf([
+        [(900, 790, 'CABINET 2 LINE 20'), (100, 80, 'T60S0T'), (100, 300, 'X7')],
+        [(900, 790, 'CABINET 2 LINE 20'), (100, 80, 'TM241CE40T'), (100, 300, 'I7')],
+    ]))
+    item = drawkit.digest(drawkit.load(str(source)))
+    assert not any('channel_style_source' in s for s in item['sheets'])
+    assert [(r['page'], r['channel']) for r in item['channels']] == [(2, 'I7')]
+
+
+def test_prior_digest_schema_requires_rescan(scheme):
+    project = scheme.parent.parent
+    digest = drawkit.project_digest(str(project))
+    path = project / drawkit.DIGEST_DIR / drawkit.DIGEST_FILE
+    digest['version'] = drawkit.DIGEST_VERSION - 1
+    path.write_text(json.dumps(digest), encoding='utf-8')
+    assert drawkit.read_digest(str(project)) == {}
+
+
+def test_ruled_io_table_requires_printed_reference_and_keeps_rows_distinct(tmp_path):
+    entries = [(108, 119, 'Pin'), (163, 119, 'Wire'), (224, 119, 'Comment'),
+               (115, 148, 'I0'), (160, 148, '2-1X0'), (225, 148, 'Reserve'),
+               (115, 168, 'I1'), (160, 168, '2-1X1'), (225, 168, 'Sensor')]
+    grid = [(100, y, 400, y) for y in (100, 132, 152, 172)]
+    grid += [(x, 100, x, 172) for x in (100, 153, 212, 400)]
+    source = tmp_path / 'grid.pdf'
+    source.write_bytes(_pdf([[*entries, (111, 94, 'A2.1')],
+                             [*entries, (415, 94, 'A9.1')],
+                             [*entries, (111, 94, 'A2.1'), (260, 94, 'A2.2')],
+                             [*entries, (111, 94, 'A2.1')]], strokes={0: grid, 1: grid, 2: grid}))
+    found = drawkit.digest(drawkit.load(str(source)))['wiring_rows']
+    assert [(r['page'], r['owner'], r['device'], r['pin'], r['wire'], r['explicit_reserve']) for r in found] == [
+        (1, 'A2', 'A2.1', 'I0', '2-1X0', True), (1, 'A2', 'A2.1', 'I1', '2-1X1', False)]
+
+
+def test_module_blocks_do_not_pair_off_grid_refs_or_models_on_same_sheet(tmp_path):
+    source = tmp_path / 'blocks.pdf'
+    grid = [(100, y, 260, y) for y in (100, 130, 158)]
+    grid += [(x, 100, x, 158) for x in (100, 260)]
+    source.write_bytes(_pdf([
+        [(109, 95, 'A2.6'), (120, 121, 'TM3DQ16TK'), (370, 121, 'TM3AI4'), (360, 95, 'A2.7')],
+        [(109, 95, 'A2.6'), (120, 121, 'TM3DQ16TK')],
+        [(270, 95, 'A2.6'), (120, 121, 'TM3DQ16TK')],
+    ], strokes={0: grid, 2: grid}, cad=False))
+    found = drawkit.digest(drawkit.load(str(source)))['module_slots']
+    assert [(r['page'], r['owner'], r['slot'], r['model']) for r in found] == [(1, 'A2', 6, 'TM3DQ16TK')]
+
+
+def test_mechanism_position_is_bound_to_its_printed_row_not_a_repeated_element(tmp_path):
+    grid = [(100, y, 510, y) for y in (100, 132, 152, 172, 192, 212, 232)]
+    grid += [(x, 100, x, 232) for x in (100, 153, 212, 400, 450, 510)]
+    headers = [(108, 119, 'Pin'), (163, 119, 'Wire'), (224, 119, 'Comment'),
+               (405, 119, 'Sheet'), (455, 119, 'Connected element')]
+
+    def page(owner, captions):
+        return [(111, 94, owner), *headers, *[(x, 148 + n*20, value)
+            for n, caption in enumerate(captions) for x, value in
+            [(115, f'I{n}'), (160, f'2-1X{n}'), (224, caption), (405, '8.7'), (455, 'X2:4')]]]
+
+    src = tmp_path / 'positions.pdf'
+    src.write_bytes(_pdf([
+        page('A1.1', ['Local stop conveyor (pos. 10110)', 'Reserve (pos. 90000)',
+                      'Conveyor (pos. 10111-10115)', 'A1.1', 'Conveyor (pos. 10120']),
+        page('A2.1', ['Motor protection conveyor (pos. 20220)']),
+        page('A1.1', ['Local stop conveyor (pos. 10110)']),
+        page('A3.1', ['Local stop conveyor (pos. 30330)']),  # Unruled page
+    ], strokes={0: grid, 1: grid, 2: grid}, cad=False))
+    item = drawkit.digest(drawkit.load(str(src)))
+    rows = item['mechanism_observations']
+    assert [(r['page'], r['owner'], r['pin'], r['status'], r['position']) for r in rows] == [
+        (1, 'A1', 'I0', 'explicit_position', '10110'),
+        (1, 'A1', 'I2', 'ambiguous_position', ''),
+        (1, 'A1', 'I3', 'unidentified_position', ''),
+        (1, 'A1', 'I4', 'ambiguous_position', ''),
+        (2, 'A2', 'I0', 'explicit_position', '20220'),
+        (3, 'A1', 'I0', 'explicit_position', '10110'),
+    ]
+    assert rows[0]['role'] == 'local_stop' and rows[0]['family'] == 'conveyor'
+    assert rows[0]['sheet_reference'] == '8.7' and rows[0]['connected_element'] == 'X2:4'
+    assert all(r['sha256'] == item['sha256'] for r in rows)
+
+
+def test_conflicting_pin_rows_and_explicit_elevator_variants():
+    base = dict(association='printed_table', owner='A1', device='A1.1', pin='I0', channel='I0',
+                group='di', wire='1X0', page=1, x=1, y=2, row=[0, 1, 2, 3], literal='printed row')
+    variants = [dict(base, caption='ДКС Z-образной нории (поз.10110)'),
+                dict(base, page=2, caption='ДКС обычной нории (поз.20220)'),
+                dict(base, device='A1.2', caption='ДКС нории (поз.30330)')]
+    rows = list(drawkit.drawtables.mechanism_observations(variants, 'test-sha'))
+    assert [r['status'] for r in rows] == ['conflicting_signal', 'conflicting_signal', 'explicit_position']
+    assert [r['position'] for r in rows] == ['', '', '30330']
+    assert [r['variant'] for r in rows] == ['z', 'ordinary', '']
+
+
+def test_bounded_caption_can_reorder_only_glyphs_observed_in_the_cell():
+    order = drawkit.drawtables._caption_order
+    assert order('( 20015) поз.', '(поз.20015)') == '(поз.20015)'
+    assert order('( 20015) поз.', '(поз.20016)') == '( 20015) поз.'
+
+
+def test_haiwell_ruled_schedule_keeps_literal_owner_position_and_pin(tmp_path):
+    grid = [(100, y, 400, y) for y in (100, 132, 152, 172, 192, 212, 232)]
+    grid += [(x, 100, x, 232) for x in (100, 153, 212, 400)]
+    entries = [(110, 94, 'A2'), (180, 94, 'T60S0T'), (108, 119, 'Pin'),
+               (163, 119, 'Wire'), (224, 119, 'Comment')]
+    for i, pin in enumerate(('X0', 'Y007', 'AI0', 'AQ0', 'X2:3')):
+        y = 148 + i * 20
+        entries += [(115, y, pin), (160, y, f'W{i}'), (225, y, f'Conveyor (pos. {50300+i})')]
+    src = tmp_path / 'haiwell.pdf'
+    src.write_bytes(_pdf([entries, [v for v in entries if v[2] != 'T60S0T'],
+                          [(x, y, 'TM241CE40T' if text == 'T60S0T' else text) for x, y, text in entries],
+                          [*entries, (280, 94, 'A3')], [*entries, (280, 94, 'TM241CE40T')]],
+                         strokes={i: grid for i in range(5)}, cad=False))
+    result = drawkit.digest(drawkit.load(str(src)))
+    assert [(r['owner'], r['device'], r['pin'], r['channel'], r['group'], r['wire'], r['position'])
+            for r in result['mechanism_observations']] == [
+        ('A2', 'A2', 'X0', 'X0', 'di', 'W0', '50300'),
+        ('A2', 'A2', 'Y007', 'Y007', 'do', 'W1', '50301'),
+        ('A2', 'A2', 'AI0', 'AI0', 'ai', 'W2', '50302'),
+        ('A2', 'A2', 'AQ0', 'AQ0', 'ao', 'W3', '50303'),
+    ]
+    assert all(r['page'] == 1 and r['row'] and r['sha256'] == drawkit.sha256(src)
+               for r in result['mechanism_observations'])

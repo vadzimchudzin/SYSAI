@@ -9,6 +9,7 @@ import csv
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 
@@ -16,15 +17,18 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hwcat  # noqa: E402
 import plcbuild  # noqa: E402
 import plccard  # noqa: E402
+import plccontracttools  # noqa: E402
 import plcfind  # noqa: E402
 import plcchan  # noqa: E402
 import plciolist  # noqa: E402
 import plcrefs  # noqa: E402
 import plclink  # noqa: E402
 import plcme  # noqa: E402
+import plcmechanisms  # noqa: E402
 import plcmodel  # noqa: E402
 import plcformats  # noqa: E402
 import plcgen  # noqa: E402
+import plcintake  # noqa: E402
 import plcpackage  # noqa: E402
 import plcproj  # noqa: E402
 import plcspec  # noqa: E402
@@ -36,11 +40,14 @@ import plctpl  # noqa: E402
 import mekit  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.19.1"
+VERSION = "2.23.5"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
 INSTRUCTIONS = (
+    "Приём материалов ПЛК: drawing-kit draw_project → plc_intake_start → карточки шкафов; "
+    "plc_intake_read читает сохранённые карточки, plc_intake_clarify записывает один ответ инженера из текущей карточки. "
+    "Это не проверка безопасности, не разрешение на генерацию, компиляцию или подключение. "
     "Программа ПЛК (Machine Expert / CODESYS, ST). Читать: plc_info → plc_pous → plc_pou; переменные и адреса — "
     "plc_variables, plc_addresses; теги для панели по Modbus — plc_hmi_tags; как проект построен — plc_style. "
     "Создавать: написать папку файлов .st (plc_export_st показывает пример на готовом проекте), проверить plc_check, "
@@ -76,7 +83,68 @@ def _rw(name, title, description, props, required):
     return t
 
 
-TOOLS = [
+INTAKE_PROJECT = {"type": "string", "minLength": 1, "description": "Папка проекта с загруженными materials/"}
+INTAKE_UNIT = {"type": "string", "minLength": 1, "description": "Точный id шкафа из текущей карточки приёма"}
+INTAKE_SNAPSHOT = {"type": "string", "minLength": 1, "description": "Точный snapshot текущей карточки приёма"}
+OWNERSHIP_QUESTION_PATTERN = r"^signal-(unit|mechanism|role|channel):"
+BEHAVIOR_QUESTION_PATTERN = r"^behavior-[a-z][a-z0-9-]{0,47}(?::[A-Za-z0-9_.-]{1,96}){0,3}:mechanism:[a-f0-9]{24}$"
+BEHAVIOR_ANSWER_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$"
+INTAKE_ANSWERS = {
+    "type": "object",
+    "description": "Одно решение инженера из текущей карточки: язык, среда разработки, принадлежность к шкафу и линии или ответ на её открытый вопрос",
+    "oneOf": [
+        {"properties": {"language": {"type": "string", "enum": ["st", "ld"]}},
+         "required": ["language"], "additionalProperties": False},
+        {"properties": {"ide": {"type": "string", "enum": ["machine_expert", "haiwell_happy"]}},
+         "required": ["ide"], "additionalProperties": False},
+        {"properties": {"cabinet_id": {"type": "string", "minLength": 1, "maxLength": 120},
+                        "line_id": {"type": "string", "minLength": 1, "maxLength": 120}},
+         "required": ["cabinet_id", "line_id"], "additionalProperties": False},
+        {"properties": {"question": {"type": "string", "pattern": "^cpu-binding:"},
+                        "answer": {"type": "string", "minLength": 1,
+                                   "description": "Точная модель из expected_cpu открытого вопроса карточки"}},
+         "required": ["question", "answer"], "additionalProperties": False},
+        {"properties": {"question": {"type": "string", "pattern": OWNERSHIP_QUESTION_PATTERN},
+                        "answer": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "null"}],
+                                   "description": "Точный id из choices или null для отзыва сохранённого ответа"}},
+         "required": ["question", "answer"], "additionalProperties": False},
+        {"properties": {"question": {"type": "string", "pattern": BEHAVIOR_QUESTION_PATTERN},
+                        "answer": {"oneOf": [{"type": "string", "pattern": BEHAVIOR_ANSWER_PATTERN}, {"type": "null"}],
+                                   "description": "Точный id из choices вопроса о поведении или null для отзыва"}},
+         "required": ["question", "answer"], "additionalProperties": False},
+        {"properties": {"question": {"type": "string", "minLength": 1, "not": {"anyOf": [{"pattern": "^cpu-binding:"}, {"pattern": OWNERSHIP_QUESTION_PATTERN}, {"pattern": "^behavior-"}]}},
+                        "answer": {"type": ["array", "integer"], "items": {"type": "string"}}},
+         "required": ["question", "answer"], "additionalProperties": False},
+    ],
+}
+INTAKE_TOOLS = [
+    _rw("plc_intake_start", "Приём материалов ПЛК",
+        "По полному актуальному индексу draw_project создать отдельные карточки шкафов. Сначала вызовите "
+        "drawing-kit draw_project для той же папки. Проверяет точные байты загруженных материалов. "
+        "Не разрешает генерацию, компиляцию, подключение или HMI.",
+        {"project_dir": INTAKE_PROJECT}, ("project_dir",)),
+    _ro("plc_intake_read", "Карточки шкафов ПЛК",
+        "Прочитать сохранённые карточки, источники и вопросы. Если материалы изменились, статус stale: "
+        "снова вызовите draw_project и plc_intake_start. Старые карточки не использовать для ответов.",
+        {"project_dir": INTAKE_PROJECT}, ("project_dir",)),
+    _rw("plc_intake_clarify", "Ответ инженера по шкафу ПЛК",
+        "Сохранить только явно полученное решение инженера для точного id шкафа и snapshot карточки. "
+        "Не записывает свободные факты, не принимает утверждение готовности и не подтверждает оборудование.",
+        {"project_dir": INTAKE_PROJECT, "unit": INTAKE_UNIT, "snapshot": INTAKE_SNAPSHOT, "answers": INTAKE_ANSWERS},
+        ("project_dir", "unit", "snapshot", "answers")),
+]
+INTAKE_SCHEMAS = {t["name"]: t["inputSchema"] for t in INTAKE_TOOLS}
+
+
+TOOLS = INTAKE_TOOLS + [
+    _ro("plc_mechanism_plan_review", "Проверка привязок механизмов",
+        "Проверить закреплённые контракты поведения, точки I/O и связи всего проекта. "
+        "Профиль имён не является контрактом поведения. Не разрешает генерацию.",
+        {"plan": plcmechanisms.PLAN}, required=("plan",)),
+    _rw("plc_mechanism_save_draft", "Снимок черновика привязок",
+        "Сохранить новый JSON-снимок без перезаписи. Структурные ошибки запрещают запись. "
+        "Черновик не подтверждает проверку, компиляцию или испытание на ПЛК.",
+        {"plan": plcmechanisms.PLAN, "out_file": {"type": "string"}}, ("plan", "out_file")),
     _ro("plc_info", "Сведения о проекте ПЛК",
         "Прочитать проект ПЛК: контроллер, задачи (период, какие программы вызывают), сколько программ, блоков и функций, "
         "сколько на ST и сколько графических, списки глобальных переменных, сколько переменных с адресами и сколько "
@@ -128,7 +196,9 @@ TOOLS = [
         "одного вида на разных блоках. При любом вызове — блок, объявленный и не использованный: предупреждение с "
         "именем блока и файла.",
         {"path": PATH, "project_dir": {"type": "string", "description": "Папка проекта — вместо path: проверяется "
-                                       "программа шкафа из _work/st и сверяется с его выбором"}, "unit": UNIT, **PAGING},
+                                       "программа шкафа из _work/st и сверяется с его выбором"}, "unit": UNIT,
+         "mechanism_plan": plcmechanisms.PLAN,
+         "mechanism_controller": {"type": "string", "description": "Контроллер программы в mechanism_plan"}, **PAGING},
         required=()),
     _ro("plc_style", "Стиль проекта",
         "Как проект построен: программы и их роли, классы механизмов (функциональные блоки: входы, выходы, таймеры), их "
@@ -242,7 +312,9 @@ TOOLS = [
                      "спецификации (у механизма drawing — его номер на схеме)"},
          "io_map": {"type": "boolean", "description": "Вернуть changes для plc_io_map"}, **PAGING}, ()),
     _rw("plc_generate", "Программа по спецификации",
-        "Написать программу ПЛК по спецификации проекта — кодом, без модели: каналы и привязка (IO, BIND, BIND_OUT, «!» у "
+        "Для приёма документов генерирует только проверенный offline-черновик Machine Expert ST из актуальных "
+        "подтверждений PLC и локального каталога. Требует project_dir, unit и явное расписание; не компилирует и не перезаписывает. "
+        "Для legacy: написать программу ПЛК по спецификации проекта — кодом, без модели: каналы и привязка (IO, BIND, BIND_OUT, «!» у "
         "канала — нормально замкнутый контакт), сигналы (Signals), команды и состояния для панели (HMI: опубликованы в "
         "OPC UA или с адресами %M для Modbus), блок на механизм (свой блок вида — types.<вид>.fb и pins, иначе "
         "встроенный FB_Mech; в карточке выбранного стиля у вида есть свой блок — FB_Mech не ставится: ошибка с видом, "
@@ -252,7 +324,7 @@ TOOLS = [
         "project.programs). После записи папка проверяется (plc_check). В ответе: что записано, выходы, которыми ничто "
         "не управляет, блок каждого вида механизма (blocks: свой или общий и почему общий), замечания и io_map — changes "
         "для plc_io_map после plc_project_build. Шаблон .project не нужен: "
-        "каналы берутся из спецификации (plc_channels). Только Machine Expert; программу Haiwell пишет hawell_export.",
+        "каналы берутся из спецификации (plc_channels). Только Machine Expert ST. Для legacy Haiwell — hawell_export.",
         {"project_dir": {"type": "string", "description": "Папка проекта: спецификация _work/spec/project.spec.json → _work/st"},
          "unit": UNIT,
          "spec_file": {"type": "string", "description": "Или путь к файлу спецификации"},
@@ -263,7 +335,18 @@ TOOLS = [
                    "нет ни среди сохранённых стилей, ни среди карточек стиля, ни среди проектов библиотеки "
                    "образцов, — ошибка со списком доступных"},
          "style_source": {"type": "string", "enum": ["saved", "card", "reference"], "description": "Источник при совпадении ID стилей"},
-         "style_folder": {"type": "string", "description": r"Папка стилей, если она не ~/.sysai/styles"}}, ()),
+         "style_folder": {"type": "string", "description": r"Папка стилей legacy"},
+         "schedule": {"type": "object", "required": ["tasks", "instances"], "additionalProperties": False,
+                      "description": "Явное расписание только для проверенного черновика; ключи instances — точные ID механизмов источника",
+                      "properties": {
+                          "tasks": {"type": "array", "items": {"type": "object", "additionalProperties": False,
+                                    "required": ["name", "program", "period_ms", "priority"],
+                                    "properties": {"name": {"type": "string"}, "program": {"type": "string"},
+                                                   "period_ms": {"type": "integer"}, "priority": {"type": "integer"}}}},
+                          "instances": {"type": "object", "additionalProperties": {"type": "object", "additionalProperties": False,
+                                        "required": ["task", "fb_type", "mode", "restart"],
+                                        "properties": {key: {"type": "string"} for key in
+                                                       ("task", "fb_type", "mode", "restart", "fault_status")}}}}}}, ()),
     _rw("plc_export_st", "Проект в папку ST",
         "Разложить проект в папку: по файлу .st на каждый POU, список переменных и тип + project.json (контроллер, задачи). "
         "В таком виде проект читают, правят и пишут с нуля; plc_build собирает папку обратно.",
@@ -406,7 +489,8 @@ TOOLS = [
         "снимает такие, clear — все). io_map.json называет устройство, которого в проекте нет (модуль не назван в "
         "project.controller, его нет в шаблоне или в готовом файле), — файл не пишется, ответ одна ошибка: какие "
         "модули, какие каналы, что исправить (written: false, absent_devices). "
-        "Компилирует Machine Expert: откройте файл в нём (machine-expert: me_build).",
+        "Проверенный черновик ST/LD требует актуальных источников и точного io_map.json. Сборка без частичной записи: "
+        "полная сверка привязок до публикации файла. Компилирует Machine Expert (machine-expert: me_build).",
         {"src_dir": {"type": "string", "description": r"Папка с файлами .st и project.json"},
          "out_file": {"type": "string", "description": r"Файл .project: куда записать новый или какой обновить"},
          "template_file": {"type": "string", "description": "Шаблон: .project с контроллером и модулями (для нового проекта)"},
@@ -489,7 +573,7 @@ TOOLS = [
          "checked": {"type": "array", "items": {"type": "object"}, "description": "[{file, pages: [12, 13]}]"},
          "replace": {"type": "boolean"}},
         ("project_dir",)),
-]
+] + plccontracttools.TOOLS
 
 
 def _page(rows, args):
@@ -890,6 +974,104 @@ def _picked_of_folder(src_dir: str) -> dict:
     return _picked(base, unit)
 
 
+def _reject_offline_haiwell_build(src_dir):
+    """An offline Haiwell draft is not a Machine Expert source folder."""
+    meta_path = os.path.join(src_dir, "project.json")
+    if not os.path.isfile(meta_path):
+        return
+    try:
+        with open(meta_path, encoding="utf-8-sig") as stream:
+            meta = json.load(stream)
+    except ValueError:
+        return  # The existing source loader reports malformed metadata.
+    if (isinstance(meta, dict) and meta.get("artifact_kind") == "haiwell_native_ld_draft"
+            and meta.get("status") == "offline_reviewed_draft"):
+        raise plcme.PlcError("Offline-черновик Haiwell Happy нельзя собрать или экспортировать "
+                             "как проект Machine Expert. Файл не записан.")
+
+
+def _reviewed_build_metadata(src_dir, source):
+    meta_path = os.path.join(src_dir, "project.json")
+    evidence_present = os.path.lexists(os.path.join(src_dir, "reviewed-generation.json"))
+    if not os.path.isfile(meta_path) and not evidence_present:
+        return None
+    meta = plcgen._reviewed_json(meta_path)
+    if not isinstance(meta, dict):
+        raise plcme.PlcError("Неверные метаданные PLC")
+    if "reviewed_source" not in meta and not evidence_present:
+        return None
+    reviewed = meta.get("reviewed_source")
+    if (not isinstance(reviewed, dict) or set(reviewed) != {"unit", "revision", "environment", "language"}
+            or not all(isinstance(v, str) and v for v in reviewed.values())
+            or not plcspec.UNIT.fullmatch(reviewed["unit"]) or reviewed["environment"] != "Machine Expert"
+            or reviewed["language"] not in {"ST", "LD"} or not source.controller):
+        raise plcme.PlcError("Нет подтверждённого состава оборудования проверенного PLC")
+    return reviewed
+
+
+def _reviewed_io_directions(src_dir, source, reviewed, rows):
+    """Rebuild the map from the live intake and operator-pinned source proof."""
+    import meldtyped
+    import plccontractgen
+    import plcreviewedmeio
+
+    base = _project_of(src_dir)
+    if not base or not os.path.isfile(os.path.join(base, plcintake.STATE)):
+        raise plcgen.GenError('Нужен исходный проект с актуальной проверкой PLC; отдельная копия черновика не собирается')
+    unit = reviewed['unit']
+    binding = dict(unit=unit, revision=reviewed['revision'])
+    if plcintake.ownership_revision(base, unit) != binding:
+        raise plcgen.GenError('Ревизия проверенного PLC изменилась; повторите генерацию')
+    handoff = plcintake.reviewed_build_handoff(base, unit, expected_binding=binding)
+    picked = _picked(base, unit)
+    if (not handoff or handoff['hardware'] != source.controller or picked['controller'] != source.controller
+            or picked['language'].upper() != reviewed['language']):
+        raise plcgen.GenError('Состав оборудования или язык проверенного PLC изменился; повторите генерацию')
+    programs = [p for p in source.pous if p['kind'] == 'program']
+    if not programs or any(p['language'] != reviewed['language'].lower() or
+                           (p['language'] == 'ld' and not meldtyped.is_typed(p.get('ladder'))) for p in programs):
+        raise plcgen.GenError('Язык программы не совпадает с проверенным PLC; повторите генерацию')
+    request = plcintake.behavior_request(base, unit, expected_binding=binding)
+    if not request or request['targets'] != [dict(controller=unit, environment='Machine Expert', language=reviewed['language'])]:
+        raise plcgen.GenError('Текущий план проверенного PLC не соответствует черновику; повторите генерацию')
+    evidence = plcgen._reviewed_json(os.path.join(src_dir, 'reviewed-generation.json'))
+    if (not isinstance(evidence, dict) or evidence.get('project_id') != request['plan']['project_id']
+            or not isinstance(evidence.get('artifact_controller'), str)):
+        raise plcgen.GenError('Метаданные черновика не соответствуют исходному проекту')
+    try:
+        api = plcmechanisms._api(project_id=request['plan']['project_id'], implementations=True)
+        current = api[1].call('implementation_plan', dict(request, dependency_adapter='running_permit_v1'))
+    except ValueError as exc:
+        raise plcgen.GenError(f'Не удалось проверить текущий план PLC: {exc}') from exc
+    if current['status'] != 'draft_candidate' or any(
+        evidence.get(field) != current[field] for field in ('plan_sha256', 'targets_sha256', 'registry_sha256')
+    ):
+        raise plcgen.GenError('Подтверждённый план PLC изменился; повторите генерацию')
+    artifact = evidence['artifact_controller']
+    files = {}
+    try:
+        for gvl in ('ContractInputs', 'ContractOutputs'):
+            with open(os.path.join(src_dir, 'IO', gvl + '.st'), 'rb') as stream:
+                files[f'{artifact}/IO/{gvl}.st'] = stream.read()
+        expected, proof = plcreviewedmeio.mapping(files, evidence, handoff)
+        with open(os.path.join(src_dir, plcgen.IO_MAP), 'rb') as stream:
+            raw = stream.read()
+    except (OSError, plccontractgen.DraftError) as exc:
+        raise plcgen.GenError(f'Не удалось проверить привязки каналов проверенного PLC: {exc}') from exc
+    points = {p['id']: p for p in request['plan']['points']}
+    if set(points) != set(proof['points']) or any(
+        (claim['source_address'], claim['direction'], claim['plc_type'], claim['polarity']) !=
+        (points[pid]['address'], points[pid]['direction'], points[pid]['plc_type'], points[pid]['polarity'])
+        for pid, claim in proof['points'].items()
+    ):
+        raise plcgen.GenError('Подтверждённые точки ввода-вывода не совпадают с текущим планом PLC')
+    if (evidence.get('native_io_mapping') != proof or rows != expected or
+            raw != plccontractgen._json(expected)):
+        raise plcgen.GenError('Карта каналов или её подтверждение отличаются от проверенных источников; повторите генерацию')
+    direction_of = {claim['variable']: claim['direction'] for claim in proof['points'].values()}
+    return [direction_of[row['variable']] for row in expected]
+
+
 def _absent_said(exc, args) -> str:
     """The build stopped before the file was written: which devices, which channels, what to change."""
     out = str(args.get("out_file") or "")
@@ -945,6 +1127,57 @@ def _project_of(path: str) -> str:
             return d
         d = os.path.dirname(d)
     return ""
+
+
+def _spec_unit(root, spec_file):
+    """Infer unit identity only from a canonical project file, not the spec payload."""
+    try:
+        relative = os.path.relpath(os.path.realpath(spec_file), root)
+    except ValueError:  # different drives on Windows
+        return ""
+    stem, suffix = os.path.splitext(os.path.basename(relative))
+    if os.path.dirname(relative) == os.path.dirname(plcspec.FILE) and suffix == ".json" and stem.endswith(".spec"):
+        unit = stem[:-5]
+        if relative != plcspec.FILE and plcspec.UNIT.fullmatch(unit):
+            return unit
+    return ""
+
+
+def _spec_roots(project_dir, *paths):
+    roots = set()
+    if project_dir and os.path.isdir(project_dir):
+        roots.add(os.path.realpath(project_dir))
+    for path in filter(None, paths):
+        for absolute in {os.path.abspath(path), os.path.realpath(path)}:
+            candidate = absolute
+            while candidate != os.path.dirname(candidate):
+                if os.path.lexists(os.path.join(candidate, plcintake.STATE)):
+                    roots.add(candidate)
+                candidate = os.path.dirname(candidate)
+    return sorted(roots)
+
+
+def _guard_spec_ownership(project_dir, spec_file, unit="", out_dir=""):
+    """Validate a managed spec even when called with only file paths."""
+    data = None
+    for root in _spec_roots(project_dir, spec_file, out_dir):
+        inferred = _spec_unit(root, spec_file)
+        # Unidentified/custom paths cannot use a claimed unit to bypass a project-wide hold.
+        plcintake.require_ownership_ready(root, inferred or None)
+        if data is None:
+            data = plcspec.load(spec_file)
+        plcspec.require_source_ownership(root, inferred or None, data)
+        if inferred and "source_ownership" not in data and os.path.lexists(os.path.join(root, plcintake.STATE)):
+            # The backend may treat previously pasted legacy unit IDs as unrelated.
+            # That must not turn a caller-controlled filename into an intake bypass.
+            raise plcspec.SpecError("спецификация не соответствует PLC текущего разбора документов")
+        if inferred and unit and inferred.casefold() != unit.casefold() and "source_ownership" in data:
+            raise plcspec.SpecError("unit не соответствует файлу спецификации PLC")
+    if data is None:
+        data = plcspec.load(spec_file)
+        if "source_ownership" in data:
+            raise plcspec.SpecError("для отмеченной спецификации не найдена папка проекта PLC")
+    return data
 
 
 def _folder_lines(rep: dict, source) -> list:
@@ -1127,12 +1360,86 @@ def _missing(name, args):
     return f"инструменту {name} нужны параметры: {said}"
 
 
+def _call_intake(name, args):
+    schema = INTAKE_SCHEMAS[name]
+    if not isinstance(args, dict):
+        return _text("Нужен объект параметров приёма ПЛК.", True)
+    if said := _missing(name, args):
+        return _text(said, True)
+    if extra := set(args).difference(schema["properties"]):
+        return _text(f"Лишние параметры приёма ПЛК: {', '.join(sorted(extra))}.", True)
+    for key, prop in schema["properties"].items():
+        if prop["type"] == "string" and (not isinstance(args[key], str) or not args[key].strip()):
+            return _text(f"Нужна непустая строка: {key}.", True)
+    if name == "plc_intake_clarify":
+        answer = args["answers"]
+        if not isinstance(answer, dict) or set(answer) not in ({"language"}, {"ide"}, {"cabinet_id", "line_id"}, {"question", "answer"}):
+            return _text('Нужен один ответ инженера: {"language": "st"} или {"ide": "machine_expert"} или {"cabinet_id": "шкаф", "line_id": "линия"} или {"question": "ключ", "answer": значение}.', True)
+        if "language" in answer and answer["language"] not in ("st", "ld"):
+            return _text("В answers.language нужен код st или ld из текущей карточки.", True)
+        if "ide" in answer and answer["ide"] not in ("machine_expert", "haiwell_happy"):
+            return _text("В answers.ide нужен код среды из ide_options текущей карточки.", True)
+        if "cabinet_id" in answer and any(not isinstance(v, str) or not v.strip() for v in answer.values()):
+            return _text("В answers.cabinet_id и answers.line_id нужны непустые строки.", True)
+        if "question" in answer:
+            question, value = answer["question"], answer["answer"]
+            if not isinstance(question, str) or not question.strip():
+                return _text("В answers нужны ключ открытого вопроса и допустимый ответ из карточки.", True)
+            # The backend validates the open key and exact expected_cpu atomically against the snapshot.
+            if question.startswith("behavior-"):
+                valid = bool(re.fullmatch(BEHAVIOR_QUESTION_PATTERN, question)) and (
+                    value is None or (isinstance(value, str) and bool(re.fullmatch(BEHAVIOR_ANSWER_PATTERN, value))))
+            elif re.match(OWNERSHIP_QUESTION_PATTERN, question):
+                valid = value is None or (isinstance(value, str) and bool(value.strip()))
+            elif question.startswith("cpu-binding:"):
+                valid = isinstance(value, str) and bool(value.strip())
+            else:
+                valid = type(value) is int or (isinstance(value, list) and all(isinstance(x, str) for x in value))
+            if not valid:
+                return _text("В answers нужны ключ открытого вопроса и допустимый ответ из карточки.", True)
+
+    try:
+        if name == "plc_intake_start":
+            result = plcintake.start(args["project_dir"], prepared=True)
+        elif name == "plc_intake_read":
+            result = plcintake.read(args["project_dir"])
+        else:
+            result = plcintake.clarify(args["project_dir"], args["unit"], args["snapshot"], args["answers"])
+    except (plcintake.IntakeError, plcstage.StageError, plcunits.UnitError, OSError) as exc:
+        return _text(str(exc), True, {"status": "error", "error": str(exc)})
+    return _text(_json(result), data=result)
+
+
 def _call(name, args):
+    if name in INTAKE_SCHEMAS:
+        return _call_intake(name, args)
+    if name in (plccontracttools.VALIDATE, plccontracttools.TRACE, plccontracttools.DRAFT,
+                plccontracttools.PLAN_REVIEW):
+        if name == plccontracttools.DRAFT:
+            dest = args.get("out_dir")
+            if isinstance(dest, str) and "\0" not in dest and os.path.isabs(dest) and _spec_roots(None, dest):
+                return _text("Offline contract drafts cannot be written inside a managed PLC project. "
+                             "Choose an offline folder outside the project, or use plc_generate with "
+                             "the current reviewed project specification.", True)
+        text, error, data = plccontracttools.call(name, args)
+        return _text(text if data is None else f"{text}\n{_json(data)}", error, data)
     said = _missing(name, args)
     if said:
         return _text(said, True)
+    reviewed = None
     try:
+        if name in {"plc_mechanism_plan_review", "plc_mechanism_save_draft", "plc_check"}:
+            schema = next(tool["inputSchema"] for tool in TOOLS if tool["name"] == name)
+            if set(args) - schema["properties"].keys():
+                return _text("Unexpected tool arguments. Evidence paths are configured by the operator.", True)
+        if name == "plc_mechanism_plan_review":
+            result = plcmechanisms.review(args["plan"])
+            return _text(_json(result), data=result)
+        if name == "plc_mechanism_save_draft":
+            result = plcmechanisms.save_draft(args["plan"], args["out_file"])
+            return _text(_json(result), result["status"] == "blocked", result)
         if name == "plc_build":
+            _reject_offline_haiwell_build(args["src_dir"])
             p = plcbuild.load_dir(args["src_dir"])
             issues = p.check()
             errors = [i for i in issues if i["level"] == "error"]
@@ -1267,8 +1574,25 @@ def _call(name, args):
                 return _text(_no_spec(base, unit, spec_file), True)
             if not spec_file or not out_dir:
                 return _text("Назовите папку проекта (project_dir) или файл спецификации и папку (spec_file, out_dir).", True)
+            spec_data = _guard_spec_ownership(base, spec_file, unit, out_dir)
+            if "source_ownership" in spec_data:
+                roots = [root for root in _spec_roots(base, spec_file, out_dir)
+                         if os.path.lexists(os.path.join(root, plcintake.STATE))]
+                if not base or not unit or roots != [os.path.realpath(base)]:
+                    raise plcgen.GenError("Для проверенной генерации явно укажите исходные project_dir и unit.")
+                if any(key in args for key in ("style", "style_source", "style_folder")):
+                    raise plcgen.GenError("Подтвердите стиль в карточке механизма, а не параметром генерации.")
+                # Only the managed generation route opts into the exact reviewed running adapter.
+                plcspec.require_source_behavior(base, unit, spec_data, dependency_adapter="running_permit_v1")
+                if not isinstance(args.get("schedule"), dict):
+                    raise plcgen.GenError("Для проверенной генерации требуется явное расписание schedule.")
+                rep = plcgen.generate_reviewed(spec_file, out_dir, project_dir=base,
+                                               unit=unit, schedule=args["schedule"])
+                return _text("Записан проверенный offline-черновик. Компиляция и загрузка не выполнялись.", data=rep)
+            if "schedule" in args:
+                raise plcgen.GenError("Расписание schedule доступно только для спецификации с подтверждёнными источниками.")
             picked = _picked(base, unit) if base else {}
-            controller = picked.get("controller") or (plcspec.load(spec_file).get("project") or {}).get("controller")
+            controller = picked.get("controller") or (spec_data.get("project") or {}).get("controller")
             cpu = hwcat.find_controller(controller)["cpu"] if controller else None
             if controller and not cpu:
                 raise plcgen.GenError(f"{controller}: подтвердите точный артикул контроллера перед генерацией.")
@@ -1376,7 +1700,21 @@ def _call(name, args):
                 if unit:
                     name_of = f"{name_of} · {decided.pop('title', '') or unit}".strip(" ·")
                 decided.pop("title", None)
-                made = plcspec.new(file, name_of, bool(args.get("overwrite")), decided)
+                roots = _spec_roots(args.get("project_dir"), file)
+                managed = [root for root in roots if os.path.lexists(os.path.join(root, plcintake.STATE))]
+                if len(managed) > 1:
+                    raise plcspec.SpecError("назовите одну папку проекта PLC для новой спецификации")
+                root = managed[0] if managed else None
+                inferred = _spec_unit(root, file) if root else ""
+                if root and (inferred and unit and inferred.casefold() != unit.casefold()
+                             or not inferred and os.path.realpath(file) != os.path.join(root, plcspec.FILE)):
+                    raise plcspec.SpecError("путь к спецификации не соответствует выбранному PLC")
+                if root:
+                    binding = plcintake.ownership_revision(root, inferred or None)
+                    if binding is None or (unit and binding["unit"].casefold() != unit.casefold()):
+                        raise plcspec.SpecError("назовите PLC из текущего разбора документов")
+                made = plcspec.new(file, name_of, bool(args.get("overwrite")), decided,
+                                   project_dir=root, unit=inferred or None)
                 head = [f"Спецификация → {file}" + (f" (контроллер {decided['controller']})" if decided.get("controller") else "")
                         + ". Заполните project, expected (счёт по схеме), types, mechanisms, signals и проверьте plc_spec_check."]
                 if made.get("kept"):
@@ -1395,7 +1733,7 @@ def _call(name, args):
                 return _text("\n".join(head), data={"file": file, "project": decided})
             if args.get("project_dir") and not args.get("file") and not os.path.isfile(file):
                 return _text(_no_spec(args["project_dir"], unit, file), True)
-            data = plcspec.load(file)
+            data = _guard_spec_ownership(args.get("project_dir"), file, unit)
             channels = plcproj.io(args["template_file"]) if args.get("template_file") else None
             drawn, draw_note = None, ""
             if args.get("drawing"):
@@ -1434,6 +1772,7 @@ def _call(name, args):
             for unit, spec_file in specs:  # the specification is what the stages after «materials» are made from
                 key = "spec" if not unit else f"spec_{unit}"
                 try:
+                    _guard_spec_ownership(args["project_dir"], spec_file, unit)
                     # the modules of the cabinet follow the facts the agent has just written; the link follows on
                     # every call: the window writes a pick into pipeline.json itself, without facts in the call
                     now = (_follow_facts(args["project_dir"], unit, spec_file) if args.get("facts")
@@ -1448,8 +1787,9 @@ def _call(name, args):
                         got.setdefault("spec_note", "")
                         got["spec_note"] += (f"Спецификация {unit or 'проекта'} неполная: plc_spec_check"
                                              + (f" {{unit: {unit}}}" if unit else "") + " покажет, чего не хватает. ")
-                except plcspec.SpecError as exc:
-                    got["spec_note"] = f"Спецификация {unit or 'проекта'} не читается: {exc}"
+                except (plcintake.IntakeError, plcspec.SpecError) as exc:
+                    got["spec_note"] = (got.get("spec_note") or "") + (
+                        f"Спецификация {unit or 'проекта'} не прошла проверку: {exc}. ")
             missing = [u for u in unit_ids if len(unit_ids) > 1 and not any(x == u for x, _ in specs)]
             if specs and missing and not any(not x for x, _ in specs):
                 got["spec_note"] = (got.get("spec_note") or "") + (
@@ -1482,9 +1822,20 @@ def _call(name, args):
                              True, {"format": fmt["id"], "ready": False, "note": fmt["note"], "written": False})
             name = "plc_project_build"      # me: тот же сборщик, что и раньше
         if name == "plc_project_build":
+            _reject_offline_haiwell_build(args["src_dir"])
             p = plcbuild.load_dir(args["src_dir"])
-            io_map = plcgen.load_io_map(args["src_dir"])
-            picked_language = _picked_of_folder(args["src_dir"]).get("language", "").lower()  # read before anything is written
+            try:
+                reviewed = _reviewed_build_metadata(args["src_dir"], p)
+                reviewed_language = reviewed["language"].lower() if reviewed else None
+                if reviewed:
+                    io_map = plcgen.load_reviewed_io_map(args["src_dir"])
+                    directions = _reviewed_io_directions(args["src_dir"], p, reviewed, io_map)
+                else:
+                    io_map = plcgen.load_io_map(args["src_dir"])
+                    directions = None
+            except (plcgen.GenError, plcme.PlcError, plcintake.IntakeError, plcspec.SpecError) as exc:
+                return _text(str(exc), True, {"written": False})
+            picked_language = reviewed_language or _picked_of_folder(args["src_dir"]).get("language", "").lower()
             issues = p.check()
             errors = [i for i in issues if i["level"] == "error"]
             if errors:  # a project that will not compile is not written: the .st is fixed first
@@ -1494,16 +1845,17 @@ def _call(name, args):
             out = args["out_file"]
             if args.get("template_file"):
                 rep = plcproj.create(p, args["template_file"], out, bool(args.get("overwrite")), bool(args.get("keep_program")),
-                                     str(args.get("io") or "keep"), io_map)
+                                     str(args.get("io") or "keep"), io_map, reviewed_directions=directions)
                 head = f"Новый проект → {out} (шаблон {os.path.basename(args['template_file'])}, контроллер {rep['controller'] or '—'})"
             else:
                 auto = None if os.path.isfile(out) else _auto_template(args["src_dir"])
                 if auto and auto["match"]:
                     tf = auto["match"]["file"]
                     rep = plcproj.create(p, tf, out, bool(args.get("overwrite")), bool(args.get("keep_program")),
-                                         str(args.get("io") or "clear"), io_map)
-                    head = (f"Новый проект → {out} (" + ("контроллер и модули собраны с нуля по набору устройств "
-                            "plc-kit — Machine Expert откроет и скомпилирует, это проверка" + ("; в наборе не все каналы модулей: "
+                                         str(args.get("io") or "clear"), io_map, reviewed_directions=directions)
+                    head = (f"Новый проект → {out} (" + ("контроллер и модули собраны с нуля по набору устройств " +
+                            ("plc-kit — компиляция не выполнялась" if reviewed_language else
+                             "plc-kit — Machine Expert откроет и скомпилирует, это проверка") + ("; в наборе не все каналы модулей: "
                             + "; ".join(auto["match"]["partial"]) + " — остальные каналы назначьте в Machine Expert"
                             if auto["match"].get("partial") else "") if auto["match"].get("kit") else
                             f"шаблон из библиотеки {os.path.basename(tf)}") + f", контроллер {rep['controller'] or '—'})")
@@ -1522,7 +1874,7 @@ def _call(name, args):
                                  {"written": False, "closest": near[:3],
                                   "next": ["me_create", "plc_project_template", "plc_stage_update"]})
                 else:
-                    rep = plcproj.update(out, p, '', io_map)
+                    rep = plcproj.update(out, p, '', io_map, reviewed_directions=directions)
                     head = f"Проект обновлён → {out}"
             _CACHE.clear()
             lines = [head, f"создано {len(rep['created'])}, обновлено {len(rep['updated'])}, без изменений {len(rep['kept'])}"
@@ -1575,6 +1927,9 @@ def _call(name, args):
                          "откройте файл в Machine Expert и скомпилируйте (machine-expert: me_build) — "
                          "ошибки компилятора исправьте в .st и повторите plc_project_build.")
             rep["written"] = True
+            if reviewed_language:
+                rep.update(assembly="offline_readback_verified", compiled=False, deployment_approved=False)
+                reviewed = None  # Any later error must not claim the file was not written.
             rep["errors"] = errors[:200]
             for key in ("undeclared", "duplicates", "types"):  # the answer stays small; the numbers are whole
                 io_rep[key + "_count"] = len(io_rep[key])
@@ -1880,13 +2235,22 @@ def _call(name, args):
         if name == "plc_check":
             issues = p.check() + (_off_choice(p, choice) if choice else []) \
                 + (_kinds_apart(p, spec_of_unit) if spec_of_unit else [])
+            binding = {}
+            if "mechanism_plan" in args:
+                report = plcmechanisms.review(args["mechanism_plan"])
+                issues += [{"level": "error" if row["level"] == "error" else "warning",
+                            "where": "mechanism binding", "line": None,
+                            "text": f'{row["subject"]}: {row["message"]}'} for row in report["issues"]]
+                issues += plcmechanisms.program_issues(p, report, args.get("mechanism_controller"))
+                binding = {"mechanism_review": {k: report[k] for k in
+                           ("status", "plan_sha256", "counts", "generation_allowed")}}
             levels = {k: sum(1 for i in issues if i["level"] == k) for k in ("error", "warning", "info")}
             order = {"error": 0, "warning": 1, "info": 2}
             issues = sorted(issues, key=lambda i: order.get(i["level"], 3))  # the errors first: they are what stops the build
             part, meta = _page(issues, args)
             # named by the project: the answer says which folder was read and what the cabinet was picked to be
             named = {"path": args["path"], "choice": choice} if choice else {}
-            return _text(_json({"summary": levels, **meta, **named, "issues": part}))
+            return _text(_json({"summary": levels, **meta, **named, **binding, "issues": part}))
         if name == "plc_style":
             st = p.style()
             md = plcme.style_markdown(st)
@@ -1910,13 +2274,13 @@ def _call(name, args):
     except plcproj.AbsentDevices as exc:
         return _text(_absent_said(exc, args), True, {"written": False, "absent_devices": exc.absent,
                                                      "next": ["plc_units", "plc_spec_check", "plc_generate"]})
-    except (plcunits.UnitError, plcme.PlcError, plcproj.ProjectFileError, plcstage.StageError, plcspec.SpecError, plcgen.GenError,
-            plcpackage.PackageError, plcrefs.RefsError, plcstyle.StyleError, plccard.CardError) as exc:
-        return _text(str(exc), True)
+    except (plcintake.IntakeError, plcunits.UnitError, plcme.PlcError, plcproj.ProjectFileError, plcstage.StageError, plcspec.SpecError, plcgen.GenError,
+            plcpackage.PackageError, plcrefs.RefsError, plcstyle.StyleError, plccard.CardError, plcmechanisms.BindingError) as exc:
+        return _text(str(exc), True, {"written": False} if reviewed else None)
     except KeyError as exc:
         return _text(f"не хватает поля {exc}", True)
     except OSError as exc:
-        return _text(f"файл: {exc}", True)
+        return _text(f"файл: {exc}", True, {"written": False} if reviewed else None)
 
 
 def _out(msg):

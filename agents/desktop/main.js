@@ -22,6 +22,10 @@ const files = require('./lib/files');
 const storage = require('./lib/storage');
 const convExport = require('./lib/export');
 const { storageFiles } = require('./lib/projects');
+const controllerActions = require('./lib/controller-actions');
+const plcGates = require('./lib/plc-gates');
+const { registerPlcProjectHandlers } = require('./lib/plc-project-ipc');
+const { registerPlcIntakeHandlers } = require('./lib/plc-intake');
 const { Projects, prompts: projectPrompts, STAGES: projectStages, UNIT_STAGES: projectUnitStages } = require('./lib/projects');
 const shortcuts = require('./lib/shortcuts');
 const { Bridge } = require('./lib/bridge');
@@ -1174,22 +1178,34 @@ function ipc() {
   });
   // «Проекты»: folders of projects in the person's documents
   const projects = new Projects(projectsRoot());
+  const intakeView = registerPlcIntakeHandlers({ handle, projects, home: HOME });
   handle('projects:list', () => projects.list());
   handle('projects:create', (name, scope) => projects.create(String(name || ''), String(scope || 'full')));
   handle('projects:info', async (name) => {
     const info = await projects.info(String(name || ''));
+    const intake = await intakeView(info);
+    if (!intake && !info.pipeline.stages.find((s) => s.stage === 'build')?.skipped) {
+      try {
+        const view = await plcGates.readStageGates(HOME, info.path);
+        const { plc_ready, hmi_allowed, plc_gates, next, next_unit } = view;
+        Object.assign(info.pipeline, { plc_ready, hmi_allowed, plc_gates, next, next_unit });
+      } catch (err) {
+        info.pipeline.plc_gate_error = 'Проверка этапов ПЛК недоступна. Проверьте, что установлен актуальный plc-kit.';
+        log('PLC stage gates:', err.message);
+      }
+    }
     const { stage, ...pr } = projectPrompts(info);
     // several controllers: the stages plc, build, hmi are asked for one controller at a time
     const unitStages = Object.fromEntries(((info.pipeline && info.pipeline.units) || []).map((u) => [u.id,
       Object.fromEntries(projectUnitStages.map((key) => [key, stage(key, u.id)]))]));
-    return { ...info, prompts: { ...pr, stages: Object.fromEntries(projectStages.map(([key]) => [key, stage(key)])), unitStages } };
+    return { ...info, intake, controllerCards: intake ? [] : controllerActions.controllerCards(info.path, info.pipeline), prompts: { ...pr, stages: Object.fromEntries(projectStages.map(([key]) => [key, stage(key)])), unitStages } };
   });
+  registerPlcProjectHandlers({ handle, projects, dialog, getWindow: () => win, home: HOME,
+    importVerification: plcGates.importVerification, appExe, startApp, watchCompile });
   handle('projects:add', (name, paths) => projects.add(String(name || ''), Array.isArray(paths) ? paths.map(need) : []));
   handle('projects:tidy', (name) => projects.tidy(String(name || '')));
   // the menu of the window: a language or a link of one controller, only what the menu offers (lib/projects.js choose)
   handle('projects:choose', (name, unit, key, value) => projects.choose(String(name || ''), String(unit || ''), String(key || ''), String(value || '')));
-  // «Скомпилировалось»: the record of a clean build next to the project file of the cabinet, before the agent is told
-  handle('projects:confirm-build', (name, unit) => projects.confirmBuild(String(name || ''), String(unit || '')));
   handle('projects:dialog', (name, dialog) => projects.noteDialog(String(name || ''), dialog || {}));
   // чат проекта: куда «Продолжить», этапы и «Документация» пишут поручение (один разговор на проект)
   handle('projects:chat', (name) => projects.chat(String(name || '')));

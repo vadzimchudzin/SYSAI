@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Библиотека ПЛК — SYSAI_Hub{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ asset('net.css') }}">{% endblock %}
+{% macro citations(rows) %}
+  {% if rows %}<ul>{% for citation in rows %}<li>Образец <code>{{ citation.donor_id }}</code>: {{ citation.evidence_ids|join(', ') }}</li>{% endfor %}</ul>{% endif %}
+{% endmacro %}
+{% block body %}
+<div class="page-h"><div><h1>Библиотека ПЛК</h1><p>Семейства механизмов и наблюдаемые стили реализации.</p></div>
+  <div class="actions"><a class="btn" href="/hub">Вернуться в SYSAI_Hub</a></div></div>
+<div class="card note"><strong>Наблюдения, не утверждённые шаблоны.</strong> Доказательства относятся к исходным проектам. Они не подтверждают применимость в новом проекте, готовность к генерации или успешную компиляцию.</div>
+{% if state == 'unconfigured' %}<div class="card note">Библиотека не настроена. Оператору нужно подключить каталог семейств и реестр доказательств на сервере Hub.</div>
+{% elif state == 'unavailable' %}<div class="card note warn" role="alert">Не удалось прочитать или проверить библиотеку. Оператору нужно проверить настройки каталога и связанные доказательства.</div>
+{% elif state == 'empty' %}<div class="card note">Каталог подключён, но в нём ещё нет стилей с доказательствами.</div>
+{% elif state == 'not_found' %}<div class="card note warn" role="alert">Точный вариант не найден. Выберите семейство, ревизию и вариант из списка.</div>
+{% elif state == 'incomplete' %}<div class="card note warn" role="alert">Нужны семейство, ревизия и вариант. <a href="/hub/plc-library">Открыть список</a></div>{% endif %}
+{% if styles %}
+<section class="card nx-list-card" aria-labelledby="family-heading">
+  <h2 id="family-heading">Семейства механизмов</h2>
+  {% for group in styles|groupby('family', case_sensitive=true) %}
+  <h3>{{ group.grouper }}</h3>
+  {% for row in group.list %}
+    <article class="nx-row"><a class="nx-row-link" href="{{ detail_url(row.family, row.revision, row.variant) }}#style"{% if selection == (row.family, row.revision|string, row.variant) %} aria-current="true"{% endif %}>
+      <span class="nx-main"><span class="nx-title"><b>{{ row.variant }}</b><span class="pill amber">Не квалифицирован</span></span>
+        <span class="nx-sub">Ревизия {{ row.revision }}</span></span>
+    </a></article>
+  {% endfor %}{% endfor %}
+</section>
+{% endif %}
+{% if detail and detail.style %}{% set style = detail.style %}
+<section class="card note" id="style" aria-labelledby="style-heading">
+  <h2 id="style-heading">{{ selection[0] }} / {{ selection[2] }} · ревизия {{ selection[1] }}</h2>
+  <p><span class="pill amber">Не квалифицирован</span> <code>{{ detail.status }}</code></p>
+  {% if style.distinguishing_features %}<h3>Отличительные признаки</h3><dl>{% for row in style.distinguishing_features %}<dt>{{ row.id }}</dt><dd>{{ row.value }}{{ citations(row.citations) }}</dd>{% endfor %}</dl>{% endif %}
+  <h3>Наблюдаемая логика</h3>
+  {% for row in style.clauses %}<h4>{{ row.id }} · {{ row.phase }}</h4><p>Условие: {{ row.guard }}</p><ul>{% for effect in row.effects %}<li>{{ effect }}</li>{% endfor %}</ul>{{ citations(row.citations) }}{% endfor %}
+  {% for label, rows in [('Зависимости', style.dependencies), ('Различия', style.differences)] %}
+  {% if rows %}<h3>{{ label }}</h3><dl>{% for row in rows %}<dt>{{ row.id }}</dt><dd>{{ row.description }}{{ citations(row.citations) }}</dd>{% endfor %}</dl>{% endif %}{% endfor %}
+  {% if style.targets %}<h3>Зафиксированные среды и языки</h3><dl>{% for row in style.targets %}<dt>{{ row.environment }} · {{ row.language }}</dt><dd>{{ citations(row.citations) }}</dd>{% endfor %}</dl>{% endif %}
+  {% if style.signals %}<h3>Зафиксированные сигналы</h3><dl>{% for row in style.signals %}<dt>{{ row.id }}</dt><dd>{{ row.direction }} · {{ row.plc_type }} · {{ row.polarity }}{{ citations(row.citations) }}</dd>{% endfor %}</dl>{% endif %}
+  <h3>Что требуется уточнить</h3>
+  {% if style.gaps or detail.questions %}<ul>{% for question in style.gaps + (detail.questions|default([])) %}<li>{{ question }}</li>{% endfor %}</ul>{% else %}<p>Пробелы не перечислены. Применимость для нового проекта всё равно требует отдельной проверки.</p>{% endif %}
+  <h3>Исходные образцы</h3><ul>{% for row in style.donors %}<li><code>{{ row.id }}</code>: проект {{ row.project_id }}, механизм {{ row.mechanism_id }}</li>{% endfor %}</ul>
+</section>
+{% elif detail and detail.questions %}<div class="card note warn" role="alert"><ul>{% for question in detail.questions %}<li>{{ question }}</li>{% endfor %}</ul></div>{% endif %}
+{% endblock %}

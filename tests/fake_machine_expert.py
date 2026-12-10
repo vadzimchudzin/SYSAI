@@ -24,6 +24,19 @@ FAKE_ME_BUS makes the bus go wrong, for the tests of me_create:
 
 FAKE_ME_DEVICES adds rows to the repository: a JSON list of [name, version, type, id].
 
+The controller gets the built-in devices DI and DQ, and the controller and each module get the rows of an «I/O
+mapping» tab: a connector whose `host_parameters` are the status words (IDW0 of DI, IW0/IW1 of an input module, QW0
+of an output one) with the bits as `sub_elements` (visible name I0 / Q0, identifier Bit0), or the analog words IW0 …
+/ QW0 …. Each row has an `io_mapping` whose `variable` and `maps_to_existing_variable` are kept in the project file.
+The channel counts are those of the models in CHANNELS. How the real scripting interface shows these rows is read
+from the CODESYS documentation, not seen here. FAKE_ME_IO makes the mapping go wrong, for the tests of the binding:
+
+    none             no device shows a connector;
+    refuse           writing a variable throws;
+    lost             writing a variable says nothing and keeps what was there;
+    new              the mapping stays «create a new variable»;
+    noflag           the mapping has no maps_to_existing_variable at all.
+
     python fake_machine_expert.py <script.py>
 """
 import json
@@ -38,6 +51,63 @@ KNOWN = {"address": "0301.A0C3", "node": "M241-Line1", "ip": "192.168.1.10"}
 def broken() -> str:
     """How the build of this run goes wrong: '' or a mode of FAKE_ME_BUILD (see the head of the file)."""
     return os.environ.get("FAKE_ME_BUILD", "")
+
+
+def io_mode() -> str:
+    """How the I/O mapping of this run goes wrong: '' or a mode of FAKE_ME_IO (see the head of the file)."""
+    return os.environ.get("FAKE_ME_IO", "")
+
+
+# the channels of a model: (kind, count). I/Q are bits in status words of 16 (DI of the controller: one IDW0),
+# IW/QW are analog words
+CHANNELS = {"DI": ("I", 24), "DQ": ("Q", 16), "TM3DI32K": ("I", 32), "TM3DQ16T": ("Q", 16),
+            "TM3AI4/G": ("IW", 4), "TM3AQ2/G": ("QW", 2)}
+
+
+class Mapping:
+    def __init__(self, owner, key):
+        self._owner, self._key = owner, key
+
+    def _row(self):
+        return self._owner.data.get("io", {}).get(self._key) or {}
+
+    def _put(self, field, value):
+        self._owner.data.setdefault("io", {}).setdefault(self._key, {})[field] = value
+        self._owner.project.dirty = True
+
+    @property
+    def variable(self):
+        return self._row().get("variable", "")
+
+    @variable.setter
+    def variable(self, value):
+        if io_mode() == "refuse":
+            raise Exception("The variable '%s' cannot be mapped" % value)
+        if io_mode() != "lost":
+            self._put("variable", value)
+
+
+class FlagMapping(Mapping):
+    @property
+    def maps_to_existing_variable(self):
+        return bool(self._row().get("existing"))
+
+    @maps_to_existing_variable.setter
+    def maps_to_existing_variable(self, value):
+        if io_mode() != "new":
+            self._put("existing", bool(value))
+
+
+class Value:
+    def __init__(self, owner, visible_name, identifier, channel_type, sub_elements=()):
+        self.visible_name, self.identifier, self.channel_type = visible_name, identifier, channel_type
+        self.io_mapping = (Mapping if io_mode() == "noflag" else FlagMapping)(owner, visible_name)
+        self.sub_elements = list(sub_elements)
+
+
+class Connector:
+    def __init__(self, host_parameters):
+        self.host_parameters = host_parameters
 
 
 def bus_mode() -> str:
@@ -99,7 +169,7 @@ class Obj:
             self.interval_unit = self.data.get("interval_unit", "ms")
             self.priority = self.data.get("priority", "")
 
-    is_device = property(lambda s: s.kind == "device")
+    is_device = property(lambda s: s.kind in ("device", "module", "extender", "receiver"))
     is_application = property(lambda s: s.kind == "application")
     is_task_configuration = property(lambda s: s.kind == "taskconfig")
     is_task = property(lambda s: s.kind == "task")
@@ -111,6 +181,29 @@ class Obj:
 
     def get_name(self, resolve_localized_display_name=False):
         return self.name
+
+    def _model(self):
+        if self.kind == "module":
+            return next((n for n, _v, t, i in device_repository.rows()
+                         if (t, i) == (self.data.get("type"), self.data.get("id"))), "")
+        return self.data.get("builtin", "")
+
+    @property
+    def connectors(self):
+        spec = CHANNELS.get(self._model())
+        if spec is None or io_mode() == "none":
+            return []
+        kind, count = spec
+        side = "Input" if kind in ("I", "IW") else "Output"
+        if kind in ("IW", "QW"):
+            return [Connector([Value(self, "%s%d" % (kind, n), str(n), side) for n in range(count)])]
+        builtin = self._model() == "DI"
+        words = [("IDW0", range(count))] if builtin else \
+            [("%sW%d" % (kind, w), range(w * 16, min(count, w * 16 + 16))) for w in range((count + 15) // 16)]
+        return [Connector([Value(self, word, str(1000 + n), side,
+                                 [Value(self, "%s%d" % (kind, b), "Bit%d" % (b if builtin else b % 16), side)
+                                  for b in bits])
+                           for n, (word, bits) in enumerate(words)])]
 
     def get_children(self, recursive=False):
         out = []
@@ -149,8 +242,15 @@ class Obj:
 
     # the IO bus of a controller
     def add(self, name, type, id, version, module=None):
-        if self.kind != "bus":
+        if self.kind not in ("bus", "receiver"):
             raise Exception("A device cannot be added below '%s'" % self.name)
+        # TM3XTRA1.xml / TM3XREC1.xml of ME V2.2: IO_Bus takes one transmitter on its 'Remote IO' connector, the
+        # transmitter carries the receiver <Fixed>, the receiver takes up to 7 modules. FAKE_ME_EXT=nofixed: the
+        # receiver does not appear under the transmitter.
+        if (type, id) == EXT_TX[:2] and (self.kind != "bus" or any(k.kind == "extender" for k in self.kids)):
+            raise Exception("No free connector for the device TM3XTRA1 below '%s'" % self.name)
+        if self.kind == "receiver" and len(self.kids) >= 7:
+            raise Exception("The connector of '%s' is full" % self.name)
         if bus_mode() == "refuse":
             raise Exception("The device could not be inserted")
         if not any((t, i) == (type, id) for _n, _v, t, i in device_repository.rows()):
@@ -158,7 +258,18 @@ class Obj:
         if bus_mode() == "drop" and self.kids:
             return                      # says nothing and puts nothing in
         self.project.dirty = True
+        if (type, id) == EXT_TX[:2]:
+            tx = Obj(self.project, "extender", name, self, {"type": type, "id": id, "version": version})
+            if os.environ.get("FAKE_ME_EXT") != "nofixed":
+                Obj(self.project, "receiver", "TM3XREC1_fixed", tx,
+                    {"type": EXT_RX[0], "id": EXT_RX[1], "version": EXT_RX[2]})
+            return
         Obj(self.project, "module", name, self, {"type": type, "id": id, "version": version})
+
+    def get_device_identification(self):
+        if "type" not in self.data:
+            raise Exception("'%s' is not a device" % self.name)
+        return Info(type=self.data["type"], id=self.data["id"], version=self.data.get("version", ""))
 
     # the application
     def _compile(self):
@@ -230,6 +341,8 @@ class Project:
         Obj(self, "application", "Application", logic)
         if bus_mode() != "none":
             Obj(self, "bus", "IO_Bus", dev)
+        Obj(self, "device", "DI", dev, {"builtin": "DI"})
+        Obj(self, "device", "DQ", dev, {"builtin": "DQ"})
         self.dirty = True
 
     @property
@@ -315,12 +428,17 @@ class Info:
         self.__dict__.update(kw)
 
 
+EXT_TX = (51426, "101a 0450", "1.0.1.22")    # TM3XTRA1.xml DeviceIdentification
+EXT_RX = (51427, "101a 0451", "1.0.1.22")    # TM3XREC1.xml, <Fixed> in the transmitter
+
+
 class Repository:
     # (name, version, type, id). A controller is a device of type 4096; the two TM3 modules carry the type and the id
     # the catalog of plc-kit has for them, because that is what the job script asks the bus for.
     devices = [("TM241CE40R", "1.2.3.4", 4096, "101a 0711"), ("TM241CE40R", "5.0.8.2", 4096, "101a 0711"),
                ("TM241CE24T/U", "5.0.8.2", 4096, "101a 0711"), ("TM251MESE", "5.0.4.1", 4096, "101a 0711"),
-               ("TM3DI32K", "1.0.2.2", 51403, "101a 0403"), ("TM3DQ16T", "1.0.2.2", 51407, "101a 0407")]
+               ("TM3DI32K", "1.0.2.2", 51403, "101a 0403"), ("TM3DQ16T", "1.0.2.2", 51407, "101a 0407"),
+               ("TM3XTRA1", EXT_TX[2], EXT_TX[0], EXT_TX[1]), ("TM3XREC1", EXT_RX[2], EXT_RX[0], EXT_RX[1])]
 
     def rows(self):
         return self.devices + [tuple(r) for r in json.loads(os.environ.get("FAKE_ME_DEVICES") or "[]")]

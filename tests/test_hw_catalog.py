@@ -71,7 +71,8 @@ def test_a_headless_panel_offers_the_project_resolutions():
     ("Т60S0Т + Н16DI", True, 7, None),                          # Cyrillic in the document
     ("TM241CE40T, 2×TM3DI16, TM3DQ16T", True, 7, None),
     ("TM241CE40T + 8×TM3DI16", False, 7, "TM3XTRA1"),
-    ("TM241CE40T + 8×TM3DI16 + TM3XTRA1 + TM3XREC1", True, 14, None),
+    ("TM241CE40T + 8×TM3DI16 + TM3XTRA1 + TM3XREC1", False, 7, "в каждой части"),
+    ("TM241CE40T + 7×TM3DI16 + TM3XTRA1 + TM3XREC1 + TM3DI16", True, 14, None),
     ("T60S0T + TM3DI16", False, 7, "другой марки"),
     ("T60S0T + H99XX", False, 7, "нет в каталоге"),
 ])
@@ -126,3 +127,29 @@ def test_every_oni_panel_but_the_text_panel_has_a_template_and_a_resolution():
     missing = sorted(r["article"] for r in rows if not (r.get("oni_model") and r.get("resolution")))
     assert missing == ["TD-MP-043"]   # a text panel: ONI Visual Studio does not program it
     assert len({r["article"] for r in rows}) == len(rows)
+
+
+@pytest.mark.parametrize('quantity', ['0', '129', '9' * 5000])
+def test_invalid_quantity_cannot_erase_or_expand_original_bom(quantity):
+    bom = f'T60S0T + {quantity}×FAKE'
+    result = hwcat.compare_config(bom, {'di': 1})
+    assert result['given']['config'] == bom
+    assert any('Недопустимое количество' in p for p in result['notes'])
+    assert result['capacity_candidate'] is None
+
+
+def test_undocumented_suffix_is_not_an_alias():
+    bom = 'T60S0T + H40DI-e'
+    result = hwcat.compare_config(bom, {'di': 1})
+    assert result['given']['unknown'] == ['H40DI-e']
+    assert result['given']['config'] == bom and result['status'] == 'blocked'
+    assert not hwcat.pick_modules(bom, {'di': 1})['capacity_ok']
+
+
+def test_expanded_limit_is_diagnostic_and_requires_one_ordered_pair():
+    cpu = 'TM241CE40T'
+    valid = hwcat.find_controller(cpu + ' + 7×TM3DI16 + TM3XTRA1 + TM3XREC1 + 7×TM3DI16')
+    assert valid['limit'] == 14 and valid['ok'] and not valid['approved']
+    for tail in ('2×TM3XTRA1 + TM3XREC1', 'TM3XREC1 + TM3XTRA1', 'TM3XTRA1 + TM3DI16 + TM3XREC1'):
+        invalid = hwcat.find_controller(f'{cpu} + {tail}')
+        assert invalid['limit'] == 7 and not invalid['ok'] and not invalid['approved']

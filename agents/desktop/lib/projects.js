@@ -12,6 +12,9 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const buildrecord = require('./buildrecord');
+const equipment = require('./equipment');
+const { verifiedOpen } = require('./controller-actions');
+const { hasIntake } = require('./plc-intake');
 
 const PARTS = ['materials', 'plc', 'hmi', 'docs', '_work'];
 const WORK = '_work';
@@ -22,7 +25,7 @@ const RESULTS = { plc: ['.project', '.projectarchive'], hmi: ['.cmtp', '.emtp', 
 // What Machine Expert and EasyBuilder keep next to a project themselves (the lock of an open project, the options of
 // the user, the caches of a compilation, backups) — the same as plcstage.py SERVICE: not a result and not a draft, it
 // stays where the program put it. `.build.json` — the record of a clean build: it is read next to the project file.
-const SERVICE = ['.~u', '.opt', '.precompilecache', '.bootinfo', '.bootinfo_guids', '.compileinfo', '.map', '.settings.conf', '.backup', '.bak', '.build.json'];
+const SERVICE = ['.~u', '.opt', '.precompilecache', '.bootinfo', '.bootinfo_guids', '.compileinfo', '.map', '.settings.conf', '.backup', '.bak', '.build.json', '.plc-verification.json'];
 
 function isResult(rel) {
   const part = rel.split('/')[0];
@@ -361,8 +364,10 @@ function pipeline(dir) {
     name: [u.title, u.controller].filter(Boolean).join(' · '), program_title: u.program_title,
     controller: String(u.controller || ''), program: String(u.program || ''), place: String(u.title || ''), ...u.menu }))
     .filter((m) => m.language.length || m.link.length || m.style.length || m.panel.length);
+  const reviews = scope === 'plc' ? equipment.readReview(dir) : [];
+  const equipmentCards = scope === 'plc' ? units.map((u) => equipment.equipmentFor(u, reviews)) : [];
   const model = modelOf(data && data.model);
-  return { stages, steps, facts, scope, order, units: multi, menus, next, next_unit: nextUnit, ...(model ? { model } : {}),
+  return { stages, steps, facts, scope, order, units: multi, menus, equipmentCards, next, next_unit: nextUnit, ...(model ? { model } : {}),
     done: stages.filter((s) => s.state === 'done').length,
     started: stages.some((s) => s.state !== 'todo') || Object.values(per).some((r) => Object.values(r).some((x) => x.state !== 'todo')) };
 }
@@ -493,10 +498,10 @@ class Projects {
 
   // «Скомпилировалось»: the engineer compiled the program of the cabinet in the vendor's program and says there are
   // no errors. The window writes the record of a clean build next to the project file of that cabinet (source
-  // `engineer`, the hash of the file as it lies now) — before the request goes to the agent: the stage is closed by
+  // `engineer`, the hash from the verified card snapshot) — before the request goes to the agent: the stage is closed by
   // the record, the agent only marks it. No file of the cabinet, or several fitting — refused with the reason, and
   // nothing is sent. -> {file, sha256, at, source, project, path}
-  async confirmBuild(name, unit) {
+  async confirmBuild(name, request) {
     const dir = this.dir(name);
     let facts = {};
     try {
@@ -506,7 +511,10 @@ class Projects {
       if (err.code !== 'ENOENT') throw new ProjectsError(`pipeline.json проекта не читается: ${err.message}`);
     }
     try {
-      return buildrecord.confirm(dir, facts, String(unit || ''));
+      const current = pipeline(dir);
+      if (current.stages.find((s) => s.stage === 'build')?.skipped) throw new buildrecord.RecordError('Проект не включает ПЛК.');
+      verifiedOpen(dir, current, request);
+      return buildrecord.confirm(dir, facts, request.unit, new Date(), request);
     } catch (err) {
       throw new ProjectsError(err instanceof buildrecord.RecordError ? err.message : `запись о сборке не записалась: ${err.message}`);
     }
@@ -544,6 +552,9 @@ class Projects {
     const units = facts && Array.isArray(facts.units) ? facts.units : [];
     const i = units.findIndex((u) => u && typeof u === 'object' && String(u.id).toLowerCase() === String(unit || '').toLowerCase());
     if (i < 0) throw new ProjectsError(`нет контроллера ${unit} в решениях проекта`);
+    if (key === 'language' && facts.scope === 'plc' && hasIntake(dir)) {
+      throw new ProjectsError('Язык выбирается в актуальной карточке разбора ПЛК.');
+    }
     if (key === 'panel' && facts.scope === 'plc') throw new ProjectsError('выбор среды панели не входит в PLC-этап');
     const menu = menuOf(units[i], facts.scope);
     const item = menu[key].find((o) => o.value === value);
@@ -992,6 +1003,19 @@ function prompts(info) {
     + 'переделывай. Контроллеров несколько (facts.units) — спроси, для какого, и запиши facts {units: [{id, …}]} только '
     + 'с ним: остальные останутся как есть. Язык, связь и стиль из меню «Выбор» окна не спрашивай — скажи, что выбор там. '
     + 'После ответа продолжи с этапа next.';
+  const review = scope === 'plc' ? 'Оборудование ПЛК: если доступен навык plc-equipment-engineering, следуй ему. '
+    + 'Сохрани исходный BOM. Если MCP plc-equipment доступен, используй plc_equipment_lookup для каждого точного артикула '
+    + 'и plc_equipment_review_bom для каждого документированного состава шкафа (линия, шкаф, ПЛК, экземпляры модулей '
+    + 'и явные слоты; не выводи слот из позиции в списке). Если данных не хватает, спроси карточкой по этому шкафу. '
+    + 'Если MCP недоступен или ответ не получен, не имитируй его: проверка не выполнена. Совпадение артикула не подтверждает '
+    + 'совместимость; hw_modules — не доказательство. Не рекомендуй замену или экономию по количеству каналов. '
+    + 'По запросу инженера проверяй замену через plc_equipment_compare_substitution; при неизвестных или конфликтующих данных '
+    + 'не рекомендуй и не меняй BOM. Для карточек передай неизменённый tools/call result и исходную configuration '
+    + 'локальному адаптеру Desktop (если доступен; см. README Desktop). Для снимка передай в MCP unit_id, line_id, '
+    + 'cabinet_id и spec_revision выбранного ПЛК из pipeline. Если документированных значений нет, не додумывай. '
+    + 'Передай также basis из pipeline до вызова MCP '
+    + 'и источники по ID экземпляров; неизвестные слоты оставь неподтверждёнными. Не придумывай снимок, если '
+    + 'адаптер или MCP недоступен. После уточнения обнови только затронутый шкаф без повторного чтения схем. ' : '';
   const doneList = pl.stages.filter((s) => s.state === 'done' && !s.skipped).map((s) => `«${s.title}»`).join(', ');
   const continueText = pl.started && next
     ? `Продолжи проект «${info.name}» по навыку plc-project — это продолжение, не новый проект. ${where}\n${route}`
@@ -1003,7 +1027,7 @@ function prompts(info) {
       + 'Спецификация в _work/spec (plc_spec_new) — начатая работа: plc_spec_new заново не вызывай и overwrite не ставь, '
       + 'дописывай этот файл с того места, где остановился (чего не хватает — plc_spec_check). '
       + `Иди по этапам и отмечай каждый (plc_stage_update): ${steps} → в конце предложи мне документацию. `
-      + 'Среда — уже в решениях (project.md, факты pipeline): не выбирай её заново. '
+      + review + 'Среда — уже в решениях (project.md, факты pipeline): не выбирай её заново. '
       + 'Работай до конца этапа сам, не останавливайся на «сообщу результат» и не спрашивай «делать остальное?». '
       + 'Ошибку правь точечно, файл целиком не переписывай (только крайней мерой). Чего нет в материалах и в решениях — '
       + 'спроси карточкой, не додумывай.'
@@ -1020,7 +1044,7 @@ function prompts(info) {
       + 'оттуда за раз, новый проход по листам на каждый вид сигнала запрещён. Сразу за ним plc_units {project_dir}: '
       + 'шкафы объекта (контроллер и панель каждого) по этому прогону, среда, языки и связь с '
       + '«рекомендую»; сверь с ТЗ, его facts (units с choices) сразу запиши в pipeline — окно само покажет мне меню «Выбор» языка и '
-      + 'связи, я выберу там, а ты читай выбор из pipeline.json и карточкой не переспрашивай; модули расширения под каналы — hw_modules (экономно: на 12 входов — 16-канальный). Контроллеров '
+      + 'связи, я выберу там, а ты читай выбор из pipeline.json и карточкой не переспрашивай. ' + review + 'Контроллеров '
       + 'больше одного — спроси меня карточкой: делать все сразу или по очереди, запиши facts units и order; тогда '
       + 'этапы программы, компиляции и экранов отмечай для каждого (unit); спецификация и программа — у каждого шкафа '
       + 'своя (plc_spec_new, plc_spec_check, plc_generate с unit), общей на два шкафа нет; id шкафов (PLC1, PLC2) не меняй. '
@@ -1047,7 +1071,7 @@ function prompts(info) {
     compiled: `Проект «${info.name}», навык plc-project. ${where}\nДа, окей: я скомпилировал программу ПЛК в среде — ошибок нет. `
       + 'Если я что-то правил в среде и сохранил — сначала перечитай проект из plc (plc_pous / plc_export_st) и перенеси '
       + 'правки в _work/st, чтобы следующая сборка их не потеряла. '
-      + 'Отметь этап «Компиляция» готовым (plc_stage_update build done) и переходи к следующему этапу.',
+      + 'Отметь этап «Компиляция» готовым (plc_stage_update build done) и не переходи к экранам без вычисленного hmi_allowed и отдельного поручения инженера.',
     compileErrors: `Проект «${info.name}», навык plc-project. ${where}\nКомпиляция в среде не прошла — есть ошибки. `
       + 'Отметь этап «Компиляция» как problem, спроси меня текст ошибок (или прочитай их me_build, если Machine Expert на этом '
       + 'ПК есть), разбери каждую, исправь программу и собери проект заново; потом я скомпилирую ещё раз.',
@@ -1056,20 +1080,6 @@ function prompts(info) {
       + 'Machine Expert на этом ПК; есть — me_build по файлу проекта из plc (src_dir: _work/st), ошибки разбери по файлу и '
       + 'строке, исправь, собери проект заново и компилируй снова до нуля ошибок; ноль — отметь этап «Компиляция» '
       + 'готовым. Machine Expert нет — скажи мне, я скомпилирую в самой программе.',
-    // «Подключиться к контроллеру»: только смотреть — найти и прочитать, ничего не загружать
-    connect: `Проект «${info.name}», навык plc-project. ${where}\nПодключись к контроллеру этого проекта только на `
-      + 'чтение: найди его в сети (me_scan, если есть Machine Expert, иначе plc_scan), покажи, что отвечает, и прочитай '
-      + 'переменные панели (plc_read по _work/hmi/tags.csv или me_online с read). Ничего не загружай, не пускай и не '
-      + 'останавливай; адреса нет — спроси меня.',
-    // «Загрузить в контроллер» (Machine Expert): the engineer pressed the button and said yes in the window's own
-    // question — that is the explicit «загружай» me_online asks for before confirm: true. Only this download.
-    upload: `Проект «${info.name}», навык plc-project. ${where}\nЗагрузи программу ПЛК в контроллер на стенде. Я, инженер, `
-      + 'нажал «Загрузить в контроллер» и подтвердил загрузку в окне: это моё «загружай» для одной загрузки этого проекта. '
-      + 'Порядок: me_find — есть ли Machine Expert на этом ПК (нет — скажи, я загружу из самой программы: Online → Login → '
-      + 'загрузка); me_scan — найди контроллер, покажи мне имя, адрес и модель и сверь модель с контроллером проекта '
-      + '(не та — ничего не загружай, спроси); me_online {file: проект из plc, download: true, confirm: true}; запускать '
-      + '(start) — только если я скажу отдельно. После загрузки прочитай переменные панели (read по plc_hmi_tags) и '
-      + 'запиши итог в pipeline (plc_stage_update build, note: куда загружено и когда).',
     // «Завершить»: the work is done — the documents first, then the question about the archive (the window asks it)
     finish: `Проект «${info.name}», навык plc-project. ${where}\nЯ завершаю проект: составь документацию по навыку `
       + 'project-docs — руководство пользователя и технический паспорт по образцу из materials (нет образца — спроси меня, '

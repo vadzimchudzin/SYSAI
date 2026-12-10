@@ -8,13 +8,14 @@ Haiwell Happy.
 """
 import json
 import os
+from pathlib import Path
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hawell  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "1.11.0"
+VERSION = "1.12.0"
 PATH = {"type": "string", "description": r"Файл проекта Haiwell Happy (.gpc), например C:\Projects\line\plc\Line.gpc"}
 SPEC = {"type": "string", "description": r"Файл спецификации проекта (_work\spec\project.spec.json) — его делает plc_spec"}
 OUT = {"type": "string", "description": r"Папка проекта, куда положить hawell/, например C:\Projects\line"}
@@ -67,10 +68,10 @@ TOOLS = [
     _ro("hawell_program", "Программа для Haiwell из спецификации (без записи)",
         "Собирает программу контроллера из спецификации проекта и показывает её, ничего не записывая: схемы "
         "списком инструкций, таблицу сигналов и адресов X/Y/M/T/V, замечания. Годится, чтобы посмотреть "
-        "до записи и согласовать с инженером.",
+        "до записи и согласовать с инженером. Только legacy: генерация согласованного поведения для Haiwell пока недоступна.",
         {"spec_file": SPEC}, ("spec_file",)),
     _rw("hawell_export", "Записать проект Haiwell Happy из спецификации",
-        "Пишет папку hawell/ рядом с проектом: <проект>.gpc — готовый проект Haiwell Happy (программа, подписи "
+        "Только legacy (без приёма документов). Пишет папку hawell/ рядом с проектом: <проект>.gpc — готовый проект Haiwell Happy (программа, подписи "
         "адресов, заголовки сетей; открывается File → Open), program.il (та же программа списком инструкций), "
         "program.ld.txt (лестница текстом), io.csv (сигналы и адреса), comments.txt и README.txt. Если для "
         "процессора или модуля из project.controller нет данных конфигурации — одна ошибка со списком таких "
@@ -89,7 +90,7 @@ TOOLS = [
         {"text": {"type": "string", "description": "Текст, где названы модели: «ПЛК T60S0T, модули H40DI, 2×H64XDT»"}},
         ("text",)),
     _rw("hawell_write", "Записать .gpc из сетей или блоков",
-        "Пишет проект Haiwell Happy (.gpc) из сетей IL (networks — один блок MAIN) или из блоков (blocks — "
+        "Только для legacy-проектов без приёма документов. Пишет проект Haiwell Happy (.gpc) из сетей IL (networks — один блок MAIN) или из блоков (blocks — "
         "[{name, networks, network_comments}], основные блоки по порядку выполнения: блок на механизм), под "
         "контроллер объекта (controller: «T60S0T + H40DI»), с подписями адресов (comments: {\"X0\": \"Пуск\"}) и "
         "заголовками сетей (network_comments: {\"1\": \"Самоподхват\"}). Сразу читает файл обратно и возвращает, "
@@ -127,19 +128,6 @@ def _both(obj):
     return _text(_json(obj), data=obj)
 
 
-def _spec(path):
-    """Спецификация проекта: JSON, который делает plc_spec. Читаем здесь сами — инструмент должен работать и без
-    второго сервера: файл спецификации самодостаточен."""
-    import pathlib
-    p = pathlib.Path(str(path))
-    if not p.is_file():
-        raise hawell.HawellError(f"нет файла спецификации: {p} (его делает plc_spec)")
-    try:
-        return json.loads(p.read_text(encoding="utf-8-sig"))
-    except ValueError as exc:
-        raise hawell.HawellError(f"спецификация не читается как JSON: {exc}") from exc
-
-
 def _missing(name, args):
     """Что не передали. Агент должен получить «нужен параметр: path», а не KeyError из глубины: по такому ответу
     он исправляется сам, по трейсбеку — нет. Схема инструмента — единственный источник правды о полях."""
@@ -165,7 +153,7 @@ def _call(name, args):
         if name == "hawell_check":
             return _both(hawell.check(args["path"]))
         if name == "hawell_program":
-            spec = _spec(args["spec_file"])
+            spec = hawell.read_program_spec(args["spec_file"])
             prog = hawell.build(spec)
             return _both({"project": prog["project"], "rungs": prog["rungs"], "io": prog["io"],
                           "notes": prog["notes"], "il": hawell.il_text(prog)})
@@ -176,11 +164,16 @@ def _call(name, args):
         if name == "hawell_models":
             return _both(hawell.models(args["text"]))
         if name == "hawell_write":
+            path = Path(str(args["path"]))
+            candidates = (Path(os.path.abspath(path)), path.resolve())
+            if any(os.path.lexists(parent / "_work/drawing/plc-intake.json")
+                   for candidate in candidates for parent in candidate.parents):
+                return _text("hawell_export и hawell_write доступны только для legacy-проектов без приёма документов.", True)
             if args.get("networks") in (None, "") and args.get("blocks") in (None, ""):
                 return _text("инструменту hawell_write нужны networks (один блок) или blocks (несколько)", True)
             return _both(hawell.write(args["path"], args.get("networks"), project=args.get("project"),
                                       comments=args.get("comments"), network_comments=args.get("network_comments"),
-                                      overwrite=bool(args.get("overwrite")), blocks=args.get("blocks"),
+                                      overwrite=args.get("overwrite", False), blocks=args.get("blocks"),
                                       controller=args.get("controller")))
         return _text(f"неизвестный инструмент: {name}", True)
     except hawell.HawellError as exc:

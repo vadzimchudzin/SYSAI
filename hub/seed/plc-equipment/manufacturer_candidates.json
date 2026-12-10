@@ -1,0 +1,147 @@
+{
+  "purpose": "manufacturer_field_evidence_candidates_not_system_approval",
+  "sources": {
+    "TM3DI32K.html": {
+      "url": "https://www.se.com/us/en/product/TM3DI32K/",
+      "document": "TM3DI32K official US product specification",
+      "sha256": "a26f26591979e5f1a00eedd169e1004fe08910de07f9cdfce12924f08c306ea9"
+    },
+    "TM3DI16.html": {
+      "url": "https://www.se.com/us/en/product/TM3DI16/",
+      "document": "TM3DI16 official US product specification",
+      "sha256": "4f6637d878fd83638ecdcfe6a519527fdaf680ae9711530b8039867af01ccd43"
+    },
+    "TM241CE40T.html": {
+      "url": "https://www.se.com/us/en/product/TM241CE40T/",
+      "document": "TM241CE40T official US product specification",
+      "sha256": "5254692b0d996c6dfcffe39096f493fd86ab477890c9b76abd028c68321ccbec"
+    },
+    "haiwell.pdf": {
+      "url": "https://haiwell.com/daruanjianen/Haiwell%20PLC%20Catalogue.pdf",
+      "document": "Haiwell PLC Products Catalogue (no edition asserted)",
+      "sha256": "f4a0fac531d9b58875d49924f2cf571cbc07335954461deda0b3f495016ae613"
+    }
+  },
+  "records": [
+    {
+      "sku": "TM3DI32K",
+      "source": "TM3DI32K.html",
+      "locator": "Specifications: Discrete input number/voltage/logic/current/compatibility; Electrical connection; Typical current consumption",
+      "claims": {
+        "di": 32,
+        "input_voltage_vdc": 24,
+        "input_logic": "sink or source (positive/negative)",
+        "input_standard": "IEC 61131-2 type 3",
+        "input_current_ma": 5,
+        "input_connector": "HE-10 connector for inputs",
+        "typical_bus_5v_current_ma": 34
+      },
+      "unknown": [
+        "hardware_revision",
+        "firmware_compatibility",
+        "qualified_bus_topology",
+        "worst_case_power_budget",
+        "terminal_to_channel_map",
+        "approved_adapter_or_remap"
+      ],
+      "compatibility_approved": false
+    },
+    {
+      "sku": "TM3DI16",
+      "source": "TM3DI16.html",
+      "locator": "Specifications: Discrete input number/voltage/logic/current/compatibility; Electrical connection; Typical current consumption",
+      "claims": {
+        "di": 16,
+        "input_voltage_vdc": 24,
+        "input_logic": "sink or source (positive/negative)",
+        "input_standard": "IEC 61131-2 type 3",
+        "input_current_ma": 7,
+        "input_connector": "Removable screw terminal block, 3.81 mm pitch",
+        "typical_bus_5v_current_ma": 34
+      },
+      "unknown": [
+        "hardware_revision",
+        "firmware_compatibility",
+        "qualified_bus_topology",
+        "worst_case_power_budget",
+        "terminal_to_channel_map",
+        "approved_adapter_or_remap"
+      ],
+      "compatibility_approved": false
+    },
+    {
+      "sku": "TM241CE40T",
+      "source": "TM241CE40T.html",
+      "locator": "Specifications: rated supply voltage; Discrete input/output number and logic; Discrete output voltage; Integrated connection type",
+      "claims": {
+        "supply_vdc": 24,
+        "di": 24,
+        "fast_di": 8,
+        "do": 16,
+        "fast_do": 4,
+        "output_type": "transistor",
+        "output_logic": "positive logic (source)",
+        "output_voltage_vdc": 24,
+        "ethernet_connector": "RJ45"
+      },
+      "unknown": [
+        "hardware_revision",
+        "firmware_compatibility",
+        "qualified_bus_topology",
+        "worst_case_power_budget",
+        "terminal_to_channel_map",
+        "verified_expansion_limits"
+      ],
+      "compatibility_approved": false
+    },
+    {
+      "sku": "T60S0T",
+      "source": "haiwell.pdf",
+      "locator": "PDF and printed p.14: T Series Classic PLC MPU, exact model column (not Ethernet Model)",
+      "claims": {
+        "supply_vdc": 24,
+        "di": 36,
+        "do": 24,
+        "output_type": "NPN transistor",
+        "serial_ports": [
+          "RS232",
+          "RS485"
+        ],
+        "nominal_expansion_max_modules": 7
+      },
+      "unknown": [
+        "hardware_revision",
+        "firmware_compatibility",
+        "qualified_bus_topology",
+        "worst_case_power_budget",
+        "terminal_to_channel_map",
+        "input_electrical_limits",
+        "output_load_limits"
+      ],
+      "compatibility_approved": false
+    },
+    {
+      "sku": "H40DI",
+      "source": "haiwell.pdf",
+      "locator": "PDF and printed p.16: PLC Expansion List / Digital Modules, exact Model column",
+      "claims": {
+        "supply_vdc": 24,
+        "di": 40,
+        "serial_interface": "RS485",
+        "remote_io_supported": true
+      },
+      "unknown": [
+        "hardware_revision",
+        "firmware_compatibility",
+        "qualified_bus_topology",
+        "worst_case_power_budget",
+        "terminal_to_channel_map",
+        "input_voltage_thresholds",
+        "input_polarity",
+        "input_current",
+        "verified_exact_cpu_module_pair"
+      ],
+      "compatibility_approved": false
+    }
+  ]
+}

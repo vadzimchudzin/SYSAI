@@ -12,7 +12,8 @@ const DOCS = { todo: 'не начаты', work: 'идут', done: 'готовы'
 export function pipelineViewStamp(pl) {
   pl = pl || {};
   return JSON.stringify({ stages: pl.stages, steps: pl.steps, facts: pl.facts, scope: pl.scope, order: pl.order,
-    units: pl.units, menus: pl.menus, next: pl.next, next_unit: pl.next_unit, model: pl.model });
+    units: pl.units, menus: pl.menus, equipmentCards: pl.equipmentCards, next: pl.next, next_unit: pl.next_unit, model: pl.model,
+    plc_ready: pl.plc_ready, hmi_allowed: pl.hmi_allowed, plc_gates: pl.plc_gates, plc_gate_error: pl.plc_gate_error });
 }
 const SCOPE_WHY = {
   full: 'ПЛК → компиляция → экраны → документы',
@@ -48,7 +49,7 @@ export function stageSaid(row) {
 // (send). The record did not get written — nothing is sent, the reason goes to the engineer (fail). -> was it sent
 export async function compiledAnswer(confirm, send, fail) {
   try {
-    await confirm();
+    if (await confirm() === false) return false;
   } catch (err) {
     fail(err);
     return false;
@@ -160,10 +161,11 @@ export function compileCard(pl, env = {}) {
   if (!build || build.skipped || build.state === 'done') return null;
   if (!(build.state === 'work' || build.state === 'problem' || (pl && pl.next === 'build'))) return null;
   const plc = env.plc || {};
+  const scoped = env.controllers?.[0];
   return {
     state: build.state,
-    program: plc.program || 'среда контроллера',
-    open: plc.ready && plc.id ? { id: plc.id, title: plc.program, file: plc.file } : null,
+    program: (scoped ? scoped.program : plc.program) || 'среда контроллера',
+    open: scoped ? scoped.open : plc.ready && plc.id ? { id: plc.id, title: plc.program, file: plc.file } : null,
     why: notConfirmed(build),
   };
 }
@@ -186,7 +188,7 @@ export function compileCards(pl, env = {}) {
     const one = compileCard(pl, env);
     if (!one) return [];
     const plc = env.plc || {};
-    return [{ unit: '', title: '', name: '', id: plc.id || '', ...one }];
+    return [{ unit: '', title: '', name: '', id: env.controllers?.[0]?.id || plc.id || '', ...one }];
   }
   if (!build || build.skipped) return [];
   const plcStage = stages.find((s) => s.stage === 'plc');
@@ -199,46 +201,44 @@ export function compileCards(pl, env = {}) {
     const reached = row.state === 'work' || row.state === 'problem' || prog === 'done'
       || (pl.next === 'build' && pl.next_unit === u.id);
     if (!reached) continue;
+    const scoped = env.controllers?.find((c) => c.unit === u.id);
     const e = seen.find((x) => x.unit === u.id) || {};
     const id = e.id || (u.program === 'haiwell_happy' ? 'hawell' : u.program === 'machine_expert' ? 'me' : '');
     const program = e.program || (id === 'hawell' ? 'Haiwell Happy' : id === 'me' ? 'EcoStruxure Machine Expert' : u.program_title || 'среда контроллера');
     out.push({ unit: u.id, title: u.title_short || u.id, name: [u.title, u.controller].filter(Boolean).join(' · '),
-      state: row.state, program, id, open: e.ready && e.file && id ? { id, title: program, file: e.file } : null,
+      state: row.state, program, id, open: scoped ? scoped.open : e.ready && e.file && id ? { id, title: program, file: e.file } : null,
       why: notConfirmed(row) });
   }
   return out;
 }
 
-// «Работа до документов сделана»: у объёма «только ПЛК» это компиляция, у полного и «только экраны» — экраны.
-// Считаем по последнему не пропущенному объёмом этапу до документов: так «только ПЛК» предлагает документы после
-// сборки, а не ждёт экранов, которых в этом объёме нет.
-export function workBeforeDocs(pl) {
-  const stages = (pl && pl.stages) || [];
-  const made = stages.filter((s) => s.stage !== 'docs' && !s.skipped);
-  return made.length > 0 && made[made.length - 1].state === 'done';
+// A project that contains PLC work cannot hand off based on saved stage marks.
+export function hmiHandoffAllowed(pl) {
+  const build = pl?.stages?.find((s) => s.stage === 'build');
+  const hmi = pl?.stages?.find((s) => s.stage === 'hmi');
+  return Boolean(hmi && !hmi.skipped && (build?.skipped || (pl.plc_ready === true && pl.hmi_allowed === true)));
 }
 
-// «Загрузить в контроллер»: after the compilation is done (stage build — done) and the scope has it. Machine Expert
-// loads through the agent (me_online download, after the engineer's yes in the window); Haiwell Happy has no script
-// to load with — the card says to load from the program itself. -> null | {can, program, why, open}
-export function uploadCard(pl, env = {}) {
-  const stages = (pl && pl.stages) || [];
+export function workBeforeDocs(pl) {
+  const stages = pl?.stages || [];
   const build = stages.find((s) => s.stage === 'build');
-  if (!build || build.skipped || build.state !== 'done') return null;
-  const plc = env.plc || {};
-  const units = (pl && pl.units) || [];
-  const programs = units.length ? units.map((u) => u.program).filter(Boolean)
-    : (pl && pl.facts && Array.isArray(pl.facts.units) ? pl.facts.units.map((u) => u.program).filter(Boolean) : []);
-  const me = plc.id === 'me' || programs.includes('machine_expert');
-  const hh = plc.id === 'hawell' || programs.includes('haiwell_happy');
-  const open = plc.ready && plc.id ? { id: plc.id, title: plc.program, file: plc.file } : null;
-  if (me) {
-    return { can: true, program: 'Machine Expert', open,
-      why: hh ? 'Machine Expert — через агента; Haiwell — из самой Haiwell Happy' : 'агент найдёт контроллер и загрузит после вашего «да»' };
-  }
-  return { can: false, program: plc.program || (hh ? 'Haiwell Happy' : 'среда контроллера'), open,
-    why: hh ? 'Haiwell Happy: окно и агент пока не загружают — откройте проект в Happy и загрузите оттуда'
-      : 'загрузите из среды контроллера' };
+  const hmi = stages.find((s) => s.stage === 'hmi');
+  if (!build || (!build.skipped && pl.plc_ready !== true)) return false;
+  if (hmi && !hmi.skipped) return hmiHandoffAllowed(pl) && hmi.state === 'done';
+  return !build.skipped;
+}
+
+// Controller actions are per-unit, never inferred from the presence of an IDE anywhere in the project.
+// No online adapter currently checks the exact endpoint and file atomically. Do not offer a write via chat.
+export function uploadCards(pl, controllers = []) {
+  const build = (pl?.stages || []).find((s) => s.stage === 'build');
+  if (!build || build.skipped) return [];
+  return controllers.filter((card) => card.compiled).map((card) => ({
+    ...card,
+    why: card.reason || (card.id === 'hawell'
+      ? 'Подключение и загрузка доступны вручную в Haiwell Happy после проверки адреса и шкафа.'
+      : 'Проверенное подключение через агента недоступно. Проверьте шкаф и адрес в среде перед загрузкой.'),
+  }));
 }
 
 // «Завершить»: the work before the documents is done. Then the documents («Составить документацию»), then the

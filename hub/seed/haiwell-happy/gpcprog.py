@@ -172,7 +172,7 @@ def _compare_contact(op: str, args, inside: bool) -> bytes:
     flags, body = 0, b""
     for k, a in enumerate(args):
         text = str(a).strip()
-        if t == 5 and re.fullmatch(r"[Kk]?-?\d+(\.\d*)?([eE]-?\d+)?", text):
+        if t == 5 and re.fullmatch(r"[Kk]?-?\d+(\.\d*)?([eE][+-]?\d+)?", text):
             flags |= 3 << (2 * k)
             body += struct.pack("<f", float(text.lstrip("Kk")))
             continue
@@ -273,8 +273,9 @@ def compile_network(lines, eno_next: int, minor: int = 0x0D) -> tuple:
             code += bytes([CTUD, 0, flags]) + _u16(POWER) + _u16(dv) + _u16(pv) + _u16(encode_address(args[0]))
             kinds.append("o")
         elif op in TIMERS or op in COUNTERS:
-            if len(args) < 2:
-                raise ProgramError(f"{op} takes a timer/counter and a preset: {op} T0, K50")
+            if len(args) not in ((2, 3) if op in TIMERS else (2,)):
+                raise ProgramError(f"{op} takes a target and a preset"
+                                   + (", with an optional time base" if op in TIMERS else ""))
             target, preset = args[0], args[1]
             base = (TIMEBASE.get(args[2].lower(), None) if len(args) > 2 else 0x40) if op in TIMERS else 0
             if base is None:
@@ -511,8 +512,9 @@ def _calls(net: list, subs: dict) -> list:
 def build_project(blocks, *, project="SYSAI project", comments=None, template=None, s1=None) -> bytes:
     """blocks: [{name, networks, network_comments, kind, params}] — kind main (default; run by the controller in
     this order: a block per mechanism), subroutine (params [{name, dir: in|out, type: bit|word}], called with
-    «CALL Name, inputs…, Output=address») or interrupt (attached with ATCH). Blocks are numbered 1..n in the order
-    given; S2 has the subroutines and interrupts first, S3 lists subroutines, interrupts, main blocks with the
+    «CALL Name, inputs…, Output=address») or interrupt (attached with ATCH). Unless an index is supplied, blocks
+    are numbered 1..n in S2 order: subroutines, interrupts, main blocks, preserving input order within each kind.
+    S3 lists subroutines, interrupts, main blocks with the
     header n, 80, subroutines, interrupts, main blocks, 0 data tables; symbols keep one network comment table per
     block number. s1: the hardware section to put instead of the template's (gpchw.build_s1)."""
     if not blocks:
@@ -607,7 +609,12 @@ def build_project(blocks, *, project="SYSAI project", comments=None, template=No
         if raw:
             items.append(_u16(encode_address(addr)) + _u16(0) + _u16(len(raw) - 1) + raw)
     tables = b""
-    for blk in blocks:
+    by_index = {b["_index"]: b for b in blocks}
+    for index in range(1, slots + 1):
+        blk = by_index.get(index)
+        if blk is None:
+            tables += bytes(4)  # an empty slot still occupies its block number
+            continue
         count = blk.pop("_count")
         notes = {int(k): str(v) for k, v in (blk.get("network_comments") or {}).items() if str(v)}
         for k in notes:
@@ -794,7 +801,12 @@ def _fmt(value, kind: str) -> str:
     if kind == "en":
         return f"EN={decode_address(value)}"
     if kind == "float":
-        return f"{value:g}"
+        # Keep the traditional display when it is lossless; nine digits suffice for binary32.
+        for precision in range(6, 10):
+            text = format(value, f".{precision}g")
+            if struct.pack("<f", float(text)) == struct.pack("<f", value):
+                return text
+        return text
     if kind == "const32":   # a 4-byte constant is written as it is: K50000, K-1
         return f"K{value}"
     if kind == "const" and isinstance(value, int) and -0x8000 <= value < 0x10000:
@@ -841,7 +853,8 @@ def _disassemble(code: bytes, i: int, minor: int = 0x0D) -> tuple:
             extra = ", " + {v: n for n, v in TIMEBASE.items()}.get(fl & 0xC0, f"base{fl >> 6}")
         return f"{NAMES[op]} {decode_address(a)}, {preset}{extra}", i + 8 + k, True
     for name, (opc, nin) in BOXES.items():
-        if op == opc and code[i + 3:i + 5] == b"\x06\x42" and code[i + 1] == 0:
+        if (op == opc and code[i + 3:i + 5] == b"\x06\x42" and code[i + 1] == 0
+                and all((code[i + 2] >> (2 * (k + 1))) & 3 != 3 for k in range(nin))):
             fl = code[i + 2]
             vals = struct.unpack_from("<" + "H" * (nin + 1), code, i + 5)
             args = []

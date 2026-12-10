@@ -113,9 +113,8 @@ def _pins(names=(), types=()):
     ])
 
 
-def _outlist(items):
-    return M.Obj(T_OUTLIST, [
-        ('OutputItems', M.F_HOM_LIST_TI, None, _coll(items))])
+def _outlist(items, fmt=M.F_HOM_LIST_TI):
+    return M.Obj(T_OUTLIST, [('OutputItems', fmt, None, _coll(items, fmt))])
 
 
 def _operand(name, type_='BOOL', *, lvalue=False, boolean=True, instance=False, bits=0, fixed=True,
@@ -140,7 +139,7 @@ def _contact(name, *, negated=False, edge=None, type_='BOOL', id_, opid, comment
     bits = (NEG if negated else 0) | (edge or 0)
     return M.Obj(T_CONTACT, [
         ('Operand', M.F_ARCHIVABLE, None,
-         _operand(name, type_, bits=bits, fixed=True, comment=comment, symbol=symbol, id_=opid)),
+         _operand(name, type_, boolean=type_ == 'BOOL', bits=bits, fixed=True, comment=comment, symbol=symbol, id_=opid)),
         ('Id', M.F_UINT, None, int(id_)),
     ])
 
@@ -152,8 +151,14 @@ def _branch(var_id, id_, input_=None):
                             ('Id', M.F_UINT, None, int(id_))])
 
 
+def _box_enable_tag(value):
+    # Donor projects use BOOL flags (including explicit FALSE), not an enable
+    # condition tree. Retain legacy archivable values if a reader supplied one.
+    return M.F_BOOL if isinstance(value, bool) else (M.F_NULL if value is None else M.F_ARCHIVABLE)
+
+
 def _box(box_type, *, id_, opid, instance=None, instance_type='', call_type=None, inputs=(), params=(),
-         outputs=(), en=None, eno=None, out_id=0, bits=0, fixed=False, output_types=(), out_params=()):
+         outputs=(), en=None, eno=None, out_id=0, bits=0, fixed=False, output_types=(), out_params=(), output_ids=(), standalone=False):
     """A box: an operator (AND, MOVE, GE…) or a function block call (TON, FB_Transport…).
 
     `inputs` — trees, one per pin, `None` for an unconnected pin; `params` — `(names, types)` of the pins;
@@ -162,23 +167,24 @@ def _box(box_type, *, id_, opid, instance=None, instance_type='', call_type=None
     names, types = params if params else ((), ())
     out_types = list(output_types or ())
     out_ops = [None if not o else _operand(o, (out_types[i] if i < len(out_types) and out_types[i] else 'BOOL'),
-                                           lvalue=True, id_=out_id)
+                                           lvalue=True, boolean=not standalone, id_=output_ids[i] if output_ids else out_id)
                for i, o in enumerate(outputs)]
     out_names, out_ptypes = out_params if out_params else ((), ())
     return M.Obj(T_BOX, [
         ('BoxType', M.F_STRING, None, box_type),
         ('Instance', M.F_ARCHIVABLE, None,
          _operand(instance or '', instance_type or '', lvalue=False, boolean=False, instance=True, id_=opid)),
-        ('OutputItems', M.F_ARCHIVABLE, None, _outlist(out_ops)),
+        ('OutputItems', M.F_ARCHIVABLE, None, _outlist(out_ops, M.F_HET_LIST_TI if standalone else M.F_HOM_LIST_TI)),
         ('Flags', M.F_ARCHIVABLE, None, _flags(bits, fixed)),
         ('InputFlags', M.F_NULL, None, None),
-        ('InputItems', M.F_HOM_LIST_TI, None, _coll([None if t is None else t for t in inputs])),
+        ('InputItems', M.F_HET_LIST_TI if standalone else M.F_HOM_LIST_TI, None,
+         _coll(inputs, M.F_HET_LIST_TI if standalone else M.F_HOM_LIST_TI)),
         ('InputParam', M.F_ARCHIVABLE, None, _pins(names, types)),
         ('OutputParam', M.F_ARCHIVABLE, None, _pins(out_names, out_ptypes)),
         ('CallType', M.F_TYPECONVERTER, C_CALL,
          M.Prim(M.F_TYPECONVERTER, call_type or CALL_TYPES.get(box_type.upper(), 'FunctionBlock'), C_CALL)),
-        ('EN', M.F_NULL if en is None else M.F_ARCHIVABLE, None, en),
-        ('ENO', M.F_NULL if eno is None else M.F_ARCHIVABLE, None, eno),
+        ('EN', _box_enable_tag(en), None, en),
+        ('ENO', _box_enable_tag(eno), None, eno),
         ('STSnippet', M.F_NULL, None, None),
         ('ContainsExtensibleInputs', M.F_BOOL, None, False),
         ('ProvidesSTSnippet', M.F_BOOL, None, False),
@@ -206,7 +212,7 @@ class _Net:
         self.ids, self.branch = ids, branch
         self.rail = int(branch)
 
-    def tree(self, t):
+    def tree(self, t, *, standalone=False):
         """A tree of the IR: ('var', name) / ('not', name) / ('and', [...]) / ('or', [...]) / ('const', True)
         / ('box', spec) / ('edge', name, 16|32) / ('raw', object)."""
         if isinstance(t, M.Obj):
@@ -221,6 +227,8 @@ class _Net:
         if kind == 'const':
             return _contact('TRUE' if t[1] else 'FALSE', type_='BOOL', id_=self.ids.take(),
                             opid=self.ids.take())
+        if kind == 'value':
+            return _contact(t[1], type_=t[2], id_=self.ids.take(), opid=self.ids.take())
         if kind == 'var':
             return _contact(t[1], id_=self.ids.take(), opid=self.ids.take())
         if kind == 'not':
@@ -236,12 +244,15 @@ class _Net:
         if kind == 'box':
             spec = dict(t[1])
             inputs = [None if x is None else self.tree(x) for x in spec.get('inputs', ())]
+            outputs = spec.get('outputs', ())
+            output_ids = [self.ids.take() if output else 0 for output in outputs] if standalone else ()
             # a positional argument has no pin name in the text: its slot is kept empty, not dropped
             params = ([p or '' for p in spec.get('pins', ())], spec.get('pin_types', ()))
             return _box(spec['type'], id_=self.ids.take(), opid=self.ids.take(),
                         instance=spec.get('instance'), instance_type=spec.get('instance_type', ''),
                         call_type=spec.get('call'), inputs=inputs, params=params,
-                        outputs=spec.get('outputs', ()), en=spec.get('en'), eno=spec.get('eno'),
+                        outputs=outputs, en=spec.get('en'), eno=spec.get('eno'),
+                        output_ids=output_ids, standalone=standalone,
                         bits=spec.get('bits', 0), output_types=spec.get('output_types', ()),
                         out_params=(spec.get('out_pins', ()), spec.get('out_pin_types', ())))
         raise LdError(f'вид дерева LD не известен: {kind!r}')
@@ -255,7 +266,13 @@ class _Net:
             coils = [spec]
         rail = self.rail = self.branch
         self.branch += 1
-        items = [_branch(rail, self.ids.take())]
+        call = spec.get('call')
+        if call is not None:
+            if coils or call[0] != 'box':
+                raise LdError('A standalone LD box must occupy its own network')
+            items = [self.tree(call, standalone=True)]
+        else:
+            items = [_branch(rail, self.ids.take())]
         for c in coils:
             expr = c.get('expr')
             tree = self.tree(expr) if expr is not None else _branch(rail, self.ids.take())
@@ -405,6 +422,9 @@ def _tree(v, branches=None):
         if bits & (RISING | FALLING):
             # the negation bit stays with the edge: `NEG | RISING` is a negated P contact, not a plain one
             return ('edge', name, bits & (RISING | FALLING | NEG))
+        typ = op.get('Type')
+        if typ and typ.upper() != 'BOOL' and bits == 0:
+            return ('value', name, typ)
         return ('not', name) if bits & NEG else ('var', name)
     if v.type_guid == T_TERMINATOR:          # an unconnected pin (Input null) — not a tree node
         inner = v.get('Input')
@@ -462,7 +482,8 @@ def read(body):
     nets = body.get('NetworkList') if isinstance(body, M.Obj) else None
     for net in (nets if isinstance(nets, M.Coll) else []):
         coils = []
-        for it in (net.get('NetworkItems') if isinstance(net.get('NetworkItems'), M.Coll) else []):
+        items = list(net['NetworkItems']) if isinstance(net.get('NetworkItems'), M.Coll) else []
+        for it in items:
             if not isinstance(it, M.Obj) or it.is_null or it.type_guid != T_ASSIGN:
                 continue
             outs = it.get('OutputItems')
@@ -482,9 +503,12 @@ def read(body):
                 coils.append({'var': _operand_text(op), 'type': op.get('Type') or 'BOOL', 'flags': flags,
                               'negated': bool(bits & NEG) and not flags, 'expr': expr,
                               'comment': op.get('Comment') or '', 'symbol_comment': op.get('SymbolComment') or ''})
-        out.append({'id': net.get('Id'), 'comment': net.get('Comment') or '', 'title': net.get('Title') or '',
+        row = {'id': net.get('Id'), 'comment': net.get('Comment') or '', 'title': net.get('Title') or '',
                     'label': net.get('Label') or '', 'out_commented': bool(net.get('OutCommented')),
-                    'coils': coils})
+                    'coils': coils}
+        if len(items) == 1 and isinstance(items[0], M.Obj) and items[0].type_guid == T_BOX:
+            row['call'] = _tree(items[0])
+        out.append(row)
     return out
 
 

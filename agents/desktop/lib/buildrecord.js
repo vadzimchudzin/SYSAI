@@ -94,6 +94,9 @@ function unitFile(dir, facts, unit = '') {
     if (found.length > 1) throw new RecordError(`файлов проекта шкафа ${uid} несколько: ${found.join(', ')} — у шкафа один файл проекта`);
     return found[0];
   }
+  if (unit && String(units[0]?.id || '').toLowerCase() !== String(unit).toLowerCase()) {
+    throw new RecordError(`в проекте нет шкафа «${unit}»`);
+  }
   const id = apps.formatOfUnit(units[0] || { controller: f.controller });
   const named = String(f.project_file || '').trim();
   if (named) {
@@ -174,10 +177,14 @@ function stamp(d) {
 // «Скомпилировалось»: the engineer says the program of the cabinet compiled without errors. The record is written for
 // the file of the cabinet as it lies now. -> the record with `path` (the record) and `project` (the file), relative to
 // the project. RecordError when the file of the cabinet is not found; an error of the disk goes up as it is.
-function confirm(dir, facts, unit = '', now = new Date()) {
+function confirm(dir, facts, unit = '', now = new Date(), expected = null) {
   const rel = unitFile(dir, facts, unit);
   const full = path.isAbsolute(rel) ? rel : path.join(dir, rel);
-  const record = { file: path.basename(full), sha256: sha256Of(full), at: stamp(now), source: 'engineer',
+  const sha256 = sha256Of(full);
+  if (expected && (rel !== expected.file || sha256 !== expected.artifact_hash)) {
+    throw new RecordError('Файл или конфигурация шкафа изменились. Обновите проект.');
+  }
+  const record = { file: path.basename(full), sha256, at: stamp(now), source: 'engineer',
     verdict: 'clean', errors: 0, warnings: null };
   const tmp = `${full}${SUFFIX}.${process.pid}.tmp`;
   try {

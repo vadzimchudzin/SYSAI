@@ -114,12 +114,16 @@ contextBridge.exposeInMainWorld('sysai', {
   projects: {
     list: () => call('projects:list'),
     create: (name, scope) => call('projects:create', name, scope),
+    importPlcVerification: (name) => call('projects:import-plc-verification', name),
+    openController: (name, request) => call('projects:open-controller', name, request),
     info: (name) => call('projects:info', name),
+    intakeStart: (name) => call('projects:intake-start', name),
+    intakeClarify: (name, request) => call('projects:intake-clarify', name, request),
     add: (name, paths) => call('projects:add', name, paths),
     tidy: (name) => call('projects:tidy', name),
     choose: (name, unit, key, value) => call('projects:choose', name, unit, key, value),
     // «Скомпилировалось»: запись о чистой сборке рядом с файлом проекта шкафа (источник — инженер)
-    confirmBuild: (name, unit) => call('projects:confirm-build', name, unit),
+    confirmBuild: (name, request) => call('projects:confirm-build', name, request),
     dialog: (name, dialog) => call('projects:dialog', name, dialog),
     chat: (name) => call('projects:chat', name),
     setChat: (name, id) => call('projects:set-chat', name, id),

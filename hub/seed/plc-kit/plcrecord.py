@@ -89,6 +89,15 @@ def _token(uid: str):
     return re.compile(r'(^|[^A-Za-z0-9])' + re.escape(uid) + r'(?![A-Za-z0-9])', re.I)
 
 
+_PLC_TOKEN = re.compile(r'(?<![A-Za-z0-9])PLC[0-9]+(?![A-Za-z0-9])', re.I)
+
+
+def _foreign_id(path, uid, known=()):
+    ids = {x.casefold() for x in _PLC_TOKEN.findall(path)}
+    ids.update(x.casefold() for x in known if x and _token(x).search(path))
+    return bool(ids - {uid.casefold()}) if uid else len(ids) > 1
+
+
 def unit_file(project_dir: str, facts: dict, unit: str = '') -> str:
     """The project file of the cabinet `unit` (of the project when it has one controller), relative to the project.
 
@@ -119,6 +128,8 @@ def unit_file(project_dir: str, facts: dict, unit: str = '') -> str:
                               f'которого стоит «{uid}» — например {EXAMPLES[program].format(id=uid)}')
         if len(found) > 1:
             raise RecordError(f'файлов проекта шкафа {uid} несколько: ' + ', '.join(found) + ' — у шкафа один файл проекта')
+        if _foreign_id(found[0], uid, ids):
+            raise RecordError(f'путь проекта шкафа {uid} указывает также на другой шкаф: {found[0]}')
         return found[0]
     named = str(facts.get('project_file') or '').strip()
     if named:
@@ -133,8 +144,7 @@ def unit_file(project_dir: str, facts: dict, unit: str = '') -> str:
         if not inside or not full.lower().endswith(allowed) or not target.lower().endswith(allowed):
             raise RecordError(f'project_file не соответствует папке или формату проекта контроллера: {named}')
         uid = str(units[0].get('id') or '') if units else ''
-        ids = re.findall(r'(?<![A-Za-z0-9])PLC[0-9]+(?![A-Za-z0-9])', os.path.relpath(target, root), re.I)
-        if uid and any(other.casefold() != uid.casefold() for other in ids):
+        if _foreign_id(named, uid) or _foreign_id(os.path.relpath(target, root), uid):
             raise RecordError(f'project_file указывает на другой шкаф, а не {uid}: {named}')
         if not os.path.isfile(full):
             raise RecordError(f'факт project_file называет «{named}», а такого файла нет')
@@ -145,6 +155,13 @@ def unit_file(project_dir: str, facts: dict, unit: str = '') -> str:
     exts = ' или '.join(FORMATS[program]) if program else '.project или .gpc'
     if not found:
         raise RecordError(f'в папке проекта нет файла проекта контроллера ({exts})')
+    uid = str(units[0].get('id') or '') if units else ''
+    if uid:
+        found = [rel for rel in found if not _foreign_id(rel, uid)]
+        matched = [rel for rel in found if _token(uid).search(rel)]
+        found = matched or found
+    if not found or (len(found) == 1 and _foreign_id(found[0], uid)):
+        raise RecordError('нет однозначного файла проекта контроллера')
     if len(found) > 1:
         raise RecordError('файлов проекта контроллера несколько: ' + ', '.join(found)
                           + ' — назовите нужный фактом project_file')

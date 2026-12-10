@@ -26,6 +26,7 @@ The rungs come out as the tree `meld.build` writes into the `.project`.
 import re
 
 import meld
+import meldtyped
 
 _COMMENT = re.compile(r'\(\*.*?\*\)', re.S)
 
@@ -166,6 +167,11 @@ class _P:
 
 def parse(text):
     """Ladder text -> networks (see `meld`). Raises `LdSourceError` with the line that does not parse."""
+    if meldtyped.is_typed(text):
+        try:
+            return meldtyped.loads(text)
+        except meldtyped.TypedLDError as exc:
+            raise LdSourceError(str(exc)) from exc
     networks, pending = [], None
     for no, raw in enumerate((text or '').replace('\r\n', '\n').split('\n'), 1):
         line, where = raw.strip(), f'строка {no}'
@@ -241,7 +247,7 @@ def _expr_text(t):
     if not isinstance(t, tuple):
         return str(t)
     k = t[0]
-    if k == 'var':
+    if k in ('var', 'value'):
         return t[1]
     if k == 'not':
         return f'NOT {t[1]}'
@@ -294,6 +300,11 @@ def render(networks):
     A network of Machine Expert may hold several rungs with different conditions; in the text every one of them
     is a line of its own, the network comment stays above the first.
     """
+    if any('call' in net for net in networks):
+        try:
+            return meldtyped.dumps(meldtyped.from_readback(networks))
+        except meldtyped.TypedLDError as exc:
+            raise LdUnsupported(str(exc)) from exc
     lines = []
     for net in networks:
         if net.get('out_commented'):

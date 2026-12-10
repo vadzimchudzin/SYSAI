@@ -6,12 +6,17 @@ this order; a stage is `todo`, `work`, `done` or `problem` (something the engine
 """
 import contextlib
 import datetime
+import hashlib
 import json
 import os
 import re
 import time
+import tempfile
 
+import hwcat
+import plcchan
 import plcrecord
+import plcspec
 
 FILE = 'pipeline.json'
 STAGES = [
@@ -37,7 +42,7 @@ ORDERS = ('parallel', 'sequential')
 # `panel_program` — the program of the panel picked in the window's menu (the fourth group of «Выбор»); `panel` stays
 # the model the materials or the engineer named.
 UNIT_FIELDS = ('id', 'title', 'controller', 'panel', 'language', 'link', 'style', 'cabinet', 'src', 'program',
-               'panel_program')
+               'panel_program', 'revision', 'line_id', 'cabinet_id', 'spec_revision')
 # The scope of a project, chosen when it is created: the whole of it, only the PLC program, only the panel screens.
 # The stages a scope leaves out are skipped: they are not work to do, and a later stage closes without them.
 # No scope written down — the whole project (projects made before the scope existed).
@@ -83,6 +88,9 @@ def read(project_dir: str) -> dict:
     # one broken row (written by hand, by an older window) costs that row, not the whole list: before, read() dropped
     # every controller, the tree went back to «не выбран» and the agent began the project again (owner 04.12)
     units = _units_lenient(out['facts'].get('units'))
+    if (out['facts'].get('units') and
+            (not isinstance(out['facts']['units'], list) or len(units) != len(out['facts']['units']))):
+        out['unit_roster_error'] = True
     if units:
         out['facts']['units'] = units
     else:
@@ -255,6 +263,9 @@ def _keep_picks(units: list, before: list) -> list:
                     x[k] = was[k]
             if not x.get('choices') and was.get('choices'):
                 x['choices'] = was['choices']
+        for k in ('revision', 'line_id', 'cabinet_id', 'spec_revision'):
+            if was and k not in x and k in was:
+                x[k] = was[k]
         # the same processor is the same hardware choice: its modules, found by the schemes on a later pass
         # («TM241CE40T» → «TM241CE40T + 2×TM3DI32K»), do not unpick the language, the link and the style
         if not was or _cpu(was.get('controller')) != _cpu(x.get('controller')):
@@ -397,6 +408,10 @@ def _update(project_dir: str, stage: str = '', state: str = '', note=None, facts
         raise StageError(f'нет папки проекта {project_dir}')
     data = read(project_dir)
     now = datetime.datetime.now().replace(microsecond=0).isoformat()
+    if isinstance(facts, dict) and facts.get('scope') == 'hmi' and 'build' not in skipped(data['facts']):
+        if (data['facts'].get('scope') == 'plc' or data['facts'].get('units')
+                or any(data['stages'][k]['state'] != 'todo' for k in ('plc', 'build'))):
+            raise StageError('проект ПЛК нельзя переключить в режим только экранов для обхода проверки')
     if isinstance(facts, dict) and ('units' in facts or 'order' in facts or 'drop_units' in facts):
         # the controllers first: a stage of the same call is marked against the new list
         if 'units' in facts or 'drop_units' in facts:
@@ -407,6 +422,7 @@ def _update(project_dir: str, stage: str = '', state: str = '', note=None, facts
             units = _keep_picks(_units(_stable_ids(facts.get('units'), before)), before)
             if units or 'units' not in facts or facts['units'] not in ([], None, ''):
                 units = _merge_units(units, before, drop)   # an empty list said outright still clears them all
+            data.pop('unit_roster_error', None)  # a corrected, explicit roster replaces malformed legacy input
             data['facts']['units'] = units
             if not units:
                 data['facts'].pop('units', None)
@@ -419,6 +435,7 @@ def _update(project_dir: str, stage: str = '', state: str = '', note=None, facts
                 data['facts']['order'] = facts['order']
         data = _rebuild(data)
         facts = {k: v for k, v in facts.items() if k not in ('units', 'order', 'drop_units')}
+    requested_stage, requested_state = stage, state
     multi = units_of(data)
     unit = str(unit or '').strip()
     if unit and not stage:
@@ -447,8 +464,6 @@ def _update(project_dir: str, stage: str = '', state: str = '', note=None, facts
         if state == 'done':
             skip = skipped(dict(data['facts'], **(facts if isinstance(facts, dict) else {})))
             late = [k for k in order[:order.index(stage)] if data['stages'][k]['state'] not in ('done',) and k not in skip]
-            # the documentation may be made without the build: the engineer may compile later
-            late = [k for k in late if not (stage in ('hmi', 'docs') and k == 'build')]
             if multi:
                 late = [k for k in late if k not in UNIT_STAGES]
                 if stage == 'docs':
@@ -474,8 +489,17 @@ def _update(project_dir: str, stage: str = '', state: str = '', note=None, facts
     if closes_build and 'build' not in skipped(data['facts']):
         # after the facts of the same call: `project_file` named together with the stage is the file that is checked
         _need_record(project_dir, data['facts'], build_unit)
-    _save(project_dir, data)
-    return view(seen(project_dir, data))
+    current = seen(project_dir, data)
+    if requested_state in ('work', 'done') and requested_stage in ('hmi', 'docs'):
+        issues = [f'{r["unit"] or "PLC"}: {i["note"]}'
+                  for r in current.get('plc_gates', []) for i in r['issues']]
+        if issues:
+            raise StageError('этап ПЛК не завершён: ' + '; '.join(issues))
+    if data.get('unit_roster_error') and (stage or requested_stage or facts):
+        raise StageError('исправьте неполный или повторяющийся список шкафов (facts.units)')
+    if not data.get('unit_roster_error'):
+        _save(project_dir, data)
+    return view(current)
 
 
 def _need_record(project_dir: str, facts: dict, uid: str = '') -> None:
@@ -486,26 +510,249 @@ def _need_record(project_dir: str, facts: dict, uid: str = '') -> None:
         raise StageError(f'этап «Компиляция»{" " + uid if uid else ""} не закрыт: {ev["reason"]}')
 
 
+GATE_SUFFIX = '.plc-verification.json'
+
+
+_VERIFICATIONS = {
+    'spec': ('спецификации', ('approved', 'rejected'), {}),
+    'test': ('испытаний', ('verified', 'failed'), {'method': ('simulator', 'controller')}),
+    'connection': ('подключения/загрузки', ('verified', 'failed'), {'operation': ('connect', 'download')}),
+}
+
+
+def _observation_error(key, record):
+    """Validate the shape and provenance, not the truth of the externally performed operation."""
+    label, verdicts, enums = _VERIFICATIONS[key]
+    if not isinstance(record, dict):
+        return f'нет подтверждения {label}'
+    fields = {'verdict', 'source', 'actor', 'at', 'reference'} | set(enums)
+    if key == 'connection':
+        fields.add('target')
+    if set(record) != fields or any(not isinstance(v, str) or not v.strip() for v in record.values()):
+        return f'неполная запись {label} (нужны результат и происхождение)'
+    if record['source'] not in ('engineer', 'external_tool') or record['verdict'] not in verdicts:
+        return f'неверный источник или результат {label}'
+    if any(record[k] not in values for k, values in enums.items()):
+        return f'неверный способ {label}'
+    try:
+        if datetime.datetime.fromisoformat(record['at'].replace('Z', '+00:00')).utcoffset() is None:
+            raise ValueError('timezone required')
+    except ValueError:
+        return f'дата {label} должна содержать дату, время и часовой пояс (ISO 8601)'
+    return ''
+
+
+def _hardware_signature(config):
+    """CPU and ordered module instances; normalize notation, not model suffixes."""
+    return tuple(item.strip().casefold() for item in hwcat._split_config(plcchan.VENDOR.sub('', config.strip())))
+
+
+def _verification_config(root, config, identity, multi, ide, controller):
+    """Bind effective engineering inputs, not presentation labels, menu options or workflow order."""
+    picked = {key: str(config.get(key) or '').strip() for key in (
+        'language', 'style', 'link', 'panel', 'panel_program', 'resolution', 'cabinet', 'src')}
+    picked.update(controller=controller, ide=ide)
+    for key in ('revision', 'line_id', 'cabinet_id', 'spec_revision'):
+        if config.get(key):
+            picked[key] = str(config[key]).strip()
+    # An unspecified Machine Expert language remains unselected (projects can contain both ST and LD).
+    picked['language'] = picked['language'].lower() or ('ld' if ide == 'haiwell_happy' else '')
+    st_dir = os.path.join(root, '_work', 'st')
+    dirs = [os.path.join(st_dir, identity)] if identity else [st_dir]
+    if identity and not multi:
+        dirs.append(st_dir)  # legacy one-cabinet source layout and named one-cabinet layout
+    sources = {}
+    for folder in dirs:
+        for name in ('project.json', 'io_map.json'):
+            file = os.path.join(folder, name)
+            if os.path.commonpath((root, os.path.realpath(file))) != root:
+                raise ValueError('настройки программы находятся вне папки проекта')
+            if not os.path.lexists(file):
+                continue  # explicitly optional for native-only projects
+            if not os.path.isfile(file):
+                raise ValueError('настройки программы не являются файлом')
+            sources[os.path.relpath(file, root).replace(os.sep, '/')] = plcrecord.sha256_of(file)
+    serialized = json.dumps({'picked': picked, 'sources': sources}, sort_keys=True,
+                            ensure_ascii=True, separators=(',', ':')).encode('ascii')
+    return picked, hashlib.sha256(serialized).hexdigest()
+
+
+def _readiness(project_dir, data, builds):
+    """Read externally produced verification; stage updates never write it."""
+    gates = []
+    artifact_paths = {}
+    root = os.path.realpath(project_dir)
+    for uid, ev, build in builds:
+        issues = []
+
+        def issue(stage, note, state='problem'):
+            issues.append(dict(stage=stage, state=state, note=note))
+
+        if data.get('unit_roster_error'):
+            issue('build', 'неполный или повторяющийся список шкафов (facts.units)')
+        stages = data['units'][uid] if uid else data['stages']
+        for key in ('materials', 'decisions', 'plc'):
+            row = stages.get(key) or data['stages'][key]
+            if row['state'] != 'done':
+                issue(key, row['note'] or f'не закрыт этап {key}', row['state'])
+        if build['state'] != 'done' or not ev['fresh']:
+            issue('build', ev['reason'] or build['note'] or 'не закрыт этап сборки', build['state'])
+
+        config = next((u for u in data['facts'].get('units', []) if u['id'] == uid), {}) if uid else (
+            (data['facts'].get('units') or [data['facts']])[0])
+        identity = config.get('id', '')
+        # Import lazily: intake uses the pipeline serializer and lock.
+        import plcintake
+        try:
+            plcintake.require_ownership_ready(project_dir, identity)
+        except (plcintake.IntakeError, OSError, KeyError) as exc:
+            issue('ownership', str(exc))
+        spec_hash = ''
+        try:
+            spec_path = plcspec.path_of(project_dir, identity)
+            if identity and not uid and not os.path.exists(spec_path):
+                spec_path = plcspec.path_of(project_dir)
+            if os.path.commonpath((root, os.path.realpath(spec_path))) != root:
+                raise plcspec.SpecError('спецификация находится вне папки проекта')
+            spec_rel = os.path.relpath(spec_path, project_dir).replace(os.sep, '/')
+            spec_hash = plcrecord.sha256_of(spec_path)
+            spec = plcspec.load(spec_path)
+            plcspec.require_source_ownership(project_dir, identity, spec)
+            if not plcspec.check(spec)['summary']['complete']:
+                raise plcspec.SpecError('спецификация неполная')
+            if plcrecord.sha256_of(spec_path) != spec_hash:
+                raise plcspec.SpecError('спецификация изменилась при проверке')
+        except (OSError, plcspec.SpecError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            issue('spec', f'нет полной спецификации: {exc}')
+            spec_hash = ''
+
+        evidence = None
+        binding = None
+        if ev['fresh'] and spec_hash:
+            try:
+                native = os.path.join(project_dir, ev['file'])
+                actual = os.path.realpath(native)
+                if os.path.commonpath((root, actual)) != root or not os.path.isfile(actual):
+                    raise ValueError('файл проекта находится вне папки проекта или отсутствует')
+                artifact_paths[identity] = actual
+                build_path = native + plcrecord.SUFFIX
+                if os.path.commonpath((root, os.path.realpath(build_path))) != root:
+                    raise ValueError('запись сборки находится вне папки проекта')
+                build_hash = plcrecord.sha256_of(build_path)
+                receipt = plcrecord.check(native)
+                if (receipt['state'] != 'fresh' or plcrecord.sha256_of(build_path) != build_hash
+                        or receipt['record'].get('errors', 0) != 0):
+                    raise ValueError('нет актуальной записи чистой сборки проекта')
+                specified = str(spec.get('project', {}).get('controller') or '').strip()
+                controller = str(config.get('controller') or specified).strip()
+                declared_bom = _hardware_signature(specified)
+                if not declared_bom or _hardware_signature(controller) != declared_bom:
+                    raise ValueError('состав ПЛК и порядок модулей в настройках шкафа и спецификации не совпадают')
+                ide = next(k for k, exts in plcrecord.FORMATS.items() if actual.lower().endswith(exts))
+                if plcrecord.program_of(config) not in ('', ide):
+                    raise ValueError('файл не соответствует выбранной среде шкафа')
+                picked, config_hash = _verification_config(root, config, identity, bool(uid), ide, controller)
+                allowed_languages = {'machine_expert': ('', 'st', 'ld'), 'haiwell_happy': ('ld',)}
+                if picked['language'] not in allowed_languages.get(ide, ()):
+                    raise ValueError(f'язык {picked["language"]} несовместим со средой {ide}')
+                binding = dict(version=2, controller=controller, ide=ide, link=picked['link'], unit=identity,
+                               language=picked['language'], style=picked['style'], config_sha256=config_hash,
+                               file=ev['file'], sha256=receipt['record']['sha256'].strip().lower(), build_sha256=build_hash,
+                               spec_file=spec_rel, spec_sha256=spec_hash)
+                evidence_path = native + GATE_SUFFIX
+                if os.path.commonpath((root, os.path.realpath(evidence_path))) != root:
+                    raise ValueError('подтверждение находится вне папки проекта')
+                with open(evidence_path, encoding='utf-8-sig') as f:
+                    evidence = json.load(f)
+                if not isinstance(evidence, dict) or not _binding_matches(evidence.get('binding'), binding):
+                    raise ValueError('неверная версия или не совпадает шкаф, файл, сборка, спецификация или настройки')
+            except FileNotFoundError:
+                issue('verification', f'нет квитанции {ev["file"]}{GATE_SUFFIX}')
+                evidence = None
+            except (OSError, ValueError, StopIteration) as exc:
+                issue('verification', f'нет актуального подтверждения: {exc}')
+                evidence = None
+
+        for key, (label, verdicts, _) in _VERIFICATIONS.items():
+            record = evidence.get(key) if evidence else None
+            err = _observation_error(key, record)
+            if err:
+                issue(key, err)
+            elif record['verdict'] != verdicts[0]:
+                issue(key, f'отрицательный результат {label}')
+        gates.append(dict(unit=identity, ready=not issues, issues=issues, binding=binding, **{
+            k: binding[k] for k in ('file', 'sha256', 'spec_file', 'spec_sha256') if binding}))
+
+    for gate in gates:
+        resolved = artifact_paths.get(gate['unit'])
+        if resolved and list(artifact_paths.values()).count(resolved) > 1:
+            gate['issues'].append(dict(stage='build', state='problem', note='один файл назначен нескольким шкафам'))
+            gate['ready'] = False
+    return gates
+
+
+def _binding_matches(supplied, current):
+    return (isinstance(supplied, dict) and type(supplied.get('version')) is int and supplied == current)
+
+
+def record_verification(project_dir: str, receipt: dict) -> dict:
+    """Import external observations for the exact build/spec snapshot the caller actually verified."""
+    if not os.path.isdir(project_dir):
+        raise StageError(f'нет папки проекта {project_dir}')
+    if not isinstance(receipt, dict) or set(receipt) != {'binding', *_VERIFICATIONS}:
+        raise StageError('квитанция: binding, spec, test, connection')
+    for key in _VERIFICATIONS:
+        err = _observation_error(key, receipt[key])
+        if err:
+            raise StageError(err)
+    with locked(project_dir):
+        state = seen(project_dir)
+        gate = next((g for g in state['plc_gates'] if _binding_matches(receipt['binding'], g['binding'])), None)
+        if not gate or any(i['stage'] in ('build', 'materials', 'decisions', 'plc') for i in gate['issues']):
+            raise StageError('нет актуальной привязки шкафа к завершённой сборке и спецификации; проверьте plc_gates')
+        native = os.path.join(project_dir, gate['binding']['file'])
+        tmp = ''
+        try:
+            with tempfile.NamedTemporaryFile(dir=os.path.dirname(native), prefix='.plc-verification-',
+                                             mode='w', encoding='utf-8', delete=False) as f:
+                tmp = f.name
+                json.dump(receipt, f, ensure_ascii=False, indent=2)
+                f.write('\n')
+            os.replace(tmp, native + GATE_SUFFIX)
+        finally:
+            if tmp and os.path.exists(tmp):
+                os.unlink(tmp)
+        return view(seen(project_dir))
+
+
 def seen(project_dir: str, data: dict = None) -> dict:
-    """The pipeline as it stands now: what pipeline.json holds, with the compilation of every cabinet compared with the
-    record of its clean build. A build written as done without a fresh record (the project file was changed after the
-    compilation, the record is gone) is shown as not begun, the reason in its note. Nothing is written back: the
-    state is computed when read, and `data` is left as it was. Every build row carries `evidence` (plcrecord.shown)."""
+    """Effective pipeline. Revalidate evidence on read without rewriting historical stage marks."""
     data = read(project_dir) if data is None else data
-    if 'build' in skipped(data['facts']):
-        return data
+    skip = skipped(data['facts'])
     out = dict(data, stages={k: dict(v) for k, v in data['stages'].items()},
                units={u: {k: dict(v) for k, v in row.items()} for u, row in (data.get('units') or {}).items()})
+    if 'build' in skip:
+        return dict(out, plc_gates=[], plc_ready=False, hmi_allowed=True)
     units = units_of(out)
     rows = [(u['id'], out['units'][u['id']]['build']) for u in units] if units else [('', out['stages']['build'])]
+    builds = []
     for uid, row in rows:
         ev = plcrecord.evidence(project_dir, out['facts'], uid)
         if row['state'] == 'done' and not ev['fresh']:
             row.update(state='todo', note=ev['short'])
         row['evidence'] = plcrecord.shown(ev)
+        builds.append((uid, ev, row))
     if units:
         out['stages']['build'] = _together([row for _, row in rows])
-    return out
+    gates = _readiness(project_dir, out, builds)
+    ready = all(row['ready'] for row in gates)
+    if not ready:
+        downstream = [out['stages'][k] for k in ('hmi', 'docs') if k not in skip]
+        downstream += [u['hmi'] for u in out['units'].values() if 'hmi' not in skip]
+        for row in downstream:
+            if row['state'] in ('work', 'done'):
+                row.update(state='todo', note='этап ПЛК не завершён')
+    return dict(out, plc_gates=gates, plc_ready=ready, hmi_allowed=ready and 'hmi' not in skip)
 
 
 def _save(project_dir: str, data: dict) -> None:
@@ -527,7 +774,7 @@ def note_model(project_dir: str, choice: dict) -> dict:
         data = read(project_dir)
         new = _model(choice)
         old = {k: v for k, v in (data.get('model') or {}).items() if k != 'updated'}
-        if new and new != old:
+        if new and new != old and not data.get('unit_roster_error'):
             data['model'] = dict(new, updated=datetime.datetime.now().replace(microsecond=0).isoformat())
             _save(project_dir, data)
         return data.get('model') or {}
@@ -539,7 +786,7 @@ RESULTS = {'plc': ('.project', '.projectarchive'), 'hmi': ('.cmtp', '.emtp', '.c
 # the user, the caches of a compilation, backups): not a result and not a draft — it stays where the program put it.
 # `.build.json` — the record of a clean build (plcrecord): it is read next to the project file and nowhere else.
 SERVICE = ('.~u', '.opt', '.precompilecache', '.bootinfo', '.bootinfo_guids', '.compileinfo', '.map', '.settings.conf',
-           '.backup', '.bak', plcrecord.SUFFIX)
+           '.backup', '.bak', plcrecord.SUFFIX, GATE_SUFFIX)
 
 
 def extra(project_dir: str, limit: int = 200) -> list:
@@ -565,6 +812,12 @@ def _rebuild(data: dict) -> dict:
     if units and not old:
         # one controller became several: the first one keeps what was done for the project so far
         old = {units[0]['id']: {k: dict(data['stages'][k]) for k in UNIT_STAGES}}
+    if not units and old:
+        # On collapse, retain only the surviving controller's state, never the old aggregate.
+        roster = data['facts'].get('units') or []
+        row = old.get(roster[0]['id'], {}) if len(roster) == 1 else {}
+        for key in UNIT_STAGES:
+            data['stages'][key] = dict(row.get(key) or {'state': 'todo', 'note': '', 'updated': ''})
     data['units'] = {}
     for u in units:
         row = old.get(u['id']) or {}
@@ -575,12 +828,12 @@ def _rebuild(data: dict) -> dict:
     return data
 
 
-def _units_not_done(data: dict, units: list, skip: tuple, upto: int = None) -> list:
-    """«ПЛК 2: plc» — what of the controllers (the first `upto` of them) is not done yet; the build may wait."""
+def _units_not_done(data: dict, units: list, skip: tuple, upto: int = None, stages=UNIT_STAGES) -> list:
+    """Unfinished required stages for the selected controllers, including build."""
     out = []
     for n, u in enumerate(units[:upto] if upto is not None else units, 1):
-        for key in UNIT_STAGES:
-            if key in skip or key == 'build':
+        for key in stages:
+            if key in skip:
                 continue
             if data['units'][u['id']][key]['state'] != 'done':
                 out.append(f'{u["id"]}: {key}')
@@ -596,13 +849,14 @@ def _mark_unit(data, stage, uid, state, note, facts, now):
         late = [k for k in ('materials', 'decisions') if data['stages'][k]['state'] != 'done' and k not in skip]
         row = data['units'][uid]
         for k in UNIT_STAGES[:UNIT_STAGES.index(stage)]:
-            if k in skip or (stage == 'hmi' and k == 'build'):
+            if k in skip:
                 continue
             if row[k]['state'] != 'done':
                 late.append(f'{uid}: {k}')
         if data['facts'].get('order') == 'sequential':
             n = [u['id'] for u in units].index(uid)
-            late += _units_not_done(data, units, skip, upto=n)
+            late += _units_not_done(data, units, skip, upto=n,
+                                    stages=UNIT_STAGES if stage == 'hmi' else ('plc', 'build'))
         if late:
             raise StageError('этап нельзя закрыть раньше предыдущих: не готовы ' + ', '.join(late))
     old = data['units'][uid][stage]
@@ -638,7 +892,9 @@ def view(data: dict) -> dict:
         head = [(r['stage'], '') for r in rows if r['stage'] in ('materials', 'decisions')]
         tail = [('docs', '')]
         if seq:
-            body = [(k, u['id']) for u in units for k in UNIT_STAGES]
+            # All PLCs must pass before the first HMI handoff, even in sequential mode.
+            body = [(k, u['id']) for u in units for k in ('plc', 'build')]
+            body += [('hmi', u['id']) for u in units]
         else:
             body = [(k, u['id']) for k in UNIT_STAGES for u in units]
         for key, uid in head + body + tail:
@@ -647,8 +903,11 @@ def view(data: dict) -> dict:
             st = data['units'][uid][key]['state'] if uid else data['stages'][key]['state']
             if st != 'done':
                 pending.append((key, uid, st))
-        # a build waiting for the engineer (problem) does not hold the next controller up: the work goes on past it
-        go = next((p for p in pending if not (p[0] == 'build' and p[2] == 'problem')), pending[0] if pending else None)
+        # Parallel work may continue on another PLC, but never go to HMI while a build is blocked.
+        go = pending[0] if pending else None
+        if not seq:
+            go = next((p for p in pending if p[0] in ('materials', 'decisions', 'plc', 'build')
+                       and not (p[0] == 'build' and p[2] == 'problem')), go)
         if go:
             nxt, nxt_unit = go[0], go[1]
     else:
@@ -664,6 +923,41 @@ def view(data: dict) -> dict:
                           'goal': ' · '.join(x for x in (u.get('title'), u.get('controller')) if x),
                           **agg, 'skipped': False, 'parts': parts})
         steps += [r for r in rows if r['stage'] == 'docs']
+    if data.get('plc_gates') and not data['plc_ready'] and nxt in ('hmi', 'docs', ''):
+        nxt = 'build'  # an evidence gap is not a handoff; inspect plc_gates for the exact reason
+        nxt_unit = next(g['unit'] for g in data['plc_gates'] if not g['ready']) if units else ''
     return {'stages': rows, 'steps': steps, 'facts': data['facts'], 'next': nxt, 'next_unit': nxt_unit,
             'scope': data['facts'].get('scope') or 'full', 'order': data['facts'].get('order') or 'parallel',
+            **{k: data[k] for k in ('plc_gates', 'plc_ready', 'hmi_allowed') if k in data},
             **({'model': data['model']} if data.get('model') else {})}
+
+
+def _main():
+    import argparse
+    import sys
+
+    parser = argparse.ArgumentParser(description='Импорт результатов проверки ПЛК. Не запускает IDE и не подключается к ПЛК.')
+    commands = parser.add_subparsers(dest='command', required=True)
+    show = commands.add_parser('status')
+    write = commands.add_parser('record-verification')
+    for command in (show, write):
+        command.add_argument('--project-dir', required=True)
+    write.add_argument('--input', required=True, help='JSON квитанции')
+    args = parser.parse_args()
+    try:
+        if not os.path.isdir(args.project_dir):
+            raise StageError(f'нет папки проекта {args.project_dir}')
+        if args.command == 'status':
+            result = view(seen(args.project_dir))
+        else:
+            with open(args.input, encoding='utf-8-sig') as f:
+                result = record_verification(args.project_dir, json.load(f))
+        print(json.dumps(result, ensure_ascii=True, indent=2))
+        return 0
+    except (OSError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(_main())

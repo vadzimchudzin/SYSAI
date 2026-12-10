@@ -18,6 +18,7 @@ finished project of the same controller is a template: `template()` takes the pr
 import io as _io
 import os
 import re
+import tempfile
 import zipfile
 
 import mearchive
@@ -206,6 +207,24 @@ def _verify(back, source) -> list:
         if want and got is not None and got.lower() != want.lower():
             bad.append(f"{x['name']}: в проекте в папке «{got}», а файл лежит в «{want}»" if got else
                        f"{x['name']}: в проекте вне папок, а файл лежит в «{want}»")
+    tasks = {t['name'].lower(): t for t in back.tasks}
+    # A controller-less archive can be used as a source/layout container. The
+    # documented no-task-configuration warning still covers that case.
+    planned_tasks = source.tasks if tasks or back.controller else ()
+    for planned in planned_tasks:
+        name = planned['name']
+        actual = tasks.get(name.lower())
+        if actual is None:
+            bad.append(f'Task {name}: missing from native project')
+            continue
+        kind = planned.get('kind') or 'Cyclic'
+        interval = planned.get('interval')
+        priority = planned.get('priority')
+        if (actual['kind'] != kind or
+                (interval and meproject.MEProject._interval(actual['interval']) != meproject.MEProject._interval(interval)) or
+                (priority not in (None, '') and str(actual['priority']) != str(priority)) or
+                [x.lower() for x in actual['pous']] != [x.lower() for x in planned.get('pous') or []]):
+            bad.append(f'Task {name}: native kind, period, priority, or program order differs from plan')
     return bad
 
 
@@ -218,10 +237,29 @@ def shown_in_folders(model) -> dict:
     return {folder: sorted(out[folder], key=_natural) for folder in sorted(out, key=_natural)}
 
 
-def _read_back(out_file: str, source) -> dict:
+def _read_back(out_file: str, source, *, reopened=None) -> dict:
     """The written file as it reads: {'verify': how it differs from what was asked, 'folders': what it shows where}."""
-    back = load(out_file)
-    return {'verify': _verify(back, source), 'folders': shown_in_folders(back)}
+    import meld
+    import meldtyped
+    import plcld
+
+    if reopened is None:
+        reopened = open_project(out_file)
+    back = model(reopened, out_file)
+    bad = _verify(back, source)
+    typed = [x for x in source.pous if x.get('language') == 'ld' and meldtyped.is_typed(x.get('ladder'))]
+    if typed:
+        nodes = {n.name.lower(): n for n in reopened.objects() if n.kind == 'pou'}
+        for x in typed:
+            node = nodes.get(x['name'].lower())
+            if node is None or reopened.text(node) != (meproject.MEProject._norm(x['declaration']), None, meld.T_LD):
+                bad.append(f"{x['name']}: expected native LD POU and matching declaration")
+                continue
+            actual = reopened.object(node)['Implementation']
+            expected, _, _ = meld.build(plcld.parse(x['ladder']))
+            if meldtyped.native_signature(actual) != meldtyped.native_signature(expected):
+                bad.append(f"{x['name']}: typed LD network, order, or pin data differs after native readback")
+    return {'verify': bad, 'folders': shown_in_folders(back)}
 
 
 IO_MODES = ('keep', 'drop_undeclared', 'clear')
@@ -336,7 +374,106 @@ def _bind(p: meproject.MEProject, io_map) -> dict:
     return {'bound': bound, 'failed': failed}
 
 
-def verify_template_hardware(template_file: str, declared: str) -> None:
+def _reviewed_bindings(native, source, rows, directions):
+    """Resolve exact reviewed physical claims without mutating the native project."""
+    apps = native.applications()
+    if len(apps) != 1:
+        raise ProjectFileError('Reviewed I/O requires exactly one Machine Expert application')
+    if not rows or len(rows) != len(directions):
+        raise ProjectFileError('Reviewed I/O requires nonempty source-proven bindings')
+    gvl_direction = {'contractinputs': 'input', 'contractoutputs': 'output'}
+    symbols = {}
+    for var in source.variables():
+        if var['scope_kind'] == 'gvl':
+            symbols.setdefault(f"{var['scope']}.{var['name']}".lower(), []).append(var)
+    controller = native.controller()
+    if controller is None:
+        raise ProjectFileError('Reviewed I/O requires a native controller')
+    root = native.path(controller)
+    channels = native.io_channels()
+    seen = set()
+    bindings, expected = [], {}
+    for row, direction in zip(rows, directions):
+        name = row['variable'].lower()
+        declarations = symbols.get(name, [])
+        choices = [c for c in channels if c['device'].lower() == row['device'].lower() and
+                   row['channel'].lower() in (c['channel'].lower(), c['id'].lower())]
+        if len(choices) != 1:
+            raise ProjectFileError(f"Missing or ambiguous reviewed I/O channel: {row['device']}.{row['channel']}")
+        c = choices[0]
+        device = row['device']
+        parent = f'{root}/IO_Bus' if re.fullmatch(r'Module_[1-9][0-9]*', device, re.IGNORECASE) else root
+        if ((device.lower() not in ('di', 'dq') and parent == root) or
+                c['path'].lower() != f'{parent}/{device}'.lower()):
+            raise ProjectFileError(f'Reviewed native I/O channel is outside the approved controller or module slot: {row!r}')
+        if (direction not in ('input', 'output') or c['direction'] != direction or
+                str(c['type']).upper() != 'BOOL' or len(declarations) != 1 or
+                str(declarations[0]['type']).upper() != 'BOOL' or
+                gvl_direction.get(declarations[0]['scope'].lower()) != direction):
+            raise ProjectFileError(f'Expected a declared BOOL and matching reviewed I/O direction: {row!r}')
+        key = (c['path'], c['id'])
+        if key in expected or name in seen:
+            raise ProjectFileError(f'Duplicate reviewed I/O channel or variable: {row!r}')
+        seen.add(name)
+        var = declarations[0]
+        qualified = f"{apps[0].name}.{var['scope']}.{var['name']}"
+        bindings.append(dict(row, variable=qualified))
+        expected[key] = (qualified, False)
+    return bindings, expected
+
+
+def _commit_reviewed(native, out, overwrite, source, expected):
+    """Validate the serialized native archive before publishing it at the requested path."""
+    parent = os.path.dirname(os.path.abspath(out))
+    if os.path.lexists(out) and not overwrite:
+        raise ProjectFileError(f'файл {out} уже есть: назовите другой или overwrite')
+    data = native.to_bytes(sealed=True)
+    with tempfile.TemporaryDirectory(prefix='.reviewed-', dir=parent if os.path.isdir(parent) else None) as stage:
+        staged = os.path.join(stage, 'validated.project')
+        with open(staged, 'wb') as stream:
+            stream.write(data)
+        reopened = open_project(staged)
+        readback = _read_back(staged, source, reopened=reopened)
+        held = [((c['path'], c['id']), (c['variable'], c['new_variable']))
+                for c in reopened.io_channels() if c['variable']]
+        if readback['verify']:
+            raise ProjectFileError(f"Reviewed native readback differs: {readback['verify']}")
+        if len(held) != len(expected) or dict(held) != expected:
+            raise ProjectFileError('Reviewed I/O bindings did not survive native readback exactly')
+        os.makedirs(parent, exist_ok=True)
+        # If the output directory did not exist, validation used the system temp
+        # directory. Publish from a sibling file to keep rename on one filesystem.
+        with tempfile.NamedTemporaryFile(dir=parent, prefix='.reviewed-', delete=False) as stream:
+            tmp = stream.name
+            try:
+                stream.write(data)
+                stream.close()
+                if overwrite:
+                    os.replace(tmp, out)
+                else:
+                    os.link(tmp, out)
+            finally:
+                if os.path.lexists(tmp):
+                    os.unlink(tmp)
+    return len(data), readback
+
+
+def _finish_build(native, source, out, overwrite, rep, io_map, expected):
+    rep['io_bind'] = _bind(native, io_map)
+    rep['io'] = io_report(native, source)
+    if expected is None:
+        rep['bytes'] = _save(native, out, overwrite)
+        rep.update(_read_back(out, source))
+    else:
+        if rep['io_bind']['failed']:
+            raise ProjectFileError(f"Reviewed I/O binding failed: {rep['io_bind']['failed']}")
+        rep['bytes'], back = _commit_reviewed(native, out, overwrite, source, expected)
+        rep.update(back)
+    rep['out_file'] = out
+    return rep
+
+
+def verify_template_hardware(template_file: str, declared: str, *, reviewed=False) -> None:
     """Reject a template that cannot be verified against the declared hardware."""
     if not declared.strip():
         return
@@ -350,12 +487,13 @@ def verify_template_hardware(template_file: str, declared: str) -> None:
     expected = [plctpl.model(m['model']) for m in found['modules']]
     actual = [plctpl.model(m) for m in have['modules']]
     if (not have['order_known'] or plctpl.model(have['controller']) != plctpl.model(cpu['model'])
-            or actual != expected):
+            or actual != expected or (reviewed and
+                [name.lower() for name in have['devices']] != [f'module_{n}' for n in range(1, len(expected) + 1)])):
         raise ProjectFileError(f'Состав шаблона не совпадает: нужно {declared}; найдено {have["controller"]} {actual}')
 
 
 def create(source, template_file: str, out_file: str, overwrite=False, keep_program=False, io_mode='keep',
-           io_map=None) -> dict:
+           io_map=None, *, reviewed_directions=None) -> dict:
     """A new `.project`: the template (controller, modules, libraries, settings) with the program of `source` (the
     model of a folder of ST files). With `keep_program` what the template holds stays and is matched by name.
     `io_mode` — what to do with the variables the template keeps on its channels (IO_MODES)."""
@@ -365,37 +503,35 @@ def create(source, template_file: str, out_file: str, overwrite=False, keep_prog
     absent = absent_devices(p, io_map)
     if absent:
         raise AbsentDevices(absent)
-    verify_template_hardware(template_file, str(getattr(source, 'controller', '') or ''))
+    verify_template_hardware(template_file, str(getattr(source, 'controller', '') or ''),
+                             reviewed=reviewed_directions is not None)
+    expected = None
+    if reviewed_directions is not None:
+        io_map, expected = _reviewed_bindings(p, source, io_map, reviewed_directions)
     try:
         rep = p.apply(source, clean=not keep_program)
         rep['io_removed'] = _clean_io(p, source, io_mode)
     except meproject.ProjectError as exc:
         raise ProjectFileError(str(exc)) from None
-    rep['io_bind'] = _bind(p, io_map)
-    rep['io'] = io_report(p, source)
-    rep['bytes'] = _save(p, out_file, overwrite)
-    rep['out_file'] = out_file
-    rep.update(_read_back(out_file, source))
+    _finish_build(p, source, out_file, overwrite, rep, io_map, expected)
     c = p.controller()
     rep['controller'] = c.name if c else ''
     return rep
 
 
-def update(file: str, source, out_file: str = '', io_map=None) -> dict:
+def update(file: str, source, out_file: str = '', io_map=None, *, reviewed_directions=None) -> dict:
     """Write the changed ST files into an existing project (objects are matched by name; nothing is removed)."""
     p = open_project(file)
+    expected = None
+    if reviewed_directions is not None:
+        verify_template_hardware(file, source.controller, reviewed=True)
+        io_map, expected = _reviewed_bindings(p, source, io_map, reviewed_directions)
     try:
         rep = p.apply(source, clean=False)
     except meproject.ProjectError as exc:
         raise ProjectFileError(str(exc)) from None
-    out = out_file or file
     rep['io_removed'] = []
-    rep['io_bind'] = _bind(p, io_map)
-    rep['io'] = io_report(p, source)
-    rep['bytes'] = _save(p, out, True)
-    rep['out_file'] = out
-    rep.update(_read_back(out, source))
-    return rep
+    return _finish_build(p, source, out_file or file, True, rep, io_map, expected)
 
 
 def template(file: str, out_file: str, overwrite=False, clear_io=False) -> dict:

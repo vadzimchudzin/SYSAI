@@ -57,7 +57,9 @@ TOOLS = [
         {"filter": {"type": "string", "description": "Часть имени, например TM241"}, "timeout_s": TIMEOUT}, ("filter",)),
     _rw("me_create", "Создать проект Machine Expert",
         "Новый файл .project из папки ST: объекты (типы, списки переменных, блоки, программы), задачи из project.json, "
-        "при связи OPC UA — «Конфигурация символов»; затем компиляция. Основа — template_file (шаблон проекта компании: "
+        "при связи OPC UA — «Конфигурация символов»; переменные из io_map.json папки (пишет plc_generate) — на каналы "
+        "DI, DQ, Module_N как существующие Application.<имя>, каждая читается обратно, не встала — проекта нет; "
+        "затем компиляция. Основа — template_file (шаблон проекта компании: "
         "контроллер, модули, библиотеки уже настроены — так надёжнее) или controller (модель из репозитория, например "
         "TM241CE40R или «TM241CE40T + 2×TM3DI32K» — модули TM3 встанут на шину Module_1, Module_2…; без неё берётся "
         "controller из project.json). Состав встаёт в проект целиком, иначе ошибка с названием модели и проекта нет: "
@@ -76,7 +78,8 @@ TOOLS = [
         ("src_dir", "out_file")),
     _rw("me_update", "Обновить проект из папки ST",
         "Записать в существующий .project текущие файлы .st (новые объекты создаются, изменённые получают новый текст; "
-        "остальное в проекте — модули, настройки — не трогается), обновить задачи и скомпилировать. Круг исправления "
+        "остальное в проекте — модули, настройки — не трогается), обновить задачи, переменные на каналах по io_map.json "
+        "(не встала — файл не сохранён) и скомпилировать. Круг исправления "
         "ошибок: поправил .st → me_update → смотри ошибки. Папка с блоком лестницы {LD} — отказ с именем файла.",
         {"file": FILE, "src_dir": SRC, "timeout_s": TIMEOUT}, ("file", "src_dir")),
     # not read-only: it keeps the round count in the ST folder and writes or removes the record of a clean build
@@ -238,6 +241,51 @@ NOT_MADE = "Проект не создан"
 NOT_COMPARED = "состав с каталогом не сверен"
 
 
+IO_MAP = "io_map.json"                  # the channel bindings plc_generate leaves next to the ST files
+
+
+def _io_map(src_dir: str) -> list:
+    """[{device, channel, variable[, direction]}] from io_map.json of the ST folder, or [] when the folder has none.
+    A file that is there and is not whole stops the job before Machine Expert is asked: a project with a part of
+    its channels bound reads as a finished one. Two variables on one channel or one variable on two channels are
+    the same kind of mistake."""
+    path = os.path.join(src_dir, IO_MAP)
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            rows = json.load(f)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{IO_MAP} не читается: {exc}") from exc
+    if not isinstance(rows, list):
+        raise ValueError(f"{IO_MAP}: нужен список привязок")
+    out, by_channel, by_variable = [], {}, {}
+    for n, row in enumerate(rows, 1):
+        if not isinstance(row, dict):
+            raise ValueError(f"{IO_MAP}, строка {n}: не привязка ({row!r})")
+        vals = [row.get(k) for k in ("device", "channel", "variable")]
+        if any(not isinstance(v, str) or not v.strip() or v.strip() != v for v in vals):
+            raise ValueError(f"{IO_MAP}, строка {n}: нужны device, channel и variable без пробелов по краям ({row!r})")
+        device, channel, variable = vals
+        direction = row.get("direction") or ""
+        if direction not in ("", "in", "out"):
+            raise ValueError(f"{IO_MAP}, строка {n}: direction «{direction}» — нужно in или out")
+        ch, var = (device.lower(), channel.lower()), variable.lower()
+        if by_channel.get(ch, var) != var:
+            raise ValueError(f"{IO_MAP}: на канале {device}.{channel} две переменные ({by_channel[ch]} и {variable})")
+        if by_variable.get(var, ch) != ch:
+            raise ValueError(f"{IO_MAP}: переменная {variable} на двух каналах ({'.'.join(by_variable[var])} и "
+                             f"{device}.{channel})")
+        if ch in by_channel:
+            continue
+        by_channel[ch], by_variable[var] = var, ch
+        item = {"device": device, "channel": channel, "variable": variable}
+        if direction:
+            item["direction"] = direction
+        out.append(item)
+    return out
+
+
 def _catalog():
     """The hardware catalog of plc-kit (the folder next to this tool); None on a computer that has no plc-kit."""
     kit = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plc-kit")
@@ -358,6 +406,12 @@ def _call(name, args):
                 return refused
             job = {"action": "create" if name == "me_create" else "update", "objects": src["objects"],
                    "tasks": src["tasks"], "link": src["link"]}
+            try:
+                io_rows = _io_map(str(args["src_dir"]))
+            except ValueError as exc:
+                return _text(f"{NOT_MADE if name == 'me_create' else 'Проект не изменён'}: {exc}", True)
+            if io_rows:
+                job["io_map"] = io_rows
             note = ""
             if name == "me_create":
                 out_file = str(args["out_file"])
@@ -395,6 +449,10 @@ def _call(name, args):
                     f"изменено {len(o['updated'])}, без изменений {len(o['same'])}; задачи: {', '.join(res['tasks']) or 'не заданы'}"
                     + (f"; конфигурация символов OPC UA: {res['symbols']}" if res.get("symbols") else "") + ".")
             extra = [f"В проекте есть объекты, которых нет в папке ST: {', '.join(o['extra'][:30])}."] if o.get("extra") else []
+            if res.get("io"):
+                io = res["io"]
+                extra.append(f"Каналы входов-выходов: привязано переменных {len(io['mapped'])} (из {IO_MAP})."
+                             + (f" Заменены прежние привязки: {'; '.join(io['replaced'][:30])}." if io["replaced"] else ""))
             if note:
                 res["hardware_note"] = note
                 extra.append(f"Замечание: {note}.")
@@ -458,13 +516,18 @@ def _call(name, args):
                     job[key] = str(args[key])
             out = _run(job, args)
             res = out["result"]
+            # The job's legacy `downloaded` flag follows the login option, not an observed transfer.
+            # Keep it for existing consumers, but never turn it into verified download evidence.
+            download_requested = job["download"] or job["simulation"]
+            res["download_verification"] = "unknown" if download_requested else "not_requested"
             lines = [f"Контроллер {res['controller']}: {res['target']}."]
-            if res.get("build"):                          # built before a download or a simulation: in only on `clean`
+            if (job["download"] or job["simulation"]) and res.get("build"):
                 blines, res["build"] = _build_text(res["build"])
-                if res["build"]["verdict"] != "clean":    # the record of a clean build of this file goes as well
-                    rec_lines, res["record"] = _record(job["file"], res["build"])
+                rec_lines, res["record"] = _record(job["file"], res["build"])
+                if res["build"]["verdict"] != "clean":
                     return _text("\n".join(lines + [res.get("note") or ""] + blines + _notes(out) + rec_lines), True, res)
-            lines.append(("Вход выполнен" + (", проект загружен" if res.get("downloaded") else ", без загрузки")
+                lines.extend(blines + rec_lines)
+            lines.append(("Вход выполнен" + (", загрузка запрошена, перенос не подтверждён" if download_requested else ", загрузка не запрошена")
                           + (f", состояние: {res['state']}" if res.get("state") else "") + ".") if res.get("logged_in")
                          else "Вход не выполнен.")
             for title, key in (("Записано", "written"), ("Прочитано", "values")):

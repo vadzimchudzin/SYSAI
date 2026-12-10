@@ -1,0 +1,275 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SYSAI local PLC executable contract v1",
+  "description": "Specification only. No donor-equivalence, compilation, engineering qualification, or deployment claims. See executable_contracts.py for semantic validation and scan rules.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "enum": [
+        "1.0.0"
+      ]
+    },
+    "contract_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "family": {
+      "enum": [
+        "conveyor",
+        "bucket-elevator"
+      ]
+    },
+    "profile": {
+      "enum": [
+        "single_drive",
+        "single_drive_feedback",
+        "unknown"
+      ]
+    },
+    "origin": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "specified_policy",
+            "donor_candidate"
+          ]
+        },
+        "style": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "family": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+                },
+                "variant": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "family",
+                "variant",
+                "revision"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "project_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+              },
+              "mechanism_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "artifact_sha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "locator": {
+                "type": "string",
+                "minLength": 1
+              },
+              "evidence_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "project_id",
+              "mechanism_id",
+              "artifact_sha256",
+              "locator",
+              "evidence_ids"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "style",
+        "evidence",
+        "gaps"
+      ],
+      "additionalProperties": false
+    },
+    "policy": {
+      "type": "object",
+      "properties": {
+        "authority": {
+          "enum": [
+            "selected_start_all_stop",
+            "unknown"
+          ]
+        },
+        "startup": {
+          "enum": [
+            "fresh_edge_after_ready",
+            "unknown"
+          ]
+        },
+        "stop": {
+          "enum": [
+            "immediate",
+            "unknown"
+          ]
+        },
+        "fault": {
+          "enum": [
+            "latch_until_reset",
+            "unknown"
+          ]
+        },
+        "reset": {
+          "enum": [
+            "clear_only_when_inactive",
+            "unknown"
+          ]
+        },
+        "permit_loss": {
+          "enum": [
+            "drop_and_require_fresh_edge",
+            "unknown"
+          ]
+        },
+        "mode_change": {
+          "enum": [
+            "drop_and_require_fresh_edge",
+            "unknown"
+          ]
+        },
+        "warm_fault": {
+          "enum": [
+            "retain",
+            "clear",
+            "unknown"
+          ]
+        },
+        "cold_fault": {
+          "enum": [
+            "retain",
+            "clear",
+            "unknown"
+          ]
+        },
+        "run_retention": {
+          "enum": [
+            "never",
+            "unknown"
+          ]
+        },
+        "start_delay_ms": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "feedback_timeout_ms": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "authority",
+        "startup",
+        "stop",
+        "fault",
+        "reset",
+        "permit_loss",
+        "mode_change",
+        "warm_fault",
+        "cold_fault",
+        "run_retention",
+        "start_delay_ms",
+        "feedback_timeout_ms"
+      ],
+      "additionalProperties": false
+    },
+    "signals": {
+      "type": "object",
+      "properties": {
+        "stops": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+          }
+        },
+        "permits": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+          }
+        },
+        "faults": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+          }
+        }
+      },
+      "required": [
+        "stops",
+        "permits",
+        "faults"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schema_version",
+    "contract_id",
+    "revision",
+    "family",
+    "profile",
+    "origin",
+    "policy",
+    "signals"
+  ],
+  "additionalProperties": false
+}

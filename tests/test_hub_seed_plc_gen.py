@@ -177,3 +177,135 @@ def test_the_server_generates_and_says_what_is_left_to_a_person(tmp_path):
     bad = base._server([("plc_generate", {"project_dir": str(tmp_path / "нет")})])[2]["result"]
     # no specification yet: the answer names the call that makes one — never «give me a template»
     assert bad["isError"] and "plc_spec_new" in bad["content"][0]["text"] and "не нужен" in bad["content"][0]["text"]
+
+
+def test_missing_explicit_protection_never_becomes_false(tmp_path):
+    spec = _spec()
+    spec['expected']['signals'] -= 1
+    del spec['mechanisms'][0]['in']['ready']
+    file, out = _write(tmp_path, spec)
+    with pytest.raises(plcgen.GenError, match=r'N1: protection !ready requires a bound BOOL input'):
+        plcgen.generate(str(file), str(out))
+    assert not out.exists() or not list(out.iterdir())
+
+
+def test_running_cycle_combines_route_and_stop_semantics():
+    spec = _spec()
+    # The route requires C1 to wait for N1, whereas stopping N1 when C1
+    # stops adds the opposite running prerequisite.
+    spec['mechanisms'][1]['interlocks'] = {'stops': ['n1']}
+    with pytest.raises(plcgen.GenError, match=r'Cyclic running prerequisites block: C1, N1'):
+        plcgen.render(spec)
+
+
+def test_unknown_interlock_does_not_disappear():
+    spec = _spec()
+    spec['mechanisms'][0]['interlocks'] = {'unknown': []}
+    assert any('invalid interlock unknown' in note for note in plcgen.render(spec)['report']['notes'])
+    spec['source_ownership'] = {'unit': 'u1'}
+    with pytest.raises(plcgen.GenError, match=r'N1: invalid interlock unknown'):
+        plcgen.render(spec)
+
+
+@pytest.mark.parametrize('duration', ['unknown', 'NaN', -1, 3601, True])
+def test_invalid_timer_does_not_fall_back_or_clamp(duration):
+    spec = _spec()
+    spec['mechanisms'][0]['params']['speed_timeout_s'] = duration
+    with pytest.raises(plcgen.GenError, match='Invalid timer duration'):
+        plcgen.render(spec)
+
+
+@pytest.mark.parametrize(('source', 'message'), [('opk', 'unknown or unbound role opk'),
+                                                  ('@on', 'expected out')])
+def test_donor_pin_mapping_rejects_unknown_role_or_wrong_direction(source, message):
+    spec = _spec()
+    spec['types']['fan'].update(fb='Fan_class', pins={'AZ': source})
+    with pytest.raises(plcgen.GenError, match=message):
+        plcgen.render(spec, own_fbs={'fan_class': {'az': 'in'}})
+
+
+def test_source_bound_generation_requires_explicit_timer_and_drive_role():
+    spec = _spec()
+    spec['source_ownership'] = {'unit': 'u1'}
+    with pytest.raises(plcgen.GenError, match=r'C1: .*params.speed_timeout_s'):
+        plcgen.render(spec)
+    spec['mechanisms'][1]['params'] = {'speed_timeout_s': 6, 'start_delay_s': 4}
+    with pytest.raises(plcgen.GenError, match=r'N1: .*params.stop_delay_s'):
+        plcgen.render(spec)
+    spec['mechanisms'][0]['params']['stop_delay_s'] = 2
+    generated = plcgen.render(spec)['files']
+    assert 'timeout := T#6000ms' in generated['Mech.st']
+    assert 'PT := T#4000ms' in generated['Routes.st'] and 'PT := T#2000ms' in generated['Routes.st']
+    spec['types']['conveyor']['out'].remove('run')
+    spec['mechanisms'][1]['out'].pop('run')
+    spec['expected']['signals'] -= 1
+    with pytest.raises(plcgen.GenError, match='explicitly name a bound BOOL drive output'):
+        plcgen.render(spec)
+
+
+@pytest.mark.parametrize('stamp', [None, {}, {'revision': 'stale'}])
+def test_generic_generation_refuses_source_ownership_without_behavior_rows(tmp_path, stamp):
+    spec = _spec()
+    spec['source_ownership'] = stamp
+    assert all('source_behavior' not in row for row in spec['mechanisms'])
+    file, out = _write(tmp_path, spec)
+    with pytest.raises(plcgen.GenError, match='require reviewed generation'):
+        plcgen.generate(str(file), str(out))
+    assert not out.exists()
+
+
+@pytest.mark.parametrize('inside', ['spec', 'output'])
+def test_generic_generation_refuses_unstamped_intake_project_paths(tmp_path, inside):
+    import plcintake
+
+    project = tmp_path / 'project'
+    state = project / plcintake.STATE
+    state.parent.mkdir(parents=True)
+    # Even unreadable/stale state identifies the managed boundary; generic must not parse and fall back.
+    state.write_text('not current intake state', encoding='utf-8')
+    file = (project if inside == 'spec' else tmp_path) / 'input.spec.json'
+    file.write_text(json.dumps(_spec()), encoding='utf-8')
+    out = (project if inside == 'output' else tmp_path) / 'output'
+    with pytest.raises(plcgen.GenError, match='require reviewed generation'):
+        plcgen.generate(str(file), str(out))
+    assert not out.exists()
+
+
+def test_generic_regeneration_preserves_edit_with_generated_header(tmp_path):
+    file, out = _write(tmp_path, _spec())
+    plcgen.generate(str(file), str(out))
+    edited = out / 'Mech.st'
+    edited.write_bytes(edited.read_bytes() + b'\n// manual review correction\n')
+    assert edited.read_text().splitlines()[0] == plcgen.MARK
+    snapshot = {path.name: path.read_bytes() for path in out.iterdir()}
+    with pytest.raises(plcgen.GenError, match='Mech.st .* изменён'):
+        plcgen.generate(str(file), str(out))
+    assert {path.name: path.read_bytes() for path in out.iterdir()} == snapshot
+
+
+def test_generic_regeneration_preserves_modified_stale_block_and_backup(tmp_path):
+    spec = _spec()
+    file, out = _write(tmp_path, spec)
+    plcgen.generate(str(file), str(out))
+    stale = out / 'FB_Pulse.st'
+    edited = stale.read_bytes() + b'\n// manual review correction\n'
+    stale.write_bytes(edited)
+    backup = out / 'Mech.st.bak'
+    backup.write_bytes(b'prior manual backup')
+    for entry in spec['types'].values():
+        entry.pop('pulse', None)
+    file.write_text(json.dumps(spec), encoding='utf-8')
+    result = plcgen.generate(str(file), str(out))
+    assert result['removed'] == []
+    assert stale.read_bytes() == edited
+    assert backup.read_bytes() == b'prior manual backup'
+
+
+def test_generic_regeneration_requires_proof_for_pre_manifest_outputs(tmp_path):
+    file, out = _write(tmp_path, _spec())
+    plcgen.generate(str(file), str(out))
+    (out / '.plcgen-manifest.json').unlink()
+    snapshot = {path.name: path.read_bytes() for path in out.iterdir()}
+    with pytest.raises(plcgen.GenError, match='изменён'):
+        plcgen.generate(str(file), str(out))
+    assert {path.name: path.read_bytes() for path in out.iterdir()} == snapshot

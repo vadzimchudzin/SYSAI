@@ -233,15 +233,15 @@ def test_one_bus_module_alone_does_not_open_fourteen_slots(one):
     """Было: один TM3XTRA1 (или один TM3XREC1) поднимал предел до 14 модулей."""
     r = hwcat.find_controller(f"TM241CE40T + 8x TM3DI16 + {one}")
     assert r["ok"] is False and r["limit"] == 7
-    both = hwcat.find_controller("TM241CE40T + 8x TM3DI16 + TM3XTRA1 + TM3XREC1")
+    both = hwcat.find_controller("TM241CE40T + 7x TM3DI16 + TM3XTRA1 + TM3XREC1 + TM3DI16")
     assert both["ok"] is True and both["limit"] == 14
 
 
-def test_a_haiwell_model_with_a_slash_is_found_by_both_names():
-    """`B20M0R/T` — это B20M0R и B20M0T."""
-    for name in ("B20M0R", "B20M0T"):
+def test_grouped_haiwell_catalog_rows_do_not_resolve_exact_variants():
+    for name in ("B20M0R", "B20M0T", "B20M0R/T"):
         r = hwcat.find_controller(name)
-        assert r["unknown"] == [] and r["cpu"]["model"] == "B20M0R/T"
+        assert r["unknown"] == [] and r["cpu"] is None
+        assert r["ambiguous"] == [name] and not r["ok"]
 
 
 def test_an_unknown_module_limit_is_not_a_silent_ok():

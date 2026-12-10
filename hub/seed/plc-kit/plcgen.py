@@ -18,12 +18,19 @@ material takes. From it this module writes the folder of ST files `plc_project_b
 Every file made here starts with the mark `GENERATED`: it is written anew on each run and never edited by hand — what
 the generator cannot know (a special sequence, a calculation) lives in files of your own next to these, and
 `project.programs` of the specification puts your programs into the task. A file with a name of the generator but
-without the mark is never overwritten: the run stops and says so.
+without a matching saved content hash is never overwritten: the run stops and says so.
 
 The same specification always gives the same text, byte for byte."""
+import hashlib
 import json
+import math
+from collections import deque
+from contextlib import ExitStack
 import os
+from pathlib import Path
 import re
+import stat
+import tempfile
 
 import plcbuild
 import plccard
@@ -127,13 +134,48 @@ def raw_name(device: str, channel: str, direction: str) -> str:
     return ('x_' if direction == 'in' else 'y_') + safe
 
 
-def _seconds(value, default: float) -> str:
+def _seconds(value) -> str:
     try:
         v = float(value)
-    except (TypeError, ValueError):
-        v = default
-    v = max(0.0, min(3600.0, v))
+    except (TypeError, ValueError, OverflowError):
+        raise GenError(f'Invalid timer duration: {value!r}') from None
+    if isinstance(value, bool) or not math.isfinite(v) or not 0 <= v <= 3600:
+        raise GenError(f'Invalid timer duration: {value!r}; expected 0–3600 seconds')
     return f'T#{int(round(v * 1000))}ms'
+
+
+def _timer(model, instance, params, key, legacy_default):
+    if key not in params and model['source_bound']:
+        raise GenError(f'{instance}: source-bound generation requires explicit params.{key}')
+    try:
+        return _seconds(params.get(key, legacy_default))
+    except GenError as exc:
+        raise GenError(f'{instance}: params.{key}: {exc}') from None
+
+
+def _validate_dependencies(mechs, routes):
+    """Validate positive running prerequisites, not arbitrary signal feedback."""
+    waiting = {m['id']: set(m['requires']) for m in mechs}
+    for m in mechs:
+        for stopped in m['stops']:
+            waiting[stopped].add(m['id'])
+    for route in routes:
+        for upstream, downstream in zip(route['chain'], route['chain'][1:]):
+            waiting[upstream].add(downstream)
+    dependents = {m: [] for m in waiting}
+    for node, prerequisites in waiting.items():
+        for other in prerequisites:
+            dependents[other].append(node)
+    ready = deque(node for node, prerequisites in waiting.items() if not prerequisites)
+    while ready:
+        current = ready.popleft()
+        for node in dependents[current]:
+            waiting[node].remove(current)
+            if not waiting[node]:
+                ready.append(node)
+    blocked = sorted(node for node, prerequisites in waiting.items() if prerequisites)
+    if blocked:
+        raise GenError('Cyclic running prerequisites block: ' + ', '.join(blocked))
 
 
 def _comment(text) -> str:
@@ -162,10 +204,11 @@ def _model(data: dict) -> dict:
         for item in t.get('optional') or []:
             r, typ = role_of(item)
             roles.setdefault(r, ('', typ))
-        kinds[name] = {'roles': roles, 'fb': str(t.get('fb') or ''), 'pins': t.get('pins') if isinstance(t.get('pins'), dict) else {},
+        kinds[name] = {'roles': roles, 'optional': {role_of(x)[0] for x in t.get('optional', [])}, 'fb': str(t.get('fb') or ''), 'pins': t.get('pins') if isinstance(t.get('pins'), dict) else {},
                        'faults': [str(x) for x in t.get('faults') or []], 'pulse': [str(x) for x in t.get('pulse') or []],
                        'run': str(t.get('run') or ''), 'title': str(t.get('title') or name)}
-    mechs, ids = [], set()
+    source_bound = 'source_ownership' in data
+    mechs, ids, notes = [], set(), []
     for m in data.get('mechanisms') or []:
         kind = kinds[m['type']]
         sig = []
@@ -174,9 +217,26 @@ def _model(data: dict) -> dict:
                 known = kind['roles'].get(role_of(role)[0])
                 sig.append({'role': role_of(role)[0], 'dir': side, 'type': known[1] if known else 'BOOL', 'channel': channel_of(ch)})
         outs = [s['role'] for s in sig if s['dir'] == 'out']
-        run = kind['run'] or ('run' if 'run' in outs else (outs[0] if outs else ''))
+        run = kind['run'] or ('run' if 'run' in outs else (outs[0] if outs and not source_bound else ''))
+        if kind['run'] or (source_bound and outs and not kind['fb']):
+            if not any(x['role'] == run and x['dir'] == 'out' and x['type'] == 'BOOL' and x['channel'] for x in sig):
+                raise GenError(f"{m['id']}: explicitly name a bound BOOL drive output in types.{m['type']}.run")
         params = m.get('params') if isinstance(m.get('params'), dict) else {}
+        if 'interlocks' in m and not isinstance(m['interlocks'], dict):
+            raise GenError(f"{m['id']}: interlocks must be a mapping of local running rules")
         locks = m.get('interlocks') if isinstance(m.get('interlocks'), dict) else {}
+        for protection in kind['faults'] + kind['pulse']:
+            role = protection.lstrip('!')
+            if not any(x['role'] == role and x['dir'] == 'in' and x['type'] == 'BOOL' and x['channel'] for x in sig):
+                raise GenError(f"{m['id']}: protection {protection} requires a bound BOOL input")
+        for rule, targets in locks.items():
+            if rule not in ('requires_running', 'stops'):
+                message = f"{m['id']}: invalid interlock {rule}; the generator does not implement it"
+                if source_bound:
+                    raise GenError(message)
+                notes.append(message)  # historical standalone drafts may use custom programs
+            elif not isinstance(targets, list):
+                raise GenError(f"{m['id']}: invalid interlock {rule}; expected a list of local mechanisms")
         mechs.append({'id': m['id'], 'type': m['type'], 'title': str(m.get('title') or m['id']), 'signals': sig, 'run': run,
                       'kind': kind, 'params': params, 'requires': [str(x) for x in locks.get('requires_running') or []],
                       'stops': [str(x) for x in locks.get('stops') or []], 'src': str(m.get('src') or '')})
@@ -186,6 +246,10 @@ def _model(data: dict) -> dict:
         own.append({'id': s['id'], 'dir': s['dir'], 'type': role_of('x:' + str(s.get('type') or 'BOOL'))[1], 'channel': channel_of(s.get('channel')),
                     'title': str(s.get('title') or s['id']), 'role': str(s.get('role') or '')})
     routes = []
+    canonical = {mid.lower(): mid for mid in ids}
+    for m in mechs:
+        for rule in ('requires', 'stops'):
+            m[rule] = [canonical[mid.lower()] for mid in m[rule]]
     for r in data.get('routes') or []:
         if not isinstance(r, dict) or not _ID.match(str(r.get('id') or '')):
             raise GenError('routes: у маршрута нужен id латиницей: {"id": "R1", "title": "…", "mechanisms": ["N1", "C1"]}')
@@ -202,9 +266,10 @@ def _model(data: dict) -> dict:
     for r in routes:
         if r['id'].lower() in names:
             raise GenError(f"routes.{r['id']}: такой id уже есть у механизма или сигнала")
+    _validate_dependencies(mechs, routes)
     project = data.get('project') or {}
     programs = [str(p) for p in project.get('programs') or [] if _ID.match(str(p))]
-    return {'project': project, 'mechs': mechs, 'signals': own, 'routes': routes, 'programs': programs,
+    return {'project': project, 'source_bound': source_bound, 'notes': notes, 'mechs': mechs, 'signals': own, 'routes': routes, 'programs': programs,
             'link': str(project.get('link') or 'opcua').lower()}
 
 
@@ -235,6 +300,34 @@ def load_io_map(src_dir: str) -> list:
         rows = json.load(f)
     return [r for r in rows if isinstance(r, dict) and r.get('device') and r.get('channel') and r.get('variable')]
 
+
+
+def _reviewed_json(path):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f'duplicate field: {key}')
+            result[key] = value
+        return result
+
+    try:
+        with open(path, encoding='utf-8-sig') as stream:
+            return json.load(stream, object_pairs_hook=unique)
+    except (OSError, ValueError) as exc:
+        raise GenError(f'Cannot read reviewed build file {os.path.basename(path)}: {exc}') from exc
+
+
+def load_reviewed_io_map(src_dir):
+    """Read every source-proven row or reject the map as a whole."""
+    rows = _reviewed_json(os.path.join(src_dir, IO_MAP))
+    if not isinstance(rows, list) or not rows:
+        raise GenError('Reviewed Machine Expert build requires a nonempty io_map.json')
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != {'device', 'channel', 'variable'} or
+                any(not isinstance(v, str) or not v or v.strip() != v for v in row.values())):
+            raise GenError(f'Invalid reviewed I/O mapping: {row!r}')
+    return rows
 
 def _io(model: dict) -> tuple:
     """(IO.st, BIND.st, BIND_OUT.st, the changes for plc_io_map, signals without a channel)."""
@@ -384,7 +477,7 @@ def _mechs(model: dict, own_fbs: dict) -> tuple:
         for role in kind['pulse']:
             if role in have and have[role]['dir'] == 'in':
                 variables.append(f'\t{mid}_{role}_mon: FB_Pulse; //контроль импульсов: {_comment(m["title"])}, {role}')
-                body.append(f"{mid}_{role}_mon(run := {mid}_on, pulse := {mid}_{role}, timeout := {_seconds(m['params'].get(role + '_timeout_s'), 5)});")
+                body.append(f"{mid}_{role}_mon(run := {mid}_on, pulse := {mid}_{role}, timeout := {_timer(model, m['id'], m['params'], role + '_timeout_s', 5)});")
                 faults.append(f'{mid}_{role}_mon.fault')
         if not kind['faults'] and not kind['pulse']:
             notes.append(f"{mid}: у вида «{m['type']}» не названы защиты (faults, pulse) — авария механизма никогда не возникнет")
@@ -408,14 +501,21 @@ def _mechs(model: dict, own_fbs: dict) -> tuple:
                 special = {'@auto': f'{mid}_auto', '@want': f'{mid}_want', '@permit': f'{mid}_permit', '@fault': f'{mid}_fault',
                            '@reset': 'Alarms_reset', '@m_start': f'{mid}_cmd_start', '@m_stop': f'{mid}_cmd_stop',
                            '@on': f'{mid}_on', '@alarm': f'{mid}_alarm', '@state': f'{mid}_state'}
+                expected = None
                 if src in special:
                     expr = special[src]
+                    expected = 'out' if src in ('@on', '@alarm', '@state') else 'in'
                 elif src.startswith('='):
                     expr = src[1:].replace('{id}', mid).strip()
                 elif src in have:
                     expr = f'{mid}_{src}'
+                    expected = have[src]['dir']
+                elif src in kind['optional']:
+                    continue  # this role is explicitly optional for this kind
                 else:
-                    continue  # a signal this mechanism does not have (optional): the pin keeps its default
+                    raise GenError(f'{mid}: pin {pin} references unknown or unbound role {src}')
+                if expected and where != expected:
+                    raise GenError(f'{mid}: pin {pin} cannot bind {src} as {where}; expected {expected}')
                 pins.append(f"{pin} {'=>' if where == 'out' else ':='} {expr}")
             if '@on' not in kind['pins'].values():
                 notes.append(f"{mid}: в pins блока {fb} нет «@on» — панель не узнает, что механизм работает")
@@ -455,12 +555,12 @@ def _routes(model: dict) -> str:
             start = f'{rid}_active'
             if after:
                 variables.append(f'\t{rid}_{mid}_up: TON; //{mid} пускается после {after}')
-                body.append(f"{rid}_{mid}_up(IN := {rid}_active AND {after}_on, PT := {_seconds(params[mid].get('start_delay_s'), 3)});")
+                body.append(f"{rid}_{mid}_up(IN := {rid}_active AND {after}_on, PT := {_timer(model, mid, params[mid], 'start_delay_s', 3)});")
                 start = f'{rid}_{mid}_up.Q'
             stop = ''
             if before:
                 variables.append(f'\t{rid}_{mid}_down: TOF; //{mid} останавливается после {before}')
-                body.append(f"{rid}_{mid}_down(IN := {before}_on, PT := {_seconds(params[mid].get('stop_delay_s'), 3)});")
+                body.append(f"{rid}_{mid}_down(IN := {before}_on, PT := {_timer(model, mid, params[mid], 'stop_delay_s', 3)});")
                 stop = f' OR (NOT {rid}_active AND {mid}_on AND {rid}_{mid}_down.Q)'
             variables.append(f'\t{rid}_{mid}_w: BOOL; //{rid} требует {mid}')
             body.append(f'{rid}_{mid}_w := {start}{stop};')
@@ -489,6 +589,7 @@ def render(data: dict, own_fbs=None, card=None) -> dict:
     io, bind, bind_out, changes, loose = _io(model)
     blocks = _blocks(model, own_fbs or {}, card)     # refuses before anything is made: see _blocks
     mechs, mech, undriven, notes = _mechs(model, own_fbs or {})
+    notes = model['notes'] + notes
     files = {'IO.st': io, 'Signals.st': _signals(model), 'HMI.st': _hmi(model), 'Mechs.st': mechs, 'BIND.st': bind,
              'Mech.st': mech, 'Routes.st': _routes(model), 'BIND_OUT.st': bind_out}
     builtin = any(not m['kind']['fb'] for m in model['mechs'])
@@ -547,6 +648,16 @@ def require_st(language):
                        'Для готового LD используйте plc_project_build.')
 
 
+def _managed_ancestors(path):
+    """Find persisted intake boundaries on both the supplied and resolved paths."""
+    import plcintake
+
+    for candidate in (Path(os.path.abspath(path)), Path(path).resolve()):
+        for root in (candidate, *candidate.parents):
+            if os.path.lexists(root / plcintake.STATE):
+                yield root.resolve()
+
+
 def generate(spec_file: str, out_dir: str, card=None) -> dict:
     """Writes the folder of ST files from the specification. Files of the generator are replaced; a file of yours with
     one of its names stops the run; other files of the folder are not touched. -> the report with what was written.
@@ -554,43 +665,161 @@ def generate(spec_file: str, out_dir: str, card=None) -> dict:
     `card` — the card of the picked style (plccard.load): a kind of mechanism the style has a block of its own for
     is then not written with the general block (see _blocks). Nothing is written when it refuses."""
     data = plcspec.load(spec_file)
-    os.makedirs(out_dir, exist_ok=True)
-    got = render(data, _own_fbs(out_dir), card)
-    for name in got['files']:
-        path = os.path.join(out_dir, name)
-        if os.path.isfile(path):
-            with open(path, encoding='utf-8-sig') as f:
-                head = f.readline().strip()
-            if head != MARK:
-                raise GenError(f'{name} в папке {out_dir} написан не генератором: переименуйте свой файл — это имя занято '
-                               'генератором, и он его перезаписывает')
-    meta_path = os.path.join(out_dir, 'project.json')
-    if os.path.isfile(meta_path):
+    # Presence is intentional: empty/malformed stamps must not turn managed input into legacy input.
+    if ('source_ownership' in data or
+            any(isinstance(row, dict) and 'source_behavior' in row for row in data.get('mechanisms', []) or []) or
+            any(root for path in (spec_file, out_dir) for root in _managed_ancestors(path))):
+        raise GenError('Source-managed specifications require reviewed generation; generic ST fallback is refused')
+
+    out = Path(out_dir)
+    got = render(data, _own_fbs(out_dir) if out.is_dir() else {}, card)
+    files = {name: text.encode('utf-8') for name, text in got['files'].items()}
+    for name, value in (('project.json', got['project']), (IO_MAP, got['io_map'])):
+        files[name] = (json.dumps(value, ensure_ascii=False, indent=1) + '\n').encode('utf-8')
+
+    manifest = out / '.plcgen-manifest.json'
+    previous = {}
+    if os.path.lexists(manifest):
+        if manifest.is_symlink() or not manifest.is_file():
+            raise GenError(f'{manifest.name}: generator content manifest is not a regular file')
         try:
-            with open(meta_path, encoding='utf-8-sig') as f:
-                old = json.load(f)
-        except ValueError:
-            old = {}
-        if isinstance(old, dict) and not old.get('generated') and old.get('tasks'):
-            raise GenError('project.json в папке написан не генератором: перенесите его задачи в project.programs '
-                           'спецификации и уберите файл')
-    written, removed = [], []
-    for name in sorted(os.listdir(out_dir)):  # a file of the generator the new run does not make (FB_Pulse no longer needed)
-        if name.endswith('.st') and name not in got['files'] and name[:-3] in OWN:
-            with open(os.path.join(out_dir, name), encoding='utf-8-sig') as f:
-                if f.readline().strip() == MARK:
-                    os.remove(os.path.join(out_dir, name))
-                    removed.append(name)
-    for name, text in sorted(got['files'].items()):
-        with open(os.path.join(out_dir, name), 'w', encoding='utf-8', newline='\n') as f:
-            f.write(text)
-        written.append(name)
-    with open(meta_path, 'w', encoding='utf-8', newline='\n') as f:
-        json.dump(got['project'], f, ensure_ascii=False, indent=1)
-        f.write('\n')
-    written.append('project.json')
-    with open(os.path.join(out_dir, IO_MAP), 'w', encoding='utf-8', newline='\n') as f:
-        json.dump(got['io_map'], f, ensure_ascii=False, indent=1)  # the build puts these on the channels itself
-        f.write('\n')
-    written.append(IO_MAP)
+            envelope = json.loads(manifest.read_text(encoding='utf-8'))
+            if not isinstance(envelope, dict) or envelope.get('version') != 1 or not isinstance(envelope.get('files'), dict):
+                raise ValueError('invalid manifest envelope')
+            previous = envelope['files']
+        except (OSError, ValueError) as exc:
+            raise GenError(f'{manifest.name}: cannot verify generated contents: {exc}') from exc
+
+    def replace_generated(path, contents):
+        # Never truncate an existing inode: it could also name a user file.
+        with tempfile.NamedTemporaryFile(dir=out, delete=False) as handle:
+            staging = Path(handle.name)
+            try:
+                handle.write(contents)
+                handle.close()
+                os.replace(staging, path)
+            finally:
+                staging.unlink(missing_ok=True)
+
+    def unchanged(path):
+        return (not path.is_symlink() and path.is_file() and path.name in previous and
+                hashlib.sha256(path.read_bytes()).hexdigest() == previous[path.name])
+
+    for name in files:
+        path = out / name
+        if os.path.lexists(path) and not unchanged(path):
+            raise GenError(f'{name} в папке {out_dir} написан не генератором или изменён после генерации; '
+                           'перенесите его или выберите новую папку. Файл сохранён.')
+
+    out.mkdir(parents=True, exist_ok=True)
+    removed = []
+    for name in sorted(os.listdir(out_dir)):
+        if name.endswith('.st') and name not in files and name[:-3] in OWN and unchanged(out / name):
+            (out / name).unlink()
+            removed.append(name)
+    written = sorted(got['files']) + ['project.json', IO_MAP]
+    for name in written:
+        replace_generated(out / name, files[name])
+    replace_generated(manifest, (json.dumps({'version': 1, 'files': {
+        name: hashlib.sha256(contents).hexdigest() for name, contents in files.items()
+    }}, sort_keys=True) + '\n').encode('utf-8'))
     return {**got['report'], 'out_dir': out_dir, 'written': written, 'removed': removed, 'io_map': got['io_map']}
+
+
+def _reviewed_output_mode():
+    if os.name == 'nt':
+        return 'windows_path_checked'
+    if (os.name == 'posix' and hasattr(os, 'O_NOFOLLOW') and hasattr(os, 'O_DIRECTORY')
+            and {os.open, os.mkdir} <= os.supports_dir_fd):
+        return 'posix_directory_handles'
+    raise GenError('Reviewed generation requires no-follow directory handles on this platform')
+
+
+def generate_reviewed(spec_file, out_dir, *, project_dir, unit, schedule):
+    """Render an offline draft from the current project and PLC source slice."""
+    import plccontractgen
+    import plcmechanisms
+    import plcreviewedgen
+
+    spec = plcspec.load(spec_file)
+    if not project_dir or not unit or not spec.get('source_ownership'):
+        raise GenError('Reviewed generation requires an explicit source-bound project and PLC')
+    project_root = Path(project_dir).resolve()
+
+    supplied = Path(out_dir)
+    if '..' in supplied.parts:
+        raise GenError('Reviewed generation destination cannot contain parent traversal')
+    destination = Path(os.path.abspath(supplied))
+
+    def checked_destination():
+        try:
+            if any(root != project_root for root in _managed_ancestors(destination)):
+                raise GenError('Reviewed generation cannot write inside a different managed project')
+            # Inspect the original leaf before resolving it. A broken link still
+            # occupies that name and must not redirect an exclusive mkdir.
+            try:
+                destination.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                raise GenError(f'Draft output directory already exists: {destination}')
+            parents = []
+            for parent in reversed(destination.parents):
+                info = parent.lstat()
+                # Windows junctions and other reparse points can redirect a
+                # lookup even when lstat reports a directory rather than a link.
+                redirected = getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                if not stat.S_ISDIR(info.st_mode) or redirected:
+                    raise GenError(f'Reviewed generation output parent is not a plain directory (symlink or junction): {parent}')
+                parents.append((info.st_dev, info.st_ino))
+            return parents
+        except (OSError, RuntimeError) as exc:
+            raise GenError(f'Cannot verify reviewed generation destination: {exc}') from exc
+
+    request = plcspec.source_behavior_request(project_dir, unit, spec)
+    if request is None:
+        raise GenError('This PLC has no reviewed source behavior to generate')
+    handoff = plcspec.reviewed_build_handoff(project_dir, unit, spec)
+    targets = request['targets']
+    if (handoff is None and len(targets) == 1 and
+            (targets[0]['environment'], targets[0]['language']) == plcmechanisms._REVIEWED_HAIWELL_LD):
+        raise GenError('Reviewed Haiwell LD requires the approved source hardware handoff')
+    output_mode = _reviewed_output_mode()
+    parents = checked_destination()
+    try:
+        files, evidence = plcreviewedgen.prepare(request['plan'], request['targets'], schedule)
+        if handoff is not None:
+            plcreviewedgen.attach_build_handoff(files, evidence, handoff, targets[0])
+        if (Path(project_dir).resolve() != project_root or
+                plcspec.load(spec_file) != spec or
+                plcspec.source_behavior_request(project_dir, unit, spec) != request or
+                plcspec.reviewed_build_handoff(project_dir, unit, spec) != handoff):
+            raise GenError('The source specification or PLC review changed during generation')
+        if checked_destination() != parents:
+            raise GenError('Reviewed generation destination changed during generation')
+        if output_mode == 'windows_path_checked':
+            # Windows stdlib has no dir_fd support. Keep exclusive creation and
+            # reject reparse points, but require a trusted output parent: path
+            # checks and creation cannot be atomic against concurrent changes.
+            written = plccontractgen._write_new(files, destination)
+        else:
+            # Resolve each child relative to the verified open ancestor. Once open,
+            # a renamed ancestor cannot redirect output to a replacement path.
+            with ExitStack() as stack:
+                fd = None
+                for parent, expected in zip(reversed(destination.parents), parents):
+                    fd = os.open(parent.name or parent.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                 dir_fd=fd)
+                    stack.callback(os.close, fd)
+                    info = os.fstat(fd)
+                    if (info.st_dev, info.st_ino) != expected:
+                        raise GenError('Reviewed generation destination changed during generation')
+                written = plccontractgen._write_reviewed_new(files, fd, destination.name)
+    except (OSError, plccontractgen.DraftError, plcmechanisms.BindingError) as exc:
+        raise GenError(str(exc)) from exc
+    result = dict(**evidence, out_dir=str(out_dir), written=list(written), output_path_safety=output_mode)
+    if output_mode == 'windows_path_checked':
+        result['output_path_warning'] = (
+            'Use a trusted local destination. On Windows, do not move or replace output folders during generation.'
+        )
+    return result

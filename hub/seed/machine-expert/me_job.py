@@ -245,20 +245,229 @@ def add_modules(proj, modules):
         raise JobError(u'у контроллера %s нет шины IO_Bus: модули TM3 (%s) не поставить. Проект не создан: возьмите '
                        u'шаблон проекта (template_file), где модули уже стоят' %
                        (name_of(ctrl) if ctrl is not None else u'', said))
-    want = []
-    for n, m in enumerate(modules, 1):
+    want, far, tra, rec, n = [], [], None, None, 0
+    for m in modules:
+        if m.get('role') == 'extender':
+            name = m.get('name') or u'TM3XTRA1'
+            try:
+                bus.add(name, int(m['type']), m['id'], m['version'])
+            except Exception as exc:    # noqa: BLE001
+                raise JobError(u'удлинитель шины %s (%s) не встал на IO_Bus: %s. Проект не создан' %
+                               (name, m['model'], text_of(exc)))
+            want.append(name)
+            tra = next((o for o in children(bus, False) if name_of(o) == name), None)
+            rec = receiver_of(tra, m.get('receiver') or {})
+            if rec is None:
+                raise JobError(u'под удлинителем %s Machine Expert не создал приёмник %s (%s): удалённые модули не '
+                               u'поставить. Проект не создан' %
+                               (name, (m.get('receiver') or {}).get('model', u'TM3XREC1'),
+                                (m.get('receiver') or {}).get('id', u'')))
+            continue
+        n += 1
         name = u'Module_%d' % n
+        host = bus
+        if m.get('parent'):
+            if rec is None:
+                raise JobError(u'модуль %s (%s) стоит за удлинителем, а удлинителя в списке перед ним нет. Проект не '
+                               u'создан' % (name, m['model']))
+            host = rec
         try:
-            bus.add(name, int(m['type']), m['id'], m['version'])
+            host.add(name, int(m['type']), m['id'], m['version'])
         except Exception as exc:        # noqa: BLE001
-            raise JobError(u'модуль %s (%s) не встал на шину IO_Bus: %s. Проект не создан' %
-                           (name, m['model'], text_of(exc)))
-        want.append(name)
+            raise JobError(u'модуль %s (%s) не встал на %s: %s. Проект не создан' %
+                           (name, m['model'], u'шину IO_Bus' if host is bus else u'приёмник ' + name_of(rec),
+                            text_of(exc)))
+        (far if host is rec else want).append(name)
     have = [name_of(o) for o in children(bus, False)]
     if have != want:
         raise JobError(u'на шине IO_Bus после добавления стоит не то, что названо (%s): нужно %s, стоит %s. Проект не '
                        u'создан' % (said, u', '.join(want), u', '.join(have) or u'ничего'))
-    return [u'%s (%s)' % (name, m['model']) for name, m in zip(want, modules)]
+    if tra is not None:
+        under = children(tra, False)
+        if len(under) != 1 or under[0] is not rec and name_of(under[0]) != name_of(rec):
+            raise JobError(u'под удлинителем %s стоит не один приёмник: %s. Проект не создан' %
+                           (name_of(tra), u', '.join(name_of(o) for o in under) or u'ничего'))
+        got = [name_of(o) for o in children(rec, False)]
+        if got != far:
+            raise JobError(u'на приёмнике %s после добавления стоит не то, что названо: нужно %s, стоит %s. Проект '
+                           u'не создан' % (name_of(rec), u', '.join(far) or u'ничего', u', '.join(got) or u'ничего'))
+    out, k = [], 0
+    for m in modules:
+        if m.get('role') == 'extender':
+            out.append(u'%s (%s + %s)' % (m.get('name') or u'TM3XTRA1', m['model'],
+                                          (m.get('receiver') or {}).get('model', u'TM3XREC1')))
+        else:
+            k += 1
+            out.append(u'Module_%d (%s%s)' % (k, m['model'], u', за удлинителем' if m.get('parent') else u''))
+    return out
+
+
+def receiver_of(tra, want):
+    """The receiver Machine Expert put under the transmitter by itself (it is <Fixed> in TM3XTRA1.xml). It is found
+    by its device identification, not by a name: the name is the IDE's to give."""
+    if tra is None:
+        return None
+    for o in children(tra, False):
+        try:
+            ident = o.get_device_identification()
+        except Exception:               # noqa: BLE001
+            continue
+        if text_of(getattr(ident, 'id', u'')).lower() == text_of(want.get('id', u'')).lower() and \
+                text_of(getattr(ident, 'type', u'')) == text_of(want.get('type', u'')):
+            return o
+    return None
+
+
+# ------------------------------------------------------------------------------------------------ the channels
+def attr(obj, name):
+    try:
+        return getattr(obj, name, None)
+    except Exception:                   # noqa: BLE001
+        return None
+
+
+def listed(value):
+    try:
+        return list(value) if value is not None else []
+    except Exception:                   # noqa: BLE001
+        return []
+
+
+def mappable(dev):
+    """The values of a device that carry a variable — the rows of its «I/O mapping» tab: every parameter of a
+    connector of the device (and, in versions that keep them there, of `device_parameters`) and their sub-elements
+    that have an `io_mapping`. The bits of a status word (I0 … under IW0) are sub-elements of it."""
+    found = []
+
+    def walk(value, depth):
+        if depth > 8:
+            return
+        if attr(value, 'io_mapping') is not None:
+            found.append(value)
+        for sub in listed(attr(value, 'sub_elements')):
+            walk(sub, depth + 1)
+    connectors = listed(attr(dev, 'connectors'))
+    if not connectors:
+        try:
+            connectors = list(dev.get_connectors())
+        except Exception:               # noqa: BLE001
+            connectors = []
+    for con in connectors:
+        for p in listed(attr(con, 'host_parameters')):
+            walk(p, 0)
+    if not found:                       # the same parameters are not read twice: device_parameters only on a miss
+        for p in listed(attr(dev, 'device_parameters')):
+            walk(p, 0)
+    return found
+
+
+def channel_names(value):
+    names = []
+    for key in ('visible_name', 'identifier', 'id'):
+        v = attr(value, key)
+        if v is not None and text_of(v).strip():
+            names.append(text_of(v).strip())
+    return names
+
+
+def direction_of(value):
+    """'in', 'out' or '' when the version of Machine Expert does not tell the kind of the channel."""
+    kind = text_of(attr(value, 'channel_type') or '').lower()
+    if 'output' in kind:
+        return 'out'
+    if 'input' in kind:
+        return 'in'
+    return ''
+
+
+def pick_channel(dev_name, values, channel, direction):
+    """The one row of the I/O mapping named `channel`: by its name on the screen (I0, Q3, IW0), else by its
+    identifier (Bit0). Several rows of one name are narrowed to the rows of the direction asked; still several is
+    an error — a variable written on a channel nobody chose is a wire to the wrong terminal."""
+    low = channel.lower()
+    hits = [v for v in values if (channel_names(v)[:1] or [u''])[0].lower() == low]
+    if not hits:
+        hits = [v for v in values if low in [n.lower() for n in channel_names(v)[1:]]]
+    if len(hits) > 1 and direction:
+        hits = [v for v in hits if direction_of(v) in ('', direction)] or hits
+    if not hits:
+        raise JobError(u'у устройства %s нет канала %s (в окне привязок входов-выходов такой строки нет)' %
+                       (dev_name, channel))
+    if len(hits) > 1:
+        raise JobError(u'у устройства %s несколько каналов с именем %s: какой из них привязать, скрипт не выбирает'
+                       % (dev_name, channel))
+    hit = hits[0]
+    kind = direction_of(hit)
+    if direction and kind and kind != direction:
+        raise JobError(u'канал %s.%s — %s, а переменная для него — %s' %
+                       (dev_name, channel, u'выход' if kind == 'out' else u'вход',
+                        u'выхода' if direction == 'out' else u'входа'))
+    return hit
+
+
+def map_io(proj, app, rows):
+    """The variables of the program onto the channels of the controller and its modules: for every row
+    {device, channel, variable[, direction]} the I/O mapping of the channel gets «Application.<variable>» as an
+    existing variable — the way the projects of the company bind them (Application.x0_0 on DI.I0). Each one is read
+    back. A device, a channel or a mapping that is not there, or a variable that did not stay, fails the job: a
+    project with a part of its inputs on the wrong wires (or on none) reads as a finished one and is not."""
+    if not rows:
+        return {'mapped': [], 'replaced': []}
+    ctrl = find_device(proj, app)
+    if ctrl is None:
+        raise JobError(u'в проекте нет контроллера: каналы входов-выходов привязывать не к чему')
+    app_name = name_of(app) or u'Application'
+    by_name = {}
+    for obj in children(ctrl, True):
+        by_name.setdefault(name_of(obj).lower(), []).append(obj)
+    cache, mapped, replaced, existing = {}, [], [], []
+    for row in rows:
+        dev_name, channel, variable = row['device'], row['channel'], row['variable']
+        direction = row.get('direction') or ''
+        key = dev_name.lower()
+        if key not in cache:
+            objs = by_name.get(key, [])
+            devs = [o for o in objs if flag(o, 'is_device')] or objs
+            if not devs:
+                raise JobError(u'у контроллера %s нет устройства %s: переменная %s не привязана. Назовите устройство, '
+                               u'как оно названо в дереве проекта (DI, DQ, Module_1 …)' %
+                               (name_of(ctrl), dev_name, variable))
+            if len(devs) > 1:
+                raise JobError(u'в проекте несколько устройств с именем %s: какое привязать, скрипт не выбирает' %
+                               dev_name)
+            cache[key] = (devs[0], mappable(devs[0]))
+        dev, values = cache[key]
+        if not values:
+            raise JobError(u'у устройства %s скриптам этой версии Machine Expert не видно ни одного канала '
+                           u'(connectors / host_parameters / io_mapping): привязки не записаны' % dev_name)
+        hit = pick_channel(dev_name, values, channel, direction)
+        full = variable if variable.lower().startswith(app_name.lower() + u'.') else u'%s.%s' % (app_name, variable)
+        io_map = hit.io_mapping
+        was = text_of(attr(io_map, 'variable') or u'')
+        if hasattr(io_map, 'maps_to_existing_variable'):
+            try:
+                io_map.maps_to_existing_variable = True
+            except Exception as exc:    # noqa: BLE001
+                raise JobError(u'канал %s.%s не переключился на существующую переменную: %s' %
+                               (dev_name, channel, text_of(exc)))
+            existing.append(True)
+        try:
+            io_map.variable = full
+        except Exception as exc:        # noqa: BLE001
+            raise JobError(u'на канал %s.%s не записалась переменная %s: %s' % (dev_name, channel, full, text_of(exc)))
+        now = text_of(attr(io_map, 'variable') or u'')
+        if now != full:
+            raise JobError(u'на канале %s.%s после записи стоит «%s», а не %s: привязка не сохранилась' %
+                           (dev_name, channel, now, full))
+        if hasattr(io_map, 'maps_to_existing_variable') and not flag(io_map, 'maps_to_existing_variable'):
+            raise JobError(u'канал %s.%s создаёт новую переменную вместо привязки к %s' % (dev_name, channel, full))
+        mapped.append(u'%s.%s = %s' % (dev_name, channel, full))
+        if was and was != full:
+            replaced.append(u'%s.%s: было %s' % (dev_name, channel, was))
+    if not existing:
+        warn(u'у этой версии Machine Expert в скриптах нет maps_to_existing_variable: проверьте в окне привязок, '
+             u'что каналы привязаны к существующим переменным (не «создать новую»)')
+    return {'mapped': mapped, 'replaced': replaced}
 
 
 # ------------------------------------------------------------------------------------------------ objects and text
@@ -641,13 +850,20 @@ def job_apply(job):
 
 
 def put_in(proj, job, out_file, created_from):
-    """The objects, the tasks and the symbol configuration into the open project; save; build."""
+    """The objects, the tasks, the I/O mapping of the channels and the symbol configuration into the open project;
+    save; build."""
     app = find_application(proj)
     result = {'file': out_file, 'from': created_from, 'application': name_of(app)}
     dev = find_device(proj, app)
     result['controller'] = name_of(dev) if dev is not None else ''
     result['objects'] = apply_objects(app, job.get('objects') or [])
     result['tasks'] = apply_tasks(app, job.get('tasks') or [])
+    if job.get('io_map'):
+        try:
+            result['io'] = map_io(proj, app, job['io_map'])
+        except JobError as exc:         # the project is not saved: the file stays as it was
+            raise JobError(u'%s. %s' % (text_of(exc), u'Проект не создан' if job['action'] == 'create' else
+                                        u'Проект не изменён: файл не сохранён'))
     if (job.get('link') or {}).get('kind') == 'opcua':
         result['symbols'] = ensure_symbols(app)
     proj.save()

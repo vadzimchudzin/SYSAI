@@ -31,15 +31,17 @@ sys.modules.setdefault("hawell", hawell)
 
 SPEC = {
     "project": {"name": "Эталон", "controller": "Haiwell", "panel": "cMT3072X", "link": "modbus_tcp"},
-    "types": {"noria": {"title": "Нория", "in": ["speed", "belt"], "out": ["run"], "faults": ["belt"]}},
+    "types": {"noria": {"title": "Нория", "in": ["speed", "belt"], "out": ["run"], "faults": ["belt"],
+                        "input_roles": {"speed": "monitor"}},
+              "conveyor": {"title": "Конвейер", "out": ["run"]}},
     "mechanisms": [
         {"id": "N1", "type": "noria", "title": "Нория 1",
-         "in": {"start": "DI.I0", "stop": "DI.I1", "speed": "DI.I2", "belt": "DI.I3", "reset": "DI.I4"},
-         "out": {"run": "DQ.Q0"}, "params": {"start_delay_s": 5}, "src": "Э3 лист 7"},
-        {"id": "C1", "type": "noria", "title": "Конвейер 1", "in": {"start": "DI.I5", "stop": "DI.I6"},
-         "out": {"run": "DQ.Q1"}, "src": "Э3 лист 8"},
+         "in": {"start": "X0", "stop": "X1", "speed": "X2", "belt": "X3", "reset": "X4"},
+         "out": {"run": "Y0"}, "params": {"start_delay_s": 5}, "src": "Э3 лист 7"},
+        {"id": "C1", "type": "conveyor", "title": "Конвейер 1", "in": {"start": "X5", "stop": "X6"},
+         "out": {"run": "Y1"}, "src": "Э3 лист 8"},
     ],
-    "signals": [{"id": "EStop", "title": "Аварийный стоп", "dir": "in", "channel": "!DI.I9", "role": "estop"}],
+    "signals": [{"id": "EStop", "title": "Аварийный стоп", "dir": "in", "channel": "!X7", "role": "estop"}],
     "routes": [{"id": "R1", "title": "Приём", "mechanisms": ["N1", "C1"]}],
 }
 
@@ -81,18 +83,11 @@ def test_a_real_project_is_read_with_its_program(tmp_path):
     hawell.export(_spec(tmp_path), tmp_path)
     one = hawell.info(next((tmp_path / "hawell").glob("*.gpc")))
     assert one["decoded"] is True and one["complete"] is True and one["project"] == "Эталон"
-    # a block per mechanism, as the object projects are made, and one for the routes
-    assert [b["name"] for b in one["blocks"]] == ["Нория 1", "Конвейер 1", "Маршруты"]
-    main = one["blocks"][0]
-    # in a route the start button holds its own relay (not the output: the route stop must drop it), the output is
-    # that relay or the route; the emergency stop is normally closed («!DI.I9»): it lets the mechanism run while closed
-    local = main["program"][0][-1].split()[1]
-    assert main["program"][0] == ["LD X0", f"OR {local}", "ANDI X3", "ANDI X1", "AND X7", f"OUT {local}"]
-    assert main["program"][1][:2] == [f"LD {local}", main["program"][1][1]] and main["program"][1][1].startswith("OR M")
-    assert main["program"][1][-1] == "OUT Y0" and "AND X7" in main["program"][1]
+    # Ordered Main blocks, not alphabetic grouping: read commands, evaluate routes, then write supplier → consumer.
+    assert [b["name"] for b in one["blocks"]] == ["Команды и защиты", "Маршруты", "Конвейер 1", "Нория 1"]
     assert one["comments"]["X0"] == "Нория 1: пуск"
-    assert main["network_comments"][2] == "Нория 1 — пуск/стоп"
-    assert one["blocks"][1]["network_comments"][2] == "Конвейер 1 — пуск/стоп"
+    assert list(one["blocks"][-1]["network_comments"].values())[-1] == "Нория 1 — пуск/стоп"
+    assert one["blocks"][-1]["program"][-1][-1] == "OUT Y0"
 
 
 def test_a_file_of_another_program_is_named_as_such(tmp_path):
@@ -159,25 +154,15 @@ def test_only_instructions_haiwell_documents_are_written(tmp_path):
         assert ins in hawell.INSTRUCTIONS, f"инструкция {ins!r} не из набора Haiwell: {line!r}"
 
 
-def test_a_mechanism_gets_start_stop_seal_in_and_its_own_output(tmp_path):
-    """Пуск X0, самоблокировка выходом, стоп и авария — размыкающими, выход Y0. Это и есть схема пускателя."""
-    hawell.export(_spec(tmp_path), tmp_path)
-    il = (tmp_path / "hawell" / "program.il").read_text(encoding="utf-8")
-    def rung(n):
-        part = il.split(f"Схема {n}.", 1)[1].split(f"Схема {n + 1}.", 1)[0]
-        return [line.split("//")[0].strip() for line in part.splitlines()
-                if line.strip() and line.split()[0] in hawell.INSTRUCTIONS]
-    # Нория 1 is in a route: the button latches its own relay, the output follows the relay or the route
-    local, run = rung(1), rung(2)
-    assert local[0] == "LD  X0" and local[1].startswith("OR  M") and local[-1] == "OUT " + local[1].split()[1]
-    assert "ANI X1" in local and "ANI X3" in local
-    assert run[0] == "LD  " + local[1].split()[1] and "ANI X1" in run and "ANI X3" in run
-    assert run[-1] == "OUT Y0"
-    # with no route the output seals itself in, as a starter does
-    solo = {**SPEC, "routes": []}
-    hawell.export(_spec(tmp_path, solo), tmp_path)
-    il = (tmp_path / "hawell" / "program.il").read_text(encoding="utf-8")
-    assert rung(1)[:2] == ["LD  X0", "OR  Y0"] and rung(1)[-1] == "OUT Y0"
+def test_a_standalone_mechanism_seals_in_its_request_not_its_output():
+    prog = hawell.build({**SPEC, "routes": []})
+    a = prog["addresses"]
+    local = a["local:N1"]
+    nets = _native_nets(prog)
+    hold = next(net for net in nets if net[-1] == ("OUT", local))
+    assert list(hold) == [("LD", a["pulse:in:N1:start"]), ("OR", local), ("ANDI", "X1"),
+                    ("AND", "X7"), ("ANDI", "X4"), ("ANDI", a["fault:N1"]), ("OUT", local)]
+    assert ("OR", "Y0") not in hold
 
 
 def test_the_start_delay_is_a_timer_with_a_constant_preset(tmp_path):
@@ -236,7 +221,7 @@ def test_the_notes_say_what_is_not_done_yet(tmp_path):
     del spec["mechanisms"][0]["in"]["reset"]
     got = hawell.export(_spec(tmp_path, spec), tmp_path)
     said = " ".join(got["notes"])
-    assert "датчик скорости" in said and "сброса аварии" in said
+    assert "сброса аварии" in said
 
 
 # ------------------------------------------------------------------------------------------------------- сервер
@@ -245,7 +230,7 @@ def test_the_server_says_which_environment_it_is():
                          input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n",
                          capture_output=True, text=True, encoding="utf-8", timeout=120)
     got = json.loads(out.stdout.strip().splitlines()[0])["result"]
-    assert got["serverInfo"] == {"name": "haiwell-happy", "title": "Haiwell Happy (.gpc, LD)", "version": "1.11.0"}
+    assert got["serverInfo"] == {"name": "haiwell-happy", "title": "Haiwell Happy (.gpc, LD)", "version": "1.12.0"}
     assert "hawell_write" in got["instructions"] and "закрыт" not in got["instructions"]
 
 
@@ -293,7 +278,7 @@ def test_the_address_map_of_a_controller_and_its_modules():
 
 def _spec_on(controller, mechs, signals=()):
     return {"project": {"name": "Объект", "controller": controller},
-            "types": {"noria": {"title": "Нория", "faults": ["belt"]}},
+            "types": {"noria": {"title": "Нория", "faults": ["belt"], "optional": ["belt"]}},
             "mechanisms": mechs, "signals": list(signals)}
 
 
@@ -308,9 +293,9 @@ def test_channels_of_the_specification_are_the_addresses_and_the_rest_go_where_a
     # given channels are taken first, the others get the free ones from X0 / Y0 on
     assert (a["in:N1:stop"], a["in:N2:start"], a["in:N2:stop"], a["out:N2:run"]) == ("X0", "X1", "X2", "Y0")
     assert [m["name"] for m in prog["modules"]] == ["T60S0T", "H40DI"]
-    # «!X41» is a normally closed contact: the fault is the contact opening -> AND instead of ANDI
-    run = prog["rungs"][0]["il"]
-    assert any(line.startswith("AND X41") for line in run) and not any("ANI X41" in line for line in run)
+    # «!X41» is normally closed: the latch sets on an open contact.
+    trip = next(net for net in _native_nets(prog) if net[-1] == ("OUT", a["fault:N1"]))
+    assert ("ORI", "X41") in trip
 
 
 def test_a_channel_the_controller_does_not_have_is_named():
@@ -330,8 +315,7 @@ def test_more_signals_than_channels_asks_for_a_module():
 def test_the_export_writes_a_block_per_mechanism_and_reads_them_back(tmp_path):
     hawell.export(_spec(tmp_path), tmp_path)
     back = hawell.read_export(tmp_path)
-    # 5 networks of the mechanisms, a local-start relay for each of the two, 3 of the route: start/stop, enables
-    assert back["gpc"]["matches_il"] is True and back["gpc"]["networks"] == 10
+    assert back["gpc"]["matches_il"] is True and back["gpc"]["networks"] == len(hawell.networks(hawell.build(SPEC)))
 
 
 def test_models_tell_haiwell_from_a_bare_model_name():
@@ -490,20 +474,26 @@ ROUTE_ONLY = {
     "types": {"noria": {"title": "Нория", "in": ["belt", "local_stop"], "out": ["run"], "faults": ["belt", "local_stop"]},
               "conveyor": {"title": "Конвейер", "in": ["local_stop"], "out": ["run"], "faults": ["local_stop"]}},
     "mechanisms": [
-        {"id": "C2", "type": "conveyor", "title": "Конвейер (2)", "in": {"local_stop": "DI.I0"}, "out": {"run": "DQ.Q0"},
+        {"id": "C2", "type": "conveyor", "title": "Конвейер (2)", "in": {"local_stop": "X0"}, "out": {"run": "Y0"},
          "interlocks": {"requires_running": ["N4"]}},
-        {"id": "N4", "type": "noria", "title": "Нория (4)", "in": {"belt": "DI.I1", "local_stop": "DI.I2"},
-         "out": {"run": "DQ.Q1"}, "interlocks": {"requires_running": ["N8"]}},
-        {"id": "N8", "type": "noria", "title": "Нория (8)", "in": {"belt": "DI.I3", "local_stop": "DI.I4"},
-         "out": {"run": "DQ.Q2"}},
+        {"id": "N4", "type": "noria", "title": "Нория (4)", "in": {"belt": "X1", "local_stop": "X2"},
+         "out": {"run": "Y1"}, "interlocks": {"requires_running": ["N8"]}},
+        {"id": "N8", "type": "noria", "title": "Нория (8)", "in": {"belt": "X3", "local_stop": "X4"},
+         "out": {"run": "Y2"}},
     ],
-    "signals": [{"id": "ESTOP", "title": "Аварийный стоп", "dir": "in", "channel": "DI.I5", "role": "estop"}],
+    "signals": [{"id": "ESTOP", "title": "Аварийный стоп", "dir": "in", "channel": "X5", "role": "estop"}],
     "routes": [{"id": "R1", "title": "Очистка", "mechanisms": ["C2", "N4", "N8"]}],
 }
 
 
-def _scan(nets, mem):
-    """One PLC scan of LD/LDI/AND/ANI/OR/ORI/ORB/OUT — enough to see the route start and stop."""
+def _scan(nets, mem, elapsed=None, dt_ms=100):
+    """Replay decoded primitive LD. A true TON input counts dt_ms per scan; false resets it immediately.
+
+    The caller supplies a cold, zeroed memory image. This model proves network ordering and dependencies,
+    not vendor timer phase, scan jitter, retention, I/O refresh, field wiring, or hardware safety.
+    """
+    if elapsed is None:
+        elapsed = {}
     for net in nets:
         stack, acc = [], None
         for op, *arg in net:
@@ -520,32 +510,44 @@ def _scan(nets, mem):
                 acc = acc or v
             elif op == "ORI":
                 acc = acc or not v
-            elif op == "ORB":
-                acc = stack.pop() or acc
+            elif op in ("ORB", "ANB", "ANDB"):
+                other = stack.pop()
+                acc = (other or acc) if op == "ORB" else (other and acc)
             elif op == "OUT":
                 mem[arg[0]] = int(acc)
+            elif op == "TON":
+                timer, preset, base = arg[0].split(", ")
+                assert base == "100ms" and preset.startswith("K")
+                elapsed[timer] = elapsed.get(timer, 0) + dt_ms if acc else 0
+                mem[timer] = int(elapsed[timer] >= int(preset[1:]) * 100)
+            else:
+                raise AssertionError(f"Unmodeled opcode: {op}")
+        assert not stack
 
 
 def test_mechanisms_with_no_start_button_run_from_the_route_end_first(tmp_path):
     """A mechanism with no start input is switched by its route: every network begins with LD (Happy refuses one that
     begins with ANI), the route starts from the end of the flow, a fault or the emergency stop drops it."""
-    out = hawell.export(_spec(tmp_path, ROUTE_ONLY), tmp_path)
+    spec = json.loads(json.dumps(ROUTE_ONLY))
+    spec["mechanisms"][1]["in"]["reset"] = "X6"
+    out = hawell.export(_spec(tmp_path, spec), tmp_path)
     back = hawell.read_export(tmp_path)
     assert back["gpc"]["matches_il"] and not back["unknown_instructions"]
-    prog = hawell.build(ROUTE_ONLY)
-    assert all(r["il"][0].startswith(("LD ", "LDI")) for r in prog["rungs"])
-    nets = [[tuple(x for x in (i, a) if x) for i, a, _ in r["ladder"]] for r in prog["rungs"]]
+    prog = hawell.build(spec)
+    nets = _native_nets(prog)
+    assert all(net[0][0] in ("LD", "LDI") for net in nets)
     addr = out["addresses"]
     y = {m: addr[f"out:{m}:run"] for m in ("C2", "N4", "N8")}
     start, active = addr["route:R1:start"], addr["route:R1:active"]
-    mem = {start: 1}
-    _scan(nets, mem)
-    mem[start] = 0
+    mem = {}
+    _scan(nets, mem)  # arm the start
+    mem[start] = 1
     order = []
     for _ in range(5):
         _scan(nets, mem)
         order.append([m for m in ("C2", "N4", "N8") if mem.get(y[m])])
     assert order[0] == ["N8"] and order[1] == ["N4", "N8"] and order[-1] == ["C2", "N4", "N8"]
+    mem[start] = 0
     mem[addr["in:N4:belt"]] = 1                     # the belt of N4 slips
     _scan(nets, mem)
     _scan(nets, mem)
@@ -553,7 +555,15 @@ def test_mechanisms_with_no_start_button_run_from_the_route_end_first(tmp_path):
     mem[addr["in:N4:belt"]] = 0
     mem[start] = 1
     _scan(nets, mem)
+    assert not mem[active], "clearing the fault input is not a latch reset"
+    mem[addr["in:N4:reset"]] = 1
+    _scan(nets, mem)
+    mem[addr["in:N4:reset"]] = 0
+    _scan(nets, mem)
+    assert not mem[active], "reset must not restart a held command"
     mem[start] = 0
+    _scan(nets, mem)
+    mem[start] = 1
     for _ in range(4):
         _scan(nets, mem)
     assert all(mem.get(y[m]) for m in y)
@@ -562,20 +572,26 @@ def test_mechanisms_with_no_start_button_run_from_the_route_end_first(tmp_path):
     assert not any(mem.get(y[m]) for m in y)
 
 
-def _nets(prog):
-    return [[tuple(x for x in (i, a) if x) for i, a, _ in r["ladder"]] for r in prog["rungs"]]
+def _native_nets(prog):
+    decoded = gpcprog.read(hawell.gpc_bytes(prog))
+    assert decoded["complete"]
+    nets = [n for b in decoded["blocks"] for n in b["networks"]]
+    assert [[hawell._canon(line) for line in n] for n in nets] == [
+        [hawell._canon(line) for line in n] for n in hawell.networks(prog)]
+    return [tuple(tuple(line.split(maxsplit=1)) for line in n) for n in nets]
 
 
 def test_a_mechanism_with_its_own_button_still_obeys_its_route():
     """N8 has a start button and is in the route: the route starts it and the route stop stops it (a seal-in through
     the output held it for ever); started by its button it keeps running after the route stops."""
     spec = json.loads(json.dumps(ROUTE_ONLY))
-    spec["types"]["noria"]["in"] += ["start", "stop"]
-    spec["mechanisms"][2]["in"].update({"start": "DI.I6", "stop": "DI.I7"})
+    spec["mechanisms"][2]["in"].update({"start": "X6", "stop": "X7"})
     prog = hawell.build(spec)
-    nets, addr = _nets(prog), prog["addresses"]
+    nets, addr = _native_nets(prog), prog["addresses"]
     n8, start, stop = addr["out:N8:run"], addr["route:R1:start"], addr["route:R1:stop"]
-    mem = {start: 1}
+    mem = {}
+    _scan(nets, mem)
+    mem[start] = 1
     _scan(nets, mem)
     mem[start] = 0
     for _ in range(3):
@@ -601,12 +617,13 @@ def test_a_mechanism_with_its_own_button_still_obeys_its_route():
 def test_a_route_follows_the_output_a_mechanism_really_has():
     """The next mechanism has no output called «run»: the route waits for the output it has, not for nothing."""
     spec = json.loads(json.dumps(ROUTE_ONLY))
-    spec["mechanisms"][2]["out"] = {"motor": "DQ.Q2"}
+    spec["mechanisms"][2].update(out={"motor": "Y2"}, run="motor")
     prog = hawell.build(spec)
-    enable = next(r for r in prog["rungs"] if r["title"] == "Нория (4) — от маршрутов")
+    enable = next(r for r in prog["rungs"] if r["title"].startswith("Нория (4) — допуск от"))
     assert ("AND", prog["addresses"]["out:N8:motor"]) in [x[:2] for x in enable["ladder"]]
     spec["mechanisms"][2]["out"] = {}
-    with pytest.raises(hawell.HawellError, match="N8 нет выходов"):
+    del spec["mechanisms"][2]["run"]
+    with pytest.raises(hawell.HawellError, match="N8.*нет выходов"):
         hawell.build(spec)
 
 
@@ -614,11 +631,12 @@ def test_a_stop_button_ends_the_route_and_broken_references_are_refused():
     """Releasing a stop must not restart the route; a route or an interlock naming what is not there is refused — a
     shorter chain or a missing AND would run a motor without what it depends on."""
     spec = json.loads(json.dumps(ROUTE_ONLY))
-    spec["types"]["noria"]["in"] += ["stop"]
-    spec["mechanisms"][1]["in"]["stop"] = "DI.I6"
+    spec["mechanisms"][1]["in"]["stop"] = "X6"
     prog = hawell.build(spec)
-    nets, addr = _nets(prog), prog["addresses"]
-    mem = {addr["route:R1:start"]: 1}
+    nets, addr = _native_nets(prog), prog["addresses"]
+    mem = {}
+    _scan(nets, mem)
+    mem[addr["route:R1:start"]] = 1
     _scan(nets, mem)
     mem[addr["route:R1:start"]] = 0
     for _ in range(4):
@@ -638,3 +656,308 @@ def test_a_stop_button_ends_the_route_and_broken_references_are_refused():
     dep["mechanisms"][2]["interlocks"] = {"requires_running": ["N99"]}
     with pytest.raises(hawell.HawellError, match="requires_running"):
         hawell.build(dep)
+
+
+# Synthetic wiring cases based on the user's two independent local stops + HMI command,
+# and the audit's second-fault and output-before-TON counterexamples. Not donor certification.
+CONVEYOR = {
+    "project": {"name": "Конвейер с двумя постами", "controller": "T60S0T"},
+    "types": {"conveyor": {"faults": ["belt", "!ready"],
+                           "input_roles": {"front_go": "start", "front_stop": "stop", "local_stop_2": "stop"}}},
+    "mechanisms": [{"id": "C1", "type": "conveyor",
+                    "in": {"front_go": "X0", "front_stop": "X1", "local_stop_2": "!X2", "hmi_start": None,
+                           "hmi_stop": None, "belt": "X3", "ready": "!X4", "reset": "X5"},
+                    "out": {"run": "Y0"}, "params": {"start_delay_s": 0.3}}],
+    "signals": [{"id": "estop", "role": "estop", "dir": "in", "channel": "!X6"}],
+}
+
+
+def _conveyor():
+    return json.loads(json.dumps(CONVEYOR))
+
+
+@pytest.mark.parametrize("stop,active,inactive", [("front_stop", 1, 0), ("local_stop_2", 0, 1), ("hmi_stop", 1, 0),
+                                                     ("estop", 0, 1)])
+def test_each_stop_clears_demand_and_held_start_cannot_resume(stop, active, inactive):
+    prog = hawell.build(_conveyor())
+    a = prog["addresses"]
+    nets = _native_nets(prog)
+    mem = {"X2": 1, "X4": 1, "X6": 1}
+    elapsed = {}
+    start, hmi = a["in:C1:front_go"], a["in:C1:hmi_start"]
+    key = a["signal:estop" if stop == "estop" else f"in:C1:{stop}"]
+    assert hmi.startswith("M") and a["in:C1:hmi_stop"].startswith("M")
+    assert all(row["dir"] == "панель" for row in prog["io"] if row["id"] in ("C1.hmi_start", "C1.hmi_stop"))
+
+    def scan(**changes):
+        mem.update(changes)
+        _scan(nets, mem, elapsed)
+
+    scan(**{start: 1})  # held at cold start
+    scan()
+    assert not mem["Y0"] and not mem[a["local:C1"]]
+    scan(**{start: 0})
+    scan(**{start: 1})
+    scan()
+    assert elapsed["T0"] == 200 and not mem["Y0"]
+    scan(**{key: active})  # stop before the preset cancels, not pauses, the timer
+    assert elapsed["T0"] == 0 and not mem[a["local:C1"]] and not mem["Y0"]
+    for _ in range(4):
+        scan(**{key: inactive})
+    assert not mem["Y0"]
+    scan(**{hmi: 1})  # independent HMI start works while the other start is held
+    scan()
+    assert not mem["Y0"]
+    scan()
+    assert mem["Y0"]
+    scan(**{key: active})
+    assert not mem["Y0"]
+    for _ in range(4):
+        scan(**{key: inactive})
+    assert not mem["Y0"]
+
+
+@pytest.mark.parametrize("fault,active,inactive", [("belt", 1, 0), ("ready", 0, 1)])
+def test_every_fault_wins_over_reset_and_needs_fresh_reset_then_fresh_start(fault, active, inactive):
+    prog = hawell.build(_conveyor())
+    a = prog["addresses"]
+    mem = {"X2": 1, "X4": 1, "X6": 1}
+    nets, elapsed = _native_nets(prog), {}
+    start, reset, trip = (a[f"in:C1:{k}"] for k in ("front_go", "reset", fault))
+    latch = a["fault:C1"]
+
+    def scan(**changes):
+        mem.update(changes)
+        _scan(nets, mem, elapsed)
+
+    scan()
+    scan(**{start: 1})
+    scan()
+    scan()
+    assert mem["Y0"]
+    scan(**{trip: active, reset: 1})
+    assert mem[latch] and not mem["Y0"]
+    scan(**{trip: inactive})  # a held reset does not clear when the condition recovers
+    assert mem[latch]
+    scan(**{reset: 0, "X1": 1})
+    scan(**{reset: 1})  # a held physical stop inhibits clearing
+    assert mem[latch]
+    scan(**{reset: 0, "X1": 0, start: 0})
+    scan(**{reset: 1, start: 1})
+    assert not mem[latch] and not mem[a["local:C1"]]
+    scan(**{reset: 0})
+    scan()
+    scan()
+    assert not mem["Y0"]
+    scan(**{start: 0})
+    scan(**{start: 1})
+    scan()
+    scan()
+    assert mem["Y0"]
+
+
+@pytest.mark.parametrize("rule", ["requires_running", "stops"])
+def test_lost_external_interlock_drops_outputs_and_aborts_route_without_resuming(rule):
+    spec = _conveyor()
+    # A standalone extractor E1 is an external prerequisite. TAIL has no delay and C1 has 300 ms.
+    spec["mechanisms"] += [
+        {"id": "TAIL", "in": {}, "out": {"run": "Y1"}},
+        {"id": "E1", "in": {"start": "X7", "stop": "X8"}, "out": {"run": "Y2"}},
+    ]
+    if rule == "requires_running":
+        spec["mechanisms"][0]["interlocks"] = {rule: ["E1"]}
+    else:
+        spec["mechanisms"][2]["interlocks"] = {rule: ["C1"]}
+    spec["routes"] = [{"id": "R1", "mechanisms": ["C1", "TAIL"]}]
+    prog = hawell.build(spec)
+    a = prog["addresses"]
+    route = a["route:R1:start"]
+    nets, elapsed, mem = _native_nets(prog), {}, {"X2": 1, "X4": 1, "X6": 1}
+
+    def scan(**changes):
+        mem.update(changes)
+        _scan(nets, mem, elapsed)
+
+    scan()
+    scan(**{route: 1})  # external permission missing: reject the start, not a pending auto-start
+    scan(X7=1)
+    assert mem["Y2"] and not mem["Y0"] and not mem[a["route:R1:active"]]
+    scan(**{route: 0})
+    scan(**{route: 1, "X7": 0})
+    assert mem["Y1"] and not mem["Y0"] and elapsed["T0"] == 0
+    scan()
+    assert elapsed["T0"] == 100 and not mem["Y0"]
+    scan()
+    scan()
+    assert mem["Y0"]
+    scan(X8=1)
+    assert not mem["Y0"] and not mem["Y2"]  # current-scan physical interlock, not stale previous Y2
+    scan(X8=0, X7=1)
+    assert mem["Y2"] and not mem["Y1"] and not mem[a["route:R1:active"]]
+    for _ in range(4):
+        scan()
+    assert not mem["Y0"] and not mem["Y1"]
+    scan(**{route: 0})
+    scan(**{route: 1})
+    scan()
+    scan()
+    scan()
+    assert mem["Y0"] and mem["Y1"]
+
+
+@pytest.mark.parametrize("params,error", [({"stop_delay_s": 2}, "stop_delay_s"),
+                                          ({"position_delay_s": 4}, "position_delay_s"),
+                                          ({"start_delay_s": -1}, "start_delay_s"),
+                                          ({"start_delay_s": 0.05}, "start_delay_s"),
+                                          ({"start_delay_s": 3276.8}, "start_delay_s"),
+                                          ({"start_delay_s": "NaN"}, "start_delay_s"),
+                                          ({"start_delay_s": True}, "start_delay_s")])
+def test_generator_refuses_to_guess_clamp_or_round_a_timer_policy(params, error):
+    spec = _conveyor()
+    spec["mechanisms"][0]["params"] = params
+    with pytest.raises(hawell.HawellError, match=error):
+        hawell.build(spec)
+
+
+def test_ambiguous_roles_missing_protections_and_conflicting_route_orders_are_rejected():
+    spec = _conveyor()
+    del spec["types"]["conveyor"]["input_roles"]["local_stop_2"]
+    with pytest.raises(hawell.HawellError, match="local_stop_2.*input_roles"):
+        hawell.build(spec)
+    spec = _conveyor()
+    spec["mechanisms"][0]["input_roles"] = {"local_stop_2": "monitor"}
+    with pytest.raises(hawell.HawellError, match="local_stop_2.*input_roles"):
+        hawell.build(spec)
+    spec = _conveyor()
+    del spec["mechanisms"][0]["in"]["ready"]
+    with pytest.raises(hawell.HawellError, match="ready.*types.faults"):
+        hawell.build(spec)
+    spec = _conveyor()
+    spec["mechanisms"][0]["in"]["hmi_stop"] = "X15"
+    with pytest.raises(hawell.HawellError, match="hmi_stop.*реле M"):
+        hawell.build(spec)
+    spec = _conveyor()
+    spec["mechanisms"].append({"id": "C2", "out": {"run": "Y1"}, "interlocks": {"requires_running": ["C1"]}})
+    spec["routes"] = [{"id": "R1", "mechanisms": ["C1", "C2"]}]
+    with pytest.raises(hawell.HawellError, match="цикл"):
+        hawell.build(spec)
+
+
+def test_write_refuses_truthy_non_boolean_overwrite_on_direct_and_rpc_paths(tmp_path):
+    path = tmp_path / "guarded.gpc"
+    path.write_bytes(b"original")
+    nets = [["LD X0", "OUT Y0"]]
+    for value in ("false", "true", 1, None):
+        with pytest.raises(hawell.HawellError, match="overwrite"):
+            hawell.write(path, nets, overwrite=value)
+    reply, = _server([("hawell_write", {"path": str(path), "networks": nets, "overwrite": "false"})])
+    assert reply["result"]["isError"]
+    assert path.read_bytes() == b"original"
+    assert hawell.write(path, nets, overwrite=True)["read_back_matches"]
+
+
+def test_route_uses_individual_presets_and_shared_hmi_stop_clears_both_routes():
+    spec = _conveyor()
+    spec["mechanisms"] += [
+        {"id": "TAIL1", "out": {"run": "Y1"}, "params": {"start_delay_s": 0.5}},
+        {"id": "TAIL2", "out": {"run": "Y2"}, "params": {"start_delay_s": 0}},
+    ]
+    spec["routes"] = [{"id": "R1", "mechanisms": ["C1", "TAIL1"]},
+                      {"id": "R2", "mechanisms": ["C1", "TAIL2"]}]
+    prog = hawell.build(spec)
+    a = prog["addresses"]
+    t1, t0 = a["timer:TAIL1:start"], a["timer:C1:start"]
+    route1, route2 = a["route:R1:start"], a["route:R2:start"]
+    stop = a["in:C1:hmi_stop"]
+    nets, elapsed, mem = _native_nets(prog), {}, {"X2": 1, "X4": 1, "X6": 1}
+    assert "timer:TAIL2:start" not in a
+    assert [instr for net in nets for instr in net if instr[0] == "TON"] == [
+        ("TON", f"{t1}, K5, 100ms"), ("TON", f"{t0}, K3, 100ms")]
+
+    def scan(**changes):
+        mem.update(changes)
+        _scan(nets, mem, elapsed)
+
+    scan()
+    scan(**{route1: 1})
+    for _ in range(3):
+        scan()
+    assert elapsed[t1] == 400 and elapsed[t0] == 0 and not mem["Y1"] and not mem["Y0"]
+    scan()
+    assert elapsed[t1] == 500 and mem["Y1"] and elapsed[t0] == 0 and not mem["Y0"]
+    scan(**{route2: 1})
+    assert mem["Y2"] and elapsed[t0] == 100 and not mem["Y0"]
+    scan()
+    assert elapsed[t0] == 200 and not mem["Y0"]
+    scan()
+    assert mem["Y0"] and mem["Y1"] and mem["Y2"]
+    scan(**{stop: 1})
+    assert not any(mem[y] for y in ("Y0", "Y1", "Y2"))
+    for _ in range(6):
+        scan(**{stop: 0})
+    assert not any(mem[y] for y in ("Y0", "Y1", "Y2"))
+    assert not mem[a["route:R1:active"]] and not mem[a["route:R2:active"]]
+
+
+def test_unknown_input_is_not_silently_treated_as_a_monitor():
+    spec = _conveyor()
+    spec["mechanisms"][0]["in"]["PB31"] = "X15"
+    with pytest.raises(hawell.HawellError, match="PB31.*input_roles"):
+        hawell.build(spec)
+    spec["mechanisms"][0]["input_roles"] = {"PB31": "monitor"}
+    prog = hawell.build(spec)
+    assert prog["addresses"]["in:C1:PB31"] == "X15"
+    assert all("X15" not in instr for net in _native_nets(prog) for instr in net)
+
+
+def test_export_refuses_a_structurally_complete_gpc_with_reordered_networks(tmp_path, monkeypatch):
+    native_writer = hawell.gpcprog.build_project
+
+    def swapped(blocks, **kwargs):
+        return native_writer(blocks[::-1], **kwargs)
+
+    monkeypatch.setattr(hawell.gpcprog, "build_project", swapped)
+    with pytest.raises(hawell.HawellError, match="порядок блоков"):
+        hawell.export(_spec(tmp_path), tmp_path)
+    assert not (tmp_path / "hawell").exists()
+
+
+@pytest.mark.parametrize("case,message", [
+    ("speed", r"C1\.speed.*input_roles"),
+    ("bad_channel", r"local_stop_2.*Z90"),
+    ("missing_stop", r"C1\.local_stop.*types\.in"),
+    ("missing_typed_stop", r"C1\.local_stop.*types\.in"),
+    ("alarm_output", r"C1.*run.*alarm"),
+])
+def test_export_refuses_incomplete_or_ambiguous_drive_spec(tmp_path, case, message):
+    spec = _conveyor()
+    m = spec["mechanisms"][0]
+    kind = spec["types"]["conveyor"]
+    if case == "speed":
+        m["in"]["speed"] = "X15"
+        kind["in"] = ["speed"]
+    elif case == "bad_channel":
+        m["in"]["local_stop_2"] = "Z90"
+    elif case in ("missing_stop", "missing_typed_stop"):
+        m["in"] = {"start": "X0"}
+        stop = "local_stop:BOOL" if case == "missing_typed_stop" else "local_stop"
+        spec["types"]["conveyor"] = {"in": ["start", stop]}
+    else:
+        m["out"] = {"alarm": "Y0"}
+    with pytest.raises(hawell.HawellError, match=message):
+        hawell.export(_spec(tmp_path, spec), tmp_path)
+    assert not (tmp_path / "hawell").exists()
+
+
+def test_explicit_speed_monitor_is_only_mapped_and_cannot_override_pulse_policy():
+    spec = _conveyor()
+    kind = spec["types"]["conveyor"]
+    kind["in"] = ["speed:BOOL"]
+    spec["mechanisms"][0]["in"]["speed"] = "X15"
+    kind["input_roles"]["speed"] = "monitor"
+    prog = hawell.build(spec)
+    assert prog["addresses"]["in:C1:speed"] == "X15"
+    assert not any("X15" in instruction for net in _native_nets(prog) for instruction in net)
+    kind["pulse"] = ["speed"]
+    with pytest.raises(hawell.HawellError, match="pulse.*LD"):
+        hawell.build(spec)

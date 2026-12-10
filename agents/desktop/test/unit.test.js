@@ -2422,25 +2422,24 @@ test('the swarm grid is drawn as rows of hexagons, not a flat table', () => {
 });
 
 // ---------------------------------------------------------------- «документы после работы» и видимая ошибка плана
-test('the documents are offered when the last stage the scope has is done', async () => {
-  // «только ПЛК»: экранов в объёме нет — документы предлагаются после компиляции, а не после экранов, которых не будет.
-  // Раньше окно ждало именно экранов, и в этом объёме предложение документов не появлялось никогда.
-  const { workBeforeDocs } = await import('../renderer/js/decisions.mjs');
-  const st = (rows) => rows.map(([stage, state, skipped]) => ({ stage, state, skipped: Boolean(skipped) }));
-  const full = (over) => st([['materials', 'done'], ['decisions', 'done'], ['plc', 'done'], ['build', 'done'], ['hmi', 'done'], ['docs', 'todo'], ...(over || [])]);
-
-  assert.equal(workBeforeDocs({ stages: full() }), true, 'полный проект: экраны готовы — можно документы');
-  assert.equal(workBeforeDocs({ stages: full([['hmi', 'work']]) }), false, 'экраны идут — рано');
-
-  const plcOnly = (build) => st([['materials', 'done'], ['decisions', 'done'], ['plc', 'done'], ['build', build], ['hmi', 'todo', 1], ['docs', 'todo']]);
-  assert.equal(workBeforeDocs({ stages: plcOnly('done') }), true, '«только ПЛК»: компиляция готова — можно документы');
-  assert.equal(workBeforeDocs({ stages: plcOnly('work') }), false, '«только ПЛК»: компиляция не готова — рано');
-
-  const hmiOnly = (hmi) => st([['materials', 'done'], ['decisions', 'done'], ['plc', 'todo', 1], ['build', 'todo', 1], ['hmi', hmi], ['docs', 'todo']]);
-  assert.equal(workBeforeDocs({ stages: hmiOnly('done') }), true, '«только экраны»: экраны готовы — можно документы');
-  assert.equal(workBeforeDocs({ stages: hmiOnly('todo') }), false, '«только экраны»: экранов нет — рано');
-  assert.equal(workBeforeDocs({ stages: [] }), false, 'этапов нет — предлагать нечего');
-  assert.equal(workBeforeDocs(null), false, 'хода нет — не падаем');
+test('project completion and HMI handoff require computed PLC readiness, not saved stage marks', async () => {
+  const { workBeforeDocs, hmiHandoffAllowed } = await import('../renderer/js/decisions.mjs');
+  const mk = (buildSkipped, hmiSkipped, hmiState = 'done') => ({ stages: [
+    { stage: 'build', state: 'done', skipped: buildSkipped },
+    { stage: 'hmi', state: hmiState, skipped: hmiSkipped },
+  ] });
+  const full = mk(false, false);
+  assert.equal(workBeforeDocs(full), false, 'missing gate fails closed');
+  assert.equal(workBeforeDocs({ ...full, plc_ready: false, hmi_allowed: false }), false);
+  assert.equal(hmiHandoffAllowed({ ...full, plc_ready: true, hmi_allowed: false }), false);
+  assert.equal(hmiHandoffAllowed({ ...full, plc_ready: true, hmi_allowed: true }), true);
+  assert.equal(workBeforeDocs({ ...full, plc_ready: true, hmi_allowed: true }), true);
+  assert.equal(workBeforeDocs({ ...mk(false, false, 'work'), plc_ready: true, hmi_allowed: true }), false);
+  assert.equal(workBeforeDocs({ ...mk(false, true), plc_ready: true }), true);
+  assert.equal(hmiHandoffAllowed({ ...mk(false, true), plc_ready: true, hmi_allowed: false }), false);
+  assert.equal(workBeforeDocs(mk(true, false)), true, 'HMI-only still works');
+  assert.equal(workBeforeDocs({ stages: [] }), false);
+  assert.equal(workBeforeDocs(null), false);
 });
 
 test('a failure of the environment plan is shown, not swallowed', () => {
@@ -2580,19 +2579,19 @@ test('a compile in the vendor program is seen by what it leaves next to the proj
   assert.ok(preload.includes("onCompiled: on('apps:compiled')"));
 });
 
-test('the compile card asks the agent to compile here or to connect, read-only', () => {
+test('the compile card can ask for compilation but cannot send an unscoped online prompt', () => {
   const p = projectPrompts({ name: 'Элеватор', path: 'C:\\P\\Элеватор' });
   assert.match(p.compileHere, /me_find/);
   assert.match(p.compileHere, /me_build/);
-  assert.match(p.connect, /только на чтение/);
-  assert.match(p.connect, /Ничего не загружай/);
+  assert.equal(p.connect, undefined);
+  assert.equal(p.upload, undefined);
   assert.match(p.compiled, /перечитай проект/);
   const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'app.js'), 'utf8');
-  assert.ok(app.includes("say('compileHere'") && app.includes("say('connect'") && app.includes('api.apps.onCompiled'));
+  assert.ok(app.includes("say('compileHere'") && !app.includes("say('connect'") && app.includes('api.apps.onCompiled'));
 });
 
 test('the window builds the menu from the first pass, refuses what the menu does not offer, and leads to the archive', async () => {
-  const { uploadCard, finishCard } = await import('../renderer/js/decisions.mjs');
+  const { finishCard } = await import('../renderer/js/decisions.mjs');
   const { PROGRAM_LANGUAGES, PROGRAM_RECOMMEND } = require('../lib/projects');
   // the same as PROGRAMS of plcunits.py
   assert.deepEqual(PROGRAM_LANGUAGES, { machine_expert: ['st', 'ld'], haiwell_happy: ['ld'] });
@@ -2670,13 +2669,7 @@ test('the window builds the menu from the first pass, refuses what the menu does
       choices: { styles: [{ id: '600-01-LD' }, { id: '700-01-ST' }] } }] } }));
     assert.deepEqual(projectPipeline(dir).menus[0].style.map((o) => [o.value, o.available]), [['600-01-LD', true], ['700-01-ST', false]]);
 
-    // upload: only after the compilation; Machine Expert — the button, Haiwell — from Happy
-    const stages = (s) => ({ stages: STAGES.map(([stage]) => ({ stage, state: s[stage] || 'todo', skipped: false })), units: [] });
-    assert.equal(uploadCard(stages({ build: 'work' }), { plc: { id: 'me' } }), null);
-    assert.equal(uploadCard(stages({ build: 'done' }), { plc: { id: 'me', program: 'Machine Expert' } }).can, true);
-    const h = uploadCard(stages({ build: 'done' }), { plc: { id: 'hawell', program: 'Haiwell Happy' } });
-    assert.equal(h.can, false);
-    assert.match(h.why, /Happy/);
+    const stages = (s) => ({ plc_ready: true, hmi_allowed: true, stages: STAGES.map(([stage]) => ({ stage, state: s[stage] || 'todo', skipped: false })), units: [] });
     // finish: «Завершить» → documents → «Архивировать?» → archived
     assert.equal(finishCard(stages({ materials: 'done', decisions: 'done', plc: 'done', build: 'done' })), null);
     const all = { materials: 'done', decisions: 'done', plc: 'done', build: 'done', hmi: 'done' };
@@ -2690,8 +2683,7 @@ test('the window builds the menu from the first pass, refuses what the menu does
     assert.deepEqual(info.package.map((f) => f.rel), ['_package/Линия.zip']);
     assert.ok(!info.other.some((f) => f.rel.startsWith('_package/')));
     const pr = projectPrompts(info);
-    assert.match(pr.upload, /confirm: true/);
-    assert.match(pr.upload, /сверь модель/);
+    assert.equal(pr.upload, undefined);
     assert.match(pr.archive, /plc_package/);
     assert.match(pr.finish, /project-docs/);
   } finally {
@@ -3501,7 +3493,9 @@ test('плашка «Продолжить» в начатом проекте н�
 test('«Выбор» проекта: картинка контроллера и плитки с картинками у языка и связи', async () => {
   const view = fs.readFileSync(path.join(__dirname, '../renderer/js/projects.js'), 'utf8');
   const menu = view.slice(view.indexOf('  _menu(info) {'), view.indexOf('  _upload('));
-  assert.match(menu, /class: 'pj-plc', src: `img\/pick\/\$\{plcPicture\(m\)\}\.svg`/);
+  assert.match(menu, /unitHeader\(m\)/);
+  assert.match(menu, /choiceTile\(o,/);
+  assert.match(view, /class: 'pj-plc', src: `img\/pick\/\$\{plcPicture\(m\)\}\.svg`/);
   assert.match(menu, /img\/pick\/\$\{key === 'language' \? 'lang' : 'link'\}-\$\{o\.value\}\.svg/);
   assert.ok(!/pj-chip/.test(menu), 'текстовые кнопки вернулись');
   const img = path.join(__dirname, '../renderer/img/pick');
@@ -4219,6 +4213,8 @@ const BR_DONE = { materials: { state: 'done' }, decisions: { state: 'done' }, pl
 
 test('«Скомпилировалось» writes the record of a clean build before the request goes to the agent', async () => {
   const { compiledAnswer } = await import('../renderer/js/decisions.mjs');
+  const { controllerCards } = require('../lib/controller-actions');
+  const snapshot = (dir, unit = '') => controllerCards(dir, projectPipeline(dir)).find((c) => c.unit === unit)?.open?.controllerRequest;
   const root = tmp();
   try {
     const pj = new Projects(path.join(root, 'Проекты'));
@@ -4227,11 +4223,11 @@ test('«Скомпилировалось» writes the record of a clean build be
     const record = `${file}.build.json`;
     // no project file of the controller: refused with the reason, nothing is written and nothing is sent
     const said = [];
-    const answer = () => compiledAnswer(() => pj.confirmBuild('Элеватор', ''),
+    const answer = () => compiledAnswer(() => pj.confirmBuild('Элеватор', snapshot(info.path)),
       () => said.push(['request', fs.existsSync(record)]), (err) => said.push(['refused', err.message]));
     assert.equal(await answer(), false);
     assert.deepEqual(said.map((x) => x[0]), ['refused']);
-    assert.match(said[0][1], /в папке проекта нет файла проекта контроллера/);
+    assert.match(said[0][1], /Операция контроллера недоступна/);
 
     fs.writeFileSync(file, 'PROJECT-BYTES');
     said.length = 0;
@@ -4268,29 +4264,30 @@ test('«Скомпилировалось» writes the record of a clean build be
     fs.writeFileSync(path.join(two.path, 'plc', 'Line-PLC1.project'), 'ONE');
     fs.writeFileSync(path.join(two.path, 'plc', 'Line-PLC10.project'), 'TEN');
     fs.writeFileSync(path.join(two.path, 'hawell', 'PLC2', 'Line.gpc'), 'TWO');
-    const rec = await pj.confirmBuild('Линия', 'PLC2');
+    const rec = await pj.confirmBuild('Линия', snapshot(two.path, 'PLC2'));
     assert.deepEqual([rec.project, rec.path, rec.file], ['hawell/PLC2/Line.gpc', 'hawell/PLC2/Line.gpc.build.json', 'Line.gpc']);
     assert.deepEqual(fs.readdirSync(path.join(two.path, 'plc')).sort(), ['Line-PLC1.project', 'Line-PLC10.project']);
-    await assert.rejects(pj.confirmBuild('Линия', 'PLC3'), /в проекте нет шкафа «PLC3»: шкафы — PLC1, PLC2/);
+    await assert.rejects(pj.confirmBuild('Линия', { ...snapshot(two.path, 'PLC2'), unit: 'PLC3' }), /изменились/);
+    const first = snapshot(two.path, 'PLC1');
     fs.writeFileSync(path.join(two.path, 'plc', 'old_PLC1.project'), 'OLD');
-    await assert.rejects(pj.confirmBuild('Линия', 'PLC1'), /файлов проекта шкафа PLC1 несколько: plc\/Line-PLC1\.project, plc\/old_PLC1\.project/);
+    await assert.rejects(pj.confirmBuild('Линия', first), /изменились/);
     // a pipeline.json that does not read is said, not taken for «one controller, any file»
     fs.writeFileSync(path.join(two.path, 'pipeline.json'), '{not json');
-    await assert.rejects(pj.confirmBuild('Линия', 'PLC2'), /pipeline\.json проекта не читается/);
+    await assert.rejects(pj.confirmBuild('Линия', snapshot(two.path, 'PLC2')), /pipeline\.json проекта не читается/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
   // both cards — of the project pane and of the chat — answer through the record, and the main process writes it
   const pane = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'projects.js'), 'utf8');
   const app = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'app.js'), 'utf8');
-  assert.ok(pane.includes('() => api.projects.confirmBuild(info.name, card.unit),'));
-  assert.ok(app.includes('() => api.projects.confirmBuild(info.name, unit),'));
+  assert.ok(pane.includes('() => api.projects.confirmBuild(info.name, card.open?.controllerRequest),'));
+  assert.ok(app.includes('() => api.projects.confirmBuild(info.name, open?.controllerRequest),'));
   assert.doesNotMatch(pane, /onclick: \(\) => send\('compiled'/, 'кнопка не шлёт поручение мимо записи');
   assert.doesNotMatch(app, /onclick: \(\) => say\([^)]*'compiled'/);
   const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
-  assert.ok(main.includes("handle('projects:confirm-build', (name, unit) => projects.confirmBuild("));
+  assert.ok(main.includes('registerPlcProjectHandlers({ handle, projects'));
   const preload = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8');
-  assert.ok(preload.includes("confirmBuild: (name, unit) => call('projects:confirm-build', name, unit)"));
+  assert.ok(preload.includes("confirmBuild: (name, request) => call('projects:confirm-build', name, request)"));
 });
 
 test('the trace of a compilation is a hint: the card waits for the button and sends nothing', async () => {
