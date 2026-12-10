@@ -49,15 +49,20 @@ export function mechanismOwnership(view) {
   const behaviorItem = (row) => {
     const mechanism = mechanisms.get(row.source_mechanism_id);
     const contract = row.selection?.contract;
+    const style = row.style?.record;
     return h('div', {}, mechanism ? h('b', { text: mechanismLabel(mechanism) }) : null,
       h('p', { text: contract
         ? `Выбор инженера: ${join(contract.family, contract.variant, `ревизия ${contract.revision}`)}`
         : 'Поведение не подтверждено.' }),
+      h('p', { text: style
+        ? `Стиль подтверждён инженером: ${join(style.family, style.variant, `ревизия ${style.revision}`)}`
+        : 'Стиль не подтверждён.' }),
       h('p', { class: 'sub', text: 'Подтверждение выбора не означает готовность программы или оборудования.' }),
       row.issues?.length ? h('ul', {}, row.issues.map((issue) => h('li', { text: issue }))) : null,
       row.bindings?.length ? group('Назначения сигналов', row.bindings, (binding) => {
         const signal = signals.get(binding.signal);
-        return h('p', { text: join(roles[binding.role] || binding.role, signal && signalLabel(signal), binding.channel) });
+        return h('p', { text: join(roles[binding.role] || binding.role, signal && signalLabel(signal), binding.channel,
+          binding.polarity && `полярность: ${binding.polarity}`) });
       }) : null,
       row.dependencies?.status === 'none_declared'
         ? h('p', { class: 'sub', text: 'Инженер подтвердил отсутствие зависимостей для этого PLC.' }) : null,

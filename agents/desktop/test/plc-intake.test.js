@@ -798,6 +798,7 @@ test('behavior review starts from document evidence without an automatic variant
   assert.equal(behavior.generation_allowed, false);
   await card.getByText(/^Поведение механизмов · /).click();
   await card.getByText('Инженер подтвердил отсутствие зависимостей для этого PLC.').waitFor();
+  await card.getByText('Стиль не подтверждён.', { exact: true }).waitFor();
 
   await page.getByTitle('К списку проектов').click();
   await page.getByText(name, { exact: true }).click();
