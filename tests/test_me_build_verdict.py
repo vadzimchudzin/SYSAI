@@ -117,7 +117,10 @@ def test_me_online_does_not_go_in_after_an_unconfirmed_build(tmp_path, mode):
     assert "компиляция не подтверждена" in text and "Вход выполнен" not in text and "ошибок 0" not in text
     # the same project, the build read to the end: the simulation takes it
     r = _server(tmp_path, call, **ONE)[0]
-    assert r["structuredContent"]["logged_in"] is True and "Вход выполнен, проект загружен" in r["content"][0]["text"]
+    # login wording since df9161c: the download is requested, but the transfer itself is not confirmed
+    text = r["content"][0]["text"]
+    assert r["structuredContent"]["logged_in"] is True and "Вход выполнен, загрузка запрошена" in text
+    assert "перенос не подтверждён" in text and "проект загружен" not in text
 
 
 def test_a_background_program_started_by_an_older_script_is_started_again(tmp_path, monkeypatch):
