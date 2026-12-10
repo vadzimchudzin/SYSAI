@@ -322,21 +322,8 @@ def render(project, *, reviewed_running_permits=()):
 
 
 def _render(project, reviewed_running_permits, adapter_language, emit_body):
-    """Internal common validation, binding, and scheduling for Machine Expert adapters."""
-    _object(project, 'controllers')
-    if reviewed_running_permits and (len(project['controllers']) != 1 or
-                                      len(project['controllers'][0]['tasks']) != 1):
-        raise DraftError('Running permits currently require one PLC and one cyclic task')
-    validate = _validator()
-    files = {}
-    controller_names = set()
-    for controller in _sequence(project['controllers']):
-        _object(controller, 'id', 'target', 'language', 'tasks')
-        cid = _identifier(controller['id'])
-        if cid.lower() in controller_names:
-            raise DraftError(f'Duplicate controller: {cid}')
-        controller_names.add(cid.lower())
-        target, language = controller['target'], controller['language']
+    """Render validated binding and schedule IR for a Machine Expert adapter."""
+    def check_target(target, language):
         if target == 'Haiwell Happy' and language == 'ST':
             raise DraftError('Haiwell Happy does not support ST')
         if target not in ('Machine Expert', 'Haiwell Happy'):
@@ -345,9 +332,47 @@ def _render(project, reviewed_running_permits, adapter_language, emit_body):
             raise DraftError('LD draft serialization is unavailable')
         if language != adapter_language or target != 'Machine Expert':
             raise DraftError(f'Unsupported draft language: {language!r}')
+
+    files = {}
+    for ir in _binding_schedule(project, reviewed_running_permits, check_target):
+        cid, target, language = ir['id'], ir['target'], ir['language']
+        for fb_type, (_, profile) in ir['fb_types'].items():
+            files[f'{cid}/FB/{fb_type}.st'] = _fb(fb_type, profile == 'single_drive_feedback').encode('utf-8')
+        for program, locals_, calls in ir['programs']:
+            files[f'{cid}/Programs/{program}.st'] = (_MARK + f'PROGRAM {program}\n' + _vars('VAR', locals_) +
+                                                    '\n' + emit_body(calls)).encode('utf-8')
+        for gvl, declarations in [('ContractInputs', ir['inputs']), ('ContractOutputs', ir['outputs'])]:
+            files[f'{cid}/IO/{gvl}.st'] = (_MARK + _vars('VAR_GLOBAL', declarations)).encode('utf-8')
+        files[f'{cid}/project.json'] = _json(dict(name=cid, controller=cid, tasks=ir['tasks'], generated=True))
+        files[f'{cid}/draft.json'] = _json(dict(generated=True, status='draft', origin='specified_policy',
+            target=target, language=language, reviewed_running_permits=list(reviewed_running_permits), compiled=False, donor_equivalence='not_established',
+            engineering_qualified=False, deployment_approved=False, instances=ir['audit'],
+            qualification_gaps=['No vendor compilation or verification', 'No physical channel/polarity mapping',
+                                'Restart inputs and fault retention require target commissioning evidence',
+                                'Fixed cyclic period substitutes for elapsed scan duration',
+                                'No donor replay or equivalence established']))
+    return dict(sorted(files.items()))
+
+
+def _binding_schedule(project, reviewed_running_permits, check_target):
+    """Validate bindings, task order and contract policy without emitting source."""
+    _object(project, 'controllers')
+    if reviewed_running_permits and (len(project['controllers']) != 1 or
+                                      len(project['controllers'][0]['tasks']) != 1):
+        raise DraftError('Running permits currently require one PLC and one cyclic task')
+    validate = _validator()
+    controller_names = set()
+    for controller in _sequence(project['controllers']):
+        _object(controller, 'id', 'target', 'language', 'tasks')
+        cid = _identifier(controller['id'])
+        if cid.lower() in controller_names:
+            raise DraftError(f'Duplicate controller: {cid}')
+        controller_names.add(cid.lower())
+        target, language = controller['target'], controller['language']
+        check_target(target, language)
         names = {'contractinputs', 'contractoutputs'}
         variables, outputs, fb_types, tasks, audit = {}, {}, {}, [], []
-        enum_roles = {}
+        enum_roles, programs = {}, []
 
         def claim(name):
             key = name.lower()
@@ -389,7 +414,6 @@ def _render(project, reviewed_running_permits, adapter_language, emit_body):
                 if fb_type not in fb_types:
                     claim(fb_type)
                     fb_types[fb_type] = signature
-                    files[f'{cid}/FB/{fb_type}.st'] = _fb(fb_type, feedback).encode('utf-8')
                 elif fb_types[fb_type] != signature:
                     raise DraftError(f'{fb_type}: conflicting FB types')
                 locals_[name] = fb_type
@@ -443,19 +467,9 @@ def _render(project, reviewed_running_permits, adapter_language, emit_body):
                 calls.append(('call', name, fb_type, args, _fb_inputs(feedback), outputs_bound))
                 audit.append(dict(task=tname, program=program, timing=dict(kind='fixed_task_period',
                                   duration_ms=period, requires_matching_trace_durations=True), **inst))
-            files[f'{cid}/Programs/{program}.st'] = (_MARK + f'PROGRAM {program}\n' + _vars('VAR', locals_) +
-                                                    '\n' + emit_body(calls)).encode('utf-8')
-        for gvl, declarations in [('ContractInputs', variables), ('ContractOutputs', outputs)]:
-            files[f'{cid}/IO/{gvl}.st'] = (_MARK + _vars('VAR_GLOBAL', declarations)).encode('utf-8')
-        files[f'{cid}/project.json'] = _json(dict(name=cid, controller=cid, tasks=tasks, generated=True))
-        files[f'{cid}/draft.json'] = _json(dict(generated=True, status='draft', origin='specified_policy',
-            target=target, language=language, reviewed_running_permits=list(reviewed_running_permits), compiled=False, donor_equivalence='not_established',
-            engineering_qualified=False, deployment_approved=False, instances=audit,
-            qualification_gaps=['No vendor compilation or verification', 'No physical channel/polarity mapping',
-                                'Restart inputs and fault retention require target commissioning evidence',
-                                'Fixed cyclic period substitutes for elapsed scan duration',
-                                'No donor replay or equivalence established']))
-    return dict(sorted(files.items()))
+            programs.append((program, locals_, calls))
+        yield dict(id=cid, target=target, language=language, inputs=variables, outputs=outputs,
+                   fb_types=fb_types, tasks=tasks, programs=programs, audit=audit)
 
 
 def _st_expr(expr):
