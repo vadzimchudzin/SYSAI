@@ -18,13 +18,15 @@ material takes. From it this module writes the folder of ST files `plc_project_b
 Every file made here starts with the mark `GENERATED`: it is written anew on each run and never edited by hand — what
 the generator cannot know (a special sequence, a calculation) lives in files of your own next to these, and
 `project.programs` of the specification puts your programs into the task. A file with a name of the generator but
-without the mark is never overwritten: the run stops and says so.
+without a matching saved content hash is never overwritten: the run stops and says so.
 
 The same specification always gives the same text, byte for byte."""
+import hashlib
 import json
 import math
 from collections import deque
 import os
+from pathlib import Path
 import re
 
 import plcbuild
@@ -621,48 +623,59 @@ def generate(spec_file: str, out_dir: str, card=None) -> dict:
 
     `card` — the card of the picked style (plccard.load): a kind of mechanism the style has a block of its own for
     is then not written with the general block (see _blocks). Nothing is written when it refuses."""
+    import plcintake
+
     data = plcspec.load(spec_file)
-    if any(isinstance(row, dict) and 'source_behavior' in row for row in data.get('mechanisms', [])):
-        raise GenError('Source-selected mechanism behavior requires reviewed generation; generic ST fallback is refused')
-    os.makedirs(out_dir, exist_ok=True)
-    got = render(data, _own_fbs(out_dir), card)
-    for name in got['files']:
-        path = os.path.join(out_dir, name)
-        if os.path.isfile(path):
-            with open(path, encoding='utf-8-sig') as f:
-                head = f.readline().strip()
-            if head != MARK:
-                raise GenError(f'{name} в папке {out_dir} написан не генератором: переименуйте свой файл — это имя занято '
-                               'генератором, и он его перезаписывает')
-    meta_path = os.path.join(out_dir, 'project.json')
-    if os.path.isfile(meta_path):
+    # Presence is intentional: empty/malformed stamps must not turn managed input into legacy input.
+    if ('source_ownership' in data or
+            any(isinstance(row, dict) and 'source_behavior' in row for row in data.get('mechanisms', []) or []) or
+            any(os.path.lexists(root / plcintake.STATE)
+                for path in (spec_file, out_dir)
+                for candidate in (Path(os.path.abspath(path)), Path(path).resolve())
+                for root in (candidate, *candidate.parents))):
+        raise GenError('Source-managed specifications require reviewed generation; generic ST fallback is refused')
+
+    out = Path(out_dir)
+    got = render(data, _own_fbs(out_dir) if out.is_dir() else {}, card)
+    files = {name: text.encode('utf-8') for name, text in got['files'].items()}
+    for name, value in (('project.json', got['project']), (IO_MAP, got['io_map'])):
+        files[name] = (json.dumps(value, ensure_ascii=False, indent=1) + '\n').encode('utf-8')
+
+    manifest = out / '.plcgen-manifest.json'
+    previous = {}
+    if os.path.lexists(manifest):
+        if manifest.is_symlink() or not manifest.is_file():
+            raise GenError(f'{manifest.name}: generator content manifest is not a regular file')
         try:
-            with open(meta_path, encoding='utf-8-sig') as f:
-                old = json.load(f)
-        except ValueError:
-            old = {}
-        if isinstance(old, dict) and not old.get('generated') and old.get('tasks'):
-            raise GenError('project.json в папке написан не генератором: перенесите его задачи в project.programs '
-                           'спецификации и уберите файл')
-    written, removed = [], []
-    for name in sorted(os.listdir(out_dir)):  # a file of the generator the new run does not make (FB_Pulse no longer needed)
-        if name.endswith('.st') and name not in got['files'] and name[:-3] in OWN:
-            with open(os.path.join(out_dir, name), encoding='utf-8-sig') as f:
-                if f.readline().strip() == MARK:
-                    os.remove(os.path.join(out_dir, name))
-                    removed.append(name)
-    for name, text in sorted(got['files'].items()):
-        with open(os.path.join(out_dir, name), 'w', encoding='utf-8', newline='\n') as f:
-            f.write(text)
-        written.append(name)
-    with open(meta_path, 'w', encoding='utf-8', newline='\n') as f:
-        json.dump(got['project'], f, ensure_ascii=False, indent=1)
-        f.write('\n')
-    written.append('project.json')
-    with open(os.path.join(out_dir, IO_MAP), 'w', encoding='utf-8', newline='\n') as f:
-        json.dump(got['io_map'], f, ensure_ascii=False, indent=1)  # the build puts these on the channels itself
-        f.write('\n')
-    written.append(IO_MAP)
+            envelope = json.loads(manifest.read_text(encoding='utf-8'))
+            if not isinstance(envelope, dict) or envelope.get('version') != 1 or not isinstance(envelope.get('files'), dict):
+                raise ValueError('invalid manifest envelope')
+            previous = envelope['files']
+        except (OSError, ValueError) as exc:
+            raise GenError(f'{manifest.name}: cannot verify generated contents: {exc}') from exc
+
+    def unchanged(path):
+        return (not path.is_symlink() and path.is_file() and path.name in previous and
+                hashlib.sha256(path.read_bytes()).hexdigest() == previous[path.name])
+
+    for name in files:
+        path = out / name
+        if os.path.lexists(path) and not unchanged(path):
+            raise GenError(f'{name} в папке {out_dir} написан не генератором или изменён после генерации; '
+                           'перенесите его или выберите новую папку. Файл сохранён.')
+
+    out.mkdir(parents=True, exist_ok=True)
+    removed = []
+    for name in sorted(os.listdir(out_dir)):
+        if name.endswith('.st') and name not in files and name[:-3] in OWN and unchanged(out / name):
+            (out / name).unlink()
+            removed.append(name)
+    written = sorted(got['files']) + ['project.json', IO_MAP]
+    for name in written:
+        (out / name).write_bytes(files[name])
+    manifest.write_text(json.dumps({'version': 1, 'files': {
+        name: hashlib.sha256(contents).hexdigest() for name, contents in files.items()
+    }}, sort_keys=True) + '\n', encoding='utf-8')
     return {**got['report'], 'out_dir': out_dir, 'written': written, 'removed': removed, 'io_map': got['io_map']}
 
 

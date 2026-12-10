@@ -186,7 +186,7 @@ def test_missing_explicit_protection_never_becomes_false(tmp_path):
     file, out = _write(tmp_path, spec)
     with pytest.raises(plcgen.GenError, match=r'N1: protection !ready requires a bound BOOL input'):
         plcgen.generate(str(file), str(out))
-    assert not list(out.iterdir())
+    assert not out.exists() or not list(out.iterdir())
 
 
 def test_running_cycle_combines_route_and_stop_semantics():
@@ -241,3 +241,71 @@ def test_source_bound_generation_requires_explicit_timer_and_drive_role():
     spec['expected']['signals'] -= 1
     with pytest.raises(plcgen.GenError, match='explicitly name a bound BOOL drive output'):
         plcgen.render(spec)
+
+
+@pytest.mark.parametrize('stamp', [None, {}, {'revision': 'stale'}])
+def test_generic_generation_refuses_source_ownership_without_behavior_rows(tmp_path, stamp):
+    spec = _spec()
+    spec['source_ownership'] = stamp
+    assert all('source_behavior' not in row for row in spec['mechanisms'])
+    file, out = _write(tmp_path, spec)
+    with pytest.raises(plcgen.GenError, match='require reviewed generation'):
+        plcgen.generate(str(file), str(out))
+    assert not out.exists()
+
+
+@pytest.mark.parametrize('inside', ['spec', 'output'])
+def test_generic_generation_refuses_unstamped_intake_project_paths(tmp_path, inside):
+    import plcintake
+
+    project = tmp_path / 'project'
+    state = project / plcintake.STATE
+    state.parent.mkdir(parents=True)
+    # Even unreadable/stale state identifies the managed boundary; generic must not parse and fall back.
+    state.write_text('not current intake state', encoding='utf-8')
+    file = (project if inside == 'spec' else tmp_path) / 'input.spec.json'
+    file.write_text(json.dumps(_spec()), encoding='utf-8')
+    out = (project if inside == 'output' else tmp_path) / 'output'
+    with pytest.raises(plcgen.GenError, match='require reviewed generation'):
+        plcgen.generate(str(file), str(out))
+    assert not out.exists()
+
+
+def test_generic_regeneration_preserves_edit_with_generated_header(tmp_path):
+    file, out = _write(tmp_path, _spec())
+    plcgen.generate(str(file), str(out))
+    edited = out / 'Mech.st'
+    edited.write_bytes(edited.read_bytes() + b'\n// manual review correction\n')
+    assert edited.read_text().splitlines()[0] == plcgen.MARK
+    snapshot = {path.name: path.read_bytes() for path in out.iterdir()}
+    with pytest.raises(plcgen.GenError, match='Mech.st .* изменён'):
+        plcgen.generate(str(file), str(out))
+    assert {path.name: path.read_bytes() for path in out.iterdir()} == snapshot
+
+
+def test_generic_regeneration_preserves_modified_stale_block_and_backup(tmp_path):
+    spec = _spec()
+    file, out = _write(tmp_path, spec)
+    plcgen.generate(str(file), str(out))
+    stale = out / 'FB_Pulse.st'
+    edited = stale.read_bytes() + b'\n// manual review correction\n'
+    stale.write_bytes(edited)
+    backup = out / 'Mech.st.bak'
+    backup.write_bytes(b'prior manual backup')
+    for entry in spec['types'].values():
+        entry.pop('pulse', None)
+    file.write_text(json.dumps(spec), encoding='utf-8')
+    result = plcgen.generate(str(file), str(out))
+    assert result['removed'] == []
+    assert stale.read_bytes() == edited
+    assert backup.read_bytes() == b'prior manual backup'
+
+
+def test_generic_regeneration_requires_proof_for_pre_manifest_outputs(tmp_path):
+    file, out = _write(tmp_path, _spec())
+    plcgen.generate(str(file), str(out))
+    (out / '.plcgen-manifest.json').unlink()
+    snapshot = {path.name: path.read_bytes() for path in out.iterdir()}
+    with pytest.raises(plcgen.GenError, match='изменён'):
+        plcgen.generate(str(file), str(out))
+    assert {path.name: path.read_bytes() for path in out.iterdir()} == snapshot
