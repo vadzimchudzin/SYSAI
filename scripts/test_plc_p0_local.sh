@@ -17,7 +17,10 @@ python -m pytest -q \
  tests/test_hub_seed_plc_chain.py tests/test_plc_modules_reach_build.py \
  tests/test_plc_choice_reaches_generator.py tests/test_plc_folders_reach_project.py \
  tests/test_hub_seed_plc_choice_style.py tests/test_hub_seed_plc_gen.py \
- tests/test_plc_contract_native.py
+ tests/test_plc_contract_native.py \
+ tests/test_plc_source_behavior.py tests/test_plc_reviewed_generation.py \
+ tests/test_plc_implementation_plan.py tests/test_plc_generator_local_dependencies.py \
+ tests/test_plc_behavior_mcp.py tests/test_plc_mechanism_behavior.py
 node --test \
  agents/desktop/test/plc-project-ipc.test.js \
  agents/desktop/test/controller-actions.test.js \
