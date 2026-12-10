@@ -785,6 +785,20 @@ test('behavior review starts from document evidence without an automatic variant
   const blockedItem = card.locator(`[data-review="${blocked.key}"]`);
   await blockedItem.getByText('Разрешить выбором нельзя: уточните документы и повторите разбор.').waitFor();
   assert.equal(await blockedItem.locator('select, button').count(), 0);
+  const optional = current.mechanism_ownership.behaviors.questions.find((item) => item.key === `behavior-dependencies:${q.subject}`);
+  assert.ok(optional?.choices.some((choice) => choice.id === 'none'));
+  const dependency = card.locator(`[data-review="${optional.key}"]`);
+  assert.equal(await dependency.locator('select').inputValue(), '');
+  await dependency.locator('select').selectOption('none');
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.accept()), dependency.getByRole('button', { name: 'Подтвердить выбор' }).click()]);
+  await dependency.waitFor({ state: 'detached' });
+  const declared = await read();
+  const behavior = declared.mechanism_ownership.behaviors.rows.find((row) => row.source_mechanism_id === q.subject);
+  assert.equal(behavior.dependencies.status, 'none_declared');
+  assert.equal(behavior.generation_allowed, false);
+  await card.getByText(/^Поведение механизмов · /).click();
+  await card.getByText('Инженер подтвердил отсутствие зависимостей для этого PLC.').waitFor();
+
   await page.getByTitle('К списку проектов').click();
   await page.getByText(name, { exact: true }).click();
   await card.getByText(/^Подтверждения поведения · /).click();

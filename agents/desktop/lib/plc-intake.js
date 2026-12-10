@@ -80,12 +80,11 @@ function clarifyArgs(request) {
       || (k.startsWith('signal-channel:') && /^(?:[XY][0-9]{1,4}|(?:DI|DQ|Module_[1-9][0-9]{0,3})\.[IQ][0-9]{1,4})$/.test(v))
       || (k.startsWith('signal-role:') && /^[a-z_]{1,32}$/.test(v)))));
   const behaviorQuestion = typeof k === 'string' && k.startsWith('behavior-');
-  const behaviorKind = behaviorQuestion && /^behavior-(contract|dependencies|(?:role|dependency):[a-z][a-z0-9_]{0,63}):mechanism:[a-f0-9]{24}$/.exec(k)?.[1];
-  const behaviorChoice = behaviorKind && (v === null || (typeof v === 'string' && (
-    (behaviorKind === 'contract' && /^[a-z][a-z0-9-]{0,63}:[a-z][a-z0-9-]{0,63}:[1-9][0-9]{0,8}$/.test(v))
-    || (behaviorKind === 'dependencies' && v === 'none')
-    || (behaviorKind.startsWith('role:') && /^signal:[a-f0-9]{24}$/.test(v))
-    || (behaviorKind.startsWith('dependency:') && /^mechanism:[a-f0-9]{24}$/.test(v)))));
+  // These are opaque catalog/drawing IDs, never paths or executable arguments.
+  // The local intake backend checks exact membership for this question, unit and snapshot.
+  const behaviorChoice = behaviorQuestion
+    && /^behavior-[a-z][a-z0-9-]{0,47}(?::[A-Za-z0-9_.-]{1,96}){0,3}:mechanism:[a-f0-9]{24}$/.test(k)
+    && (v === null || (typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(v)));
   const clarification = n === 2 && own(answers, 'answer') && typeof answers.question === 'string'
     && answers.question.length > 0 && answers.question.length <= 4096
     && (behaviorQuestion ? behaviorChoice : ownershipQuestion ? ownershipChoice : (answers.question.startsWith('cpu-binding:') && typeof answers.answer === 'string'
