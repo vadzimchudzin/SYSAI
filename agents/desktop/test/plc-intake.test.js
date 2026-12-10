@@ -820,6 +820,14 @@ test('behavior review starts from document evidence without an automatic variant
   assert.deepEqual(errors, []);
 });
 
+function withFixtureEnvironment(t, environment) {
+  for (const [key, value] of Object.entries(environment)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+}
+
 test('trusted style review survives reopening and retracts on its own PLC card', {
   skip: (!browserModule || !existsSync(path.resolve(kitPath, '../../tests/test_plc_implementation_plan.py'))
     || !existsSync(path.join(kitPath, 'plc-kit', 'plcbehavior_evidence.py'))) && 'Requires joined managed catalog seed and local Chromium',
@@ -830,11 +838,7 @@ test('trusted style review survives reopening and retracts on its own PLC card',
   await material(a, name, 'mixed.pdf', pdf(mixed));
   const fixture = JSON.parse(execFileSync(python, [path.join(__dirname, 'fixtures/plc-behavior.py'),
     path.resolve(kitPath, '../../tests'), project.path, a.tmp], { encoding: 'utf8' }));
-  for (const [key, value] of Object.entries(fixture.environment)) {
-    const previous = process.env[key];
-    process.env[key] = value;
-    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
-  }
+  withFixtureEnvironment(t, fixture.environment);
   const { page, errors } = await renderer(t, a);
   const read = async () => (await a.info(name)).intake;
   const first = await read();
@@ -911,5 +915,70 @@ test('trusted style review survives reopening and retracts on its own PLC card',
   const cleared = await read();
   assert.ok(find(cleared, 'behavior-style:'));
   assert.deepEqual(cleared.units.find((item) => item.id === other.id), other);
+  assert.deepEqual(errors, []);
+});
+
+test('required dependency review offers exactly the documented same-PLC target', {
+  skip: (!browserModule || !existsSync(path.resolve(kitPath, '../../tests/test_plc_source_behavior.py'))
+    || !existsSync(path.join(kitPath, 'plc-kit', 'plcbehavior_evidence.py'))) && 'Requires joined managed dependency fixture and local Chromium',
+}, async (t) => {
+  const a = await installed(t);
+  const name = 'Trusted synthetic dependency';
+  const project = await a.projects.create(name, 'plc');
+  const fixture = JSON.parse(execFileSync(python, [path.join(__dirname, 'fixtures/plc-behavior.py'),
+    path.resolve(kitPath, '../../tests'), project.path, 'dependency'], { encoding: 'utf8' }));
+  withFixtureEnvironment(t, fixture.environment);
+  const { page, errors } = await renderer(t, a);
+  const read = async () => (await a.info(name)).intake;
+  const initial = await read();
+  const other = initial.units.find((unit) => unit.id !== fixture.unit);
+  assert.ok(other);
+  const graph = (view) => view.mechanism_ownership.behaviors;
+  const key = fixture.key;
+  const target = fixture.mids['102'];
+  const q = graph(initial).questions.find((item) => item.key === key);
+  assert.deepEqual(q.choices.map((choice) => choice.id), [target]);
+  assert.ok(q.choices[0].sources.length);
+  await assert.rejects(a.clarify(name, { unit: other.id, snapshot: initial.snapshot,
+    answers: { question: key, answer: target } }));
+  await assert.rejects(a.clarify(name, { unit: fixture.unit, snapshot: initial.snapshot,
+    answers: { question: key, answer: fixture.mids['101'] } }));
+  await page.getByText(name, { exact: true }).click();
+  const card = page.locator(`[data-unit="${fixture.unit}"]`);
+  const neighbor = page.locator(`[data-unit="${other.id}"]`);
+  const open = (label, selected = card) => selected.getByText(new RegExp(`^${label} · `)).click();
+  const item = card.locator(`[data-review="${key}"]`);
+  await open('Уточнить поведение');
+  assert.deepEqual(await item.locator('option').evaluateAll((nodes) => nodes.map((node) => node.value)), ['', target]);
+  const pick = item.getByRole('button', { name: 'Подтвердить выбор' });
+  assert.ok(await pick.isDisabled());
+  await item.locator('select').selectOption(target);
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.dismiss()), pick.click()]);
+  assert.equal((await read()).snapshot, initial.snapshot);
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.accept()), pick.click()]);
+  await item.waitFor({ state: 'detached' });
+  await readyAfterWrite(page);
+  const confirmed = await read();
+  assert.equal(graph(confirmed).reviews.find((review) => review.key === key).answer, target);
+  await page.getByTitle('К списку проектов').click();
+  await page.getByText(name, { exact: true }).click();
+  await open('Поведение механизмов');
+  await open('Подтверждённые зависимости');
+  await card.locator('summary').filter({ hasText: /^Подтверждённые зависимости · 1$/ })
+    .locator('..').getByText(/Позиция 102/).waitFor();
+  await open('Подтверждения поведения', neighbor);
+  assert.equal(await neighbor.locator(`[data-review="${key}"]`).count(), 0);
+  await open('Подтверждения поведения');
+  assert.equal(await item.locator('select').inputValue(), target);
+  assert.ok(await item.getByRole('button', { name: 'Изменить подтверждение' }).isDisabled());
+  const retract = item.getByRole('button', { name: 'Снять подтверждение' });
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.dismiss()), retract.click()]);
+  assert.equal((await read()).snapshot, confirmed.snapshot);
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.accept()), retract.click()]);
+  await item.waitFor({ state: 'detached' });
+  await readyAfterWrite(page);
+  const cleared = await read();
+  assert.ok(graph(cleared).questions.some((question) => question.key === key));
+  assert.deepEqual(cleared.units.find((unit) => unit.id === other.id), other);
   assert.deepEqual(errors, []);
 });

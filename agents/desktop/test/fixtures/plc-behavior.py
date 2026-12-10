@@ -82,5 +82,22 @@ def prepare(tmp_path, operator_dir):
             'polarities': {key: binding['point']['polarity'] for key, binding in hashed_bindings.items()}}
 
 
+def prepare_dependency(tmp_path):
+    from pytest import MonkeyPatch
+    from test_plc_source_behavior import prepare_reviewed_drive_fixture
+
+    with MonkeyPatch.context() as env:
+        unit, mids, view, *_ = prepare_reviewed_drive_fixture(tmp_path, env, dependency='trusted')
+        review, = (q for q in view['mechanism_ownership']['behaviors']['reviews']
+                   if q['subject'] == mids['101'] and q['key'].startswith('behavior-dependency:'))
+        plcintake.clarify(tmp_path, unit, view['snapshot'], {'question': review['key'], 'answer': None})
+        keys = ('SYSAI_PLC_MECHANISM_PROJECT_ID', 'SYSAI_PLC_PROJECT_EVIDENCE',
+                'SYSAI_PLC_PROJECT_EVIDENCE_SHA256', 'SYSAI_PLC_MECHANISM_IMPLEMENTATION_MAP',
+                'SYSAI_PLC_MECHANISM_IMPLEMENTATION_MAP_SHA256')
+        return {'environment': {key: os.environ[key] for key in keys}, 'unit': unit, 'mids': mids,
+                'key': review['key']}
+
+
 if __name__ == '__main__':
-    print(json.dumps(prepare(Path(sys.argv[2]), Path(sys.argv[3]))))
+    print(json.dumps(prepare_dependency(Path(sys.argv[2])) if sys.argv[3] == 'dependency'
+                     else prepare(Path(sys.argv[2]), Path(sys.argv[3]))))
