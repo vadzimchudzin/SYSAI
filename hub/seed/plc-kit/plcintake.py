@@ -16,10 +16,11 @@ import unicodedata
 import hwcat
 import plcstage
 import plcownership
+import plcbehavior
 import plcunits
 
 STATE = Path('_work/drawing/plc-intake.json')
-VERSION = 5
+VERSION = 6
 
 
 class IntakeError(ValueError):
@@ -71,7 +72,7 @@ def _load(root):
         return None
     except (OSError, ValueError) as exc:
         raise IntakeError('состояние PLC intake не читается') from exc
-    if not isinstance(data, dict) or data.get('version') not in (1, 2, 3, 4, VERSION):
+    if not isinstance(data, dict) or data.get('version') not in (1, 2, 3, 4, 5, VERSION):
         raise IntakeError('неподдерживаемая версия состояния PLC intake')
     return data
 
@@ -317,6 +318,18 @@ def require_ownership_ready(project_dir, unit=None):
     _checked_ownership(project_dir, unit)
 
 
+def require_behavior_ready(project_dir, unit):
+    """Guard behavior-driven generation independently of engineering drafts."""
+    owned, ownership = _checked_ownership(project_dir, unit)
+    if not owned:
+        return
+    uid = owned[0]['id']
+    rows = [b for b in ownership.get('behaviors', {}).get('rows', []) if b['unit'] == uid]
+    mechanisms = {m['id'] for m in ownership['mechanisms'] if m['unit'] == uid}
+    if {b['source_mechanism_id'] for b in rows} != mechanisms or any(not b['generation_allowed'] for b in rows):
+        raise IntakeError('поведение механизмов PLC не квалифицировано для генерации')
+
+
 def ownership_revision(project_dir, unit=None):
     """Return the current source-owner binding for one ready unit, or None for legacy."""
     context = ownership_context(project_dir, unit)
@@ -335,8 +348,10 @@ def ownership_context(project_dir, unit=None):
     if not revision:
         raise IntakeError('нет актуальной ревизии принадлежности; повторите разбор документов')
     uid = row['id']
+    behavior_by_id = {b['source_mechanism_id']: b for b in ownership.get('behaviors', {}).get('rows', [])}
     return ({'unit': uid, 'revision': revision},
-            [m for m in ownership['mechanisms'] if m['unit'] == uid],
+            [{**m, 'behavior': behavior_by_id[m['id']]} if m['id'] in behavior_by_id else m
+             for m in ownership['mechanisms'] if m['unit'] == uid],
             [s for s in ownership['signals'] if s['unit'] == uid and not s['explicit_reserve']])
 
 
@@ -351,6 +366,14 @@ def _plan(dig, manifest, base, pipeline, answers=None, picks=None, ownership_ans
     questions = list(found['questions'])
     ownership = plcownership.project(dig['files'], rows, ownership_answers)
     questions.extend(ownership['questions'])
+    prior_behaviors = {b['source_mechanism_id']: b for b in
+                       (base or {}).get('mechanism_ownership', {}).get('behaviors', {}).get('rows', [])}
+    behavior = plcbehavior.project(ownership, rows, ownership_answers, prior_behaviors, picks=picks)
+    ownership['behaviors'] = behavior
+    # Discard invalidated selections so they cannot silently reappear on a later edit.
+    reviewed = {q['key'] for q in behavior['reviews']}
+    ownership_answers = {k: v for k, v in ownership_answers.items()
+                         if not k.startswith('behavior-') or k in reviewed}
     previous = {r['id']: r for r in (base or {}).get('units', [])}
     for row in rows:
         uid = row['id']
@@ -360,7 +383,7 @@ def _plan(dig, manifest, base, pipeline, answers=None, picks=None, ownership_ans
         mechanisms = [m for m in ownership['mechanisms'] if m['unit'] == uid]
         pick = picks.get(uid, {})
         fingerprint = _token([manifest, row['evidence']['controller'], row['controller'], pick.get('ownership'),
-                              inputs, mechanisms, [q['key'] for q in local]])
+                              inputs, mechanisms, [b for b in behavior['rows'] if b['unit'] == uid], [q['key'] for q in local]])
         prior = previous.get(uid, {}).get('evidence', {}).get('mechanism_ownership', {})
         # Chain real changes so an old specification cannot become current again after reverting an edit.
         ownership_revision = (prior['revision'] if prior.get('fingerprint') == fingerprint else
@@ -393,9 +416,14 @@ def _plan(dig, manifest, base, pipeline, answers=None, picks=None, ownership_ans
             questions.append({'key': 'ide', 'unit': card['id'], 'question': 'подтвердите среду разработки PLC'})
         if card.get('languages') and not card.get('language'):
             questions.append({'key': 'language', 'unit': card['id'], 'question': 'выберите язык PLC'})
+        behaviors = [b for b in behavior['rows'] if b['unit'] == card['id']]
+        card['behavior_status'] = ('not_applicable' if not behaviors else
+                                   'blocked' if any(b['status'] == 'blocked' for b in behaviors) else
+                                   'needs_clarification' if any(q['unit'] == card['id'] for q in behavior['questions']) else
+                                   'unverified')
         card['status'] = 'needs_clarification' if (card.get('intake_questions') or card.get('problems') or
                                                     not card.get('language') or not card['ide']) else 'ready'
-    snapshot = _token({'revision': revision, 'picks': picks, 'units': cards, 'questions': questions})
+    snapshot = _token({'revision': revision, 'picks': picks, 'units': cards, 'questions': questions, 'behavior': behavior})
     return {'version': VERSION, 'snapshot': snapshot, 'manifest': manifest, 'digest': dig,
             'status': 'ready' if cards and not questions and not problems else 'needs_clarification',
             'questions': questions, 'problems': problems, 'units': cards, 'ids': ids,
@@ -450,11 +478,17 @@ def start(project_dir, *, prepared=False):
         if manifest != _manifest(root) or any(manifest.get(f['file']) != f['sha256'] for f in dig['files']):
             raise IntakeError('документы меняются во время чтения; запустите снова')
         pipe = plcstage.checked(str(root))
-        same = before and before['version'] in (3, 4, VERSION) and before['manifest'] == manifest
+        same = before and before['version'] in (3, 4, 5, VERSION) and before['manifest'] == manifest
         same_evidence = same and before.get('digest') == dig
         state = _plan(dig, manifest, before, pipe['facts'], before['answers'] if same else {}, before['picks'] if same else {}, before.get('ownership_answers', {}) if same_evidence else {})
         _publish(root, pipe, state)
         return _project(state)
+
+
+def _review_items(ownership):
+    behavior = ownership.get('behaviors', {})
+    return (*ownership['questions'], *ownership['reviews'],
+            *behavior.get('questions', []), *behavior.get('reviews', []))
 
 
 def clarify(project_dir, unit, snapshot, answers):
@@ -511,10 +545,9 @@ def clarify(project_dir, unit, snapshot, answers):
             provenance = {'kind': 'engineer_confirmation', 'unit': card['id'],
                           'basis': card['evidence']['controller'], **mapping}
             picks[card['id']] = {**picks.get(card['id'], {}), 'ownership': provenance}
-        elif any(q['key'] == answers['question'] for q in (*before['mechanism_ownership']['questions'],
-                                                            *before['mechanism_ownership']['reviews'])):
+        elif any(q['key'] == answers['question'] for q in _review_items(before['mechanism_ownership'])):
             current = before['mechanism_ownership']
-            q = next(q for q in (*current['questions'], *current['reviews']) if q['key'] == answers['question'])
+            q = next(q for q in _review_items(current) if q['key'] == answers['question'])
             if q['unit'] != card['id']:
                 raise IntakeError('этот вопрос относится к другому PLC')
             answer = answers['answer']
@@ -574,9 +607,18 @@ def clarify(project_dir, unit, snapshot, answers):
                     picks[card['id']] = {'ownership': prior['ownership']}
         pipe = plcstage.checked(str(root))
         state = _plan(before['digest'], before['manifest'], before, pipe['facts'], clarifications, picks, ownership_answers)
-        old_conflicts = {q['key'] for q in before['mechanism_ownership']['questions'] if 'conflict:' in q['key']}
+        changed_question = answers.get('question', '')
+        if changed_question.startswith('behavior-') and answers.get('answer') is not None:
+            reviews = {q['key']: q['answer'] for q in state['mechanism_ownership']['behaviors']['reviews']}
+            previous_reviews = {q['key']: q['answer'] for q in before['mechanism_ownership']['behaviors']['reviews']}
+            if reviews.get(changed_question) != answers['answer'] or (changed_question.startswith('behavior-role:') and any(
+                k != changed_question and k.startswith('behavior-role:') and reviews.get(k) != v
+                for k, v in previous_reviews.items()
+            )):
+                raise IntakeError('выбор поведения устарел или конфликтует с ранее выбранной ролью')
+        old_conflicts = {q['key'] for q in _review_items(before['mechanism_ownership']) if 'conflict:' in q['key']}
         if ownership_answers != before.get('ownership_answers', {}) and any(
-            'conflict:' in q['key'] and q['key'] not in old_conflicts for q in state['mechanism_ownership']['questions']
+            'conflict:' in q['key'] and q['key'] not in old_conflicts for q in _review_items(state['mechanism_ownership'])
         ):
             raise IntakeError('привязка конфликтует с другим сигналом или PLC')
         _publish(root, pipe, state)

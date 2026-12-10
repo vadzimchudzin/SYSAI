@@ -231,6 +231,16 @@ def require_source_ownership(project_dir, unit, spec):
     _require_source_rows(spec, mechanisms, signals)
 
 
+def require_source_behavior(project_dir, unit, spec):
+    """Generation gate for the behavior-driven path; draft checks remain separate."""
+    require_source_ownership(project_dir, unit, spec)
+    import plcintake
+    try:
+        plcintake.require_behavior_ready(project_dir, unit)
+    except plcintake.IntakeError as exc:
+        raise SpecError(str(exc)) from exc
+
+
 def _require_source_rows(spec, mechanisms, signals):
     source_mechanisms = {m['id']: m for m in mechanisms}
     source_signals = {s['id']: s for s in signals}
@@ -260,6 +270,11 @@ def _require_source_rows(spec, mechanisms, signals):
         mid = row.get('source_mechanism_id')
         if not isinstance(mid, str) or mid not in source_mechanisms or mid in used_mechanisms:
             raise SpecError(f'{row.get("id")}: механизм отсутствует в подтверждённых источниках PLC или повторяется')
+        behavior = source_mechanisms[mid].get('behavior') or {}
+        declaration = {k: behavior[k] for k in ('selection', 'bindings', 'dependencies', 'style')} if behavior.get('selection') else None
+        if declaration or 'source_behavior' in row:
+            if not declaration or row.get('source_behavior') != declaration:
+                raise SpecError(f'{row.get("id")}: source_behavior не соответствует подтверждённому выбору')
         used_mechanisms.add(mid)
         maps = row.get('source_signals') or {}
         if not isinstance(maps, dict) or set(maps) - {'in', 'out'}:
