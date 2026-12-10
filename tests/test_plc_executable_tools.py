@@ -233,7 +233,7 @@ def test_hub_packages_reviewed_me_ld_as_an_atomic_runtime(tmp_path, monkeypatch)
                 path = installed / package / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(content)
-        project = dict(controllers=[dict(_controller('Cabinet', _instance('Belt')), language='LD')])
+        project = dict(controllers=[dict(_controller('Cabinet', _instance('Belt'), _instance('Lift', True)), language='LD')])
         result = subprocess.run([sys.executable, '-E', '-c', """
 import json
 import sys
@@ -246,8 +246,16 @@ assert Path(meldtyped.__file__).resolve().parent == Path.cwd()
 project = json.load(sys.stdin)
 contract = project['controllers'][0]['tasks'][0]['instances'][0]['contract']
 assert plcreviewedmeld.validate_policy(contract) is None
-files = plcreviewedmeld.render(project)
-assert meldtyped.MARKER.encode() in files['Cabinet/Programs/Main.st']
+files = plcreviewedmeld.render(project, reviewed_running_permits=[('Belt', 'Lift', 'enable')])
+source = files['Cabinet/Programs/Main.st'].decode()
+networks = meldtyped.loads(source.split('{LD}', 1)[1].split('{/LD}', 1)[0])
+sample, producer, consumer = networks
+assert sample['coils'][0]['var'] == 'RunFb_Lift'
+producer, consumer = producer['call'][1], consumer['call'][1]
+assert [producer['instance'], consumer['instance']] == ['Lift', 'Belt']
+assert producer['inputs'][producer['pins'].index('Feedback')] == ('var', 'RunFb_Lift')
+permit = consumer['inputs'][consumer['pins'].index('Permitted')]
+assert 'Lift.DriveCommand' in repr(permit) and 'RunFb_Lift' in repr(permit)
 assert json.loads(files['Cabinet/draft.json'])['compiled'] is False
 """], cwd=installed / 'plc-kit', input=json.dumps(project), text=True, capture_output=True, timeout=15)
         assert result.returncode == 0, result.stderr
