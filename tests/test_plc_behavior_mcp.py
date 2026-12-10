@@ -43,26 +43,12 @@ def test_behavior_review_keeps_unit_snapshot_and_source_identity(tmp_path):
     assert respond(withdrawn, first, choice).get('isError')
 
 
-@pytest.mark.parametrize('with_running_permit', [False, True])
-def test_prepared_review_generates_offline_st_in_fresh_mcp(tmp_path, monkeypatch, with_running_permit):
-    import hashlib
+def _installed_plc(tmp_path, project):
     import json
-    from pathlib import Path
-
     import subprocess
     import sys
 
     from app.net import hub, hub_bundles
-    from test_plc_intake_backend import plcintake, _mixed, _source
-    from test_plc_mechanism_ownership import _row
-    from test_plc_implementation_plan import instance, map_project, digest, running_permit
-
-    def pinned(name, value):
-        blob = json.dumps(value).encode()
-        path = tmp_path / (name + '.json')
-        path.write_bytes(blob)
-        monkeypatch.setenv(name, str(path))
-        monkeypatch.setenv(name + '_SHA256', hashlib.sha256(blob).hexdigest())
 
     # Extract both Hub release bundle payloads into their sibling layout;
     # subprocesses must not resolve either module from the source checkout.
@@ -91,7 +77,29 @@ def test_prepared_review_generates_offline_st_in_fresh_mcp(tmp_path, monkeypatch
     assert 'plc_generate' in {row['name'] for row in rpc('tools/list', {})['tools']}
 
     def tool(name, **args):
-        return rpc('tools/call', {'name': name, 'arguments': {'project_dir': str(tmp_path), **args}})
+        return rpc('tools/call', {'name': name, 'arguments': {'project_dir': str(project), **args}})
+
+    return tool
+
+
+@pytest.mark.parametrize('with_running_permit', [False, True])
+def test_prepared_review_generates_offline_st_in_fresh_mcp(tmp_path, monkeypatch, with_running_permit):
+    import hashlib
+    import json
+    from pathlib import Path
+
+    from test_plc_intake_backend import plcintake, _mixed, _source
+    from test_plc_mechanism_ownership import _row
+    from test_plc_implementation_plan import instance, map_project, digest, running_permit
+
+    def pinned(name, value):
+        blob = json.dumps(value).encode()
+        path = tmp_path / (name + '.json')
+        path.write_bytes(blob)
+        monkeypatch.setenv(name, str(path))
+        monkeypatch.setenv(name + '_SHA256', hashlib.sha256(blob).hexdigest())
+
+    tool = _installed_plc(tmp_path, tmp_path)
 
     # Synthetic parser output, not persisted reviews or a fake resolver. The
     # source manifest, opaque IDs, review state and specs use production code.
@@ -244,7 +252,12 @@ def test_prepared_review_generates_offline_st_in_fresh_mcp(tmp_path, monkeypatch
         assert rendered.index(producer + '(') < rendered.index(consumer + '(')
         assert f'{producer}.DriveCommand AND RunFb_{producer}' in rendered
         from plcgen import plcspec
-        request = plcspec.source_behavior_request(tmp_path, unit, json.loads(original))
+        request = plcspec.source_behavior_request(tmp_path, unit, json.loads(original),
+                                                  dependency_adapter='running_permit_v1')
+        assert request['dependency_adapter'] == 'running_permit_v1'
+        qualified = plcspec.require_source_behavior(tmp_path, unit, json.loads(original),
+                                                    dependency_adapter=request['dependency_adapter'])
+        assert qualified['dependency_graph']['edges'] == result['running_permits']
         assert result['plan_sha256'] == digest(request['plan'])
         assert result['targets_sha256'] == digest({target['controller']: target for target in request['targets']})
     assert path.read_bytes() == original
@@ -268,3 +281,27 @@ def test_prepared_review_generates_offline_st_in_fresh_mcp(tmp_path, monkeypatch
     output = tmp_path / 'changed-source'
     assert _ok(tool('plc_intake_read'))['status'] == 'stale'
     assert generate().get('isError') and not output.exists()
+
+
+def test_installed_generation_rejects_unapproved_running_permit(tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+
+    from test_plc_source_behavior import prepare_reviewed_drive_fixture
+
+    project = tmp_path / 'project'
+    project.mkdir()
+    tool = _installed_plc(tmp_path, project)
+    unit, mids, _, authored, *_ = prepare_reviewed_drive_fixture(project, monkeypatch, dependency='unverified')
+    path = Path(_ok(tool('plc_spec_new', unit=unit))['file'])
+    data = json.loads(path.read_bytes())
+    data['mechanisms'] = authored['mechanisms']
+    original = json.dumps(data).encode()
+    path.write_bytes(original)
+    schedule = dict(tasks=[dict(name='Cyclic', program='DriveScan', period_ms=25, priority=10)],
+                    instances={mid: dict(task='Cyclic', fb_type=f'Drive{position}', mode='DriveMode', restart='DriveRestart')
+                               for position, mid in mids.items()})
+    output = project / 'blocked'
+    response = tool('plc_generate', unit=unit, schedule=schedule, out_dir=str(output))
+    assert response.get('isError') and 'не квалифицировано' in response['content'][0]['text'], response
+    assert not output.exists() and path.read_bytes() == original

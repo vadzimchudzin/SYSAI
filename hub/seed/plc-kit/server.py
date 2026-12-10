@@ -1475,7 +1475,8 @@ def _call(name, args):
                     raise plcgen.GenError("Для проверенной генерации явно укажите исходные project_dir и unit.")
                 if any(key in args for key in ("style", "style_source", "style_folder")):
                     raise plcgen.GenError("Подтвердите стиль в карточке механизма, а не параметром генерации.")
-                plcspec.require_source_behavior(base, unit, spec_data)
+                # Only the managed generation route opts into the exact reviewed running adapter.
+                plcspec.require_source_behavior(base, unit, spec_data, dependency_adapter="running_permit_v1")
                 if not isinstance(args.get("schedule"), dict):
                     raise plcgen.GenError("Для проверенной генерации требуется явное расписание schedule.")
                 rep = plcgen.generate_reviewed(spec_file, out_dir, project_dir=base,
