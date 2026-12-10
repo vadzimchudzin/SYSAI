@@ -7,10 +7,13 @@ import sys
 from contracts import Catalog, SCHEMAS as CONTRACT_SCHEMAS
 from family_library import SCHEMAS as FAMILY_SCHEMAS
 
-SCHEMAS = {**CONTRACT_SCHEMAS, **FAMILY_SCHEMAS}
+from implementation_plan import REQUEST as IMPLEMENTATION_REQUEST
+
+SCHEMAS = {**CONTRACT_SCHEMAS, **FAMILY_SCHEMAS, 'implementation_plan': IMPLEMENTATION_REQUEST}
 
 PREFIX = 'plc_mechanism_'
 DESCRIPTIONS = {
+    'implementation_plan': 'Resolve an exact reviewed style as a local draft candidate, without authorization to deploy.',
     'family_list': 'List observed family style variants without selecting one.',
     'style_detail': 'Read an exact source-observed style revision.',
     'style_review': 'Compare exact style constraints without engineering approval.',
@@ -69,6 +72,8 @@ def main():
     parser.add_argument('--behavior-evidence', type=Path, help='Operator-provisioned pinned behavior observation')
     parser.add_argument('--deep-evidence-registry', type=Path, help='Operator registry pinning private project evidence')
     parser.add_argument('--family-library', type=Path, help='Operator-provisioned family synthesis')
+    parser.add_argument('--implementation-registry', type=Path, help='Trusted local implementation registry')
+    parser.add_argument('--implementation-registry-sha256', help='Expected raw-byte SHA-256 of the trusted registry')
     options = parser.parse_args()
     try:
         sources = json.loads(options.source_map.read_text(encoding='utf-8')) if options.source_map else {}
@@ -77,7 +82,9 @@ def main():
             raise ValueError('Expected a source ID to absolute artifact path mapping')
         catalog = Catalog(source_files=sources, inventory=options.inventory, scheme_trace=options.scheme_trace,
                           behavior_evidence=options.behavior_evidence,
-                          deep_evidence_registry=options.deep_evidence_registry, family_library=options.family_library)
+                          deep_evidence_registry=options.deep_evidence_registry, family_library=options.family_library,
+                          implementation_registry=options.implementation_registry,
+                          implementation_registry_sha256=options.implementation_registry_sha256)
     except (OSError, ValueError) as exc:
         parser.exit(2, f'Cannot load mechanism catalog: {exc}\n')
     for line in sys.stdin:

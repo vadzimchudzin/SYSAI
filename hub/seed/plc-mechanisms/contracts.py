@@ -138,7 +138,8 @@ def feature_diff(contract, requested):
 
 class Catalog:
     def __init__(self, contracts=None, *, source_files=None, inventory=None, scheme_trace=None, behavior_evidence=None,
-                 deep_evidence_registry=None, family_library=None):
+                 deep_evidence_registry=None, family_library=None, implementation_registry=None,
+                 implementation_registry_sha256=None):
         """source_files: trusted operator mapping from inventory source ID to local immutable artifact path."""
         if contracts is None:
             bundle = json.loads((HERE / 'catalog.json').read_text(encoding='utf-8'))
@@ -198,6 +199,11 @@ class Catalog:
                 raise ValueError('duplicate contract revision')
             self._contracts[key(contract)] = contract
 
+        self._implementations = None
+        if implementation_registry is not None or implementation_registry_sha256 is not None:
+            from implementation_plan import ImplementationRegistry
+            self._implementations = ImplementationRegistry(implementation_registry, implementation_registry_sha256)
+
         self._families = None
         if family_library is not None:
             from family_library import FamilyLibrary
@@ -210,6 +216,10 @@ class Catalog:
         return deepcopy(observed)
 
     def call(self, operation, args):
+        if operation == 'implementation_plan':
+            from implementation_plan import ImplementationRegistry, REQUEST
+            validate(args, REQUEST)
+            return (self._implementations or ImplementationRegistry()).resolve(args['plan'], args['targets'])
         if operation not in SCHEMAS:
             from family_library import FamilyLibrary, SCHEMAS as family_schemas
             validate(args, family_schemas[operation])

@@ -5,7 +5,7 @@ description: Read-only PLC mechanism contracts with exact variant and revision s
 version: 1.0.0
 run: python server.py
 platform: any
-tools: plc_mechanism_search, plc_mechanism_detail, plc_mechanism_review, plc_mechanism_applicability, plc_mechanism_observation, plc_mechanism_family_list, plc_mechanism_style_detail, plc_mechanism_style_review
+tools: plc_mechanism_search, plc_mechanism_detail, plc_mechanism_review, plc_mechanism_applicability, plc_mechanism_observation, plc_mechanism_family_list, plc_mechanism_style_detail, plc_mechanism_style_review, plc_mechanism_implementation_plan
 requires: python>=3.11
 ---
 # PLC mechanism style library
@@ -185,3 +185,22 @@ Use `plc_mechanism_family_list {}` to list exact keys and
 `plc_mechanism_style_review` adds `environment,language,features,signals`.
 Contradictions block; unknowns and gaps remain questions. A matching input
 cannot establish engineering qualification, and no style authorizes generation.
+
+## Exact reviewed implementation plan
+
+`plc_mechanism_implementation_plan` accepts `{plan, targets}`. `plan` is the
+project binding plan v1 from `plc_mechanism_plan_review`; `targets` gives one
+exact `{controller, environment, language}` per controller. The tool returns
+an all-or-nothing offline `draft_candidate` or `blocked` with structured
+issues. An observation, a matching family name, or a caller assertion never
+qualifies a donor. No default approved registry ships with the tool.
+
+The local operator may provision a confidential project implementation
+registry with **both** `--implementation-registry /absolute/path` and
+`--implementation-registry-sha256 <trusted raw-byte digest>`. Never accept
+those values as request arguments. Keep the evidence and registry outside Git
+and share the same trust root across review and generation. To consume the
+plan and provision the registry, see `implementation_plan.py` and the
+`plc-mechanism-engineering` skill's implementation reference. The existing
+policy supports Machine Expert ST offline drafts only. No dependency execution,
+compiler, physical wiring, hardware safety, or donor equivalence is verified.

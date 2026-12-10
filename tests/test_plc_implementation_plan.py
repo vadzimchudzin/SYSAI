@@ -1,0 +1,248 @@
+"""Synthetic policy and wiring fixtures only; never donor or deployment evidence."""
+from copy import deepcopy
+from hashlib import sha256
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SEED = ROOT / 'hub' / 'seed' / 'plc-mechanisms'
+sys.path.insert(0, str(SEED))
+from contracts import Catalog
+from executable_contracts import run_trace
+from implementation_plan import ImplementationRegistry
+sys.path.remove(str(SEED))
+
+
+def digest(value):
+    return sha256(json.dumps(value, ensure_ascii=True, sort_keys=True,
+                             separators=(',', ':'), allow_nan=False).encode('ascii')).hexdigest()
+
+
+def policy(family='conveyor', feedback=False):
+    return dict(schema_version='1.0.0', contract_id='test-only', revision=7, family=family,
+                profile='single_drive_feedback' if feedback else 'single_drive',
+                origin=dict(kind='specified_policy', style=None, evidence=[], gaps=[]),
+                signals=dict(stops=['head', 'tail'], permits=['healthy'], faults=['overload']),
+                policy=dict(authority='selected_start_all_stop', startup='fresh_edge_after_ready', stop='immediate',
+                            fault='latch_until_reset', reset='clear_only_when_inactive',
+                            permit_loss='drop_and_require_fresh_edge', mode_change='drop_and_require_fresh_edge',
+                            warm_fault='retain', cold_fault='clear', run_retention='never', start_delay_ms=75,
+                            feedback_timeout_ms=125 if feedback else None))
+
+
+def instance(iid='C1', cid='PLC1', family='conveyor', variant='dual-local-stop', offset=0, feedback=False):
+    scope = dict(line=f'line-{cid}', cabinet=f'cabinet-{cid}', controller=cid)
+    pins = ['ManualStart', 'AutoStart', 'Reset', 'stops.head', 'stops.tail', 'permits.healthy', 'faults.overload']
+    if feedback:
+        pins.append('Feedback')
+    pins += ['DriveCommand', 'FaultLatched']
+    ports, signals, points, bindings = [], [], [], []
+    for i, pin in enumerate(pins):
+        output = pin in ('DriveCommand', 'FaultLatched')
+        polarity = 'low' if pin in ('stops.head', 'permits.healthy') else 'high'
+        role, pid = f'role-{pin}', f'p-{iid}-{i}'
+        desc = dict(direction='output' if output else 'input', plc_type='BOOL', polarity=polarity)
+        port = dict(pin=pin, role=role)
+        if not output:
+            port['assertion'] = 'inactive' if pin == 'permits.healthy' else 'active'
+        ports.append(port)
+        signals.append(dict(id=role, **desc))
+        points.append(dict(id=pid, controller=cid, address=f"%{'Q' if output else 'I'}X{offset+i}.0", **desc))
+        bindings.append(dict(role=role, point=pid, access='write' if output else 'read'))
+    controller_target = dict(environment='Machine Expert', language='ST')
+    style = dict(family=family, variant=f'{variant}-style', revision=3, **controller_target,
+                 features=[dict(id='configuration', value=variant)], signals=signals)
+    contract_pin = dict(family=family, variant=variant, revision=2)
+    inst = dict(id=iid, controller=cid, contract=contract_pin, style=style, bindings=bindings)
+    pinned = {b['role']: dict(binding=b, point=p) for b, p in zip(bindings, points)}
+    record = dict(project_id='test-project', instance=iid, **scope, style=style, contract_pin=contract_pin,
+                  review_reference='synthetic-test-only', evidence_sha256=sha256(b'test only').hexdigest(),
+                  bindings_sha256=digest(pinned), executable=policy('bucket-elevator' if family == 'noria' else family,
+                                                                    feedback),
+                  ports=ports, dependencies=[])
+    return deepcopy((scope, dict(controller=cid, **controller_target), points, inst, record))
+
+
+def plan_for(*fixtures):
+    scope, targets, points, instances, records = zip(*fixtures)
+    return dict(schema_version=1, project_id='test-project',
+                controllers=list({r['controller']: r for r in scope}.values()),
+                points=[p for block in points for p in block], instances=list(instances),
+                dependencies=[], resources=[], links=[]), list({r['controller']: r for r in targets}.values()), list(records)
+
+
+def persist(tmp_path, records):
+    path = tmp_path / 'synthetic-registry.json'
+    blob = json.dumps(dict(schema_version=1, records=records)).encode()
+    path.write_bytes(blob)
+    return path, sha256(blob).hexdigest()
+
+
+def codes(result):
+    assert result['status'] == 'blocked'
+    assert result['instances'] == []
+    assert result['generation_allowed'] is False
+    return {i['code'] for i in result['issues']}
+
+
+def test_exact_two_controller_selection_and_immutable_policy(tmp_path):
+    plc1 = instance()
+    plc2 = instance(iid='N1', cid='PLC2', family='noria', variant='ordinary', feedback=True)
+    plan, targets, records = plan_for(plc1, plc2)
+    path, pin = persist(tmp_path, records)
+    catalog = Catalog(implementation_registry=path, implementation_registry_sha256=pin)
+    args = dict(plan=plan, targets=targets)
+    resolved = catalog.call('implementation_plan', args)
+    assert resolved['registry_sha256'] == pin
+    assert resolved['plan_sha256'] == digest(plan)
+    assert resolved['status'] == 'draft_candidate'
+    assert resolved['generation_allowed'] is False
+    assert resolved['donor_equivalence'] == 'not_established'
+    conv, noria = resolved['instances']
+    assert conv['inputs']['stops'] == dict(head={'role': 'role-stops.head'}, tail={'role': 'role-stops.tail'})
+    assert conv['source_semantics']['p-C1-3'] == dict(kind='electrical_level', active_when='active_low')
+    assert dict(instance='C1', role='role-permits.healthy', assertion='inactive') in conv['binding_semantics']
+    assert noria['style']['variant'] == 'ordinary-style'
+    assert noria['scope']['controller'] == 'PLC2'
+    assert noria['contract']['family'] == 'bucket-elevator'
+    assert noria['contract']['policy']['start_delay_ms'] == 75
+    assert noria['contract']['policy']['feedback_timeout_ms'] == 125
+    assert noria['inputs']['Feedback'] == {'role': 'role-Feedback'}
+    noria['contract']['policy']['start_delay_ms'] = 0
+    assert catalog.call('implementation_plan', args)['instances'][1]['contract']['policy']['start_delay_ms'] == 75
+
+
+@pytest.mark.parametrize(('mutation', 'code'), [
+    (lambda p, t: p['instances'][0].pop('style'), 'unresolved_style'),
+    (lambda p, t: p['instances'][0]['style'].update(variant='z-style'), 'implementation_unresolved'),
+    (lambda p, t: p['instances'][0]['contract'].update(variant='z'), 'implementation_unresolved'),
+    (lambda p, t: p['instances'][0]['style'].update(revision=4), 'implementation_unresolved'),
+    (lambda p, t: p['instances'][0]['contract'].update(revision=4), 'implementation_unresolved'),
+    (lambda p, t: p['instances'][0]['style']['features'][0].update(value='unknown'), 'style_feature_mismatch'),
+    (lambda p, t: p['instances'][0].update(features=[{'id': 'configuration', 'value': 'z'}]), 'style_feature_mismatch'),
+    (lambda p, t: p['controllers'][0].update(cabinet='another'), 'implementation_unresolved'),
+    (lambda p, t: p.update(project_id='other-project'), 'implementation_unresolved'),
+    (lambda p, t: p['points'][0].update(address='%IX99.0'), 'binding_revision_mismatch'),
+    (lambda p, t: p['points'][0].update(polarity='unknown'), 'role_type_or_polarity_mismatch'),
+    (lambda p, t: p['points'][0].update(plc_type='REAL'), 'role_type_or_polarity_mismatch'),
+    (lambda p, t: p['instances'][0]['bindings'].pop(3), 'style_roles_mismatch'),
+    (lambda p, t: p['instances'][0]['bindings'][0].update(point=p['points'][1]['id']), 'aliased_role_point'),
+    (lambda p, t: p['points'][0].update(controller='plc1'), 'unresolved_local_role'),
+    (lambda p, t: t[0].update(environment='Haiwell Happy'), 'unsupported_language'),
+    (lambda p, t: t[0].update(language='LD'), 'unsupported_target_adapter'),
+    (lambda p, t: t[0].update(environment='Haiwell Happy', language='LD'), 'unsupported_target_adapter'),
+    (lambda p, t: t[0].update(controller='plc1'), 'target_scope'),
+])
+def test_mismatches_never_resolve_to_another_style(tmp_path, mutation, code):
+    plan, targets, records = plan_for(instance(family='noria', variant='ordinary'))
+    registry = ImplementationRegistry(*persist(tmp_path, records))
+    mutation(plan, targets)
+    assert code in codes(registry.resolve(plan, targets))
+
+
+def dependency(source, target):
+    return dict(source=source, target=target, requirement='downstream', kind='route', relationship='confirmed-running')
+
+
+def require(target):
+    return dict(id='downstream', kind='route', relationship='confirmed-running',
+                target_contract=target['contract_pin'], target_instance=target['instance'])
+
+
+def test_dependency_endpoints_exact_and_supported_execution_is_separate(tmp_path):
+    plan, targets, records = plan_for(instance(), instance(iid='C2', offset=16), instance(iid='C3', cid='PLC2'))
+    records[0]['dependencies'] = [require(records[1])]
+    registry = ImplementationRegistry(*persist(tmp_path, records))
+    assert 'missing_dependency' in codes(registry.resolve(plan, targets))
+    plan['dependencies'] = [dependency('C1', 'C2')]
+    assert codes(registry.resolve(plan, targets)) == {'dependency_execution_unsupported'}
+    plan['dependencies'] = [dependency('C1', 'C3')]
+    found = codes(registry.resolve(plan, targets))
+    assert {'nonlocal_dependency', 'dependency_mismatch'} <= found
+    plan['dependencies'] = [dependency('C1', 'c2'), dependency('C1', 'C2')]
+    found = codes(registry.resolve(plan, targets))
+    assert {'invalid_dependency_endpoint', 'duplicate_dependency'} <= found
+    records[1]['dependencies'] = [require(records[0])]
+    cyclic_registry = ImplementationRegistry(*persist(tmp_path, records))
+    plan['dependencies'] = [dependency('C1', 'C2'), dependency('C2', 'C1')]
+    assert {'route_cycle', 'dependency_execution_unsupported'} == codes(cyclic_registry.resolve(plan, targets))
+
+
+def test_registry_integrity_and_no_implicit_approval(tmp_path):
+    plan, targets, records = plan_for(instance())
+    assert 'implementation_registry_unavailable' in codes(ImplementationRegistry().resolve(plan, targets))
+    path, pin = persist(tmp_path, records)
+    with pytest.raises(ValueError, match='absolute path and SHA-256'):
+        ImplementationRegistry(path)
+    path.write_bytes(path.read_bytes() + b'\n')
+    with pytest.raises(ValueError, match='SHA-256 mismatch'):
+        ImplementationRegistry(path, pin)
+    records[0]['executable']['origin']['kind'] = 'donor_candidate'
+    with pytest.raises(ValueError, match='not a donor candidate'):
+        ImplementationRegistry(*persist(tmp_path, records))
+
+
+@pytest.mark.parametrize('mutation', [
+    lambda r: r['ports'].pop(3),
+    lambda r: r['ports'][0].pop('assertion'),
+    lambda r: r['ports'][1].update(role=r['ports'][0]['role']),
+    lambda r: r['executable']['policy'].update(feedback_timeout_ms=0),
+    lambda r: r['executable']['policy'].update(start_delay_ms=None),
+    lambda r: r['executable']['policy'].update(reset='unknown'),
+])
+def test_no_partial_or_unresolved_runtime_contract(tmp_path, mutation):
+    _, _, records = plan_for(instance())
+    mutation(records[0])
+    with pytest.raises(ValueError):
+        ImplementationRegistry(*persist(tmp_path, records))
+
+
+def test_stdio_resolves_only_operator_registry(tmp_path):
+    plan, targets, records = plan_for(instance())
+    path, pin = persist(tmp_path, records)
+
+    def rpc(i, **arguments):
+        return dict(jsonrpc='2.0', id=i, method='tools/call',
+                    params=dict(name='plc_mechanism_implementation_plan', arguments=dict(plan=plan, targets=targets) | arguments))
+
+    proc = subprocess.run([sys.executable, str(SEED / 'server.py'), '--implementation-registry', str(path),
+                           '--implementation-registry-sha256', pin], text=True, check=True, capture_output=True,
+                          input='\n'.join(json.dumps(r) for r in (rpc(1), rpc(2, registry=str(path)))))
+    accepted, refused = [json.loads(line)['result'] for line in proc.stdout.splitlines()]
+    assert accepted['structuredContent']['status'] == 'draft_candidate'
+    assert refused['isError']
+
+
+def test_resolved_policy_runs_protection_delay_reset_and_fresh_start(tmp_path):
+    plan, targets, records = plan_for(instance(family='noria', variant='ordinary', feedback=True))
+    result = ImplementationRegistry(*persist(tmp_path, records)).resolve(plan, targets)
+    selected = result['instances'][0]
+
+    def scan(**overrides):
+        return dict(duration_ms=25, restart='none', mode='manual', manual_start=False, auto_start=False,
+                    reset=False, feedback=False, stops=dict(head=False, tail=False), permits=dict(healthy=True),
+                    faults=dict(overload=False)) | overrides
+
+    trace = run_trace(selected['contract'], [
+        scan(restart='cold'), scan(manual_start=True), scan(duration_ms=74), scan(duration_ms=1),
+        scan(duration_ms=125, reset=True), scan(reset=True), scan(),
+        scan(reset=True, faults={'overload': True}), scan(), scan(reset=True),
+        scan(manual_start=True), scan(), scan(manual_start=True),
+        scan(duration_ms=75, stops={'head': False, 'tail': True}),
+    ])
+    assert trace['validation']['runnable']
+    assert trace['scan_errors'] == []
+    frames = trace['frames']
+    assert [x['outputs']['drive_command'] for x in frames] == [False] * 3 + [True] + [False] * 10
+    assert 'feedback_timeout' in frames[4]['effects']
+    assert 'reject_reset_standing_fault' in frames[4]['effects']
+    assert frames[5]['outputs']['fault_latched']
+    assert 'reject_reset_standing_fault' in frames[7]['effects']
+    assert 'clear_fault' in frames[9]['effects']
+    assert 'accept_start' not in frames[10]['effects']
+    assert 'accept_start' in frames[12]['effects']
+    assert 'stop_asserted' in frames[13]['effects']
