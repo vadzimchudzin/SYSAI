@@ -2,6 +2,8 @@
 from copy import deepcopy
 from hashlib import sha256
 import json
+import shutil
+import subprocess
 from pathlib import Path
 import sys
 
@@ -117,12 +119,25 @@ def test_managed_catalog_uses_exact_reviewed_style_on_unqualified_family(tmp_pat
     assert result['compiled'] is False
     assert (output / 'PLC1/Programs/DriveScan.st').is_file()
     for environment in ('Machine Expert', 'Haiwell Happy'):
-        with pytest.raises(plcreviewedgen.gen.DraftError, match='LD is unsupported'):
+        adapter_path = Path(plcmechanisms.__file__).with_name('plcreviewedmeld.py')
+        error = 'style_target_mismatch' if environment == 'Machine Expert' and adapter_path.is_file() else 'LD is unsupported'
+        with pytest.raises(plcreviewedgen.gen.DraftError, match=error):
             plcreviewedgen.prepare(plan, [dict(controller='PLC1', environment=environment, language='LD')], schedule)
 
 
-@pytest.mark.parametrize("with_running_permit", [False, True])
-def test_persisted_review_generates_st_and_rejects_stale_spec(tmp_path, monkeypatch, with_running_permit):
+_ME_LD_REQUIRED = pytest.mark.skipif(
+    not Path(plcmechanisms.__file__).with_name('plcreviewedmeld.py').is_file(),
+    reason='requires integrated Machine Expert LD adapter',
+)
+
+
+@pytest.mark.parametrize(('language', 'with_running_permit', 'low_output'), [
+    ('st', False, False), ('st', True, False),
+    pytest.param('ld', False, False, marks=_ME_LD_REQUIRED),
+    pytest.param('ld', False, True, marks=_ME_LD_REQUIRED),
+])
+def test_persisted_review_generates_and_rejects_stale_spec(tmp_path, monkeypatch, language,
+                                                        with_running_permit, low_output):
     from test_plc_intake_backend import plcintake, _mixed, _source
     from test_plc_mechanism_ownership import _row
     from plcgen import plcspec
@@ -141,6 +156,10 @@ def test_persisted_review_generates_st_and_rejects_stale_spec(tmp_path, monkeypa
     prepared = plcintake._digest(tmp_path, source_manifest)
     file = prepared['files'][0]
     fixtures = [instance('placeholder', 'PLC1', 'noria', 'ordinary')]
+    if low_output:
+        _, _, points, _, record = fixtures[0]
+        next(p for p in points if p['direction'] == 'output')['polarity'] = 'low'
+        next(p for p in record['style']['signals'] if p['direction'] == 'output')['polarity'] = 'low'
     if with_running_permit:
         fixtures.append(instance('producer', 'PLC1', 'noria', 'ordinary', offset=20, feedback=True))
     rows, observations = [], []
@@ -162,7 +181,7 @@ def test_persisted_review_generates_st_and_rejects_stale_spec(tmp_path, monkeypa
     (tmp_path / '_work/drawing/scheme.json').write_text(json.dumps(prepared))
     view = plcintake.start(tmp_path, prepared=True)
     unit = view['units'][0]['id']
-    for selection in ({'ide': 'machine_expert'}, {'language': 'st'}):
+    for selection in ({'ide': 'machine_expert'}, {'language': language}):
         view = plcintake.clarify(tmp_path, unit, view['snapshot'], selection)
 
     def answer(view, q, value):
@@ -186,6 +205,7 @@ def test_persisted_review_generates_st_and_rejects_stale_spec(tmp_path, monkeypa
         mid = ids[str(position)]
         record.update(instance=mid, controller=unit, line=card['line_id'], cabinet=card['cabinet_id'],
                       contract_pin={'family': 'noria', 'variant': 'ordinary', 'revision': 1})
+        record['style']['language'] = language.upper()
         bindings = {}
         for row, point, b in zip(rows[cursor:], points, inst['bindings']):
             signal = by_channel[row['channel']]
@@ -228,14 +248,53 @@ def test_persisted_review_generates_st_and_rejects_stale_spec(tmp_path, monkeypa
             authored['source_signals'][direction] = {r['role']: r['signal'] for r in roles}
         authored_rows.append(authored)
     spec = {'source_ownership': binding, 'mechanisms': authored_rows}
-    spec_file = tmp_path / 'managed.json'
+    spec_file = Path(plcspec.path_of(tmp_path, unit))
+    spec_file.parent.mkdir(parents=True, exist_ok=True)
     spec_file.write_text(json.dumps(spec))
     schedule = dict(tasks=[dict(name='Cyclic', program='DriveScan', period_ms=25, priority=10)],
                     instances={mid: dict(task='Cyclic', fb_type=f'ReviewedDrive{idx}', mode='DriveMode', restart='DriveRestart')
                                for idx, mid in enumerate(ids.values())})
     output = tmp_path / 'generated'
     action = dict(project_dir=tmp_path, unit=unit, schedule=schedule)
-    result = plcgen.generate_reviewed(spec_file, output, **action)
+    if not with_running_permit:
+        kit = Path(plcmechanisms.__file__).resolve().parent
+        installed = tmp_path / 'installed'
+        for bundle in (kit, kit.parent / 'plc-mechanisms'):
+            shutil.copytree(bundle, installed / bundle.name, ignore=shutil.ignore_patterns('__pycache__'))
+
+        if language == 'st':
+            (installed / kit.name / 'plcreviewedmeld.py').unlink(missing_ok=True)
+
+        def mcp_generate(destination):
+            payload = dict(jsonrpc='2.0', id=1, method='tools/call', params=dict(name='plc_generate',
+                           arguments=dict(spec_file=str(spec_file), out_dir=str(destination),
+                                          project_dir=str(tmp_path), unit=unit, schedule=schedule)))
+            response = subprocess.run([sys.executable, str(installed / kit.name / 'server.py')],
+                                      input=json.dumps(payload) + '\n', text=True, encoding='utf-8',
+                                      capture_output=True, check=True, cwd=installed, timeout=30)
+            body = json.loads(response.stdout)
+            assert 'error' not in body, body
+            return body['result']
+
+        response = mcp_generate(output)
+        if low_output:
+            assert response.get('isError'), response
+            assert 'requires a reviewed active-high point' in response['content'][0]['text']
+            assert not output.exists()
+            return
+        assert not response.get('isError'), response
+        result = response['structuredContent']
+        evidence_file = tmp_path / 'synthetic-evidence.txt'
+        previous = evidence_file.read_bytes()
+        try:
+            evidence_file.write_bytes(previous + b'changed')
+            rejected = tmp_path / 'changed-evidence-output'
+            assert mcp_generate(rejected).get('isError')
+            assert not rejected.exists()
+        finally:
+            evidence_file.write_bytes(previous)
+    else:
+        result = plcgen.generate_reviewed(spec_file, output, **action)
     assert result['compiled'] is False and result['deployment_approved'] is False
     foreign = tmp_path / 'other-managed-project'
     foreign_state = foreign / plcintake.STATE
@@ -258,8 +317,13 @@ def test_persisted_review_generates_st_and_rejects_stale_spec(tmp_path, monkeypa
         assert (edge['consumer'], edge['producer']) == (ids['101'], ids['102'])
         assert original.index(producer + '(') < original.index(consumer + '(')
         assert f'{producer}.DriveCommand AND RunFb_{producer}' in original
-    assert 'DelayMs := UDINT#75' in original
-    assert 'ScanMs := UDINT#25' in original
+    if language == 'ld':
+        assert '{LD}\n' in original and '{/LD}' in original
+        assert 'UDINT#75' in original and 'UDINT#25' in original
+        assert json.loads(next(output.rglob('draft.json')).read_text())['language'] == 'LD'
+    else:
+        assert 'DelayMs := UDINT#75' in original
+        assert 'ScanMs := UDINT#25' in original
     assert plcintake.read(tmp_path) == view
     program.write_text(original + '\n(* manual edit *)\n')
     edited_files = {p: p.read_bytes() for p in output.rglob('*') if p.is_file()}
@@ -270,6 +334,9 @@ def test_persisted_review_generates_st_and_rejects_stale_spec(tmp_path, monkeypa
     q = next(r for r in view['mechanism_ownership']['behaviors']['reviews'] if r['key'].startswith('behavior-style:'))
     answer(view, q, None)
     rejected = tmp_path / 'stale-output'
+    if language == 'ld':
+        assert mcp_generate(rejected).get('isError')
+        assert not rejected.exists()
     with pytest.raises(plcspec.SpecError, match='ревизии'):
         plcgen.generate_reviewed(spec_file, rejected, **action)
     assert not rejected.exists()
