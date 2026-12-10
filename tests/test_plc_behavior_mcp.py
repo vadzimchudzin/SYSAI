@@ -43,7 +43,8 @@ def test_behavior_review_keeps_unit_snapshot_and_source_identity(tmp_path):
     assert respond(withdrawn, first, choice).get('isError')
 
 
-def test_prepared_review_generates_offline_st_in_fresh_mcp(tmp_path, monkeypatch):
+@pytest.mark.parametrize('with_running_permit', [False, True])
+def test_prepared_review_generates_offline_st_in_fresh_mcp(tmp_path, monkeypatch, with_running_permit):
     import hashlib
     import json
     from pathlib import Path
@@ -54,7 +55,7 @@ def test_prepared_review_generates_offline_st_in_fresh_mcp(tmp_path, monkeypatch
     from app.net import hub, hub_bundles
     from test_plc_intake_backend import plcintake, _mixed, _source
     from test_plc_mechanism_ownership import _row
-    from test_plc_implementation_plan import instance, map_project, digest
+    from test_plc_implementation_plan import instance, map_project, digest, running_permit
 
     def pinned(name, value):
         blob = json.dumps(value).encode()
@@ -98,16 +99,25 @@ def test_prepared_review_generates_offline_st_in_fresh_mcp(tmp_path, monkeypatch
     source_manifest = plcintake._manifest(tmp_path)
     prepared = plcintake._digest(tmp_path, source_manifest)
     file = prepared['files'][0]
-    _, _, points, inst, record = instance('placeholder', 'PLC1', 'noria', 'ordinary')
-    rows = []
-    for j, point in enumerate(points):
-        output = point['direction'] == 'output'
-        channel = f'{"Q" if output else "I"}{j - 7 if output else j}'
-        rows.append({**_row(pin=channel, caption=f'Documented terminal {j}'),
-                     'group': 'do' if output else 'di', 'wire': f'W{j}', 'x': 12 + j})
+    fixtures = [instance('placeholder', 'PLC1', 'noria', 'ordinary')]
+    if with_running_permit:
+        fixtures.append(instance('producer', 'PLC1', 'noria', 'ordinary', offset=20, feedback=True))
+    rows, observations = [], []
+    channels = {'input': 0, 'output': 0}
+    for position, (_, _, points, _, _) in enumerate(fixtures, 101):
+        for point in points:
+            direction = point['direction']
+            output = direction == 'output'
+            channel = f'{"Q" if output else "I"}{channels[direction]}'
+            channels[direction] += 1
+            j = len(rows)
+            row = {**_row(pin=channel, caption=f'Documented terminal {j}'),
+                   'group': 'do' if output else 'di', 'wire': f'W{j}', 'x': 12 + j}
+            rows.append(row)
+            observations.append({**row, 'sha256': file['sha256'], 'status': 'explicit_position',
+                                 'position': str(position), 'family': 'elevator', 'variant': 'ordinary'})
     file['wiring_rows'] = rows
-    file['mechanism_observations'] = [{**row, 'sha256': file['sha256'], 'status': 'explicit_position',
-                                      'position': '101', 'family': 'elevator', 'variant': 'ordinary'} for row in rows]
+    file['mechanism_observations'] = observations
     (tmp_path / '_work/drawing/scheme.json').write_text(json.dumps(prepared))
     view = _ok(tool('plc_intake_start'))
     unit = view['units'][0]['id']
@@ -118,7 +128,7 @@ def test_prepared_review_generates_offline_st_in_fresh_mcp(tmp_path, monkeypatch
         return _ok(tool('plc_intake_clarify', unit=unit, snapshot=view['snapshot'],
                         answers={'question': q['key'], 'answer': value}))
 
-    for _ in range(50):
+    for _ in range(100):
         questions = view['mechanism_ownership']['questions']
         if not questions:
             break
@@ -126,32 +136,42 @@ def test_prepared_review_generates_offline_st_in_fresh_mcp(tmp_path, monkeypatch
         valid = [c for c in q['choices'] if c['id'] in (unit, 'other_documented')]
         assert len(valid) == 1, q
         view = answer(view, q, valid[0]['id'])
-    _, (mechanism,), signals = plcintake.ownership_context(tmp_path, unit)
+    _, mechanisms, signals = plcintake.ownership_context(tmp_path, unit)
     by_channel = {signal['pin']: signal for signal in signals}
-    mid = mechanism['id']
+    ids = {m['position']: m['id'] for m in mechanisms}
     card = view['units'][0]
-    record.update(instance=mid, controller=unit, line=card['line_id'], cabinet=card['cabinet_id'],
-                  contract_pin={'family': 'noria', 'variant': 'ordinary', 'revision': 1})
-    pins, hashed_bindings = {}, {}
-    for row, point, b in zip(rows, points, inst['bindings']):
-        signal = by_channel[row['channel']]
-        sid = signal['id']
-        pins[sid] = {k: point[k] for k in ('address', 'plc_type', 'polarity')} | {'unit': unit, 'ide_channel': signal['ide_channel']}
-        hashed_bindings[b['role']] = {'binding': {**b, 'point': sid}, 'point': {**point, 'id': sid, 'controller': unit}}
-    record['bindings_sha256'] = digest(hashed_bindings)
-    monkeypatch.setenv('SYSAI_PLC_MECHANISM_PROJECT_ID', record['project_id'])
-    pinned('SYSAI_PLC_PROJECT_EVIDENCE', {'project_id': record['project_id'], 'sources': source_manifest, 'points': pins})
-    pinned('SYSAI_PLC_MECHANISM_IMPLEMENTATION_MAP', {'schema_version': 1, 'projects': [map_project(tmp_path, [record])]})
+    pins, hashed, records = {}, {}, []
+    cursor = 0
+    for position, (_, _, points, inst, record) in enumerate(fixtures, 101):
+        mid = ids[str(position)]
+        record.update(instance=mid, controller=unit, line=card['line_id'], cabinet=card['cabinet_id'],
+                      contract_pin={'family': 'noria', 'variant': 'ordinary', 'revision': 1})
+        bindings = {}
+        for row, point, b in zip(rows[cursor:], points, inst['bindings']):
+            signal = by_channel[row['channel']]
+            sid = signal['id']
+            pins[sid] = {k: point[k] for k in ('address', 'plc_type', 'polarity')} | {'unit': unit, 'ide_channel': signal['ide_channel']}
+            bindings[b['role']] = {'binding': {**b, 'point': sid}, 'point': {**point, 'id': sid, 'controller': unit}}
+        cursor += len(points)
+        hashed[mid] = bindings
+        record['bindings_sha256'] = digest(bindings)
+        records.append(record)
+    if with_running_permit:
+        records[0]['dependencies'] = [running_permit(records[1])]
+    project = records[0]['project_id']
+    monkeypatch.setenv('SYSAI_PLC_MECHANISM_PROJECT_ID', project)
+    pinned('SYSAI_PLC_PROJECT_EVIDENCE', {'project_id': project, 'sources': source_manifest, 'points': pins})
+    pinned('SYSAI_PLC_MECHANISM_IMPLEMENTATION_MAP', {'schema_version': 1, 'projects': [map_project(tmp_path, records)]})
     view = _ok(tool('plc_intake_start'))
     def confirm_behavior(view):
-        for _ in range(50):
+        for _ in range(100):
             questions = view['mechanism_ownership']['behaviors']['questions']
             if not questions:
                 break
             q = questions[0]
             key = q['key'].split(':')
             if key[0] == 'behavior-role':
-                choice = hashed_bindings[key[1]]['point']['id']
+                choice = hashed[':'.join(key[2:])][key[1]]['point']['id']
             else:
                 assert len(q['choices']) == 1, q
                 choice = q['choices'][0]['id']
@@ -165,25 +185,47 @@ def test_prepared_review_generates_offline_st_in_fresh_mcp(tmp_path, monkeypatch
     def author(overwrite=False):
         path = Path(_ok(tool('plc_spec_new', unit=unit, overwrite=overwrite))['file'])
         spec = json.loads(path.read_bytes())
-        _, (mechanism,), _ = plcintake.ownership_context(tmp_path, unit)
-        declaration = {k: mechanism['behavior'][k] for k in ('selection', 'bindings', 'dependencies', 'style')}
-        authored = {'id': 'M1', 'source_mechanism_id': mid, 'source_behavior': declaration, 'source_signals': {}}
-        for direction in ('in', 'out'):
-            roles = [r for r in declaration['bindings'] if r['direction'] == {'in': 'input', 'out': 'output'}[direction]]
-            authored[direction] = {r['role']: r['channel'] for r in roles}
-            authored['source_signals'][direction] = {r['role']: r['signal'] for r in roles}
-        spec['mechanisms'] = [authored]
+        _, mechanisms, _ = plcintake.ownership_context(tmp_path, unit)
+        authored_rows = []
+        for idx, mechanism in enumerate(mechanisms):
+            declaration = {k: mechanism['behavior'][k] for k in ('selection', 'bindings', 'dependencies', 'style')}
+            authored = {'id': f'M{idx}', 'source_mechanism_id': mechanism['id'], 'source_behavior': declaration, 'source_signals': {}}
+            for direction in ('in', 'out'):
+                roles = [r for r in declaration['bindings'] if r['direction'] == {'in': 'input', 'out': 'output'}[direction]]
+                authored[direction] = {r['role']: r['channel'] for r in roles}
+                authored['source_signals'][direction] = {r['role']: r['signal'] for r in roles}
+            authored_rows.append(authored)
+        spec['mechanisms'] = authored_rows
         path.write_text(json.dumps(spec), encoding='utf-8')
         return path
 
     path = author()
     schedule = dict(tasks=[dict(name='Cyclic', program='DriveScan', period_ms=25, priority=10)],
-                    instances={mid: dict(task='Cyclic', fb_type='ReviewedDrive', mode='DriveMode', restart='DriveRestart')})
+                    instances={mid: dict(task='Cyclic', fb_type=f'ReviewedDrive{idx}', mode='DriveMode', restart='DriveRestart')
+                               for idx, mid in enumerate(ids.values())})
     output = tmp_path / 'generated'
     def generate(**args):
         return tool('plc_generate', unit=unit, schedule=schedule, out_dir=str(output), **args)
 
     original = path.read_bytes()
+    if with_running_permit:
+        forged = json.loads(original)
+        consumer_row = next(row for row in forged['mechanisms'] if row['source_mechanism_id'] == ids['101'])
+        edge, = consumer_row['source_behavior']['dependencies']['edges']
+        edge['target'] = 'mechanism:' + 'f' * 24
+        path.write_text(json.dumps(forged), encoding='utf-8')
+        blocked = generate()
+        assert blocked.get('isError') and 'source_behavior' in blocked['content'][0]['text'], blocked
+        assert not output.exists()
+        path.write_bytes(original)
+        # Two explicitly scheduled tasks are valid in isolation, but a reviewed
+        # running edge cannot cross tasks: both must observe the same scan.
+        separated = json.loads(json.dumps(schedule))
+        separated['tasks'].append(dict(name='Separate', program='SeparateScan', period_ms=25, priority=11))
+        separated['instances'][ids['102']]['task'] = 'Separate'
+        denied = tool('plc_generate', unit=unit, schedule=separated, out_dir=str(output))
+        assert denied.get('isError') and 'task' in denied['content'][0]['text'].lower(), denied
+        assert not output.exists() and path.read_bytes() == original
     missing_schedule = tool('plc_generate', unit=unit, out_dir=str(output))
     assert missing_schedule.get('isError') and 'schedule' in missing_schedule['content'][0]['text']
     assert not output.exists() and path.read_bytes() == original
@@ -191,7 +233,20 @@ def test_prepared_review_generates_offline_st_in_fresh_mcp(tmp_path, monkeypatch
     assert result['status'] == 'offline_reviewed_draft'
     assert result['compiled'] is False and result['deployment_approved'] is False
     program = next(output.rglob('DriveScan.st'))
-    assert 'DelayMs := UDINT#75' in program.read_text()
+    rendered = program.read_text()
+    assert 'DelayMs := UDINT#75' in rendered
+    if with_running_permit:
+        from plccontractplan import _artifact_id
+        edge, = result['running_permits']
+        producer = _artifact_id(ids['102'], 'Mechanism')
+        consumer = _artifact_id(ids['101'], 'Mechanism')
+        assert (edge['consumer'], edge['producer']) == (ids['101'], ids['102'])
+        assert rendered.index(producer + '(') < rendered.index(consumer + '(')
+        assert f'{producer}.DriveCommand AND RunFb_{producer}' in rendered
+        from plcgen import plcspec
+        request = plcspec.source_behavior_request(tmp_path, unit, json.loads(original))
+        assert result['plan_sha256'] == digest(request['plan'])
+        assert result['targets_sha256'] == digest({target['controller']: target for target in request['targets']})
     assert path.read_bytes() == original
     program.write_bytes(program.read_bytes() + b'\n(* manual edit *)\n')
     edited = program.read_bytes()
