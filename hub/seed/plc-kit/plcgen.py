@@ -129,9 +129,7 @@ def raw_name(device: str, channel: str, direction: str) -> str:
     return ('x_' if direction == 'in' else 'y_') + safe
 
 
-def _seconds(value, default: float) -> str:
-    if value is None:
-        value = default
+def _seconds(value) -> str:
     try:
         v = float(value)
     except (TypeError, ValueError, OverflowError):
@@ -139,6 +137,15 @@ def _seconds(value, default: float) -> str:
     if isinstance(value, bool) or not math.isfinite(v) or not 0 <= v <= 3600:
         raise GenError(f'Invalid timer duration: {value!r}; expected 0–3600 seconds')
     return f'T#{int(round(v * 1000))}ms'
+
+
+def _timer(model, instance, params, key, legacy_default):
+    if key not in params and model['source_bound']:
+        raise GenError(f'{instance}: source-bound generation requires explicit params.{key}')
+    try:
+        return _seconds(params.get(key, legacy_default))
+    except GenError as exc:
+        raise GenError(f'{instance}: params.{key}: {exc}') from None
 
 
 def _validate_dependencies(mechs, routes):
@@ -195,6 +202,7 @@ def _model(data: dict) -> dict:
         kinds[name] = {'roles': roles, 'optional': {role_of(x)[0] for x in t.get('optional', [])}, 'fb': str(t.get('fb') or ''), 'pins': t.get('pins') if isinstance(t.get('pins'), dict) else {},
                        'faults': [str(x) for x in t.get('faults') or []], 'pulse': [str(x) for x in t.get('pulse') or []],
                        'run': str(t.get('run') or ''), 'title': str(t.get('title') or name)}
+    source_bound = 'source_ownership' in data
     mechs, ids, notes = [], set(), []
     for m in data.get('mechanisms') or []:
         kind = kinds[m['type']]
@@ -204,8 +212,13 @@ def _model(data: dict) -> dict:
                 known = kind['roles'].get(role_of(role)[0])
                 sig.append({'role': role_of(role)[0], 'dir': side, 'type': known[1] if known else 'BOOL', 'channel': channel_of(ch)})
         outs = [s['role'] for s in sig if s['dir'] == 'out']
-        run = kind['run'] or ('run' if 'run' in outs else (outs[0] if outs else ''))
+        run = kind['run'] or ('run' if 'run' in outs else (outs[0] if outs and not source_bound else ''))
+        if kind['run'] or (source_bound and outs and not kind['fb']):
+            if not any(x['role'] == run and x['dir'] == 'out' and x['type'] == 'BOOL' and x['channel'] for x in sig):
+                raise GenError(f"{m['id']}: explicitly name a bound BOOL drive output in types.{m['type']}.run")
         params = m.get('params') if isinstance(m.get('params'), dict) else {}
+        if 'interlocks' in m and not isinstance(m['interlocks'], dict):
+            raise GenError(f"{m['id']}: interlocks must be a mapping of local running rules")
         locks = m.get('interlocks') if isinstance(m.get('interlocks'), dict) else {}
         for protection in kind['faults'] + kind['pulse']:
             role = protection.lstrip('!')
@@ -214,7 +227,7 @@ def _model(data: dict) -> dict:
         for rule, targets in locks.items():
             if rule not in ('requires_running', 'stops'):
                 message = f"{m['id']}: invalid interlock {rule}; the generator does not implement it"
-                if 'source_ownership' in data:
+                if source_bound:
                     raise GenError(message)
                 notes.append(message)  # historical standalone drafts may use custom programs
             elif not isinstance(targets, list):
@@ -251,7 +264,7 @@ def _model(data: dict) -> dict:
     _validate_dependencies(mechs, routes)
     project = data.get('project') or {}
     programs = [str(p) for p in project.get('programs') or [] if _ID.match(str(p))]
-    return {'project': project, 'notes': notes, 'mechs': mechs, 'signals': own, 'routes': routes, 'programs': programs,
+    return {'project': project, 'source_bound': source_bound, 'notes': notes, 'mechs': mechs, 'signals': own, 'routes': routes, 'programs': programs,
             'link': str(project.get('link') or 'opcua').lower()}
 
 
@@ -431,7 +444,7 @@ def _mechs(model: dict, own_fbs: dict) -> tuple:
         for role in kind['pulse']:
             if role in have and have[role]['dir'] == 'in':
                 variables.append(f'\t{mid}_{role}_mon: FB_Pulse; //контроль импульсов: {_comment(m["title"])}, {role}')
-                body.append(f"{mid}_{role}_mon(run := {mid}_on, pulse := {mid}_{role}, timeout := {_seconds(m['params'].get(role + '_timeout_s'), 5)});")
+                body.append(f"{mid}_{role}_mon(run := {mid}_on, pulse := {mid}_{role}, timeout := {_timer(model, m['id'], m['params'], role + '_timeout_s', 5)});")
                 faults.append(f'{mid}_{role}_mon.fault')
         if not kind['faults'] and not kind['pulse']:
             notes.append(f"{mid}: у вида «{m['type']}» не названы защиты (faults, pulse) — авария механизма никогда не возникнет")
@@ -509,12 +522,12 @@ def _routes(model: dict) -> str:
             start = f'{rid}_active'
             if after:
                 variables.append(f'\t{rid}_{mid}_up: TON; //{mid} пускается после {after}')
-                body.append(f"{rid}_{mid}_up(IN := {rid}_active AND {after}_on, PT := {_seconds(params[mid].get('start_delay_s'), 3)});")
+                body.append(f"{rid}_{mid}_up(IN := {rid}_active AND {after}_on, PT := {_timer(model, mid, params[mid], 'start_delay_s', 3)});")
                 start = f'{rid}_{mid}_up.Q'
             stop = ''
             if before:
                 variables.append(f'\t{rid}_{mid}_down: TOF; //{mid} останавливается после {before}')
-                body.append(f"{rid}_{mid}_down(IN := {before}_on, PT := {_seconds(params[mid].get('stop_delay_s'), 3)});")
+                body.append(f"{rid}_{mid}_down(IN := {before}_on, PT := {_timer(model, mid, params[mid], 'stop_delay_s', 3)});")
                 stop = f' OR (NOT {rid}_active AND {mid}_on AND {rid}_{mid}_down.Q)'
             variables.append(f'\t{rid}_{mid}_w: BOOL; //{rid} требует {mid}')
             body.append(f'{rid}_{mid}_w := {start}{stop};')

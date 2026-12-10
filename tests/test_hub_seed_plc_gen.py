@@ -222,3 +222,22 @@ def test_donor_pin_mapping_rejects_unknown_role_or_wrong_direction(source, messa
     spec['types']['fan'].update(fb='Fan_class', pins={'AZ': source})
     with pytest.raises(plcgen.GenError, match=message):
         plcgen.render(spec, own_fbs={'fan_class': {'az': 'in'}})
+
+
+def test_source_bound_generation_requires_explicit_timer_and_drive_role():
+    spec = _spec()
+    spec['source_ownership'] = {'unit': 'u1'}
+    with pytest.raises(plcgen.GenError, match=r'C1: .*params.speed_timeout_s'):
+        plcgen.render(spec)
+    spec['mechanisms'][1]['params'] = {'speed_timeout_s': 6, 'start_delay_s': 4}
+    with pytest.raises(plcgen.GenError, match=r'N1: .*params.stop_delay_s'):
+        plcgen.render(spec)
+    spec['mechanisms'][0]['params']['stop_delay_s'] = 2
+    generated = plcgen.render(spec)['files']
+    assert 'timeout := T#6000ms' in generated['Mech.st']
+    assert 'PT := T#4000ms' in generated['Routes.st'] and 'PT := T#2000ms' in generated['Routes.st']
+    spec['types']['conveyor']['out'].remove('run')
+    spec['mechanisms'][1]['out'].pop('run')
+    spec['expected']['signals'] -= 1
+    with pytest.raises(plcgen.GenError, match='explicitly name a bound BOOL drive output'):
+        plcgen.render(spec)
