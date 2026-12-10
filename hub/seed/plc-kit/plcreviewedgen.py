@@ -27,8 +27,10 @@ def prepare(plan, targets, schedule, *, api=None):
     trusted = api if api is not None else mechanisms._api(project_id=plan['project_id'], implementations=True)
     report = mechanisms.review(plan, api=trusted, generation_controller=controller)
     # Registry approval supplies exact scoped implementation/point evidence.
+    # A draft family may not yet declare its project-specific style roles;
+    # the exact style and linked contract constraints are checked by Catalog.
     # Do not waive graph, address, ownership, binding or feature errors.
-    evidence_only = {'project_evidence_unverified', 'contract_blocker', 'style_unverified', 'style_blocker'}
+    evidence_only = {'project_evidence_unverified', 'contract_blocker', 'style_unverified', 'style_blocker', 'undeclared_role'}
     errors = [i for i in report['issues'] if i['level'] == 'error' and i['code'] not in evidence_only]
     if errors:
         raise gen.DraftError('; '.join(f"{i['code']}: {i['subject']}: {i['message']}" for i in errors))
