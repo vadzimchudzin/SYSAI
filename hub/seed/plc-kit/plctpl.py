@@ -61,9 +61,10 @@ def library_dir(project_dir: str = '') -> str:
 
 
 def _order_number(p, node) -> str:
+    """Read native identity only; a display name does not establish a hardware model."""
     try:
         info = p.object(node).get('DefaultDeviceInfo')
-        return str(info.get('OrderNumber') or info.get('Name') or '') if info is not None else ''
+        return str(info.get('OrderNumber') or '') if info is not None else ''
     except Exception:   # a device object plc-kit cannot read: no model, the template is still listed
         return ''
 
@@ -72,22 +73,36 @@ def describe(path: str) -> dict:
     """Controller model and the modules on its TM3 bus, in bus order (by Module_N; renamed modules keep file order)."""
     import meproject
     st = os.stat(path)
-    key = (os.path.abspath(path), st.st_mtime, st.st_size)
+    key = (os.path.abspath(path), st.st_mtime_ns, st.st_size)
     if key in _CACHE:
         return _CACHE[key]
     p = meproject.MEProject.open(path)
     c = p.controller()
-    mods, named = [], True
+    mods, positions, issues = [], set(), []
+    order_known = False
+    controller = _order_number(p, c) if c is not None else ''
+    if not controller:
+        issues.append('Не удалось прочитать точный артикул контроллера из OrderNumber')
     if c is not None:
         bus = [n for n in p.children(c, kind='device') if n.name == 'IO_Bus']
-        for i, n in enumerate(p.children(bus[0], kind='device') if bus else []):
-            m = MODULE_N.match(n.name)
-            named = named and bool(m)
-            mods.append((int(m.group(1)) if m else 1000 + i, n.name, _order_number(p, n)))
+        order_known = len(bus) == 1
+        if not order_known:
+            issues.append('Не найдена единственная шина IO_Bus контроллера')
+        for i, n in enumerate(p.children(bus[0], kind='device') if order_known else []):
+            m = MODULE_N.fullmatch(n.name)
+            pos = int(m.group(1)) if m and len(m.group(1)) <= 9 else 0
+            order_known = order_known and pos > 0 and pos not in positions
+            positions.add(pos)
+            order = _order_number(p, n)
+            if not model(order):
+                issues.append(f'{n.name}: не удалось прочитать точный артикул из OrderNumber')
+            elif model(order) == 'TM3AI4/G':
+                issues.append(f'{n.name}: TM3AI4/G — общее обозначение Machine Expert, не точный артикул шкафа')
+            mods.append((not pos, pos or i, n.name, order))
     mods.sort()
-    got = {'file': path, 'name': os.path.basename(path), 'controller': _order_number(p, c) if c is not None else '',
-           'controller_name': c.name if c is not None else '', 'modules': [m[2] for m in mods],
-           'devices': [m[1] for m in mods], 'order_known': named}
+    got = {'file': path, 'name': os.path.basename(path), 'controller': controller,
+           'controller_name': c.name if c is not None else '', 'modules': [m[3] for m in mods],
+           'devices': [m[2] for m in mods], 'order_known': order_known, 'identity_issues': issues}
     _CACHE[key] = got
     return got
 
@@ -108,8 +123,8 @@ def scan(project_dir: str = '', extra: str = '') -> list:
 
 
 def model(m: str) -> str:
-    """TM241CE40T/U is how Machine Expert names the TM241CE40T: the same controller."""
-    return re.sub(r'/U$', '', hwcat.norm(m).replace('_U', '/U')) if m else ''
+    """Normalize the recorded Machine Expert order label, not a physical BOM."""
+    return hwcat.me_order_model(m)
 
 
 def _norm(models) -> list:
@@ -125,13 +140,17 @@ def pick(controller: str, modules: list, project_dir: str = '', extra: str = '')
         if t.get('error') or model(t['controller']) != want_c:
             continue
         have = _norm(t['modules'])
-        if have == want_m and t['order_known'] and exact is None:
-            exact = t
+        if have == want_m and t['order_known'] and not t['identity_issues']:
+            if exact is None:
+                exact = t
             continue
         need, got = Counter(want_m), Counter(have)
         diff = {'missing': sorted((need - got).elements()), 'extra': sorted((got - need).elements())}
-        if not diff['missing'] and not diff['extra']:
-            diff['order'] = 'другой порядок модулей на шине' if t['order_known'] else 'модули переименованы — порядок не известен'
+        if t['identity_issues']:
+            diff['identity'] = t['identity_issues']
+        elif not diff['missing'] and not diff['extra']:
+            diff['order'] = ('другой порядок модулей на шине' if t['order_known'] else
+                             'позиции Module_N не уникальны или не подтверждены — порядок не известен')
         closest.append({**t, 'diff': diff})
     closest.sort(key=lambda t: len(t['diff']['missing']) + len(t['diff']['extra']))
     return {'match': exact, 'closest': closest[:5], 'searched': folders(project_dir, extra),

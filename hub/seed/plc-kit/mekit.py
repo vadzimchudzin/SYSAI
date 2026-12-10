@@ -18,6 +18,7 @@ import os
 import re
 import uuid
 
+import hwcat
 import mearchive as M
 import meproject
 
@@ -32,7 +33,7 @@ class KitError(ValueError):
 
 
 def model(m: str) -> str:
-    return re.sub(r'[\s_\-()]+', '', str(m or '')).upper().replace('/U', '')
+    return hwcat.me_order_model(m)
 
 
 def _order(p, node) -> str:
@@ -175,6 +176,13 @@ def compose(controller: str, modules: list, out_file: str, overwrite=False) -> d
     want = [model(m) for m in modules if model(m) not in BUS_ONLY]
     missing = sorted({m for m in want if m not in have})
     if missing:
+        if set(missing) & {'TM3AI4', 'TM3AI4G', 'TM3AI4/G', 'TM3AI4/AI4G'}:
+            raise KitError(
+                f'модулей {", ".join(missing)} в наборе нет — нужен исходный .project Machine Expert '
+                'с реальным модулем на IO_Bus и проверенными настройками аналоговых каналов. '
+                'Физический артикул подтверждается отдельно: TM3AI4/G — общая метка Machine Expert. '
+                'Описание устройства и цифровой модуль не заменяют нативный объект.'
+            )
         raise KitError(f'модулей {", ".join(missing)} в наборе нет (есть: {", ".join(sorted(have))}) — нужен проект '
                        'Machine Expert с ними (tools/re/me_kit.py пополнит набор)')
     if os.path.exists(out_file) and not overwrite:

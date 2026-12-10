@@ -29,6 +29,13 @@ def norm(s: str) -> str:
     return re.sub(r'[\s_\-()]+', '', str(s or '').translate(_LOOK)).upper()
 
 
+# Native Machine Expert order labels are not physical BOM aliases. In particular,
+# CE40T and CE40U have different electrical outputs despite sharing a native identity.
+def me_order_model(label: str) -> str:
+    key = norm(label)
+    return 'TM241CE40T' if key == 'TM241CE40T/U' else key
+
+
 def panels() -> list:
     """Все панели: [{vendor, program, model, aliases, inch, resolution, source, ...}]"""
     out = []
