@@ -84,11 +84,11 @@ def _template(tmp_path, cpu="TM241CE40R", modules=()) -> Path:
         return M.Obj(P.T_DEVICE, [("Params", params.fmt, params.ctype, params), ("DefaultDeviceInfo", M.F_ARCHIVABLE, None,
             M.Obj(P.T_DEVICE, [("OrderNumber", M.F_STRING, None, model)]))])
     p._put(p._meta(dev, P.NULL, "MyController", P.T_DEVICE, None), hardware(cpu))
-    if modules:
-        bus = guid()
-        p._put(p._meta(bus, dev, "IO_Bus", P.T_DEVICE, None), M.Obj(P.T_DEVICE, []))
-        for i, model in enumerate(modules, 1):
-            p._put(p._meta(guid(), bus, f"Module_{i}", P.T_DEVICE, None), hardware(model))
+    # A controller with no expansion modules still needs an explicit empty bus.
+    bus = guid()
+    p._put(p._meta(bus, dev, "IO_Bus", P.T_DEVICE, None), M.Obj(P.T_DEVICE, []))
+    for i, model in enumerate(modules, 1):
+        p._put(p._meta(guid(), bus, f"Module_{i}", P.T_DEVICE, None), hardware(model))
     p._put(p._meta(guid(), dev, "DI", P.T_DEVICE, None), device)
     p._put(p._meta(logic, dev, "Plc Logic", P.T_PLCLOGIC, None), M.Obj(P.T_PLCLOGIC, []))
     p._put(p._meta(app, logic, "Application", P.T_APP, None), M.Obj(P.T_APP, [("DownloadContent", M.F_BOOL, None, True)]))
@@ -238,6 +238,19 @@ def test_a_folder_of_st_becomes_a_project_and_reads_back_as_the_same_program(tmp
         plcproj.create(src, str(template), str(out))
 
 
+@pytest.mark.parametrize("reviewed", [False, True])
+def test_exact_cpu_with_missing_bus_is_not_proof_of_zero_modules(tmp_path, reviewed):
+    path = _template(tmp_path)
+    plcproj.verify_template_hardware(str(path), "TM241CE40R", reviewed=reviewed)
+
+    p = P.MEProject.open(str(path))
+    p.remove(p.find("IO_Bus", parent=p.controller(), deep=False)[0])
+    incomplete = tmp_path / "incomplete.project"
+    p.save(str(incomplete))
+    with pytest.raises(plcproj.ProjectFileError, match="Состав шаблона не совпадает"):
+        plcproj.verify_template_hardware(str(incomplete), "TM241CE40R", reviewed=reviewed)
+
+
 def test_update_changes_only_what_changed_and_keeps_the_rest(tmp_path):
     template = _template(tmp_path)
     out = tmp_path / "Line.project"
@@ -263,7 +276,7 @@ def test_update_changes_only_what_changed_and_keeps_the_rest(tmp_path):
 
 def test_a_template_is_a_project_without_its_program(tmp_path):
     rep = plcproj.template(str(_template(tmp_path)), str(tmp_path / "t.project"))
-    assert rep["controller"] == "MyController" and rep["devices"] == ["MyController", "DI"] and rep["tasks"] == ["MAST", "SLOW"]
+    assert rep["controller"] == "MyController" and rep["devices"] == ["MyController", "IO_Bus", "DI"] and rep["tasks"] == ["MAST", "SLOW"]
     p = P.MEProject.open(str(tmp_path / "t.project"))
     assert not [n for n in p.objects() if n.kind in P.MEProject.PROGRAM_KINDS]
     assert [t["pous"] for t in p.tasks()] == [[], []] and p.opcua() == []
