@@ -666,12 +666,8 @@ def generate(spec_file: str, out_dir: str, card=None) -> dict:
     return {**got['report'], 'out_dir': out_dir, 'written': written, 'removed': removed, 'io_map': got['io_map']}
 
 
-def generate_reviewed(spec_file, out_dir, *, project_dir, unit, plan, targets, schedule):
-    """Generate an offline draft using a trusted project adapter's source slice.
-
-    `plan`, `targets` are internal backend data, not MCP request fields. No
-    output path is opened until the source gate and registry both pass.
-    """
+def generate_reviewed(spec_file, out_dir, *, project_dir, unit, schedule):
+    """Render an offline draft from the current project and PLC source slice."""
     import plccontractgen
     import plcmechanisms
     import plcreviewedgen
@@ -679,11 +675,14 @@ def generate_reviewed(spec_file, out_dir, *, project_dir, unit, plan, targets, s
     spec = plcspec.load(spec_file)
     if not project_dir or not unit or not spec.get('source_ownership'):
         raise GenError('Reviewed generation requires an explicit source-bound project and PLC')
-    plcspec.require_source_behavior(project_dir, unit, spec)
+    request = plcspec.source_behavior_request(project_dir, unit, spec)
+    if request is None:
+        raise GenError('This PLC has no reviewed source behavior to generate')
     try:
-        files, evidence = plcreviewedgen.prepare(plan, targets, schedule)
-        # Rendering may take time. Never restamp a stale specification.
-        plcspec.require_source_behavior(project_dir, unit, spec)
+        files, evidence = plcreviewedgen.prepare(request['plan'], request['targets'], schedule)
+        if (plcspec.load(spec_file) != spec or
+                plcspec.source_behavior_request(project_dir, unit, spec) != request):
+            raise GenError('The source specification or PLC review changed during generation')
         written = plccontractgen._write_new(files, out_dir)
     except (plccontractgen.DraftError, plcmechanisms.BindingError) as exc:
         raise GenError(str(exc)) from exc

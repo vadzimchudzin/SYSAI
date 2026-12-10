@@ -126,6 +126,11 @@ def _api(*, project_id=None, styles=False, implementations=False):
         raise BindingError('Cannot load the local plc-mechanisms bundle or operator-provisioned evidence.') from exc
 
 
+def project_implementation_catalog(project_id):
+    """Open the operator-pinned catalog for an authoritative project identity."""
+    return _api(project_id=project_id, implementations=True)[1]
+
+
 def _json(data):
     return json.dumps(data, ensure_ascii=True, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('ascii')
 

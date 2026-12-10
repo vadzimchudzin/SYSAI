@@ -34,10 +34,14 @@ def test_exact_registry_policy_becomes_st_and_preserves_original_files(tmp_path,
     spec = tmp_path / 'source.json'
     spec.write_text('{"source_ownership":{"unit":"PLC1"}}')
     checked = []
-    monkeypatch.setattr(plcgen.plcspec, 'require_source_behavior', lambda project, unit, spec: checked.append((project, unit)))
+    request = dict(plan=plan, targets=targets)
+    def source_request(project, unit, spec):
+        checked.append((project, unit))
+        return request
+    monkeypatch.setattr(plcgen.plcspec, 'source_behavior_request', source_request)
     output = tmp_path / 'generated'
     result = plcgen.generate_reviewed(spec, output, project_dir=tmp_path, unit=scope['controller'],
-                                      plan=plan, targets=targets, schedule=schedule)
+                                      schedule=schedule)
     assert checked == [(tmp_path, scope['controller'])] * 2
     assert result['compiled'] is False and result['deployment_approved'] is False
     source = (output / 'PLC1/Programs/DriveScan.st').read_text()
@@ -46,14 +50,15 @@ def test_exact_registry_policy_becomes_st_and_preserves_original_files(tmp_path,
     generated = {p: p.read_bytes() for p in output.rglob('*') if p.is_file()}
     with pytest.raises(plcgen.GenError, match='already exists'):
         plcgen.generate_reviewed(spec, output, project_dir=tmp_path, unit=scope['controller'],
-                                 plan=plan, targets=targets, schedule=schedule)
+                                 schedule=schedule)
     assert {p: p.read_bytes() for p in output.rglob('*') if p.is_file()} == generated
     changed = deepcopy(plan)
     changed['points'][0]['address'] = '%IX99.0'
+    request['plan'] = changed
     rejected = tmp_path / 'rejected'
     with pytest.raises(plcgen.GenError, match='binding_revision_mismatch'):
         plcgen.generate_reviewed(spec, rejected, project_dir=tmp_path, unit=scope['controller'],
-                                 plan=changed, targets=targets, schedule=schedule)
+                                 schedule=schedule)
     assert not rejected.exists()
     monkeypatch.setattr(plcmechanisms, '_api', original_api)
     evidence = tmp_path / 'review.txt'

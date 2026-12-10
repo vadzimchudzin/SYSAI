@@ -21,6 +21,8 @@ def prepare(plan, targets, schedule, *, api=None):
     """
     if type(targets) is not list or len(targets) != 1 or len(plan['controllers']) != 1:
         raise gen.DraftError('Supply one exact current PLC slice to reviewed generation')
+    if (targets[0]['environment'], targets[0]['language']) != ('Machine Expert', 'ST'):
+        raise gen.DraftError('Reviewed source-style generation supports Machine Expert ST only; LD is unsupported')
     controller = targets[0]['controller']
     trusted = api if api is not None else mechanisms._api(project_id=plan['project_id'], implementations=True)
     report = mechanisms.review(plan, api=trusted, generation_controller=controller)
