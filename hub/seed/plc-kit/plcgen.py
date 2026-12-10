@@ -301,6 +301,34 @@ def load_io_map(src_dir: str) -> list:
     return [r for r in rows if isinstance(r, dict) and r.get('device') and r.get('channel') and r.get('variable')]
 
 
+
+def _reviewed_json(path):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f'duplicate field: {key}')
+            result[key] = value
+        return result
+
+    try:
+        with open(path, encoding='utf-8-sig') as stream:
+            return json.load(stream, object_pairs_hook=unique)
+    except (OSError, ValueError) as exc:
+        raise GenError(f'Cannot read reviewed build file {os.path.basename(path)}: {exc}') from exc
+
+
+def load_reviewed_io_map(src_dir):
+    """Read every source-proven row or reject the map as a whole."""
+    rows = _reviewed_json(os.path.join(src_dir, IO_MAP))
+    if not isinstance(rows, list) or not rows:
+        raise GenError('Reviewed Machine Expert build requires a nonempty io_map.json')
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != {'device', 'channel', 'variable'} or
+                any(not isinstance(v, str) or not v or v.strip() != v for v in row.values())):
+            raise GenError(f'Invalid reviewed I/O mapping: {row!r}')
+    return rows
+
 def _io(model: dict) -> tuple:
     """(IO.st, BIND.st, BIND_OUT.st, the changes for plc_io_map, signals without a channel)."""
     raw, bind, bind_out, changes, loose = [], [], [], [], []

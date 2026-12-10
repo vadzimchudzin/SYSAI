@@ -40,7 +40,7 @@ import plctpl  # noqa: E402
 import mekit  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.23.4"
+VERSION = "2.23.5"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}
@@ -489,7 +489,8 @@ TOOLS = INTAKE_TOOLS + [
         "снимает такие, clear — все). io_map.json называет устройство, которого в проекте нет (модуль не назван в "
         "project.controller, его нет в шаблоне или в готовом файле), — файл не пишется, ответ одна ошибка: какие "
         "модули, какие каналы, что исправить (written: false, absent_devices). "
-        "Компилирует Machine Expert: откройте файл в нём (machine-expert: me_build).",
+        "Проверенный черновик ST/LD требует актуальных источников и точного io_map.json. Сборка без частичной записи: "
+        "полная сверка привязок до публикации файла. Компилирует Machine Expert (machine-expert: me_build).",
         {"src_dir": {"type": "string", "description": r"Папка с файлами .st и project.json"},
          "out_file": {"type": "string", "description": r"Файл .project: куда записать новый или какой обновить"},
          "template_file": {"type": "string", "description": "Шаблон: .project с контроллером и модулями (для нового проекта)"},
@@ -989,29 +990,86 @@ def _reject_offline_haiwell_build(src_dir):
                              "как проект Machine Expert. Файл не записан.")
 
 
-def _reviewed_build_language(src_dir, source):
+def _reviewed_build_metadata(src_dir, source):
     meta_path = os.path.join(src_dir, "project.json")
-    if not os.path.isfile(meta_path):
+    evidence_present = os.path.lexists(os.path.join(src_dir, "reviewed-generation.json"))
+    if not os.path.isfile(meta_path) and not evidence_present:
         return None
-    with open(meta_path, encoding="utf-8") as stream:
-        reviewed = json.load(stream).get("reviewed_source")
-    if reviewed is None:
+    meta = plcgen._reviewed_json(meta_path)
+    if not isinstance(meta, dict):
+        raise plcme.PlcError("Неверные метаданные PLC")
+    if "reviewed_source" not in meta and not evidence_present:
         return None
+    reviewed = meta.get("reviewed_source")
     if (not isinstance(reviewed, dict) or set(reviewed) != {"unit", "revision", "environment", "language"}
             or not all(isinstance(v, str) and v for v in reviewed.values())
             or not plcspec.UNIT.fullmatch(reviewed["unit"]) or reviewed["environment"] != "Machine Expert"
             or reviewed["language"] not in {"ST", "LD"} or not source.controller):
         raise plcme.PlcError("Нет подтверждённого состава оборудования проверенного PLC")
+    return reviewed
+
+
+def _reviewed_io_directions(src_dir, source, reviewed, rows):
+    """Rebuild the map from the live intake and operator-pinned source proof."""
+    import meldtyped
+    import plccontractgen
+    import plcreviewedmeio
+
     base = _project_of(src_dir)
-    if base and os.path.lexists(os.path.join(base, plcintake.STATE)):
-        unit = reviewed["unit"]
-        binding = plcintake.ownership_revision(base, unit)
-        if binding != {"unit": unit, "revision": reviewed["revision"]}:
-            raise plcme.PlcError("Ревизия проверенного PLC изменилась; повторите генерацию")
-        picked = _picked(base, unit)
-        if picked["controller"] != source.controller or picked["language"].upper() != reviewed["language"]:
-            raise plcme.PlcError("Состав оборудования или язык проверенного PLC изменился; повторите генерацию")
-    return reviewed["language"].lower()
+    if not base or not os.path.isfile(os.path.join(base, plcintake.STATE)):
+        raise plcgen.GenError('Нужен исходный проект с актуальной проверкой PLC; отдельная копия черновика не собирается')
+    unit = reviewed['unit']
+    binding = dict(unit=unit, revision=reviewed['revision'])
+    if plcintake.ownership_revision(base, unit) != binding:
+        raise plcgen.GenError('Ревизия проверенного PLC изменилась; повторите генерацию')
+    handoff = plcintake.reviewed_build_handoff(base, unit, expected_binding=binding)
+    picked = _picked(base, unit)
+    if (not handoff or handoff['hardware'] != source.controller or picked['controller'] != source.controller
+            or picked['language'].upper() != reviewed['language']):
+        raise plcgen.GenError('Состав оборудования или язык проверенного PLC изменился; повторите генерацию')
+    programs = [p for p in source.pous if p['kind'] == 'program']
+    if not programs or any(p['language'] != reviewed['language'].lower() or
+                           (p['language'] == 'ld' and not meldtyped.is_typed(p.get('ladder'))) for p in programs):
+        raise plcgen.GenError('Язык программы не совпадает с проверенным PLC; повторите генерацию')
+    request = plcintake.behavior_request(base, unit, expected_binding=binding)
+    if not request or request['targets'] != [dict(controller=unit, environment='Machine Expert', language=reviewed['language'])]:
+        raise plcgen.GenError('Текущий план проверенного PLC не соответствует черновику; повторите генерацию')
+    evidence = plcgen._reviewed_json(os.path.join(src_dir, 'reviewed-generation.json'))
+    if (not isinstance(evidence, dict) or evidence.get('project_id') != request['plan']['project_id']
+            or not isinstance(evidence.get('artifact_controller'), str)):
+        raise plcgen.GenError('Метаданные черновика не соответствуют исходному проекту')
+    try:
+        api = plcmechanisms._api(project_id=request['plan']['project_id'], implementations=True)
+        current = api[1].call('implementation_plan', dict(request, dependency_adapter='running_permit_v1'))
+    except ValueError as exc:
+        raise plcgen.GenError(f'Не удалось проверить текущий план PLC: {exc}') from exc
+    if current['status'] != 'draft_candidate' or any(
+        evidence.get(field) != current[field] for field in ('plan_sha256', 'targets_sha256', 'registry_sha256')
+    ):
+        raise plcgen.GenError('Подтверждённый план PLC изменился; повторите генерацию')
+    artifact = evidence['artifact_controller']
+    files = {}
+    try:
+        for gvl in ('ContractInputs', 'ContractOutputs'):
+            with open(os.path.join(src_dir, 'IO', gvl + '.st'), 'rb') as stream:
+                files[f'{artifact}/IO/{gvl}.st'] = stream.read()
+        expected, proof = plcreviewedmeio.mapping(files, evidence, handoff)
+        with open(os.path.join(src_dir, plcgen.IO_MAP), 'rb') as stream:
+            raw = stream.read()
+    except (OSError, plccontractgen.DraftError) as exc:
+        raise plcgen.GenError(f'Не удалось проверить привязки каналов проверенного PLC: {exc}') from exc
+    points = {p['id']: p for p in request['plan']['points']}
+    if set(points) != set(proof['points']) or any(
+        (claim['source_address'], claim['direction'], claim['plc_type'], claim['polarity']) !=
+        (points[pid]['address'], points[pid]['direction'], points[pid]['plc_type'], points[pid]['polarity'])
+        for pid, claim in proof['points'].items()
+    ):
+        raise plcgen.GenError('Подтверждённые точки ввода-вывода не совпадают с текущим планом PLC')
+    if (evidence.get('native_io_mapping') != proof or rows != expected or
+            raw != plccontractgen._json(expected)):
+        raise plcgen.GenError('Карта каналов или её подтверждение отличаются от проверенных источников; повторите генерацию')
+    direction_of = {claim['variable']: claim['direction'] for claim in proof['points'].values()}
+    return [direction_of[row['variable']] for row in expected]
 
 
 def _absent_said(exc, args) -> str:
@@ -1368,6 +1426,7 @@ def _call(name, args):
     said = _missing(name, args)
     if said:
         return _text(said, True)
+    reviewed = None
     try:
         if name in {"plc_mechanism_plan_review", "plc_mechanism_save_draft", "plc_check"}:
             schema = next(tool["inputSchema"] for tool in TOOLS if tool["name"] == name)
@@ -1765,8 +1824,17 @@ def _call(name, args):
         if name == "plc_project_build":
             _reject_offline_haiwell_build(args["src_dir"])
             p = plcbuild.load_dir(args["src_dir"])
-            io_map = plcgen.load_io_map(args["src_dir"])
-            reviewed_language = _reviewed_build_language(args["src_dir"], p)
+            try:
+                reviewed = _reviewed_build_metadata(args["src_dir"], p)
+                reviewed_language = reviewed["language"].lower() if reviewed else None
+                if reviewed:
+                    io_map = plcgen.load_reviewed_io_map(args["src_dir"])
+                    directions = _reviewed_io_directions(args["src_dir"], p, reviewed, io_map)
+                else:
+                    io_map = plcgen.load_io_map(args["src_dir"])
+                    directions = None
+            except (plcgen.GenError, plcme.PlcError, plcintake.IntakeError, plcspec.SpecError) as exc:
+                return _text(str(exc), True, {"written": False})
             picked_language = reviewed_language or _picked_of_folder(args["src_dir"]).get("language", "").lower()
             issues = p.check()
             errors = [i for i in issues if i["level"] == "error"]
@@ -1777,16 +1845,17 @@ def _call(name, args):
             out = args["out_file"]
             if args.get("template_file"):
                 rep = plcproj.create(p, args["template_file"], out, bool(args.get("overwrite")), bool(args.get("keep_program")),
-                                     str(args.get("io") or "keep"), io_map)
+                                     str(args.get("io") or "keep"), io_map, reviewed_directions=directions)
                 head = f"Новый проект → {out} (шаблон {os.path.basename(args['template_file'])}, контроллер {rep['controller'] or '—'})"
             else:
                 auto = None if os.path.isfile(out) else _auto_template(args["src_dir"])
                 if auto and auto["match"]:
                     tf = auto["match"]["file"]
                     rep = plcproj.create(p, tf, out, bool(args.get("overwrite")), bool(args.get("keep_program")),
-                                         str(args.get("io") or "clear"), io_map)
-                    head = (f"Новый проект → {out} (" + ("контроллер и модули собраны с нуля по набору устройств "
-                            "plc-kit — Machine Expert откроет и скомпилирует, это проверка" + ("; в наборе не все каналы модулей: "
+                                         str(args.get("io") or "clear"), io_map, reviewed_directions=directions)
+                    head = (f"Новый проект → {out} (" + ("контроллер и модули собраны с нуля по набору устройств " +
+                            ("plc-kit — компиляция не выполнялась" if reviewed_language else
+                             "plc-kit — Machine Expert откроет и скомпилирует, это проверка") + ("; в наборе не все каналы модулей: "
                             + "; ".join(auto["match"]["partial"]) + " — остальные каналы назначьте в Machine Expert"
                             if auto["match"].get("partial") else "") if auto["match"].get("kit") else
                             f"шаблон из библиотеки {os.path.basename(tf)}") + f", контроллер {rep['controller'] or '—'})")
@@ -1805,9 +1874,7 @@ def _call(name, args):
                                  {"written": False, "closest": near[:3],
                                   "next": ["me_create", "plc_project_template", "plc_stage_update"]})
                 else:
-                    if reviewed_language:
-                        plcproj.verify_template_hardware(out, p.controller)
-                    rep = plcproj.update(out, p, '', io_map)
+                    rep = plcproj.update(out, p, '', io_map, reviewed_directions=directions)
                     head = f"Проект обновлён → {out}"
             _CACHE.clear()
             lines = [head, f"создано {len(rep['created'])}, обновлено {len(rep['updated'])}, без изменений {len(rep['kept'])}"
@@ -1860,6 +1927,9 @@ def _call(name, args):
                          "откройте файл в Machine Expert и скомпилируйте (machine-expert: me_build) — "
                          "ошибки компилятора исправьте в .st и повторите plc_project_build.")
             rep["written"] = True
+            if reviewed_language:
+                rep.update(assembly="offline_readback_verified", compiled=False, deployment_approved=False)
+                reviewed = None  # Any later error must not claim the file was not written.
             rep["errors"] = errors[:200]
             for key in ("undeclared", "duplicates", "types"):  # the answer stays small; the numbers are whole
                 io_rep[key + "_count"] = len(io_rep[key])
@@ -2206,11 +2276,11 @@ def _call(name, args):
                                                      "next": ["plc_units", "plc_spec_check", "plc_generate"]})
     except (plcintake.IntakeError, plcunits.UnitError, plcme.PlcError, plcproj.ProjectFileError, plcstage.StageError, plcspec.SpecError, plcgen.GenError,
             plcpackage.PackageError, plcrefs.RefsError, plcstyle.StyleError, plccard.CardError, plcmechanisms.BindingError) as exc:
-        return _text(str(exc), True)
+        return _text(str(exc), True, {"written": False} if reviewed else None)
     except KeyError as exc:
         return _text(f"не хватает поля {exc}", True)
     except OSError as exc:
-        return _text(f"файл: {exc}", True)
+        return _text(f"файл: {exc}", True, {"written": False} if reviewed else None)
 
 
 def _out(msg):

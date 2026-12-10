@@ -413,7 +413,7 @@ def test_server_reads_checks_and_builds(tmp_path):
         ("plc_build", {"src_dir": str(out / "st"), "out_file": str(out / "plc.xml")}), ("plc_info", {"path": str(out / "st")}),
         ("plc_info", {"path": str(tmp_path / "x.project")}), ("plc_pou", {"path": exp, "name": "Nope"}),
     ])
-    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.23.4"}
+    assert replies[0]["result"]["serverInfo"] == {"name": "plc-kit", "title": "ПЛК: Machine Expert, ST и LD", "version": "2.23.5"}
     assert [t["name"] for t in replies[1]["result"]["tools"]] == [
         *INTAKE_TOOLS, *MECHANISM_TOOLS, *TOOLS,
         "plc_contract_validate", "plc_contract_trace", "plc_contract_plan_review", "plc_contract_generate_draft",

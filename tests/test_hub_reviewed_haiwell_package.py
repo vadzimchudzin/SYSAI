@@ -16,7 +16,7 @@ RUNTIME = (
     'gpcprog.py', 'gpchw.py', 'gpcops.py', 'gpc.py', 'gpcaddress.py',
     'templates/empty_ac10s0r.gpc', 'templates/cpu_s1.json',
 )
-VERSIONS = {'plc-kit': ('2.23.3', '2.23.4'), 'haiwell-happy': ('1.11.0', '1.12.0')}
+VERSIONS = {'plc-kit': ('2.23.4', '2.23.5'), 'haiwell-happy': ('1.11.0', '1.12.0')}
 
 
 @pytest.fixture

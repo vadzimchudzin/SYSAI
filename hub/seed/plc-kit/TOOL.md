@@ -2,7 +2,7 @@
 name: plc-kit
 kind: mcp
 description: Читает, проверяет и собирает программу ПЛК Schneider Machine Expert / CODESYS на языках ST и LD без Machine Expert — в том числе сам файл .project (читает любой и пишет настоящий из папки ST и шаблона), программы, блоки, переменные, адреса Modbus, каналы ввода-вывода, теги для панели (Modbus и OPC UA), стиль проекта, PLCopen XML; спецификация объекта и программа по ней; решает связь панели и контроллера по моделям из ТЗ и ведёт этапы проекта «под ключ». Экраны панели — не здесь: ONI это oni-project, EasyBuilder это ebpro-cmtp, Haiwell Happy это haiwell-happy.
-version: 2.23.4
+version: 2.23.5
 run: python server.py
 platform: any
 tools: plc_info, plc_pous, plc_pou, plc_variables, plc_addresses, plc_hmi_tags, plc_tag_check, plc_check, plc_style, plc_style_save, plc_style_list, plc_style_show, plc_link, plc_package, plc_stage_update, plc_spec_new, plc_spec_check, plc_generate, plc_export_st, plc_build, plc_formats, hw_panel, hw_plc, plc_channels, plc_templates, me_devices, plc_units, hw_modules, plc_export, plc_project_build, plc_project_template, plc_io, plc_io_list, plc_refs_build, plc_refs_find, plc_refs_show, plc_io_map, plc_findings, plc_intake_start, plc_intake_read, plc_intake_clarify, plc_mechanism_plan_review, plc_mechanism_save_draft
@@ -369,9 +369,12 @@ Desktop не должен переносить квитанцию как чер�
 `plc_generate` требует явные `project_dir`, `unit` и `schedule` (`tasks`: `name`, `program`, `period_ms`, `priority`;
 `instances`: по ID каждого механизма, `task`, `fb_type`, `mode`, `restart`, при необходимости `fault_status`).
 Имена логических портов расписания не доказывают наличия внешних источников команд. Аргумент `style` не заменяет
-подтверждение реализации. Доступен только offline-черновик Machine Expert ST без перезаписи существующих файлов,
-компиляции или загрузки. Проверенная генерация LD не поддержана ни для Machine Expert, ни для Haiwell Happy.
-Сборка уже написанного LD для Machine Expert — отдельный `plc_project_build`, не генерация поведения.
+подтверждение реализации. Проверенный offline-черновик Machine Expert ST или LD не компилирует программу и не
+загружает её на контроллер. Для физического BOOL-ввода и вывода нужны подтверждённые каналы в источнике: генератор
+не выводит номера клемм из IEC-адресов и не назначает логические порты на физические каналы.
+`plc_project_build` повторно сверяет `io_map.json` и доказательства с текущим приёмом исходного проекта. Отдельная
+копия черновика без исходного проекта не собирается. Файл публикуется только после проверки всех привязок в записанном
+архиве. Аналоговые привязки этой процедурой не поддерживаются.
 
 ### Старые проекты без приёма документов
 
@@ -642,7 +645,8 @@ Machine Expert, ни проекта-образца — программа в `_w
    `Module_2`, а в дереве устройств (по `project.controller`, в шаблоне или в готовом `out_file`) его нет — ответ
    одна ошибка «Файл проекта не записан: в проекте нет устройств…» с модулями и каналами, `written: false`,
    `absent_devices`; готовый `out_file` при этом не меняется. Канал, которого нет у устройства, стоящего в проекте
-   (в наборе у модели часть каналов), — по-прежнему строка «не поставлены на каналы» после записи файла.
+   (в наборе у модели часть каналов), — строка «не поставлены на каналы» после записи файла только для старых
+   проектов. Для проверенных черновиков ST/LD несовпадение любого канала или переменной отменяет запись целиком.
 4. **Правки.** Изменил `.st` → `plc_project_build` `{src_dir, out_file}` без шаблона: объекты сопоставляются по
    именам, изменённые получают новый текст (объект остаётся тем же), новые добавляются, остальное в проекте —
    устройства, настройки, объекты, которых нет в папке, — не трогается; такие объекты названы в ответе.
