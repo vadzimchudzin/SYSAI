@@ -30,13 +30,30 @@ def _fixture(tmp_path, monkeypatch, language):
     return plan, targets, schedule
 
 
-@pytest.mark.parametrize('environment,language', [('Haiwell Happy', 'LD'), ('Machine Expert', 'ld')])
+@pytest.mark.parametrize('environment,language', [('Haiwell Happy', 'ld'), ('Haiwell Happy', 'ST'), ('Machine Expert', 'ld')])
 def test_no_renderer_or_catalog_fallback(monkeypatch, environment, language):
     monkeypatch.setattr(plcmechanisms, '_reviewed_me_ld', lambda: pytest.fail('Unexpected adapter load'))
+    monkeypatch.setattr(plcmechanisms, '_reviewed_haiwell_ld', lambda: pytest.fail('Unexpected adapter load'))
     monkeypatch.setattr(plcmechanisms, '_api', lambda **_: pytest.fail('Unexpected catalog access'))
     plan, targets, _ = plan_for(instance())
     targets[0].update(environment=environment, language=language)
     with pytest.raises(plcreviewedgen.gen.DraftError, match='No reviewed renderer for exact target'):
+        plcreviewedgen.prepare(plan, targets, {})
+
+
+def test_haiwell_missing_adapter_or_config_never_uses_another_route(monkeypatch):
+    monkeypatch.setattr(plcmechanisms, '_reviewed_me_ld', lambda: pytest.fail('Unexpected adapter load'))
+    monkeypatch.setattr(plcmechanisms, '_api', lambda **_: pytest.fail('Unexpected catalog access'))
+    plan, targets, _ = plan_for(instance())
+    targets[0].update(environment='Haiwell Happy', language='LD')
+    with monkeypatch.context() as absent:
+        absent.setattr(plcmechanisms, '_reviewed_haiwell_ld', lambda: None)
+        with pytest.raises(plcreviewedgen.gen.DraftError, match='No reviewed renderer for exact target'):
+            plcreviewedgen.prepare(plan, targets, {})
+    monkeypatch.setattr(plcmechanisms, '_reviewed_haiwell_ld', lambda: object())
+    monkeypatch.delenv('SYSAI_PLC_MECHANISM_HAIWELL_NATIVE_CONFIG', raising=False)
+    monkeypatch.delenv('SYSAI_PLC_MECHANISM_HAIWELL_NATIVE_CONFIG_SHA256', raising=False)
+    with pytest.raises(plcreviewedgen.gen.DraftError, match='operator-pinned native configuration'):
         plcreviewedgen.prepare(plan, targets, {})
 
 

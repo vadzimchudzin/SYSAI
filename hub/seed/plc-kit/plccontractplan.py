@@ -32,6 +32,7 @@ raise the same BindingError as plcmechanisms.review.
 """
 from copy import deepcopy
 from hashlib import sha256
+import re
 
 import plccontractgen as gen
 import plcmechanisms as mechanisms
@@ -94,7 +95,48 @@ def _artifact_id(source_id, prefix):
         return f'{prefix}_' + sha256(source_id.encode('ascii')).hexdigest()[:40]
 
 
-def _translate(plan, spec, qualification, *, reviewed=False, _renderer=gen.render):
+def _haiwell_native_config(provenance, config):
+    """Join exact source point IDs to translated symbols, without guessing addresses.
+
+    IEC source addresses remain provenance, not a numerical conversion to X/Y.
+    The reviewed route supplies a separately pinned point map. The renderer
+    still validates electrical address ownership, hardware and scratch ranges.
+    """
+    signals = provenance['signals'].values()
+    physical, logical = config['physical_points'], config['offline_ports']
+    actual = {s['point_id'] for s in signals if s['kind'] == 'actual_plan_point'}
+    offline = {s['symbol'] for s in signals if s['kind'] == 'offline_logical_port'}
+    if type(physical) is not dict or physical.keys() != actual:
+        raise gen.DraftError('Haiwell physical_points must cover the exact bound source point IDs')
+    if type(logical) is not dict or logical.keys() != offline:
+        raise gen.DraftError('Haiwell offline_ports must cover the exact logical port names')
+    addresses = {}
+    for s in signals:
+        symbol = s['symbol']
+        if s['kind'] == 'actual_plan_point':
+            point = s['point_id']
+            address = physical[point]
+            read = s['access'] == 'read'
+            prefix = 'X' if read else 'Y'
+            if (s['plc_type'] != 'BOOL' or type(address) is not str
+                    or not re.fullmatch(prefix + r'(?:0|[1-9][0-9]{0,4})', address)):
+                raise gen.DraftError(f'{point}: expected a canonical Haiwell physical {prefix} bit')
+            if read and s['source_semantics']['kind'] != 'electrical_level':
+                raise gen.DraftError(f'{point}: native Haiwell inputs need explicit electrical semantics')
+            if not read and s['polarity'] != 'high':
+                raise gen.DraftError(f'{point}: native Haiwell outputs must be active-high')
+        else:
+            address = logical[symbol]
+            prefix = {'BOOL': 'M', 'USINT': 'V'}.get(s['plc_type'])
+            if (not prefix or type(address) is not str
+                    or not re.fullmatch(prefix + r'(?:0|[1-9][0-9]{0,4})', address)):
+                raise gen.DraftError(f'{symbol}: expected a canonical Haiwell logical {prefix} address')
+        addresses[symbol] = address
+    return dict(cpu=config['cpu'], modules=config['modules'], addresses=addresses,
+                scratch_bits=config['scratch_bits'])
+
+
+def _translate(plan, spec, qualification, *, reviewed=False, _renderer=gen.render, _native_config=None):
     fields = ('schema_version', 'project_id', 'controllers', 'instances')
     if isinstance(spec, dict):
         fields += tuple(k for k in ('source_semantics', 'binding_semantics') if k in spec)
@@ -283,9 +325,25 @@ def _translate(plan, spec, qualification, *, reviewed=False, _renderer=gen.rende
                                       inputs=translated, results=outcomes))
     # Single source of truth for generator support, pin contradictions, IEC
     # naming collisions, scheduling, policy semantics. No output is written.
-    _renderer(project)
+    unresolved = ['No physical channel assignment or output polarity adaptation',
+                  'Offline ports require explicit producer/consumer and restart integration',
+                  'No vendor compilation, donor-equivalence proof or physical verification']
+    if _native_config is not None:
+        if not reviewed or len(controllers) != 1 or any(
+                (c['target'], c['language']) != mechanisms._REVIEWED_HAIWELL_LD for c in controllers.values()):
+            raise gen.DraftError('Native configuration applies only to an exact reviewed Haiwell Happy LD slice')
+        metadata, = provenance.values()
+        native = _haiwell_native_config(metadata, _native_config)
+        _renderer(project, native_config=native)
+        for signal in metadata['signals'].values():
+            signal['native_address'] = native['addresses'][signal['symbol']]
+            if signal['kind'] == 'actual_plan_point':
+                signal['physical_mapping'] = 'operator_pinned_draft'
+                if signal['access'] == 'write':
+                    signal['polarity_mapping'] = 'active_high'
+        unresolved[0] = 'Pinned physical channel assignment is not verified on a controller'
+    else:
+        _renderer(project)
     return dict(project=project, provenance=provenance, draft_generation_only=True,
                 plan_sha256=qualification['plan_sha256'], deployment_approved=False,
-                unresolved=['No physical channel assignment or output polarity adaptation',
-                            'Offline ports require explicit producer/consumer and restart integration',
-                            'No vendor compilation, donor-equivalence proof or physical verification'])
+                unresolved=unresolved)

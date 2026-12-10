@@ -71,17 +71,26 @@ PLAN = obj(dict(schema_version=enum(1), project_id=ID,
 
 _REVIEWED_ST = ('Machine Expert', 'ST')
 _REVIEWED_ME_LD = ('Machine Expert', 'LD')
+_REVIEWED_HAIWELL_LD = ('Haiwell Happy', 'LD')
 
 
-def _reviewed_me_ld():
-    """Load only the adapter installed alongside this PLC kit, if present."""
-    path = Path(__file__).resolve().with_name('plcreviewedmeld.py')
+def _installed_reviewed_adapter(filename, module_name):
+    """Load only an adapter installed alongside this PLC kit, if present."""
+    path = Path(__file__).resolve().with_name(filename)
     if not path.is_file():
         return None
-    spec = spec_from_file_location('_sysai_plc_reviewed_me_ld', path)
+    spec = spec_from_file_location(module_name, path)
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _reviewed_me_ld():
+    return _installed_reviewed_adapter('plcreviewedmeld.py', '_sysai_plc_reviewed_me_ld')
+
+
+def _reviewed_haiwell_ld():
+    return _installed_reviewed_adapter('plcreviewedhaiwell.py', '_sysai_plc_reviewed_haiwell_ld')
 
 
 def _reviewed_renderer(environment, language):
@@ -93,6 +102,10 @@ def _reviewed_renderer(environment, language):
         return gen.render
     if target == _REVIEWED_ME_LD:
         adapter = _reviewed_me_ld()
+        if adapter is not None:
+            return adapter.render
+    if target == _REVIEWED_HAIWELL_LD:
+        adapter = _reviewed_haiwell_ld()
         if adapter is not None:
             return adapter.render
     detail = ' (LD is unsupported without an exact installed adapter)' if language == 'LD' else ''
@@ -130,12 +143,15 @@ def _api(*, project_id=None, styles=False, implementations=False):
             digest = os.environ.get(env + 'IMPLEMENTATION_MAP_SHA256')
             if not project_id or not map_path or not Path(map_path).is_absolute() or not digest:
                 raise BindingError('Reviewed generation requires a trusted project ID and pinned implementation map.')
-            adapter = _reviewed_me_ld()
-            capabilities = {} if adapter is None else dict(
-                policy_validators={_REVIEWED_ME_LD: adapter.validate_policy},
-                running_permit_targets=(_REVIEWED_ME_LD,))
+            me_ld, haiwell_ld = _reviewed_me_ld(), _reviewed_haiwell_ld()
+            validators = {}
+            if me_ld is not None:
+                validators[_REVIEWED_ME_LD] = me_ld.validate_policy
+            if haiwell_ld is not None:
+                validators[_REVIEWED_HAIWELL_LD] = haiwell_ld.validate_policy
             catalog = load('implementation_plan').ProjectImplementationCatalogs(
-                map_path, digest, **capabilities).open(project_id)
+                map_path, digest, policy_validators=validators,
+                running_permit_targets=() if me_ld is None else (_REVIEWED_ME_LD,)).open(project_id)
             if catalog is None:
                 raise BindingError('No operator implementation configuration for this project identity.')
             return module, catalog
