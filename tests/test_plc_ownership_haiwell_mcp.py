@@ -22,8 +22,8 @@ def test_haiwell_direct_calls_require_managed_ownership(printed_ownership, tmp_p
     def install(name):
         hubsync.install(tools / name, hub_bundles.package(name)["blob"], readonly=True)
 
-    def exchange(name, spec, out=None, **options):
-        args = {"spec_file": str(spec), **options}
+    def exchange(name, spec=None, out=None, **options):
+        args = {"spec_file": str(spec), **options} if spec is not None else options
         if out:
             args["out_dir"] = str(out)
         request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}
@@ -50,10 +50,14 @@ def test_haiwell_direct_calls_require_managed_ownership(printed_ownership, tmp_p
     assert started["structuredContent"]["mechanism_ownership"]["questions"]
     raw = managed / "manual.gpc"
     raw.write_bytes(b"existing file")
-    rejected = call("haiwell-happy", "hawell_write", path=str(raw), overwrite=True,
+    rejected = exchange("hawell_write", path=str(raw), overwrite=True,
                     networks=[["LD X0", "OUT Y0"]])
     assert rejected.get("isError") and "hawell_export" in rejected["content"][0]["text"], rejected
     assert raw.read_bytes() == b"existing file"
+    legacy_raw = legacy / "manual.gpc"
+    written = exchange("hawell_write", path=str(legacy_raw), networks=[["LD X0", "OUT Y0"]])
+    assert not written.get("isError") and legacy_raw.is_file(), written
+
     managed_spec = _spec(managed)
     denied(managed_spec, managed, "установите или обновите соседний пакет plc-kit")
     install("plc-kit")
