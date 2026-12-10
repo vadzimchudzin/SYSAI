@@ -59,13 +59,45 @@ def descriptor(xml_bytes):
             label = (e.findtext('d:VisibleName', '', NS) or '').strip()
             if label and e.get('identifier') != 'Type_NotUsed':
                 types.append(label)
+    parents = []
+    for c in dev.iter('{%s}Connector' % NS['d']):
+        if c.get('role') != 'parent':
+            continue
+        var, fixed = c.find('d:Var', NS), c.find('d:Fixed', NS)
+        top = (var.get('max') or '') if var is not None else ''
+        parents.append({'interface': c.get('interface', ''), 'max': int(top) if top.isdigit() else None,
+                        'fixed': [{'type': f.get('deviceType', ''), 'id': f.get('deviceId', ''),
+                                   'version': f.get('version', '')}
+                                  for f in (fixed.iter('{%s}DeviceIdentification' % NS['d'])
+                                            if fixed is not None else [])]})
     order = (info.findtext('d:OrderNumber', '', NS) if info is not None else '').strip()
     return {'model': (info.findtext('d:Name', '', NS) if info is not None else '').strip() or order, 'order': order,
             'id': ident.findtext('d:Id', '', NS) if ident is not None else '',
             'version': ident.findtext('d:Version', '', NS) if ident is not None else '',
             'type': ident.findtext('d:Type', '', NS) if ident is not None else '',
             'interface': conn.get('interface') if conn is not None else '', 'channels': channels,
-            'signal_types': types}
+            'signal_types': types, 'parents': parents}
+
+
+def _extender(desc, q):
+    """The extender as the device descriptions lay it out (TM3XTRA1.xml / TM3XREC1.xml of ME V2.2): IO_Bus has a
+    'Remote IO' connector for one TM3XTRA1; the transmitter has a parent connector with TM3XREC1 *fixed* in it
+    (Machine Expert creates the receiver itself); the receiver has a parent connector for up to 7 remote modules."""
+    tra, rec = desc.get('TM3XTRA1'), desc.get('TM3XREC1')
+    if tra is None or rec is None:
+        q.append('extender: the manufacturer device descriptions of TM3XTRA1 and TM3XREC1 (device.xml) are needed - '
+                 'the device-tree layout is taken from them, not assumed')
+        return None
+    if not any(f['id'] == rec['id'] and f['type'] == rec['type'] for p in tra.get('parents', []) for f in p['fixed']):
+        q.append('extender: the TM3XTRA1 description does not show TM3XREC1 fixed under the transmitter')
+        return None
+    down = next((p for p in rec.get('parents', []) if not p['fixed']), None)
+    if down is None:
+        q.append('extender: the TM3XREC1 description has no connector for remote modules')
+        return None
+    ident = lambda d: {'model': d['model'], 'type': d['type'], 'id': d['id'], 'version': d['version']}  # noqa: E731
+    return {'transmitter': ident(tra), 'receiver': ident(rec), 'remote_max': down['max'],
+            'remote_interface': down['interface']}
 
 
 def _sig(s):
@@ -93,6 +125,7 @@ def check(plan, descriptors, limits=None):
         q.append(f"extender {ext.get('model')!r} is not a known TM3 bus extender ({', '.join(EXTENDERS)})")
     if ext and not ext.get('evidence'):
         q.append('extender has no evidence (document and page of the specification)')
+    layout = _extender(desc, q) if ext and _norm(ext.get('model')) in {_norm(k) for k in EXTENDERS} else None
     positions = [m.get('position') for m in mods]
     if positions != list(range(1, len(mods) + 1)):
         q.append(f'module positions must be 1..{len(mods)} in bus order, got {positions}')
@@ -146,26 +179,44 @@ def check(plan, descriptors, limits=None):
                              'direction': ch['direction'], 'plc_type': ch['plc_type'],
                              'area': ('%I' if ch['direction'] == 'input' else '%Q') + ch['size'],
                              'tag': tag, 'signal': signal, 'evidence': c.get('evidence'), 'status': STATUS})
-    return {'status': STATUS, 'controller': plan.get('controller'), 'extender': ext, 'modules': modules,
-            'bindings': bindings, 'questions': q, 'ready': not q}
+    segs = [m['segment'] for m in sorted(modules, key=lambda m: m['position'] or 0)]
+    if 'remote' in segs and 'local' in segs[segs.index('remote'):]:
+        q.append(f'local modules must come before the extender, remote ones after it - got {segs}')
+    if segs.count('local') > limits['local']:
+        q.append(f"{segs.count('local')} local modules exceed the local limit {limits['local']}")
+    if layout and layout['remote_max'] is not None and segs.count('remote') > layout['remote_max']:
+        q.append(f"{segs.count('remote')} remote modules exceed the {layout['remote_max']} the TM3XREC1 "
+                 'description allows')
+    return {'status': STATUS, 'controller': plan.get('controller'), 'extender': ext, 'extender_layout': layout,
+            'modules': modules, 'bindings': bindings, 'questions': q, 'ready': not q}
 
 
 def me_create_inputs(result, gvl='IO'):
     """A ready check() result -> what the machine-expert `me_create` job takes: `modules` (bus order, from the
     device descriptions: model, type, id, version) and `io_map` rows ({device: Module_N, channel, variable,
-    direction}). Machine Expert itself puts the modules on IO_Bus and reads every binding back, then compiles.
-    The extender is not placed here: where TM3XTRA1/TM3XREC1 sit in the ME device tree is not proven yet - a plan
-    with an extender fails closed until it is."""
+    direction}). Machine Expert itself puts the modules in and reads every binding back, then compiles.
+
+    With an extender the list is: the local modules, then {'role': 'extender'} - TM3XTRA1 on IO_Bus with the fixed
+    TM3XREC1 the job finds under it by its identification - then the remote modules with parent 'receiver'. The I/O
+    modules are named Module_1..N across both segments, in bus order, so io_map stays the same either way."""
     if not result.get('ready'):
         raise BusError('the bus plan has open questions: ' + '; '.join(result.get('questions') or []))
-    if result.get('extender'):
-        raise BusError('bus extender placement in the Machine Expert device tree is not proven yet - '
-                       'put the remote modules in by hand or prove the TM3XTRA1/TM3XREC1 layout first')
-    modules = [{'model': m['model'], 'type': m['type'], 'id': m['id'], 'version': m['version']}
-               for m in sorted(result['modules'], key=lambda m: m['position'])]
-    for m in modules:
+    layout = result.get('extender_layout')
+    if result.get('extender') and not layout:
+        raise BusError('the bus plan has an extender but no layout from the TM3XTRA1/TM3XREC1 device descriptions')
+    modules, placed = [], False
+    for m in sorted(result['modules'], key=lambda m: m['position']):
         if not (m['type'] and m['id'] and m['version']):
             raise BusError(f"{m['model']}: the device description lacks type/id/version")
+        if m['segment'] == 'remote' and not placed:
+            modules.append(dict(layout['transmitter'], role='extender', receiver=layout['receiver']))
+            placed = True
+        item = {'model': m['model'], 'type': m['type'], 'id': m['id'], 'version': m['version']}
+        if m['segment'] == 'remote':
+            item['parent'] = 'receiver'
+        modules.append(item)
+    if layout and not placed:
+        modules.append(dict(layout['transmitter'], role='extender', receiver=layout['receiver']))
     io_map = [{'device': f"Module_{b['module']}", 'channel': b['channel'],
                'variable': f"{gvl}.{b['tag']}" if gvl else b['tag'], 'direction': b['direction'],
                'plc_type': b['plc_type'], 'status': STATUS} for b in result['bindings']]

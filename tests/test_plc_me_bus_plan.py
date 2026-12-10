@@ -60,6 +60,9 @@ def test_more_than_local_limit_requires_extender_from_specification():
     r = bus.check({'modules': mods}, DESC)
     assert any('extender' in q for q in r['questions'])
     r = bus.check({'modules': mods, 'extender': {'model': 'TM3XTRA1', 'evidence': 'Спецификация п.12'}}, DESC)
+    assert any('TM3XTRA1 and TM3XREC1' in q for q in r['questions'])  # layout only from their device.xml
+    from test_me_bus_extender import FULL
+    r = bus.check({'modules': mods, 'extender': {'model': 'TM3XTRA1', 'evidence': 'Спецификация п.12'}}, FULL)
     assert r['ready'], r['questions']
     assert [m['segment'] for m in r['modules']].count('remote') == 2
     assert not bus.check({'modules': [_mod(i) for i in range(1, 16)],
