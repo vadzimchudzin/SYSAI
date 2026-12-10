@@ -104,7 +104,8 @@ def _hardware(native, cpu, modules):
     return s1, planned
 
 
-def _address_map(native, ir, config, s1, offline_timing=None, offline_retention=None):
+def _address_map(native, ir, config, s1, offline_timing=None, offline_retention=None,
+                 feedback_sample_bits=None):
     addresses, scratch = config['addresses'], config['scratch_bits']
     symbols = ir['inputs'].keys() | ir['outputs'].keys()
     if type(addresses) is not dict or addresses.keys() != symbols:
@@ -131,22 +132,26 @@ def _address_map(native, ir, config, s1, offline_timing=None, offline_retention=
             for instance, binding in offline_retention['instances'].items():
                 for key, area in _RETENTION_BINDINGS.items():
                     reservations.claim(f'{instance}.{key}', binding[key], areas=area)
+        if feedback_sample_bits is not None:
+            for producer, bit in feedback_sample_bits.items():
+                reservations.claim(f'{producer}.feedback_sample_bit', bit, areas='M')
     except address_tools.AddressError as exc:
         raise gen.DraftError(str(exc)) from exc
     return addresses, scratch
 
 
-def _bool_network(expr, addresses):
+def _bool_network(expr, addresses, *, qualified=False):
     kind, value = expr
     if kind in ('var', 'not'):
-        return [('LDI ' if kind == 'not' else 'LD ') + addresses[value.split('.', 1)[1]]]
+        address = addresses[value if qualified else value.split('.', 1)[1]]
+        return [('LDI ' if kind == 'not' else 'LD ') + address]
     if kind not in ('and', 'or'):
         raise HaiwellQualificationError(f'Unsupported native Boolean expression: {kind}')
     if not value:
         return ['LD SM0 // contact' if kind == 'and' else 'LDI SM0']
-    lines = _bool_network(value[0], addresses)
+    lines = _bool_network(value[0], addresses, qualified=qualified)
     for child in value[1:]:
-        lines.extend(_bool_network(child, addresses))
+        lines.extend(_bool_network(child, addresses, qualified=qualified))
         lines.append('ANDB' if kind == 'and' else 'ORB')
     return lines
 
@@ -232,8 +237,72 @@ def _render_offline_retention(project, *, native_config, offline_retention, offl
                    offline_retention=offline_retention)
 
 
+def _render_offline_running_permits(project, *, dependencies, reviewed_running_permits,
+                                    feedback_sample_bits, native_config, offline_timing=None,
+                                    offline_retention=None):
+    """Private proof only; no native input-image, timing or sequencing qualification.
+
+    `dependencies` is a nonempty list of closed {consumer, producer, permit,
+    relationship} records. Only `confirmed-running` is supported. The exact
+    executable (consumer, producer, permit) tuples must separately appear
+    once each in the list or tuple `reviewed_running_permits`. Endpoints are
+    artifact instance names within the one logical task. `feedback_sample_bits`
+    maps each exact producer to a distinct owned M bit. Scratch groups follow
+    execution order.
+
+    Supply the existing offline-feedback binding explicitly, plus the existing
+    offline-retention binding if needed. Keep inputs coherent across the
+    logical image and never externally write owned bits, words or outputs.
+    Start each RUN session with SM2 and explicit warm/cold Restart. If using
+    retention, inject a fresh 0/1 pre-restart fault latch per instance at
+    every explicit restart, including any required prior session evidence.
+    This proof does not authenticate approvals or establish a native producer
+    for feedback, elapsed time, restart or retained-state inputs.
+    """
+    def exact_edge(consumer, producer, permit):
+        if any(type(value) is not str or not value for value in (consumer, producer, permit)):
+            raise gen.DraftError('Expected three nonempty strings in Haiwell running permit edge')
+        # Permit IDs are contract keys, not IEC symbols (e.g. process-ready).
+        return gen._identifier(consumer), gen._identifier(producer), permit
+
+    requested = set()
+    for row in gen._sequence(dependencies):
+        gen._object(row, 'consumer', 'producer', 'permit', 'relationship')
+        if type(row['relationship']) is not str or row['relationship'] != 'confirmed-running':
+            raise gen.DraftError('Unsupported Haiwell running permit relationship')
+        edge = exact_edge(row['consumer'], row['producer'], row['permit'])
+        if edge in requested:
+            raise gen.DraftError('Duplicate Haiwell running permit dependency')
+        requested.add(edge)
+    if type(reviewed_running_permits) not in (list, tuple):
+        raise gen.DraftError('Expected reviewed running permit triples')
+    approved = set()
+    for edge in reviewed_running_permits:
+        if type(edge) is not tuple or len(edge) != 3:
+            raise gen.DraftError('Expected reviewed running permit triple')
+        edge = exact_edge(*edge)
+        if edge in approved:
+            raise gen.DraftError('Duplicate Haiwell running permit approval')
+        approved.add(edge)
+    if approved != requested:
+        raise gen.DraftError('Haiwell running permit approvals must match the exact declared dependencies')
+    gen._object(feedback_sample_bits, *(sorted({producer for _, producer, _ in approved})))
+    if offline_timing is not None:
+        gen._object(offline_timing, 'schema', 'elapsed_ms_input', 'elapsed_ms_snapshot', 'instances')
+        if offline_timing['schema'] != _OFFLINE_FEEDBACK_SCHEMA:
+            raise gen.DraftError('Expected Haiwell offline feedback binding schema')
+    if offline_retention is not None:
+        gen._object(offline_retention, 'schema', 'instances')
+        if offline_retention['schema'] != _OFFLINE_RETENTION_SCHEMA:
+            raise gen.DraftError('Expected Haiwell offline retention binding schema')
+    return _render(project, reviewed_running_permits=(), native_config=native_config,
+                   offline_timing=offline_timing, offline_feedback=offline_timing is not None,
+                   offline_retention=offline_retention,
+                   offline_dependencies=(sorted(approved), feedback_sample_bits))
+
+
 def _render(project, *, reviewed_running_permits, native_config, offline_timing, offline_feedback=False,
-            offline_retention=None):
+            offline_retention=None, offline_dependencies=None):
     gen._object(project, 'controllers')
     controllers = gen._sequence(project['controllers'])
     if len(controllers) != 1:
@@ -246,6 +315,11 @@ def _render(project, *, reviewed_running_permits, native_config, offline_timing,
         raise HaiwellQualificationError(
             'Reviewed Haiwell LD current-scan running permits require a qualified feedback producer')
     ir, = gen._binding_schedule(project, (), _check_target)
+    edges, sample_bits = (), None
+    if offline_dependencies is not None:
+        edges, sample_bits = offline_dependencies
+        # The dependency scheduler expects structurally validated instance rows.
+        ir, = gen._binding_schedule(project, edges, _check_target)
     expected_bindings = {}
     has_feedback = False
     for row in ir['audit']:
@@ -278,7 +352,8 @@ def _render(project, *, reviewed_running_permits, native_config, offline_timing,
     config = gen._object(native_config, 'cpu', 'modules', 'addresses', 'scratch_bits')
     native = _gpcprog()
     s1, planned = _hardware(native, config['cpu'], config['modules'])
-    addresses, scratch = _address_map(native, ir, config, s1, offline_timing, offline_retention)
+    addresses, scratch = _address_map(native, ir, config, s1, offline_timing, offline_retention,
+                                      sample_bits)
     (program, _, calls), = ir['programs']
     if len(program) > 60:
         raise gen.DraftError('Haiwell main LD block name must be at most 60 characters')
@@ -287,6 +362,20 @@ def _render(project, *, reviewed_running_permits, native_config, offline_timing,
     if offline_timing is not None:
         elapsed = offline_timing['elapsed_ms_snapshot']
         networks.append(['LD SM0', f'MOV {offline_timing["elapsed_ms_input"]}, {elapsed}'])
+    qualified_refs = offline_dependencies is not None
+    bool_addresses = addresses
+    if qualified_refs:
+        bool_addresses = {f'ContractInputs.{name}': addresses[name] for name in ir['inputs']}
+        # Hoist all sample operations ahead of every call. The offline harness
+        # supplies one coherent input image, so this preserves the shared IR's
+        # per-producer sampling semantics without allowing a mid-image change.
+        samples = {gen._sample_name(name): bit for name, bit in sample_bits.items()}
+        for operation in calls:
+            if operation[0] == 'sample':
+                _, name, expr = operation
+                networks.append([*_bool_network(expr, bool_addresses, qualified=True), f'OUT {samples[name]}'])
+        bool_addresses.update(samples)
+        calls = [operation for operation in calls if operation[0] == 'call']
     if offline_retention is not None:
         # Capture every pre-restart value before any instance reads its state.
         for (_, name, _, args, _, _) in calls:
@@ -301,13 +390,15 @@ def _render(project, *, reviewed_running_permits, native_config, offline_timing,
         group = ('StopAsserted', 'Permitted', 'PhysicalFault')
         pins = dict(zip(group, scratch[first:first + 3]))
         for pin in group:
-            networks.append([*_bool_network(args[pin], addresses), f'OUT {pins[pin]}'])
+            networks.append([*_bool_network(args[pin], bool_addresses, qualified=qualified_refs),
+                             f'OUT {pins[pin]}'])
         fixed = (*gen._FIXED, 'Feedback') if 'Feedback' in args else gen._FIXED
         for pin in fixed:
             expr = args[pin]
-            symbol = expr[1].split('.', 1)[1]
+            ref = expr[1] if qualified_refs else expr[1].split('.', 1)[1]
+            address = bool_addresses[ref]
             # Inverted fixed Boolean inputs are encoded as negated contacts.
-            pins[pin] = (addresses[symbol], True) if expr[0] == 'not' else addresses[symbol]
+            pins[pin] = (address, True) if expr[0] == 'not' else address
         pins.update({pin: addresses[ref.split('.', 1)[1]] for pin, ref in outputs.items()})
         state_bits = scratch[first + 3:first + SCRATCH_BITS_PER_INSTANCE]
         delay = row['contract']['policy']['start_delay_ms']
@@ -334,6 +425,9 @@ def _render(project, *, reviewed_running_permits, native_config, offline_timing,
             networks.extend(_clear_networks(pins, state_bits, retention=retention))
         else:
             networks.extend(_clear_untimed_networks(pins, state_bits))
+        if name in (sample_bits or ()):
+            # Expose the output address only after emitting this producer call.
+            bool_addresses[f'{name}.DriveCommand'] = pins['DriveCommand']
         audit.append(row | {'native_scratch_bits': scratch[first:first + SCRATCH_BITS_PER_INSTANCE],
                             'timing': timing})
     cid = ir['id']
@@ -348,6 +442,19 @@ def _render(project, *, reviewed_running_permits, native_config, offline_timing,
             blocks[0]['name'] != program or blocks[0]['kind'] != 'main' or blocks[0]['language'] != 'LD' or
             blocks[0]['networks'] != expected or reopened['modules'] != native.gpchw.modules(s1)):
         raise HaiwellQualificationError('Native Haiwell GPC readback did not preserve the reviewed program and hardware')
+    if offline_dependencies is not None:
+        manifest = dict(schema='sysai.haiwell.offline-running-permit.v1', status='offline_proof',
+                        compiled=False, engineering_qualified=False, deployment_approved=False,
+                        native_feedback_qualified=False, native_clock_qualified=False,
+                        native_retention_qualified=False, native_config=config, instances=audit,
+                        dependency_adapter='running_permit_v1', reviewed_running_permits=edges,
+                        execution_order=[row['name'] for row in audit], feedback_sample_bits=sample_bits,
+                        requires_coherent_input_image=True, requires_coherent_injected_elapsed=True,
+                        elapsed_ms_range=[1, _MAX_OFFLINE_MS], offline_timing=offline_timing)
+        if offline_retention is not None:
+            manifest['offline_retention'] = offline_retention
+        return {'offline-running-permit.gpc': program_bytes,
+                'offline-running-permit.json': gen._json(manifest)}
     if offline_retention is not None:
         manifest = dict(status='offline_proof', compiled=False, engineering_qualified=False,
                         deployment_approved=False, native_clock_qualified=False,
