@@ -755,6 +755,8 @@ def generate_reviewed(spec_file, out_dir, *, project_dir, unit, schedule):
     parents = checked_destination()
     try:
         files, evidence = plcreviewedgen.prepare(request['plan'], request['targets'], schedule)
+        if 'build_handoff' in request:
+            plcreviewedgen.attach_build_handoff(files, evidence, request['build_handoff'], request['targets'][0])
         if (Path(project_dir).resolve() != project_root or
                 plcspec.load(spec_file) != spec or
                 plcspec.source_behavior_request(project_dir, unit, spec) != request):

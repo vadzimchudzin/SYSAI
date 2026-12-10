@@ -5,6 +5,7 @@ adapter. Only runtime scheduling/adapter symbols are specified separately;
 never accept caller-provided policy text or a pre-resolved candidate.
 """
 from copy import deepcopy
+import json
 
 import plccontractgen as gen
 import plccontractplan as translation
@@ -122,3 +123,16 @@ def prepare(plan, targets, schedule, *, api=None):
                     **{k: result[k] for k in ('plan_sha256', 'targets_sha256', 'registry_sha256')})
     files[f'{artifact}/reviewed-generation.json'] = gen._json(evidence)
     return files, evidence
+
+
+
+def attach_build_handoff(files, evidence, handoff, target):
+    """Separate management identity from the exact approved hardware model string."""
+    if handoff['unit'] != evidence['controller']:
+        raise gen.DraftError('Reviewed build handoff belongs to another PLC')
+    path = f"{evidence['artifact_controller']}/project.json"
+    meta = json.loads(files[path])
+    meta['controller'] = handoff['hardware']
+    meta['reviewed_source'] = dict(unit=handoff['unit'], revision=handoff['revision'],
+                                   environment=target['environment'], language=target['language'])
+    files[path] = gen._json(meta)

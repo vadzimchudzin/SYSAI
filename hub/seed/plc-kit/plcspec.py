@@ -259,7 +259,8 @@ def require_source_behavior(project_dir, unit, spec, *, dependency_adapter=None)
         return None
     try:
         catalog = plcbehavior.plcmechanisms.project_implementation_catalog(request['plan']['project_id'])
-        result = catalog.call('implementation_plan', request)
+        # Build metadata is not part of the implementation registry protocol.
+        result = catalog.call('implementation_plan', {k: v for k, v in request.items() if k != 'build_handoff'})
     except (AttributeError, KeyError, ValueError) as exc:
         raise SpecError('не установлен общий проверенный реестр реализации PLC') from exc
     if (result.get('status') != 'draft_candidate' or

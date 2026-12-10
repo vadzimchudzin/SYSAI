@@ -333,8 +333,8 @@ def behavior_request(project_dir, unit, *, expected_binding=None):
         raise IntakeError('неизвестный PLC для подготовки поведения')
     if data['version'] != VERSION or data['manifest'] != _manifest(root):
         raise IntakeError('источники принадлежности механизмов устарели; повторите разбор документов')
-    if expected_binding is not None and expected_binding != {
-            'unit': row['id'], 'revision': row.get('evidence', {}).get('mechanism_ownership', {}).get('revision')}:
+    binding = {'unit': row['id'], 'revision': row.get('evidence', {}).get('mechanism_ownership', {}).get('revision')}
+    if expected_binding is not None and expected_binding != binding:
         raise IntakeError('ревизия поведения изменилась; повторно проверьте спецификацию')
     ownership = data['mechanism_ownership']
     if any(q['unit'].upper() in ('', uid) for q in ownership['questions']):
@@ -348,7 +348,10 @@ def behavior_request(project_dir, unit, *, expected_binding=None):
         operator = plcbehavior_evidence.context(data['manifest'])
         if not operator or projection.get('project_evidence') != {k: operator[k] for k in ('project_id', 'sha256', 'implementation_map_sha256')}:
             raise plcbehavior_evidence.EvidenceError('Operator project or registry evidence changed; rerun intake')
-        return plcbehavior_evidence.request(operator, row, data['picks'].get(row['id'], {}), projection)
+        request = plcbehavior_evidence.request(operator, row, data['picks'].get(row['id'], {}), projection)
+        if request is not None:
+            request['build_handoff'] = dict(**binding, hardware=row['controller'] if row.get('status') == 'ready' else '')
+        return request
     except plcbehavior_evidence.EvidenceError as exc:
         raise IntakeError(str(exc)) from exc
 

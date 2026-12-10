@@ -261,21 +261,23 @@ def test_persisted_review_generates_and_rejects_stale_spec(tmp_path, monkeypatch
         kit = Path(plcmechanisms.__file__).resolve().parent
         installed = tmp_path / 'installed'
         for bundle in (kit, kit.parent / 'plc-mechanisms'):
-            shutil.copytree(bundle, installed / bundle.name, ignore=shutil.ignore_patterns('__pycache__'))
+            shutil.copytree(bundle, installed / bundle.name, ignore=shutil.ignore_patterns('__pycache__', 'me_kit'))
 
         if language == 'st':
             (installed / kit.name / 'plcreviewedmeld.py').unlink(missing_ok=True)
 
-        def mcp_generate(destination):
-            payload = dict(jsonrpc='2.0', id=1, method='tools/call', params=dict(name='plc_generate',
-                           arguments=dict(spec_file=str(spec_file), out_dir=str(destination),
-                                          project_dir=str(tmp_path), unit=unit, schedule=schedule)))
+        def mcp_call(tool, **arguments):
+            payload = dict(jsonrpc='2.0', id=1, method='tools/call', params=dict(name=tool, arguments=arguments))
             response = subprocess.run([sys.executable, str(installed / kit.name / 'server.py')],
                                       input=json.dumps(payload) + '\n', text=True, encoding='utf-8',
                                       capture_output=True, check=True, cwd=installed, timeout=30)
             body = json.loads(response.stdout)
             assert 'error' not in body, body
             return body['result']
+
+        def mcp_generate(destination):
+            return mcp_call('plc_generate', spec_file=str(spec_file), out_dir=str(destination),
+                            project_dir=str(tmp_path), unit=unit, schedule=schedule)
 
         response = mcp_generate(output)
         if low_output:
@@ -333,6 +335,32 @@ def test_persisted_review_generates_and_rejects_stale_spec(tmp_path, monkeypatch
         assert '{LD}\n' in original and '{/LD}' in original
         assert 'UDINT#75' in original and 'UDINT#25' in original
         assert json.loads(next(output.rglob('draft.json')).read_text())['language'] == 'LD'
+        if not with_running_permit:
+            from test_hub_seed_plc_templates import _template
+            import hwcat
+
+            src = program.parents[1]
+            meta = json.loads((src / 'project.json').read_text())
+            assert meta['reviewed_source']['unit'] == unit
+            assert meta['controller'] == card['controller']
+            hardware = hwcat.find_controller(card['controller'])
+            cpu = hardware['cpu']['model']
+            modules = [mod['model'] for mod in hardware['modules']]
+            template = _template(tmp_path / 'matching.project', cpu + '/U', modules)
+            for folder in (src, shutil.copytree(src, installed / 'detached')):
+                native = installed / (folder.name + '.project')
+                built = mcp_call('plc_project_build', src_dir=str(folder), out_file=str(native),
+                                 template_file=str(template), io='clear')
+                assert native.is_file(), built
+                report = built['structuredContent']
+                assert not report['verify'] and 'DriveScan' in report['created'], report
+            wrong = _template(tmp_path / 'wrong.project', cpu + '/U', [*modules, 'TM3DI32K'])
+            refused = installed / 'wrong-native.project'
+            built = mcp_call('plc_project_build', src_dir=str(src), out_file=str(refused),
+                             template_file=str(wrong), io='clear')
+            assert built.get('isError') and 'Состав шаблона не совпадает' in built['content'][0]['text'], built
+            assert not refused.exists()
+
     else:
         assert 'DelayMs := UDINT#75' in original
         assert 'ScanMs := UDINT#25' in original
@@ -349,6 +377,11 @@ def test_persisted_review_generates_and_rejects_stale_spec(tmp_path, monkeypatch
     if language == 'ld':
         assert mcp_generate(rejected).get('isError')
         assert not rejected.exists()
+        if not with_running_permit:
+            stale_native = installed / 'stale-native.project'
+            built = mcp_call('plc_project_build', src_dir=str(src), out_file=str(stale_native),
+                             template_file=str(template), io='clear')
+            assert built.get('isError') and not stale_native.exists(), built
     with pytest.raises(plcspec.SpecError, match='ревизии'):
         plcgen.generate_reviewed(spec_file, rejected, **action)
     assert not rejected.exists()

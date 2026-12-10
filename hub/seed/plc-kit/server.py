@@ -973,6 +973,31 @@ def _picked_of_folder(src_dir: str) -> dict:
     return _picked(base, unit)
 
 
+def _reviewed_build_language(src_dir, source):
+    meta_path = os.path.join(src_dir, "project.json")
+    if not os.path.isfile(meta_path):
+        return None
+    with open(meta_path, encoding="utf-8") as stream:
+        reviewed = json.load(stream).get("reviewed_source")
+    if reviewed is None:
+        return None
+    if (not isinstance(reviewed, dict) or set(reviewed) != {"unit", "revision", "environment", "language"}
+            or not all(isinstance(v, str) and v for v in reviewed.values())
+            or not plcspec.UNIT.fullmatch(reviewed["unit"]) or reviewed["environment"] != "Machine Expert"
+            or reviewed["language"] not in {"ST", "LD"} or not source.controller):
+        raise plcme.PlcError("Нет подтверждённого состава оборудования проверенного PLC")
+    base = _project_of(src_dir)
+    if base and os.path.lexists(os.path.join(base, plcintake.STATE)):
+        unit = reviewed["unit"]
+        binding = plcintake.ownership_revision(base, unit)
+        if binding != {"unit": unit, "revision": reviewed["revision"]}:
+            raise plcme.PlcError("Ревизия проверенного PLC изменилась; повторите генерацию")
+        picked = _picked(base, unit)
+        if picked["controller"] != source.controller or picked["language"].upper() != reviewed["language"]:
+            raise plcme.PlcError("Состав оборудования или язык проверенного PLC изменился; повторите генерацию")
+    return reviewed["language"].lower()
+
+
 def _absent_said(exc, args) -> str:
     """The build stopped before the file was written: which devices, which channels, what to change."""
     out = str(args.get("out_file") or "")
@@ -1723,7 +1748,8 @@ def _call(name, args):
         if name == "plc_project_build":
             p = plcbuild.load_dir(args["src_dir"])
             io_map = plcgen.load_io_map(args["src_dir"])
-            picked_language = _picked_of_folder(args["src_dir"]).get("language", "").lower()  # read before anything is written
+            reviewed_language = _reviewed_build_language(args["src_dir"], p)
+            picked_language = reviewed_language or _picked_of_folder(args["src_dir"]).get("language", "").lower()
             issues = p.check()
             errors = [i for i in issues if i["level"] == "error"]
             if errors:  # a project that will not compile is not written: the .st is fixed first
@@ -1761,6 +1787,8 @@ def _call(name, args):
                                  {"written": False, "closest": near[:3],
                                   "next": ["me_create", "plc_project_template", "plc_stage_update"]})
                 else:
+                    if reviewed_language:
+                        plcproj.verify_template_hardware(out, p.controller)
                     rep = plcproj.update(out, p, '', io_map)
                     head = f"Проект обновлён → {out}"
             _CACHE.clear()
