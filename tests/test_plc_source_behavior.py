@@ -263,3 +263,98 @@ def test_operator_catalog_style_to_reviewed_draft(tmp_path, monkeypatch):
     assert resolver.call('implementation_plan', mutated)['status'] == 'blocked'
     with pytest.raises(evidence.EvidenceError, match='current uploaded sources'):
         evidence.context({'drawing.pdf': 'b' * 64})
+
+
+def test_prepared_intake_review_to_managed_spec_candidate(tmp_path, monkeypatch):
+    import hashlib
+    import plcbehavior_evidence as evidence
+    if not hasattr(evidence.plcmechanisms, 'project_implementation_catalog'):
+        pytest.skip('requires joined managed catalog loader')
+    from test_plc_implementation_plan import instance, map_project, digest
+
+    def pinned(name, value):
+        blob = json.dumps(value).encode()
+        path = tmp_path / (name + '.json')
+        path.write_bytes(blob)
+        monkeypatch.setenv(name, str(path))
+        monkeypatch.setenv(name + '_SHA256', hashlib.sha256(blob).hexdigest())
+
+    _source(tmp_path, _mixed())
+    source_manifest = plcintake._manifest(tmp_path)
+    prepared = plcintake._digest(tmp_path, source_manifest)
+    file = prepared['files'][0]
+    _, _, points, inst, record = instance('placeholder', 'PLC1', 'noria', 'ordinary')
+    rows = []
+    for j, point in enumerate(points):
+        output = point['direction'] == 'output'
+        channel = f'{"Q" if output else "I"}{j - 7 if output else j}'
+        rows.append({**_row(pin=channel, caption=f'Documented terminal {j}'),
+                     'group': 'do' if output else 'di', 'wire': f'W{j}', 'x': 12 + j})
+    file['wiring_rows'] = rows
+    file['mechanism_observations'] = [{**row, 'sha256': file['sha256'], 'status': 'explicit_position',
+                                      'position': '101', 'family': 'elevator', 'variant': 'ordinary'} for row in rows]
+    (tmp_path / '_work/drawing/scheme.json').write_text(json.dumps(prepared))
+    view = plcintake.start(tmp_path, prepared=True)
+    unit = view['units'][0]['id']
+    for selection in ({'ide': 'machine_expert'}, {'language': 'st'}):
+        view = plcintake.clarify(tmp_path, unit, view['snapshot'], selection)
+
+    def answer(view, q, value):
+        return plcintake.clarify(tmp_path, unit, view['snapshot'], {'question': q['key'], 'answer': value})
+
+    for _ in range(50):
+        questions = view['mechanism_ownership']['questions']
+        if not questions:
+            break
+        q = questions[0]
+        valid = [c for c in q['choices'] if c['id'] in (unit, 'other_documented')]
+        assert len(valid) == 1, q
+        view = answer(view, q, valid[0]['id'])
+    binding, (mechanism,), signals = plcintake.ownership_context(tmp_path, unit)
+    by_channel = {signal['pin']: signal for signal in signals}
+    mid = mechanism['id']
+    card = view['units'][0]
+    record.update(instance=mid, controller=unit, line=card['line_id'], cabinet=card['cabinet_id'],
+                  contract_pin={'family': 'noria', 'variant': 'ordinary', 'revision': 1})
+    pins, hashed_bindings = {}, {}
+    for row, point, b in zip(rows, points, inst['bindings']):
+        signal = by_channel[row['channel']]
+        sid = signal['id']
+        pins[sid] = {k: point[k] for k in ('address', 'plc_type', 'polarity')} | {'unit': unit, 'ide_channel': signal['ide_channel']}
+        hashed_bindings[b['role']] = {'binding': {**b, 'point': sid}, 'point': {**point, 'id': sid, 'controller': unit}}
+    record['bindings_sha256'] = digest(hashed_bindings)
+    monkeypatch.setenv('SYSAI_PLC_MECHANISM_PROJECT_ID', record['project_id'])
+    pinned('SYSAI_PLC_PROJECT_EVIDENCE', {'project_id': record['project_id'], 'sources': source_manifest, 'points': pins})
+    pinned('SYSAI_PLC_MECHANISM_IMPLEMENTATION_MAP', {'schema_version': 1, 'projects': [map_project(tmp_path, [record])]})
+    view = plcintake.start(tmp_path, prepared=True)
+    for _ in range(50):
+        questions = view['mechanism_ownership']['behaviors']['questions']
+        if not questions:
+            break
+        q = questions[0]
+        key = q['key'].split(':')
+        if key[0] == 'behavior-role':
+            choice = hashed_bindings[key[1]]['point']['id']
+        else:
+            assert len(q['choices']) == 1, q
+            choice = q['choices'][0]['id']
+        view = answer(view, q, choice)
+    assert view == plcintake.read(tmp_path)
+    binding, (mechanism,), signals = plcintake.ownership_context(tmp_path, unit)
+    declaration = {k: mechanism['behavior'][k] for k in ('selection', 'bindings', 'dependencies', 'style')}
+    authored = {'id': 'M1', 'source_mechanism_id': mid, 'source_behavior': declaration, 'source_signals': {}}
+    for direction in ('in', 'out'):
+        roles = [r for r in declaration['bindings'] if r['direction'] == {'in': 'input', 'out': 'output'}[direction]]
+        authored[direction] = {r['role']: r['channel'] for r in roles}
+        authored['source_signals'][direction] = {r['role']: r['signal'] for r in roles}
+    spec = {'source_ownership': binding, 'mechanisms': [authored]}
+    req = plcspec.source_behavior_request(tmp_path, unit, spec)
+    result = evidence.context(source_manifest)["catalog"].call("implementation_plan", req)
+    assert result["status"] == "draft_candidate", result
+    assert result["plan_sha256"] == evidence.plcmechanisms._hash(req["plan"])
+    assert result["targets_sha256"] == evidence.plcmechanisms._hash({row["controller"]: row for row in req["targets"]})
+    assert plcspec.require_source_behavior(tmp_path, unit, spec)['status'] == 'draft_candidate'
+    q = next(r for r in view['mechanism_ownership']['behaviors']['reviews'] if r['key'].startswith('behavior-style:'))
+    answer(view, q, None)
+    with pytest.raises(plcspec.SpecError, match='ревизии'):
+        plcspec.require_source_behavior(tmp_path, unit, spec)

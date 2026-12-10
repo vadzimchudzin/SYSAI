@@ -259,7 +259,7 @@ def require_source_behavior(project_dir, unit, spec):
         raise SpecError('не установлен общий проверенный реестр реализации PLC') from exc
     if (result.get('status') != 'draft_candidate' or
             result.get('plan_sha256') != plcbehavior.plcmechanisms._hash(request['plan']) or
-            result.get('targets_sha256') != plcbehavior.plcmechanisms._hash(request['targets'])):
+            result.get('targets_sha256') != plcbehavior.plcmechanisms._hash({row['controller']: row for row in request['targets']})):
         raise SpecError('поведение механизмов PLC не квалифицировано для генерации')
     return result
 
