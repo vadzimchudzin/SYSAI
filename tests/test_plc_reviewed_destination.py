@@ -116,7 +116,7 @@ def test_persisted_review_destination(tmp_path, monkeypatch, case):
         return generate(spec, output, **action)
 
     monkeypatch.setattr(plcgen, 'generate_reviewed', check)
-    reviewed.test_persisted_review_generates_st_and_rejects_stale_spec(project, monkeypatch, False)
+    reviewed.test_persisted_review_generates_and_rejects_stale_spec(project, monkeypatch, 'st', False, False)
     assert checked
 
 

@@ -19,6 +19,8 @@ python -m pytest -q \
  tests/test_hub_seed_plc_choice_style.py tests/test_hub_seed_plc_gen.py \
  tests/test_plc_contract_native.py \
  tests/test_plc_source_behavior.py tests/test_plc_reviewed_generation.py \
+ tests/test_plc_reviewed_me_ld.py tests/test_plc_reviewed_renderer_route.py \
+ tests/test_plc_reviewed_destination.py \
  tests/test_plc_implementation_plan.py tests/test_plc_generator_local_dependencies.py \
  tests/test_plc_behavior_mcp.py tests/test_plc_mechanism_behavior.py
 node --test \
