@@ -125,3 +125,31 @@ def test_retention_policies_remain_closed_to_public_native_render(warm, cold):
     project, config = _project(_instance_for(warm, cold))
     with pytest.raises(hh.HaiwellQualificationError, match='retained fault'):
         hh.render(project, native_config=config)
+
+
+def _initial_restore_rows(restart, expected_alarm):
+    return [
+        _row(alarm=expected_alarm, restart=restart, mode='auto', auto=True, reset=True),
+        _row(alarm=expected_alarm, mode='auto', auto=True, reset=True),
+        _row(alarm=expected_alarm, mode='auto', auto=True),
+        _row(mode='auto', reset=True),
+        _row(mode='auto', auto=True),  # reset release plus early start
+        _row(mode='auto', auto=True),
+        _row(mode='auto'),
+        _row(True, mode='auto', auto=True),
+    ]
+
+
+@pytest.mark.parametrize('warm,cold', _POLICIES)
+@pytest.mark.parametrize('restart,saved', tuple(product(('warm', 'cold'), (False, True))))
+def test_private_seeded_reference_oracle(warm, cold, restart, saved):
+    # Public run_trace requires an initial cold scan and cannot seed a latch.
+    # The private oracle starts with just the supplied latch, then executes the
+    # contract's transition rule; all command and timer state remains at default.
+    reference = gen._validator().__globals__['run_trace'].__globals__
+    state = reference['_State'](fault_latched=saved)
+    contract = _instance_for(warm, cold)['contract']
+    expected_alarm = saved and {'warm': warm, 'cold': cold}[restart] == 'retain'
+    for scan, expected in _initial_restore_rows(restart, expected_alarm):
+        state, frame = reference['_step'](contract, state, scan)
+        assert (frame['outputs']['drive_command'], frame['outputs']['fault_latched']) == expected, scan
