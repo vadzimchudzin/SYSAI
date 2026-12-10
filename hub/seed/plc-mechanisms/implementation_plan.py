@@ -62,6 +62,13 @@ def _policy_validators(validators):
     return result
 
 
+def _running_permit_targets(targets, validators):
+    extra = frozenset(targets)
+    if not extra <= validators.keys():
+        raise ValueError('Running-permit support requires a matching exact LD policy validator')
+    return extra | {_ST_TARGET}
+
+
 def policy_family_for(family):
     """Translate only the catalog/runtime noun; never map mechanism variants."""
     return {'noria': 'bucket-elevator'}.get(family, family)
@@ -136,11 +143,14 @@ class ImplementationRegistry:
     ``policy_validators`` is a trusted local mapping from exact LD target to a
     callback that returns None for a supported executable or raises ValueError.
     It must come from the qualified adapter, not the registry or API request.
+    ``running_permit_targets`` is a separate opt-in for qualified LD dependency
+    execution. Supporting a single policy does not imply running-permit support.
     """
 
     def __init__(self, path=None, expected_sha256=None, *, project_id=None, evidence_digests=None,
-                 policy_validators=None):
+                 policy_validators=None, running_permit_targets=()):
         self._policy_validators = _policy_validators(policy_validators)
+        self._running_permit_targets = _running_permit_targets(running_permit_targets, self._policy_validators)
         self._records = {}
         self._choices = defaultdict(list)
         self.project_id = project_id
@@ -399,7 +409,7 @@ class ImplementationRegistry:
                 graph[target].append(source)
                 indegree[source] += 1
             if adapter == RUNNING_PERMIT and expected is not None:
-                if _target(records[source]['style']) != _ST_TARGET:
+                if _target(records[source]['style']) not in self._running_permit_targets:
                     issue('dependency_execution_unsupported', source,
                           f'{requirement}: this target has no reviewed running-permit implementation.')
                     continue
@@ -466,8 +476,9 @@ class ProjectImplementationCatalogs:
     Callers supply the authoritative persisted project ID from server state.
     """
 
-    def __init__(self, path, expected_sha256, *, policy_validators=None):
+    def __init__(self, path, expected_sha256, *, policy_validators=None, running_permit_targets=()):
         self._policy_validators = _policy_validators(policy_validators)
+        self._running_permit_targets = _running_permit_targets(running_permit_targets, self._policy_validators) - {_ST_TARGET}
         content = _read_pinned(path, expected_sha256, 'Project implementation map')
         bundle = json.loads(content, object_pairs_hook=_pairs)
         validate(bundle, PROJECT_MAP)
@@ -510,4 +521,5 @@ class ProjectImplementationCatalogs:
         return Catalog(**modules, implementation_registry=registry['path'],
                        implementation_registry_sha256=registry['sha256'], implementation_project_id=project_id,
                        implementation_evidence_digests=evidence_digests,
-                       policy_validators=self._policy_validators)
+                       policy_validators=self._policy_validators,
+                       running_permit_targets=self._running_permit_targets)

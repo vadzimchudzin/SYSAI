@@ -528,6 +528,17 @@ def test_ld_dependency_cannot_borrow_st_running_permit_adapter(tmp_path):
     assert codes(result) == {'dependency_execution_unsupported'}
     assert result['dependency_graph'] is None
 
+    with pytest.raises(ValueError, match='matching exact LD policy validator'):
+        map_for(tmp_path, [map_project(tmp_path, records)], policy_validators=validators,
+                running_permit_targets=[('Haiwell Happy', 'LD')])
+
+    catalog = map_for(tmp_path, [map_project(tmp_path, records)], policy_validators=validators,
+                      running_permit_targets=[('Machine Expert', 'LD')]).open('test-project')
+    result = catalog.call('implementation_plan', dict(plan=plan, targets=targets, dependency_adapter='running_permit_v1'))
+    assert result['status'] == 'draft_candidate' and not result['generation_allowed']
+    assert result['dependency_graph']['schedules'] == {'PLC1': ['C2', 'C1']}
+    assert result['dependency_graph']['edges'][0]['producer_implementation_sha256'] == digest(records[1])
+
 
 def test_same_mechanism_and_style_pin_do_not_substitute_between_languages(tmp_path):
     st = instance()

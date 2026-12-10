@@ -140,7 +140,7 @@ class Catalog:
     def __init__(self, contracts=None, *, source_files=None, inventory=None, scheme_trace=None, behavior_evidence=None,
                  deep_evidence_registry=None, family_library=None, implementation_registry=None,
                  implementation_registry_sha256=None, implementation_project_id=None,
-                 implementation_evidence_digests=None, policy_validators=None):
+                 implementation_evidence_digests=None, policy_validators=None, running_permit_targets=()):
         """source_files: trusted operator mapping from inventory source ID to local immutable artifact path."""
         if contracts is None:
             bundle = json.loads((HERE / 'catalog.json').read_text(encoding='utf-8'))
@@ -205,7 +205,8 @@ class Catalog:
             from implementation_plan import ImplementationRegistry
             self._implementations = ImplementationRegistry(implementation_registry, implementation_registry_sha256,
                                                              project_id=implementation_project_id, evidence_digests=implementation_evidence_digests,
-                                                             policy_validators=policy_validators)
+                                                             policy_validators=policy_validators,
+                                                             running_permit_targets=running_permit_targets)
 
         self._families = None
         if family_library is not None:
