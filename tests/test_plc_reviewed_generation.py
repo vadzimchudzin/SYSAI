@@ -244,7 +244,10 @@ def test_running_permit_emits_current_scan_feedback_gate_and_orders_calls():
     files = gen.render(project, reviewed_running_permits=[('Belt', 'Lift')])
     program = files['PLC1/Programs/Main.st'].decode()
     assert program.index('Lift(') < program.index('Belt(')
-    assert 'Permitted := ((ContractInputs.BeltEnable) AND (Lift.DriveCommand AND (NOT ContractInputs.LiftFeedback)))' in program
+    assert 'RunFb_Lift := NOT ContractInputs.LiftFeedback;' in program
+    assert program.index('RunFb_Lift :=') < program.index('Lift(')
+    assert 'Feedback := RunFb_Lift' in program
+    assert 'Permitted := ((ContractInputs.BeltEnable) AND (Lift.DriveCommand AND RunFb_Lift))' in program
     assert json.loads(files['PLC1/draft.json'])['reviewed_running_permits'] == [['Belt', 'Lift']]
     with pytest.raises(gen.DraftError, match='physical feedback'):
         gen.render(project, reviewed_running_permits=[('Lift', 'Belt')])

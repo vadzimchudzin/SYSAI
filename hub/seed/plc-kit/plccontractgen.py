@@ -297,6 +297,7 @@ def render(project, *, reviewed_running_permits=()):
             incoming = {}
             if reviewed_running_permits:
                 instances, incoming = _running_permit_order(instances, reviewed_running_permits)
+            producers_used = {p for producers in incoming.values() for p in producers}
             for inst in instances:
                 _object(inst, 'name', 'fb_type', 'contract', 'inputs', 'results')
                 name, fb_type = _identifier(inst['name']), _identifier(inst['fb_type'])
@@ -339,8 +340,14 @@ def render(project, *, reviewed_running_permits=()):
                 producers = incoming.get(name, ())
                 if producers:
                     args['Permitted'] = '(' + ' AND '.join([args['Permitted'], *(running[p] for p in producers)]) + ')'
-                if feedback:
-                    running[name] = f"({name}.DriveCommand AND ({args['Feedback']}))"
+                if name in producers_used:
+                    # Sample the same assertion used by the producer FB once.
+                    sampled = _identifier('RunFb_' + name)
+                    claim(sampled)
+                    locals_[sampled] = 'BOOL'
+                    calls.append(f"{sampled} := {args['Feedback']};\n")
+                    args['Feedback'] = sampled
+                    running[name] = f'({name}.DriveCommand AND {sampled})'
                 p = contract['policy']
                 supported = dict(authority='selected_start_all_stop', startup='fresh_edge_after_ready',
                                  stop='immediate', fault='latch_until_reset', reset='clear_only_when_inactive',
