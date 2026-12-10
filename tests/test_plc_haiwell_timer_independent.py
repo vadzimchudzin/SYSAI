@@ -9,6 +9,7 @@ import re
 
 import pytest
 
+from test_hub_seed_plc_contract_gen import _instance
 from test_plc_reviewed_haiwell import _configured, _scan, gen, gpcprog, hh
 from test_plc_reviewed_haiwell_independent import _write_inputs
 
@@ -34,6 +35,11 @@ _TRACES = [
     pytest.param(11, _start(1) + [
         _row(duration_ms=7), _row(True, duration_ms=7),
     ], id='nonmultiple-crosses-without-rounding'),
+    pytest.param(11, _start(99) + [
+        _row(duration_ms=5),
+        _row(manual=True, duration_ms=5),  # New edge must not reload pending delay.
+        _row(True, manual=True, duration_ms=1),
+    ], id='pending-start-edge-does-not-reload'),
     pytest.param(1, _start(1) + [_row(True, duration_ms=1)], id='minimum-nonzero'),
     pytest.param(0, [_row(restart='cold'), _row(True, manual=True, duration_ms=1),
                      _row(True, duration_ms=1)], id='zero-commands-on-acceptance'),
@@ -136,7 +142,7 @@ def _logic(stack, op, value):
         stack[-1] |= value
 
 
-def _execute(networks, memory):
+def _execute(networks, memory, *, allow_wrap=False):
     for rung in networks:
         stack = []
         for line in rung:
@@ -172,6 +178,8 @@ def _execute(networks, memory):
                     else:
                         a, b = values
                         value = a + b if op == 'ADD' else a - b
+                        if not allow_wrap:
+                            assert value == _signed(value, 32 if wide else 16), (line, a, b, value)
                     if wide:
                         _write_pair(memory, dest, value)
                     else:
@@ -199,7 +207,6 @@ def test_public_renderer_still_rejects_unqualified_policies(gate, message):
     elif gate in ('warm-retain', 'cold-retain'):
         policy[gate.replace('-retain', '_fault')] = 'retain'
     elif gate == 'feedback':
-        from test_hub_seed_plc_contract_gen import _instance
         instances[:] = [_instance('Belt', feedback=True)]
         instances[0]['contract']['policy'].update(start_delay_ms=0, warm_fault='clear')
         config['addresses']['BeltFeedback'] = 'X6'
@@ -243,7 +250,7 @@ def test_executor_decodes_signed_dword_operations_and_word_pair_width():
         ['LDD= V6, K2147483647', 'OUT M0'],
     ]))
     memory = {'SM0': True}
-    _execute(networks, memory)
+    _execute(networks, memory, allow_wrap=True)
     assert memory == {'SM0': True, 'V2': 0xffff, 'V3': 0x7fff, 'V4': 0,
                       'V5': 0x8000, 'V6': 0xffff, 'V7': 0x7fff, 'M0': True}
 
@@ -251,9 +258,10 @@ def test_executor_decodes_signed_dword_operations_and_word_pair_width():
 # SM2 is an extra native guard, not a substitute for explicit restart.
 # Each row supplies the current SM2 image independently of restart inputs.
 _SM2_REARM = [
-    (True, _row(manual=True, duration_ms=100)),
-    (False, _row()),
-    (False, _row(manual=True, duration_ms=100)),
+    # Unknown restart class cannot justify clearing a dirty alarm latch.
+    (True, _row(alarm=True, manual=True, duration_ms=100)),
+    (False, _row(alarm=True)),
+    (False, _row(alarm=True, manual=True, duration_ms=100)),
     (False, _row(manual=True, restart='cold', duration_ms=100)),
     (False, _row(manual=True, duration_ms=100)),
     (False, _row()),
@@ -354,3 +362,105 @@ def test_private_renderer_rejects_preset_one_past_signed_max():
     project, config, timing, _ = _offline_fixture(SIGNED_MAX + 1)
     with pytest.raises(hh.HaiwellQualificationError, match='signed word limit'):
         hh._render_offline_start_delay(project, native_config=config, offline_timing=timing)
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('feed_delay', [0, 7], ids=['zero-bypass', 'independent-timed-state'])
+def test_decoded_instances_do_not_share_countdowns_or_drive_authority(reverse, feed_delay):
+    project, config, timing, belt = _offline_fixture(10)
+    feed = _instance('Feed')
+    feed['contract']['policy'].update(start_delay_ms=feed_delay, warm_fault='clear')
+    config['addresses'].update(FeedManual='M10', FeedAuto='M11', FeedReset='M12', FeedLocal='M13',
+                               FeedRemote='M14', FeedEnable='M15', FeedTrip='M16', FeedDrive='M17', FeedAlarm='M18')
+    config['scratch_bits'] += [f'M{i}' for i in range(200, 211)]
+    if feed_delay:
+        timing['instances']['Feed'] = {'eligible_bit': 'M250', 'remaining_ms_word': 'V23'}
+    instances = [feed, belt] if reverse else [belt, feed]
+    project['controllers'][0]['tasks'][0]['instances'] = instances
+    networks = _render_offline(project, config, timing)
+    memory = _dirty_memory(instances, config, timing)
+    zero = feed_delay == 0
+    # Belt accepts a scan before Feed. Elapsed 3+4+3 starts Belt; elapsed
+    # 4+3 starts Feed. An invalid duration cancels timed instances only.
+    rows = [
+        (10, 'cold', False, False, False, False, False),
+        (99, 'none', True, False, False, False, False),
+        (3, 'none', True, True, False, zero, False),
+        (4, 'none', True, True, False, zero, False),
+        (3, 'none', True, True, True, True, False),
+        (0, 'none', True, True, False, zero, False),
+        (20, 'none', True, True, False, zero, False),
+        (20, 'none', True, True, False, False, True),
+    ]
+    for i, (dt, restart, bstart, fstart, bdrive, fdrive, fstop) in enumerate(rows):
+        bscan = _scan(manual=bstart, restart=restart, duration_ms=dt)
+        fscan = _scan(manual=fstart, restart=restart, duration_ms=dt, stop=fstop)
+        _scan_decoded(networks, config, timing, memory, i == 0,
+                      [(belt, bscan, (bdrive, False)), (feed, fscan, (fdrive, False))])
+
+
+def test_invalid_elapsed_requires_valid_ready_scan_before_accepting_edge():
+    rows = _start(99) + [
+        _row(duration_ms=9),
+        _row(duration_ms=0),                           # Release, but invalid.
+        _row(manual=True, duration_ms=1),               # Fresh edge, not ready.
+        _row(manual=True, duration_ms=SIGNED_MAX),      # Must not have queued.
+        _row(),                                        # Valid ready/release.
+        _row(manual=True, duration_ms=SIGNED_MAX),      # Accept, no time credit.
+        _row(manual=True, duration_ms=9),
+        _row(True, manual=True, duration_ms=1),
+    ]
+    _replay_decoded(*_offline_fixture(10), [(i == 0, row) for i, row in enumerate(rows)])
+
+
+def test_invalid_elapsed_does_not_suppress_physical_fault_or_clear_alarm():
+    rows = _start(99) + [
+        _row(manual=True, duration_ms=9),
+        _row(manual=True, duration_ms=0, fault=True, reset=True, alarm=True),
+        _row(manual=True, duration_ms=1, reset=True, alarm=True),
+        _row(manual=True, duration_ms=100, alarm=True),
+        _row(manual=True, duration_ms=100, reset=True),
+        _row(manual=True, duration_ms=100),
+        _row(),
+        _row(manual=True, duration_ms=99),
+        _row(True, duration_ms=10),
+    ]
+    _replay_decoded(*_offline_fixture(10), [(i == 0, row) for i, row in enumerate(rows)])
+
+
+@pytest.mark.parametrize('role, colliding_address', [
+    ('elapsed_ms_input', 'V0'),            # Logical Mode
+    ('elapsed_ms_snapshot', 'V20'),       # Elapsed producer's input
+    ('remaining_ms_word', 'V21'),         # Elapsed snapshot
+    ('eligible_bit', 'M100'),             # Prior ordinary scratch reservation
+    ('eligible_bit', 'M2'),               # Real alarm output
+])
+def test_offline_clock_bindings_refuse_address_overlap(role, colliding_address):
+    project, config, timing, _ = _offline_fixture(10)
+    binding = timing if role.startswith('elapsed') else timing['instances']['Belt']
+    binding[role] = colliding_address
+    with pytest.raises(gen.DraftError, match=colliding_address):
+        hh._render_offline_start_delay(project, native_config=config, offline_timing=timing)
+
+
+@pytest.mark.parametrize('gate', ['warm_fault', 'cold_fault', 'feedback'])
+def test_private_elapsed_binding_does_not_qualify_other_unsupported_policies(gate):
+    project, config, timing, inst = _offline_fixture(10)
+    if gate == 'feedback':
+        feedback = _instance('Belt', feedback=True)
+        feedback['contract']['policy']['warm_fault'] = 'clear'
+        inst.update(feedback)
+        config['addresses']['BeltFeedback'] = 'X6'
+        message = 'feedback timeout'
+    else:
+        inst['contract']['policy'][gate] = 'retain'
+        message = 'retained fault'
+    with pytest.raises(hh.HaiwellQualificationError, match=message):
+        hh._render_offline_start_delay(project, native_config=config, offline_timing=timing)
+
+
+def test_private_binding_cannot_be_passed_through_public_native_config():
+    project, config, timing, _ = _offline_fixture(10)
+    config['offline_timing'] = timing
+    with pytest.raises(hh.HaiwellQualificationError, match='current-scan elapsed time'):
+        hh.render(project, native_config=config)
