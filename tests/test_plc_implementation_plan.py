@@ -346,3 +346,98 @@ def test_ordinary_and_z_selections_can_have_distinct_existing_policies(tmp_path)
     assert (a['contract']['policy']['start_delay_ms'], b['contract']['policy']['start_delay_ms']) == (75, 150)
     plan['instances'][0]['style'] = deepcopy(plan['instances'][1]['style'])
     assert 'implementation_unresolved' in codes(registry.resolve(plan, targets))
+
+
+def running_permit(producer, **overrides):
+    execution = dict(kind='running_permit_v1', consumer_pin='permits.healthy',
+                     producer_feedback_role='role-Feedback', producer_implementation_sha256=digest(producer),
+                     evidence_sha256=producer['evidence_sha256'])
+    execution.update(overrides)
+    return dict(require(producer), execution=execution)
+
+
+def test_project_scoped_two_drive_running_permit_same_scan(tmp_path):
+    plan, targets, records = plan_for(instance(), instance(iid='C2', offset=16, feedback=True))
+    records[0]['dependencies'] = [running_permit(records[1])]
+    plan['dependencies'] = [dependency('C1', 'C2')]
+    catalog = map_for(tmp_path, [map_project(tmp_path, records)]).open('test-project')
+    request = dict(plan=plan, targets=targets)
+    assert codes(catalog.call('implementation_plan', request)) == {'dependency_execution_unsupported'}
+    result = catalog.call('implementation_plan', dict(request, dependency_adapter='running_permit_v1'))
+    assert result['status'] == 'draft_candidate' and not result['generation_allowed']
+    graph = result['dependency_graph']
+    assert graph['schedules'] == {'PLC1': ['C2', 'C1']}
+    edge, = graph['edges']
+    assert edge == dict(kind='running_permit_v1', controller='PLC1', requirement='downstream',
+                        relationship='confirmed-running', consumer='C1', consumer_pin='permits.healthy',
+                        consumer_role='role-permits.healthy', producer='C2', producer_result='DriveCommand',
+                        producer_feedback_pin='Feedback', producer_feedback_role='role-Feedback',
+                        producer_implementation_sha256=digest(records[1]), evidence_sha256=records[1]['evidence_sha256'])
+    rows = {r['id']: r for r in result['instances']}
+    scans = {iid: [] for iid in rows}
+
+    def scan(index, start, physical, stop, feedback):
+        return dict(duration_ms=100, restart='cold' if index == 0 else 'none', mode='manual',
+                    manual_start=start, auto_start=False, reset=False, feedback=feedback,
+                    stops={'head': stop, 'tail': False}, permits={'healthy': physical}, faults={'overload': False})
+
+    output = []
+    # Start producer; command alone must not permit. Confirm feedback, then
+    # start consumer. Keep feedback high when commanding producer off.
+    images = [(0, 0, 0, 0, 1), (0, 0, 0, 0, 1), (1, 0, 0, 0, 1), (0, 1, 0, 0, 1),
+              (0, 0, 0, 1, 0), (0, 0, 0, 1, 1), (0, 1, 0, 1, 1), (0, 1, 0, 1, 1),
+              (0, 1, 1, 1, 1), (0, 1, 0, 1, 1)]
+    for i, (p_start, c_start, p_stop, feedback, c_physical) in enumerate(images):
+        commands = {}
+        for iid in graph['schedules']['PLC1']:
+            if iid == edge['producer']:
+                image = scan(i, bool(p_start), True, bool(p_stop), bool(feedback))
+            else:
+                permit = bool(c_physical) and commands[edge['producer']] and scans[edge['producer']][-1]['feedback']
+                image = scan(i, bool(c_start), permit, False, None)
+            scans[iid].append(image)
+            trace = run_trace(rows[iid]['contract'], scans[iid])
+            assert not trace['scan_errors']
+            commands[iid] = trace['frames'][-1]['outputs']['drive_command']
+        output.append((commands['C2'], commands['C1']))
+    assert output[3:9] == [(True, False)] * 4 + [(True, True), (False, False)]
+    assert output[9] == (False, False)
+
+
+@pytest.mark.parametrize('case,code', [
+    ('cycle', 'route_cycle'), ('cross-controller', 'nonlocal_dependency'),
+    ('unpinned-evidence', 'dependency_evidence_unverified'), ('unscoped', 'dependency_evidence_unverified'),
+    ('wrong-feedback-role', 'dependency_producer_mismatch'), ('no-feedback', 'dependency_producer_mismatch'),
+    ('stale-producer', 'dependency_producer_mismatch'), ('wrong-consumer-pin', 'dependency_consumer_mismatch'),
+    ('duplicate-pin', 'dependency_consumer_mismatch'), ('unreviewed', 'dependency_execution_unsupported'),
+])
+def test_running_permit_graph_rejects_unsupported_or_unproven_edges(tmp_path, case, code):
+    plan, targets, records = plan_for(instance(feedback=True), instance(iid='C2', offset=16,
+        cid='PLC2' if case == 'cross-controller' else 'PLC1', feedback=case != 'no-feedback'))
+    records[0]['dependencies'] = [running_permit(records[1])]
+    plan['dependencies'] = [dependency('C1', 'C2')]
+    execution = records[0]['dependencies'][0]['execution']
+    if case == 'cycle':
+        records[1]['dependencies'] = [running_permit(records[0])]
+        plan['dependencies'].append(dependency('C2', 'C1'))
+    elif case == 'unpinned-evidence':
+        execution['evidence_sha256'] = '1' * 64
+    elif case == 'wrong-feedback-role':
+        execution['producer_feedback_role'] = 'role-DriveCommand'
+    elif case == 'stale-producer':
+        records[1]['executable']['policy']['feedback_timeout_ms'] += 1
+    elif case == 'wrong-consumer-pin':
+        execution['consumer_pin'] = 'stops.head'
+    elif case == 'duplicate-pin':
+        records[0]['dependencies'].append(dict(records[0]['dependencies'][0], id='another'))
+        plan['dependencies'].append(dict(plan['dependencies'][0], requirement='another'))
+    elif case == 'unreviewed':
+        records[0]['dependencies'][0].pop('execution')
+    if case == 'unscoped':
+        result = ImplementationRegistry(*persist(tmp_path, records)).resolve(
+            plan, targets, dependency_adapter='running_permit_v1')
+    else:
+        catalog = map_for(tmp_path, [map_project(tmp_path, records)]).open('test-project')
+        result = catalog.call('implementation_plan', dict(plan=plan, targets=targets, dependency_adapter='running_permit_v1'))
+    assert code in codes(result)
+    assert result['status'] == 'blocked' and not result['instances'] and result['dependency_graph'] is None

@@ -55,8 +55,57 @@ known drawing/source conflicts before provisioning, not after draft generation.
 - Each required `dependencies` entry has `{id, kind, relationship,
   target_contract, target_instance}`. The chosen plan must bind the exact
   endpoints with the declared relationship, on the same controller.
-  The current adapter validates dependency shape but **does not execute** even a
-  valid graph. Do not replace coordination with unsourced offline booleans.
+  An executable edge additionally needs a trusted `execution` object; without
+  one, the relationship is descriptive only. Do not replace coordination with
+  unsourced offline booleans.
+
+## Reviewed controller-local running permit
+
+A consumer that implements this lowering explicitly opts in by passing
+`dependency_adapter: "running_permit_v1"` in `implementation_plan` (or as a
+keyword to `resolve`). Older consumers still get a blocked plan when it has
+any dependencies. Each exact reviewed `route` requirement adds:
+
+```json
+{
+  "kind": "running_permit_v1",
+  "consumer_pin": "permits.downstream_healthy",
+  "producer_feedback_role": "confirmed_feedback",
+  "producer_implementation_sha256": "<canonical digest of exact producer registry record>",
+  "evidence_sha256": "<digest present in project-pinned review_evidence>"
+}
+```
+
+`source` in a binding edge is the consumer and `target` is the prerequisite
+producer. The exact reviewed relationship string still has to match; its
+text is not interpreted as logic. Project-reviewed execution evidence must
+cover the complete Boolean condition, polarity and same-scan order; digest
+checking establishes provenance under the operator trust root, not the truth
+of a technical assertion. The producer must have an exact bound BOOL
+`Feedback` input in a feedback policy. An existing, uniquely targeted
+physical BOOL consumer permit must remain in the circuit. No new virtual
+physical bindings are introduced.
+
+A successful dependent draft has `dependency_graph: {adapter, edges,
+schedules}`. Each edge provides `kind`, `controller`, `requirement`,
+`relationship`, `consumer`, `consumer_pin`, `consumer_role`, `producer`,
+`producer_result` (`DriveCommand`), `producer_feedback_pin` (`Feedback`),
+`producer_feedback_role`, `producer_implementation_sha256`, and `evidence_sha256`.
+`schedules` maps exact controller IDs to ordered instance IDs, including
+independent instances. Use the order within the same cyclic task, calling
+each instance once. Each consumer permit equals its normalized physical
+permit AND the producer's logical `DriveCommand` from that scan AND the
+producer's normalized `Feedback` from that scan's input image. Do not use the
+physical command output as feedback, use a previous-scan command, or bypass
+normalization. A loss of any operand drops the consumer in the same scan;
+existing policy still requires a fresh start edge. This condition does not
+diagnose stale-high/stuck feedback or prove contactor integrity. Consumers
+unable to implement it exactly must reject the draft.
+
+Blocked or dependency-free plans have `dependency_graph: null`. Cycles,
+cross-controller communication, other edge kinds, multiple writers of one
+permit pin, links and resource arbitration are unsupported. Do not infer a
+startup sequence, resets, or a process order from this limited permit graph.
 
 ## Contract for consumers
 

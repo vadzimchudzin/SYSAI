@@ -3,7 +3,8 @@
 The registry is an operator trust root, not an MCP/caller argument. Nothing in
 this module promotes observed style evidence or approves deployment.
 """
-from collections import Counter, defaultdict, deque
+from collections import Counter, defaultdict
+from heapq import heappop, heappush
 from copy import deepcopy
 from hashlib import sha256
 import json
@@ -28,9 +29,14 @@ PLAN = obj(dict(schema_version=enum(1), project_id=ID, controllers=arr(obj(SCOPE
                 instances=arr(INSTANCE), dependencies=arr(EDGE),
                 links=arr(obj(dict(id=ID, source=ID, target=ID, reference=TEXT))),
                 resources=arr(obj(dict(id=ID, members=arr(ID), reference=TEXT)))))
-REQUEST = obj(dict(plan=PLAN, targets=arr(obj(dict(controller=ID, **TARGET)))))
+RUNNING_PERMIT = 'running_permit_v1'
+REQUEST = obj(dict(plan=PLAN, targets=arr(obj(dict(controller=ID, **TARGET))),
+                   dependency_adapter=enum(RUNNING_PERMIT)), ['plan', 'targets'])
 CHOICE_REQUEST = obj(dict(project_id=ID, instance=ID, **SCOPE, contract_pin=PIN, **TARGET))
-REQUIRED_EDGE = obj(dict(id=ID, kind=KIND, relationship=TEXT, target_contract=PIN, target_instance=ID))
+EDGE_EXECUTION = obj(dict(kind=enum(RUNNING_PERMIT), consumer_pin=ID, producer_feedback_role=ID,
+                          producer_implementation_sha256=HASH, evidence_sha256=HASH))
+REQUIRED_EDGE = obj(dict(id=ID, kind=KIND, relationship=TEXT, target_contract=PIN, target_instance=ID,
+                         execution=EDGE_EXECUTION), ['id', 'kind', 'relationship', 'target_contract', 'target_instance'])
 PORT = obj(dict(pin=ID, role=ID, assertion=enum('active', 'inactive')), ['pin', 'role'])
 RECORD = obj(dict(project_id=ID, instance=ID, **SCOPE, style=STYLE, contract_pin=PIN,
                   review_reference=TEXT, evidence_sha256=HASH, bindings_sha256=HASH, executable={}, ports=arr(PORT),
@@ -124,6 +130,7 @@ class ImplementationRegistry:
         self._records = {}
         self._choices = defaultdict(list)
         self.project_id = project_id
+        self._evidence_digests = None if evidence_digests is None else frozenset(evidence_digests)
         if project_id is not None:
             validate(project_id, ID)
         self.sha256 = None
@@ -201,19 +208,23 @@ class ImplementationRegistry:
             result['reason'] = 'implementation_unresolved' if self.sha256 else 'implementation_registry_unavailable'
         return result
 
-    def resolve(self, plan, targets):
+    def resolve(self, plan, targets, *, dependency_adapter=None):
         """Resolve all selected instances or return no rows. Call again at draft write."""
-        validate(dict(plan=plan, targets=targets), REQUEST)
+        request = dict(plan=plan, targets=targets)
+        if dependency_adapter is not None:
+            request['dependency_adapter'] = dependency_adapter
+        validate(request, REQUEST)
         issues = []
 
         def issue(code, subject, message):
             issues.append(dict(code=code, subject=subject, message=message))
 
-        def result(rows=()):
+        def result(rows=(), dependency_graph=None):
             return dict(schema_version=SCHEMA_VERSION, project_id=plan['project_id'],
                         plan_sha256=_digest(plan), targets_sha256=_digest(targets), registry_sha256=self.sha256,
                         status='blocked' if issues else 'draft_candidate', issues=issues,
-                        instances=list(rows) if not issues else [], generation_allowed=False,
+                        instances=list(rows) if not issues else [],
+                        dependency_graph=dependency_graph if not issues else None, generation_allowed=False,
                         engineering_qualified=False, deployment_approved=False,
                         human_review_required=True, vendor_compile_required=True,
                         physical_verification_required=True, donor_equivalence='not_established')
@@ -310,8 +321,8 @@ class ImplementationRegistry:
                 issue('binding_revision_mismatch', iid, 'Bound point identities or metadata changed since implementation review.')
             if len(issues) == start:
                 rows.append(self._project_row(iid, row, physical))
-        self._dependencies(plan, instances, records, issue)
-        return result(rows)
+        dependency_graph = self._dependencies(plan, instances, records, dependency_adapter, issue)
+        return result(rows, dependency_graph)
 
     @staticmethod
     def _project_row(iid, row, points):
@@ -338,11 +349,10 @@ class ImplementationRegistry:
                     contract=executable, inputs=inputs, results=results, role_points=dict(points),
                     source_semantics=source_semantics, binding_semantics=binding_semantics)
 
-    @staticmethod
-    def _dependencies(plan, instances, records, issue):
+    def _dependencies(self, plan, instances, records, adapter, issue):
         graph = defaultdict(list)
         indegree = Counter({iid: 0 for iid in instances})
-        seen = set()
+        seen, consumer_pins, resolved = set(), set(), []
         requirements = {iid: indexed(row['dependencies'], 'id') for iid, row in records.items()}
         for edge in plan['dependencies']:
             source, target, requirement = (edge[k] for k in ('source', 'target', 'requirement'))
@@ -362,26 +372,63 @@ class ImplementationRegistry:
                              expected['target_contract'] != instances[target]['contract'] or expected['target_instance'] != target):
                 issue('dependency_mismatch', source, f'{requirement}: wrong relationship or endpoint contract.')
             if edge['kind'] == 'route':
-                graph[source].append(target)
-                indegree[target] += 1
+                graph[target].append(source)
+                indegree[source] += 1
+            if adapter == RUNNING_PERMIT and expected is not None:
+                execution = expected.get('execution')
+                if edge['kind'] != 'route' or execution is None:
+                    issue('dependency_execution_unsupported', source, f'{requirement}: no reviewed running permit.')
+                    continue
+                producer = records.get(target)
+                consumer = records[source]
+                feedback = next((p for p in producer['ports'] if p['pin'] == 'Feedback'), None) if producer else None
+                pin = execution['consumer_pin']
+                permit_names = {'permits.' + p for p in consumer['executable']['signals']['permits']}
+                permit = next((p for p in consumer['ports'] if p['pin'] == pin), None)
+                if (self.project_id is None or self._evidence_digests is None or
+                        execution['evidence_sha256'] not in self._evidence_digests):
+                    issue('dependency_evidence_unverified', source, f'{requirement}: project-pinned execution evidence required.')
+                elif (not producer or not feedback or
+                      execution['producer_feedback_role'] != feedback['role'] or
+                      execution['producer_implementation_sha256'] != _digest(producer)):
+                    issue('dependency_producer_mismatch', source, f'{requirement}: exact producer policy and feedback required.')
+                elif pin not in permit_names or permit is None or (source, pin) in consumer_pins:
+                    issue('dependency_consumer_mismatch', source, f'{requirement}: needs a unique reviewed consumer permit.')
+                else:
+                    consumer_pins.add((source, pin))
+                    resolved.append(dict(kind=RUNNING_PERMIT, controller=instances[source]['controller'],
+                                         requirement=requirement, relationship=edge['relationship'],
+                                         consumer=source, consumer_pin=pin, consumer_role=permit['role'],
+                                         producer=target, producer_result='DriveCommand', producer_feedback_pin='Feedback',
+                                         producer_feedback_role=feedback['role'],
+                                         producer_implementation_sha256=execution['producer_implementation_sha256'],
+                                         evidence_sha256=execution['evidence_sha256']))
         for source, needed in requirements.items():
             for rid in needed:
                 if (source, rid) not in seen:
                     issue('missing_dependency', source, f'{rid}: required dependency not bound.')
-        ready = deque(iid for iid, degree in indegree.items() if degree == 0)
-        visited = 0
+        ready = sorted(iid for iid, degree in indegree.items() if degree == 0)
+        schedule = []
         while ready:
-            node = ready.popleft()
-            visited += 1
+            node = heappop(ready)
+            schedule.append(node)
             for nxt in graph[node]:
                 indegree[nxt] -= 1
                 if indegree[nxt] == 0:
-                    ready.append(nxt)
-        if visited != len(indegree):
+                    heappush(ready, nxt)
+        if len(schedule) != len(indegree):
             issue('route_cycle', plan['project_id'], 'The route dependency graph contains a cycle.')
-        if plan['dependencies'] or plan['links'] or plan['resources']:
+        if plan['links'] or plan['resources'] or (plan['dependencies'] and adapter != RUNNING_PERMIT):
             issue('dependency_execution_unsupported', plan['project_id'],
-                  'The current draft adapter does not execute dependencies, links or resource arbitration.')
+                  'Execution requires the running-permit adapter; links and resource arbitration are unsupported.')
+        if adapter == RUNNING_PERMIT and resolved:
+            schedules = defaultdict(list)
+            for iid in schedule:
+                schedules[instances[iid]['controller']].append(iid)
+            return dict(adapter=RUNNING_PERMIT,
+                        edges=sorted(resolved, key=lambda e: (e['controller'], e['consumer'], e['requirement'])),
+                        schedules=dict(sorted(schedules.items())))
+        return None
 
 
 class ProjectImplementationCatalogs:

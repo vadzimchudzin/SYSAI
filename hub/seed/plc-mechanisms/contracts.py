@@ -243,15 +243,17 @@ class Catalog:
                     result.update(status='blocked', reason='catalog_constraint_conflict')
             return result
         validate(args, REQUEST)
-        result = registry.resolve(args['plan'], args['targets'])
+        result = registry.resolve(args['plan'], args['targets'], dependency_adapter=args.get('dependency_adapter'))
         if result['status'] != 'draft_candidate':
             return result
+        dependencies = {}
+        for edge in args['plan']['dependencies']:
+            dependencies.setdefault(edge['source'], []).append(dict(id=edge['requirement'], relationship=edge['relationship']))
         for row in result['instances']:
-            # The current draft adapter only emits candidates without edges.
-            for message in self._implementation_conflicts(row['contract_pin'], row['style'], []):
+            for message in self._implementation_conflicts(row['contract_pin'], row['style'], dependencies.get(row['id'], [])):
                 result['issues'].append(dict(code='catalog_constraint_conflict', subject=row['id'], message=message))
         if result['issues']:
-            result.update(status='blocked', instances=[])
+            result.update(status='blocked', instances=[], dependency_graph=None)
         return result
 
     def _implementation_conflicts(self, pin, style, dependency_requirements):
