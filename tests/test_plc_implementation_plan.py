@@ -527,3 +527,25 @@ def test_ld_dependency_cannot_borrow_st_running_permit_adapter(tmp_path):
     result = catalog.call('implementation_plan', dict(plan=plan, targets=targets, dependency_adapter='running_permit_v1'))
     assert codes(result) == {'dependency_execution_unsupported'}
     assert result['dependency_graph'] is None
+
+
+def test_same_mechanism_and_style_pin_do_not_substitute_between_languages(tmp_path):
+    st = instance()
+    ld = retarget(st, 'Machine Expert', 'LD')
+    ld[4]['executable']['policy']['start_delay_ms'] = 125
+    validators = {('Machine Expert', 'LD'): lambda contract: None}
+    project = map_project(tmp_path, [st[4], ld[4]])
+    catalog = map_for(tmp_path, [project], policy_validators=validators).open('test-project')
+    choices = []
+    for fixture in (st, ld):
+        plan, targets, rows = plan_for(fixture)
+        item = plan['instances'][0]
+        query = dict(project_id=plan['project_id'], **targets[0], line=fixture[0]['line'],
+                     cabinet=fixture[0]['cabinet'], instance=item['id'], contract_pin=item['contract'])
+        choice = catalog.call('implementation_choices', query)['choices']
+        assert len(choice) == 1 and choice[0]['style'] == item['style']
+        result = catalog.call('implementation_plan', dict(plan=plan, targets=targets))
+        assert result['instances'][0]['contract'] == rows[0]['executable']
+        assert result['instances'][0]['implementation_sha256'] == choice[0]['implementation_sha256']
+        choices.append(choice[0]['implementation_sha256'])
+    assert len(set(choices)) == 2
