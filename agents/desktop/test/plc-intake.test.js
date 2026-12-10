@@ -865,9 +865,13 @@ test('trusted style review survives reopening and retracts on its own PLC card',
   const role = find(view, 'behavior-role:');
   const roleId = role.key.split(':')[1];
   view = await answer(role, fixture.signals[roleId]);
+  for (let next = find(view, 'behavior-role:'); next; next = find(view, 'behavior-role:')) {
+    view = await answer(next, fixture.signals[next.key.split(':')[1]]);
+  }
+  assert.equal(Object.keys(fixture.signals).length, 9);
   const row = view.mechanism_ownership.behaviors.rows.find((item) => item.source_mechanism_id === fixture.mechanism);
   assert.equal(row.style.record.revision, 3);
-  assert.equal(row.bindings.find((binding) => binding.role === roleId).signal, fixture.signals[roleId]);
+  assert.deepEqual(Object.fromEntries(row.bindings.map((binding) => [binding.role, binding.signal])), fixture.signals);
   assert.equal(row.generation_allowed, false);
   await page.getByTitle('К списку проектов').click();
   await page.getByText(name, { exact: true }).click();
