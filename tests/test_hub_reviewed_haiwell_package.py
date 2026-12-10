@@ -146,7 +146,7 @@ else:
 '''
 
 
-_PUBLIC_FEEDBACK = '''
+_FEEDBACK = '''
 import json
 from pathlib import Path
 import sys
@@ -162,13 +162,51 @@ instance = project['controllers'][0]['tasks'][0]['instances'][0]
 instance['contract']['profile'] = 'single_drive_feedback'
 instance['contract']['policy']['feedback_timeout_ms'] = 20
 instance['inputs']['Feedback'] = 'BeltFeedback'
-config['addresses']['BeltFeedback'] = 'X6'
+config['addresses']['BeltFeedback'] = 'M3'
 try:
     reviewed.render(project, native_config=config)
 except reviewed.HaiwellQualificationError as exc:
     assert 'feedback timeout needs current-scan elapsed time' in str(exc), str(exc)
 else:
     raise AssertionError('Public renderer accepted a feedback policy')
+
+binding = dict(schema='sysai.haiwell.offline-feedback.v1', elapsed_ms_input='V10',
+               elapsed_ms_snapshot='V11',
+               instances={'Belt': dict(monitor_bit='M150', feedback_remaining_ms_word='V12')})
+try:
+    reviewed._render_offline_start_delay(project, native_config=config, offline_timing={
+        **binding, 'schema': 'haiwell-offline-start-delay-v1',
+        'instances': {'Belt': dict(eligible_bit='M150', remaining_ms_word='V12')},
+    })
+except reviewed.HaiwellQualificationError as exc:
+    assert 'feedback timeout needs current-scan elapsed time' in str(exc), str(exc)
+else:
+    raise AssertionError('Private start-delay renderer accepted feedback')
+
+files = reviewed._render_offline_feedback(project, native_config=config, offline_timing=binding)
+# Neither name can be picked up as a managed project or an ordinary program draft.
+assert set(files) == {'offline-feedback.gpc', 'offline-feedback.json'}
+meta = json.loads(files['offline-feedback.json'])
+assert meta['status'] == 'offline_proof'
+assert meta['compiled'] is meta['engineering_qualified'] is meta['deployment_approved'] is False
+assert meta['native_clock_qualified'] is False
+assert meta['offline_timing'] == binding
+assert meta['elapsed_ms_range'] == [1, 32767]
+assert meta['requires_coherent_injected_elapsed'] is True
+audit, = meta['instances']
+assert audit['timing']['kind'] == 'offline_injected_feedback'
+assert audit['timing']['feedback_timeout_ms'] == 20
+assert audit['timing']['schedule_programmed'] is False
+native = reviewed._gpcprog()
+assert Path(native.__file__).parent == Path(reviewed._gpcaddress().__file__).parent == root / 'haiwell-happy'
+reopened = native.read(files['offline-feedback.gpc'])
+assert reopened['complete'] and reopened['project'] == 'Cabinet'
+assert [row['name'] for row in reopened['modules']] == ['AC10S0R']
+main, = reopened['blocks']
+assert main['language'] == 'LD' and main['name'] == 'Main'
+assert main['networks'][0] == ['LD SM0', 'MOV V10, V11']
+assert any('SUB V12, V11, V12' in rung for rung in main['networks'])
+assert any('ANDI M3' in rung for rung in main['networks'])
 '''
 
 
@@ -242,7 +280,7 @@ def test_installed_reviewed_haiwell_zip_pair(tmp_path, seeds):
 
     render(_RENDER)
     render(_TIMER)
-    render(_PUBLIC_FEEDBACK)
+    render(_FEEDBACK)
     (installed / 'haiwell-happy' / 'gpcaddress.py').unlink()
     render(_RENDER, 'missing')
 
