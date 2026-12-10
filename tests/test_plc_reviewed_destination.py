@@ -83,3 +83,43 @@ def test_persisted_review_destination(tmp_path, monkeypatch, case):
     monkeypatch.setattr(plcgen, 'generate_reviewed', check)
     reviewed.test_persisted_review_generates_st_and_rejects_stale_spec(project, monkeypatch, False)
     assert checked
+
+
+def test_reviewed_writer_uses_verified_directory_identity(tmp_path):
+    from plccontractgen import _write_reviewed_new
+
+    if os.name != 'posix' or not {os.open, os.mkdir} <= os.supports_dir_fd:
+        pytest.skip('requires POSIX directory handles')
+    parent = tmp_path / 'parent'
+    parent.mkdir()
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        moved = parent.rename(tmp_path / 'moved')
+        parent.mkdir()
+        artifact = 'PLC1/Programs/DriveScan.st'
+        assert _write_reviewed_new({artifact: b'draft'}, fd, 'output') == (artifact,)
+        assert (moved / 'output' / artifact).read_bytes() == b'draft'
+        assert not list(parent.iterdir())
+    finally:
+        os.close(fd)
+
+
+def test_legacy_regeneration_preserves_linked_backup(tmp_path):
+    import json
+    from test_hub_seed_plc_gen import _spec, _write
+
+    spec = _spec()
+    source, out = _write(tmp_path, spec)
+    plcgen.generate(source, out)
+    generated = out / 'Routes.st'
+    backup = tmp_path / 'backup.st'
+    try:
+        os.link(generated, backup)
+    except OSError as exc:
+        pytest.skip(f'hard links unavailable: {exc}')
+    original = backup.read_bytes()
+    spec['routes'] = []
+    source.write_text(json.dumps(spec))
+    plcgen.generate(source, out)
+    assert generated.read_bytes() != original
+    assert backup.read_bytes() == original

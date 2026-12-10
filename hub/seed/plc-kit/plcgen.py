@@ -25,10 +25,12 @@ import hashlib
 import json
 import math
 from collections import deque
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import re
 import stat
+import tempfile
 
 import plcbuild
 import plccard
@@ -660,6 +662,17 @@ def generate(spec_file: str, out_dir: str, card=None) -> dict:
         except (OSError, ValueError) as exc:
             raise GenError(f'{manifest.name}: cannot verify generated contents: {exc}') from exc
 
+    def replace_generated(path, contents):
+        # Never truncate an existing inode: it could also name a user file.
+        with tempfile.NamedTemporaryFile(dir=out, delete=False) as handle:
+            staging = Path(handle.name)
+            try:
+                handle.write(contents)
+                handle.close()
+                os.replace(staging, path)
+            finally:
+                staging.unlink(missing_ok=True)
+
     def unchanged(path):
         return (not path.is_symlink() and path.is_file() and path.name in previous and
                 hashlib.sha256(path.read_bytes()).hexdigest() == previous[path.name])
@@ -678,10 +691,10 @@ def generate(spec_file: str, out_dir: str, card=None) -> dict:
             removed.append(name)
     written = sorted(got['files']) + ['project.json', IO_MAP]
     for name in written:
-        (out / name).write_bytes(files[name])
-    manifest.write_text(json.dumps({'version': 1, 'files': {
+        replace_generated(out / name, files[name])
+    replace_generated(manifest, (json.dumps({'version': 1, 'files': {
         name: hashlib.sha256(contents).hexdigest() for name, contents in files.items()
-    }}, sort_keys=True) + '\n', encoding='utf-8')
+    }}, sort_keys=True) + '\n').encode('utf-8'))
     return {**got['report'], 'out_dir': out_dir, 'written': written, 'removed': removed, 'io_map': got['io_map']}
 
 
@@ -729,6 +742,9 @@ def generate_reviewed(spec_file, out_dir, *, project_dir, unit, schedule):
     request = plcspec.source_behavior_request(project_dir, unit, spec)
     if request is None:
         raise GenError('This PLC has no reviewed source behavior to generate')
+    if (os.name != 'posix' or not hasattr(os, 'O_NOFOLLOW') or not hasattr(os, 'O_DIRECTORY')
+            or not {os.open, os.mkdir} <= os.supports_dir_fd):
+        raise GenError('Reviewed generation requires no-follow directory handles on this platform')
     parents = checked_destination()
     try:
         files, evidence = plcreviewedgen.prepare(request['plan'], request['targets'], schedule)
@@ -738,7 +754,18 @@ def generate_reviewed(spec_file, out_dir, *, project_dir, unit, schedule):
             raise GenError('The source specification or PLC review changed during generation')
         if checked_destination() != parents:
             raise GenError('Reviewed generation destination changed during generation')
-        written = plccontractgen._write_new(files, destination)
-    except (plccontractgen.DraftError, plcmechanisms.BindingError) as exc:
+        # Resolve each child relative to the verified open ancestor. Once open,
+        # a renamed ancestor cannot redirect output to a replacement path.
+        with ExitStack() as stack:
+            fd = None
+            for parent, expected in zip(reversed(destination.parents), parents):
+                fd = os.open(parent.name or parent.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                             dir_fd=fd)
+                stack.callback(os.close, fd)
+                info = os.fstat(fd)
+                if (info.st_dev, info.st_ino) != expected:
+                    raise GenError('Reviewed generation destination changed during generation')
+            written = plccontractgen._write_reviewed_new(files, fd, destination.name)
+    except (OSError, plccontractgen.DraftError, plcmechanisms.BindingError) as exc:
         raise GenError(str(exc)) from exc
     return dict(**evidence, out_dir=str(out_dir), written=list(written))

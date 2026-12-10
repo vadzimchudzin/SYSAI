@@ -3,6 +3,8 @@
 This emitter does not compile, qualify donors, or deploy to a controller.
 """
 
+from contextlib import ExitStack
+import os
 from pathlib import Path, PurePosixPath
 import re
 
@@ -14,8 +16,7 @@ class DraftError(ValueError):
 _ARTIFACT_COMPONENT = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]*')
 
 
-def _write_new(files: dict[str, bytes], out_dir) -> tuple[str, ...]:
-    """Write pre-rendered files into a fresh directory, never reuse an output root."""
+def _artifact_paths(files):
     paths = sorted(files)
     seen = set()
     for name in paths:
@@ -31,6 +32,12 @@ def _write_new(files: dict[str, bytes], out_dir) -> tuple[str, ...]:
         if any(str(parent).lower() in seen for parent in PurePosixPath(name).parents):
             raise DraftError(f'Artifact path collides with a directory: {name!r}')
 
+    return paths
+
+
+def _write_new(files: dict[str, bytes], out_dir) -> tuple[str, ...]:
+    """Write pre-rendered files into a fresh directory, never reuse an output root."""
+    paths = _artifact_paths(files)
     root = Path(out_dir)
     try:
         root.mkdir(mode=0o700)
@@ -41,6 +48,35 @@ def _write_new(files: dict[str, bytes], out_dir) -> tuple[str, ...]:
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open('xb') as handle:
             handle.write(files[name])
+    return tuple(paths)
+
+
+
+def _write_reviewed_new(files, parent_fd, leaf):
+    """Create a private fresh tree relative to an already verified directory."""
+    paths = _artifact_paths(files)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as stack:
+        def new_directory(parent, name):
+            os.mkdir(name, 0o700, dir_fd=parent)
+            fd = os.open(name, flags, dir_fd=parent)
+            stack.callback(os.close, fd)
+            return fd
+
+        try:
+            dirs = {(): new_directory(parent_fd, leaf)}
+        except FileExistsError as exc:
+            raise DraftError(f'Draft output directory already exists: {leaf}') from exc
+        for name in paths:
+            parts = PurePosixPath(name).parts
+            for depth in range(1, len(parts)):
+                key = parts[:depth]
+                if key not in dirs:
+                    dirs[key] = new_directory(dirs[key[:-1]], key[-1])
+            fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600, dir_fd=dirs[parts[:-1]])
+            with os.fdopen(fd, 'wb') as handle:
+                handle.write(files[name])
     return tuple(paths)
 
 
