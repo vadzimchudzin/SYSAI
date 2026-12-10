@@ -752,12 +752,16 @@ def generate_reviewed(spec_file, out_dir, *, project_dir, unit, schedule):
     if request is None:
         raise GenError('This PLC has no reviewed source behavior to generate')
     handoff = plcspec.reviewed_build_handoff(project_dir, unit, spec)
+    targets = request['targets']
+    if (handoff is None and len(targets) == 1 and
+            (targets[0]['environment'], targets[0]['language']) == plcmechanisms._REVIEWED_HAIWELL_LD):
+        raise GenError('Reviewed Haiwell LD requires the approved source hardware handoff')
     output_mode = _reviewed_output_mode()
     parents = checked_destination()
     try:
         files, evidence = plcreviewedgen.prepare(request['plan'], request['targets'], schedule)
         if handoff is not None:
-            plcreviewedgen.attach_build_handoff(files, evidence, handoff, request['targets'][0])
+            plcreviewedgen.attach_build_handoff(files, evidence, handoff, targets[0])
         if (Path(project_dir).resolve() != project_root or
                 plcspec.load(spec_file) != spec or
                 plcspec.source_behavior_request(project_dir, unit, spec) != request or

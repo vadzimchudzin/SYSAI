@@ -348,6 +348,11 @@ def test_managed_two_cabinet_intake_generates_only_reviewed_haiwell_slice(tmp_pa
     assert not output.exists()
 
     _pin(tmp_path, monkeypatch, CONFIG, exact)
+    with monkeypatch.context() as missing:
+        missing.setattr(plcgen.plcspec, 'reviewed_build_handoff', lambda *_: None)
+        with pytest.raises(plcgen.GenError, match='requires the approved source hardware handoff'):
+            plcgen.generate_reviewed(spec_file, output, **args)
+    assert not output.exists()
     result = plcgen.generate_reviewed(spec_file, output, **args)
     assert result['controller'] == unit
     assert result['source_hardware_verified'] is True

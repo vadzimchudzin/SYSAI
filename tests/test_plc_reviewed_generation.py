@@ -118,9 +118,14 @@ def test_managed_catalog_uses_exact_reviewed_style_on_unqualified_family(tmp_pat
     result = plcgen.generate_reviewed(spec, output, project_dir=tmp_path, unit=cid, schedule=schedule)
     assert result['compiled'] is False
     assert (output / 'PLC1/Programs/DriveScan.st').is_file()
-    for environment in ('Machine Expert', 'Haiwell Happy'):
-        adapter_path = Path(plcmechanisms.__file__).with_name('plcreviewedmeld.py')
-        error = 'style_target_mismatch' if environment == 'Machine Expert' and adapter_path.is_file() else 'LD is unsupported'
+    monkeypatch.delenv('SYSAI_PLC_MECHANISM_HAIWELL_NATIVE_CONFIG', raising=False)
+    monkeypatch.delenv('SYSAI_PLC_MECHANISM_HAIWELL_NATIVE_CONFIG_SHA256', raising=False)
+    for environment, adapter, installed_error in (
+        ('Machine Expert', 'plcreviewedmeld.py', 'style_target_mismatch'),
+        ('Haiwell Happy', 'plcreviewedhaiwell.py', 'operator-pinned native configuration'),
+    ):
+        adapter_path = Path(plcmechanisms.__file__).with_name(adapter)
+        error = installed_error if adapter_path.is_file() else 'LD is unsupported'
         with pytest.raises(plcreviewedgen.gen.DraftError, match=error):
             plcreviewedgen.prepare(plan, [dict(controller='PLC1', environment=environment, language='LD')], schedule)
 
