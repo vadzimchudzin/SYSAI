@@ -48,6 +48,10 @@ def test_prepared_review_generates_offline_st_in_fresh_mcp(tmp_path, monkeypatch
     import json
     from pathlib import Path
 
+    import subprocess
+    import sys
+
+    from app.net import hub, hub_bundles
     from test_plc_intake_backend import plcintake, _mixed, _source
     from test_plc_mechanism_ownership import _row
     from test_plc_implementation_plan import instance, map_project, digest
@@ -59,8 +63,34 @@ def test_prepared_review_generates_offline_st_in_fresh_mcp(tmp_path, monkeypatch
         monkeypatch.setenv(name, str(path))
         monkeypatch.setenv(name + '_SHA256', hashlib.sha256(blob).hexdigest())
 
+    # Extract both Hub release bundle payloads into their sibling layout;
+    # subprocesses must not resolve either module from the source checkout.
+    tools_dir = tmp_path / 'installed' / 'tools'
+    for bundle in ('plc-kit', 'plc-mechanisms'):
+        files = hub.read_zip(hub_bundles.package(bundle)['blob'])
+        if bundle == 'plc-kit':
+            assert {'plcbehavior_evidence.py', 'plcreviewedgen.py', 'plcbehavior.py'} <= files.keys()
+        else:
+            assert {'implementation_plan.py', 'executable_contracts.py'} <= files.keys()
+        for name, data in files.items():
+            target = tools_dir / bundle / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+    kit = tools_dir / 'plc-kit'
+
+    def rpc(method, params):
+        payload = dict(jsonrpc='2.0', id=1, method=method, params=params)
+        proc = subprocess.run([sys.executable, '-E', '-S', 'server.py'], cwd=kit,
+                              input=json.dumps(payload) + '\n', capture_output=True,
+                              text=True, check=True, timeout=30)
+        reply = json.loads(proc.stdout)
+        assert reply['id'] == 1 and 'error' not in reply, (reply, proc.stderr)
+        return reply['result']
+
+    assert 'plc_generate' in {row['name'] for row in rpc('tools/list', {})['tools']}
+
     def tool(name, **args):
-        return call('plc-kit', name, project_dir=str(tmp_path), **args)
+        return rpc('tools/call', {'name': name, 'arguments': {'project_dir': str(tmp_path), **args}})
 
     # Synthetic parser output, not persisted reviews or a fake resolver. The
     # source manifest, opaque IDs, review state and specs use production code.
