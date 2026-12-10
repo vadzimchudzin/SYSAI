@@ -324,7 +324,7 @@ TOOLS = INTAKE_TOOLS + [
         "project.programs). После записи папка проверяется (plc_check). В ответе: что записано, выходы, которыми ничто "
         "не управляет, блок каждого вида механизма (blocks: свой или общий и почему общий), замечания и io_map — changes "
         "для plc_io_map после plc_project_build. Шаблон .project не нужен: "
-        "каналы берутся из спецификации (plc_channels). Только Machine Expert; программу Haiwell пишет hawell_export.",
+        "каналы берутся из спецификации (plc_channels). Только Machine Expert ST. Для legacy Haiwell — hawell_export.",
         {"project_dir": {"type": "string", "description": "Папка проекта: спецификация _work/spec/project.spec.json → _work/st"},
          "unit": UNIT,
          "spec_file": {"type": "string", "description": "Или путь к файлу спецификации"},

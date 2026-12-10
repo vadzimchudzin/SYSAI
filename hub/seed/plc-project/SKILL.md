@@ -7,7 +7,7 @@ version: 2.27.0
 
 Нужны инструменты: **drawing-kit** (схемы и чертежи PDF — текстом, без картинок), **plc-kit** (программа на ST, файл `.project`, связь, этапы), **machine-expert** (компиляция,
 контроллер — на ПК с Machine Expert), **ebpro-cmtp** (экраны Weintek EasyBuilder Pro), **oni-project** (экраны панели ONI), **haiwell-happy** (ПЛК
-Haiwell: готовый проект `.gpc` с программой LD и подписями — `hawell_export`, чужой `.gpc` читает `hawell_read`), **pic-index** (библиотека картинок), **doc-kit**
+Haiwell: `hawell_export` пишет `.gpc` только для legacy без приёма документов; `hawell_read` читает ранее записанный экспорт), **pic-index** (библиотека картинок), **doc-kit**
 (документация — навык `project-docs`), MCP **sysai** (Хранилище: `files_list`, `files_find`, `files_read`; стили в
 Хабе: `hub_search`, `hub_propose`). Папка проекта должна быть открыта агенту на запись в доступах SYSAI.
 
@@ -285,8 +285,8 @@ Machine Expert или панели, `example` — образец стиля, `pi
   «ПЛК 2». Ответ `next_unit` говорит, чей этап следующий; компиляция у инженера (`problem`) работу не держит.
   **У каждого контроллера своя спецификация** — `plc_spec_new {project_dir, unit: "PLC1"}` →
   `_work/spec/PLC1.spec.json` (контроллер, панель и связь в `project` уже из `facts.units`), затем `plc_channels`,
-  `plc_spec_check` и `plc_generate` с тем же `unit` (Machine Expert → `_work/st/PLC1`); программа Haiwell — `hawell_export
-  {spec_file: _work/spec/PLC2.spec.json, out_dir: <папка проекта>, unit: "PLC2"}` → `hawell/PLC2/<имя>.gpc`.
+  `plc_spec_check` с тем же `unit`. Для приёма документов используйте проверенный путь ниже: `plc_generate`
+  только Machine Expert ST со всеми подтверждениями. `hawell_export` доступен только для legacy без приёма.
   **У каждого шкафа свой файл проекта**, и в его имени — id шкафа: Machine Expert — `plc_project_build {src_dir:
   _work/st/PLC1, out_file: plc/<имя>-PLC1.project}`, компиляция — `me_build {file: plc/<имя>-PLC1.project, src_dir:
   _work/st/PLC1}`. Окно по этому id находит файл шкафа и ставит **карточку компиляции на каждый шкаф** с лого его
@@ -378,7 +378,7 @@ Machine Expert или панели, `example` — образец стиля, `pi
   out_file: plc/<имя>.project}`. В ответе: что создано, задачи, сколько переменных опубликовано в OPC UA, «Сверка с
   папкой после записи: сходится» и **каналы ввода-вывода против программы**. «ОШИБКА привязок» — шаблон держит на
   каналах переменные своей прежней программы, которых в новой нет: такой проект Machine Expert не скомпилирует.
-  После `plc_generate` — один вызов `plc_project_build {src_dir, out_file, overwrite: true}`: шаблон он выбирает сам и
+  После legacy-генерации `plc_generate` — один вызов `plc_project_build {src_dir, out_file, overwrite: true}`: шаблон он выбирает сам и
   сам ставит переменные на каналы модулей по `io_map.json`. Не удаляй файлы и не перебирай пути сборки: исправь ту
   ошибку, которую назвал ответ. «ни на одном канале нет переменной» — этап build не закрыт. Затем `plc_io_list`
   `{src_dir, out_file: _work/docs/IO.xlsx}` — IO-лист для инженера.
