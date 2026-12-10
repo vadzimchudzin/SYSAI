@@ -45,7 +45,7 @@ def _decoded(project, config, timing):
     assert (block['kind'], block['language']) == ('main', 'LD')
     networks = block['networks']
     assert networks[0] == ['LD SM0', 'MOV V2, V3']
-    assert sum('V2' in line for rung in networks for line in rung) == 1
+    assert sum('V2' in line.replace(',', '').split() for rung in networks for line in rung) == 1
     assert sum(line == 'OUT Y0' for rung in networks for line in rung) == 1
     return networks
 
@@ -240,6 +240,36 @@ def test_mixed_instances_share_only_one_elapsed_snapshot():
     assert mem[config['addresses']['LiftDrive']] is True
     assert mem[config['addresses']['AuxDriveUnitDrive']] is True
 
+    assert _apply(networks, mem, _scan(duration_ms=0)) == (False, False, 0)
+    assert (mem[config['addresses']['LiftDrive']], mem['V5']) == (False, 0)
+    assert mem[config['addresses']['AuxDriveUnitDrive']] is True
+
     timing['instances']['Lift']['remaining_ms_word'] = timing['instances']['Belt']['remaining_ms_word']
     with pytest.raises(gen.DraftError, match='overlapping'):
         _render(project, config, timing)
+
+
+@pytest.mark.parametrize('binding', [None, {'eligible_bit': 'M111'},
+                                   {'eligible_bit': 'M111', 'remaining_ms_word': 'V4', 'extra': True}])
+def test_private_timing_rejects_malformed_instance_bindings(binding):
+    project, config, timing = _fixture()
+    timing['instances']['Belt'] = binding
+    with pytest.raises(gen.DraftError, match='exactly these fields'):
+        _render(project, config, timing)
+
+
+def test_inverted_auto_start_requires_a_fresh_edge_in_selected_mode():
+    project, config, timing = _fixture()
+    inst = project['controllers'][0]['tasks'][0]['instances'][0]
+    inst['inputs']['AutoStart'] = dict(symbol='BeltAuto', invert=True)
+    networks = _decoded(project, config, timing)
+    mem = _memory(config)
+
+    def step(*, asserted, **kwargs):
+        return _apply(networks, mem, _scan(mode='auto', auto=not asserted, **kwargs))
+
+    assert step(asserted=True, restart='warm') == (False, False, 0)
+    assert step(asserted=True, duration_ms=13) == (False, False, 0)
+    assert step(asserted=False) == (False, False, 0)
+    assert step(asserted=True, duration_ms=13) == (False, False, 13)
+    assert step(asserted=True, duration_ms=13) == (True, False, 0)
