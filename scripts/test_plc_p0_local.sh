@@ -21,6 +21,10 @@ python -m pytest -q \
  tests/test_plc_source_behavior.py tests/test_plc_reviewed_generation.py \
  tests/test_plc_reviewed_me_ld.py tests/test_plc_reviewed_renderer_route.py \
  tests/test_plc_reviewed_destination.py \
+ tests/test_haiwell_gpc_format.py tests/test_haiwell_native_policy_bytes.py \
+ tests/test_haiwell_native_address_reservations.py \
+ tests/test_plc_reviewed_haiwell.py tests/test_plc_reviewed_haiwell_independent.py \
+ tests/test_plc_reviewed_haiwell_route.py tests/test_hub_reviewed_haiwell_package.py \
  tests/test_plc_implementation_plan.py tests/test_plc_generator_local_dependencies.py \
  tests/test_plc_behavior_mcp.py tests/test_plc_mechanism_behavior.py
 node --test \
