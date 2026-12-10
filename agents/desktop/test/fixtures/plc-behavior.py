@@ -1,6 +1,7 @@
 """Build the same synthetic reviewed drawing and pinned evidence as the backend integration test.
 Only fixture setup uses Python directly; the renderer test reads and changes it through native IPC.
 """
+from copy import deepcopy
 import hashlib
 import json
 import os
@@ -67,13 +68,18 @@ def prepare(tmp_path, operator_dir):
     record['bindings_sha256'] = digest(hashed_bindings)
     os.environ['SYSAI_PLC_MECHANISM_PROJECT_ID'] = record['project_id']
     pinned('SYSAI_PLC_PROJECT_EVIDENCE', {'project_id': record['project_id'], 'sources': source_manifest, 'points': pins})
-    pinned('SYSAI_PLC_MECHANISM_IMPLEMENTATION_MAP', {'schema_version': 1, 'projects': [map_project(operator_dir, [record])]})
+    revised = deepcopy(record)
+    revised['style']['revision'] = 4
+    revised['review_reference'] = 'synthetic-test-revision-four'
+    revised['executable']['policy']['start_delay_ms'] = 100
+    pinned('SYSAI_PLC_MECHANISM_IMPLEMENTATION_MAP', {'schema_version': 1, 'projects': [map_project(operator_dir, [record, revised])]})
     plcintake.start(tmp_path, prepared=True)
     keys = ('SYSAI_PLC_MECHANISM_PROJECT_ID', 'SYSAI_PLC_PROJECT_EVIDENCE',
             'SYSAI_PLC_PROJECT_EVIDENCE_SHA256', 'SYSAI_PLC_MECHANISM_IMPLEMENTATION_MAP',
             'SYSAI_PLC_MECHANISM_IMPLEMENTATION_MAP_SHA256')
     return {'environment': {key: os.environ[key] for key in keys}, 'unit': unit, 'mechanism': mid,
-            'signals': {key: binding['point']['id'] for key, binding in hashed_bindings.items()}}
+            'signals': {key: binding['point']['id'] for key, binding in hashed_bindings.items()},
+            'polarities': {key: binding['point']['polarity'] for key, binding in hashed_bindings.items()}}
 
 
 if __name__ == '__main__':

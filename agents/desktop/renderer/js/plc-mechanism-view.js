@@ -62,7 +62,8 @@ export function mechanismOwnership(view) {
       row.bindings?.length ? group('Назначения сигналов', row.bindings, (binding) => {
         const signal = signals.get(binding.signal);
         return h('p', { text: join(roles[binding.role] || binding.role, signal && signalLabel(signal), binding.channel,
-          binding.polarity && `полярность: ${binding.polarity}`) });
+          binding.polarity && `полярность: ${binding.polarity}${binding.polarity_provenance?.kind === 'pinned_operator_evidence'
+            ? ' (по закреплённым данным проекта)' : ''}`) });
       }) : null,
       row.dependencies?.status === 'none_declared'
         ? h('p', { class: 'sub', text: 'Инженер подтвердил отсутствие зависимостей для этого PLC.' }) : null,

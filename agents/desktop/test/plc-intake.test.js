@@ -860,7 +860,7 @@ test('trusted style review survives reopening and retracts on its own PLC card',
   let view = await answer(contract, contract.choices[0].id);
   const style = find(view, 'behavior-style:');
   assert.ok(style, JSON.stringify({ status: view.status, graph: view.mechanism_ownership.behaviors, ui: await card.innerText() }));
-  assert.equal(style.choices.length, 1);
+  assert.deepEqual(style.choices.map((choice) => choice.label), ['noria:ordinary-style:3', 'noria:ordinary-style:4']);
   view = await answer(style, style.choices[0].id);
   const role = find(view, 'behavior-role:');
   const roleId = role.key.split(':')[1];
@@ -872,6 +872,11 @@ test('trusted style review survives reopening and retracts on its own PLC card',
   const row = view.mechanism_ownership.behaviors.rows.find((item) => item.source_mechanism_id === fixture.mechanism);
   assert.equal(row.style.record.revision, 3);
   assert.deepEqual(Object.fromEntries(row.bindings.map((binding) => [binding.role, binding.signal])), fixture.signals);
+  for (const binding of row.bindings) {
+    assert.equal(binding.polarity, fixture.polarities[binding.role]);
+    assert.deepEqual(binding.polarity_provenance, { kind: 'pinned_operator_evidence',
+      project_evidence_sha256: fixture.environment.SYSAI_PLC_PROJECT_EVIDENCE_SHA256 });
+  }
   assert.equal(row.generation_allowed, false);
   await page.getByTitle('К списку проектов').click();
   await page.getByText(name, { exact: true }).click();
@@ -879,12 +884,27 @@ test('trusted style review survives reopening and retracts on its own PLC card',
   await card.getByText('Стиль подтверждён инженером: noria · ordinary-style · ревизия 3').waitFor();
   await open('Назначения сигналов');
   await card.getByText(new RegExp(roleId)).waitFor();
+  for (const binding of row.bindings) {
+    await card.getByText(`${binding.role} ·`, { exact: false })
+      .filter({ hasText: `полярность: ${binding.polarity} (по закреплённым данным проекта)` }).waitFor();
+  }
   await open('Подтверждения поведения', otherCard);
   assert.equal(await otherCard.locator(`[data-review="${style.key}"]`).count(), 0);
   await open('Подтверждения поведения');
   const saved = card.locator(`[data-review="${style.key}"]`);
   assert.equal(await saved.locator('select').inputValue(), style.choices[0].id);
-  assert.ok(await saved.getByRole('button', { name: 'Изменить подтверждение' }).isDisabled());
+  const edit = saved.getByRole('button', { name: 'Изменить подтверждение' });
+  assert.ok(await edit.isDisabled());
+  await saved.locator('select').selectOption(style.choices[1].id);
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.dismiss()), edit.click()]);
+  assert.equal((await read()).snapshot, view.snapshot);
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.accept()), edit.click()]);
+  await saved.waitFor({ state: 'detached' });
+  await readyAfterWrite(page);
+  await open('Поведение механизмов');
+  await card.getByText('Стиль подтверждён инженером: noria · ordinary-style · ревизия 4').waitFor();
+  await open('Подтверждения поведения');
+  assert.equal(await saved.locator('select').inputValue(), style.choices[1].id);
   await Promise.all([page.waitForEvent('dialog').then((d) => d.accept()), saved.getByRole('button', { name: 'Снять подтверждение' }).click()]);
   await saved.waitFor({ state: 'detached' });
   await readyAfterWrite(page);
