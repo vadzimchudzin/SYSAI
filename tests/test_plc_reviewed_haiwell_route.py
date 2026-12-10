@@ -106,6 +106,11 @@ def test_pinned_exact_style_routes_to_native_ld_not_me_or_deployment(tmp_path, m
     assert any(op.endswith(' X42') for op in instructions)  # explicit expansion address, not IEC arithmetic
     assert instructions.count('OUT Y2') == 1
     assert 'OUT M20' in instructions
+    assert 'LDI SM2' in instructions
+    startup = json.loads(files[f'{namespace}/draft.json'])['restart_input']
+    assert startup['codes'] == {'none': 0, 'warm': 1, 'cold': 2}
+    assert startup['enter_run_guard'] == dict(signal='SM2', inhibits_drive_until_explicit_restart=True,
+                                               requires_valid_mode_word=True, classifies_restart=False)
     metadata = json.loads(files[f'{namespace}/project.json'])
     source = _source_points(plan, config['bindings'][0]['physical_points'])
     _pin(tmp_path, monkeypatch, 'SYSAI_PLC_PROJECT_EVIDENCE', dict(project_id=plan['project_id'], points=source))
@@ -165,7 +170,7 @@ def test_config_is_scoped_to_exact_approvals(tmp_path, monkeypatch, mismatch):
     (lambda row: row['physical_points'].update({'p-Drive-0': 'X5'}), 'overlapping Haiwell allocation'),
     (lambda row: row['offline_ports'].update(DriveMode='X8'), 'expected a canonical Haiwell logical V address'),
     (lambda row: row['offline_ports'].update(DriveMode='V101'), 'overlapping Haiwell allocation'),
-    (lambda row: row['offline_ports'].update(DriveMode='V65535'), 'address'),
+    (lambda row: row['offline_ports'].update(DriveMode='V65535'), 'V65535 footprint exceeds V'),
     (lambda row: row['scratch_bits'].__setitem__(0, 'M101'), 'overlapping Haiwell allocation'),
     (lambda row: row['scratch_bits'].pop(), f'requires {SCRATCH_BITS_PER_INSTANCE} M bits per instance'),
     (lambda row: row.update(qualification=True), 'Expected exactly these fields'),
