@@ -18,7 +18,7 @@ network layout in S3. See docs/opo/HAIWELL_GPC_FORMAT.md, section "Instructions"
     compare contact (not in the table): 0a, sub = 0x20 * type + 4 * mode + position, flags (2 bits per
         operand), two operands. type 1 word, 2/3 low/high byte, 4 double word, 5 float; mode = <> > >= < <=;
         position 0 LD (starts a network), 1 LD of a branch, 2 AND, 3 OR
-    timers: the last two bits of the flags are the time base (00 1s, 01 100ms, 10 10ms)
+    timers: the top two bits of the flags are the time base (00 1s, 01 100ms, 10 10ms)
     encoded outputs: Eno is never an operand (it is the f3 tail); a compare writes the first of its three bits;
         a timer/counter writes only its own number; positioning (PLSY, MPTO, SYNP, DVIT, ECAM, JOGP) do not
         write Pn/Pos/SPos (they live with the axis)
@@ -514,11 +514,18 @@ def encode_call(args: list, encode_address, eno=None) -> bytes:
     outs = [a for a in args if "=" in a]
     if args != ins + outs:
         raise DecodeError("CALL: the inputs first, then the outputs LVn=address")
+    if not 1 <= number <= 255 or len(ins) > 255 or len(outs) > 255:
+        raise DecodeError("CALL: target is P1..P255 and each parameter count must fit one byte")
     body = bytes([CALL, 0]) + struct.pack("<H", en) + bytes([number, len(ins)])
     for a in ins:
         m = _NUM.match(a)
-        body += bytes([CALL_CONST]) + struct.pack("<H", int(m.group(1)) & 0xFFFF) if m else \
-            bytes([CALL_ADDR]) + struct.pack("<H", encode_address(a))
+        if m:
+            value = int(m.group(1))
+            if not -32768 <= value <= 65535:
+                raise DecodeError(f"CALL: constant {a} does not fit 16 bits")
+            body += bytes([CALL_CONST]) + struct.pack("<H", value & 0xFFFF)
+        else:
+            body += bytes([CALL_ADDR]) + struct.pack("<H", encode_address(a))
     body += bytes([CALL_OUTPUTS, len(outs)])
     for a in outs:
         local, dest = a.split("=", 1)
@@ -563,6 +570,8 @@ def encode(name: str, args: list, encode_address, eno=None, minor: int = 0x0D) -
     flags, body = base, b""
     for k in range(1, nin):
         bits, raw = _input(args[k - 1], pins[k][1], pins[k][0], encode_address, var == 1)
+        if bits == 3 and (nm in TIMERS or (nm in {"MOV", "ADD", "SUB"} and var == 0)):
+            raise DecodeError(f"{nm}: constant {args[k - 1]} does not fit 16 bits")
         flags |= bits << (2 * k)
         body += raw
     for a in args[nin - 1:]:
