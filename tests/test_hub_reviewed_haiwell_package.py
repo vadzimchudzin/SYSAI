@@ -16,7 +16,7 @@ RUNTIME = (
     'gpcprog.py', 'gpchw.py', 'gpcops.py', 'gpc.py', 'gpcaddress.py',
     'templates/empty_ac10s0r.gpc', 'templates/cpu_s1.json',
 )
-VERSIONS = {'plc-kit': ('2.23.0', '2.23.1'), 'haiwell-happy': ('1.11.0', '1.12.0')}
+VERSIONS = {'plc-kit': ('2.23.1', '2.23.2'), 'haiwell-happy': ('1.11.0', '1.12.0')}
 
 
 @pytest.fixture
@@ -146,6 +146,32 @@ else:
 '''
 
 
+_PUBLIC_FEEDBACK = '''
+import json
+from pathlib import Path
+import sys
+
+root = Path.cwd()
+sys.path.insert(0, str(root / 'plc-kit'))
+import plcreviewedhaiwell as reviewed
+assert Path(reviewed.__file__).parent == root / 'plc-kit'
+payload = json.load(sys.stdin)
+project, config = payload['project'], payload['config']
+config['scratch_bits'] = [f'M{100 + i}' for i in range(reviewed.SCRATCH_BITS_PER_INSTANCE)]
+instance = project['controllers'][0]['tasks'][0]['instances'][0]
+instance['contract']['profile'] = 'single_drive_feedback'
+instance['contract']['policy']['feedback_timeout_ms'] = 20
+instance['inputs']['Feedback'] = 'BeltFeedback'
+config['addresses']['BeltFeedback'] = 'X6'
+try:
+    reviewed.render(project, native_config=config)
+except reviewed.HaiwellQualificationError as exc:
+    assert 'feedback timeout needs current-scan elapsed time' in str(exc), str(exc)
+else:
+    raise AssertionError('Public renderer accepted a feedback policy')
+'''
+
+
 def _clear_untimed_payload():
     contract = dict(
         schema_version='1.0.0', contract_id='Belt', revision=1, family='conveyor', profile='single_drive',
@@ -195,10 +221,16 @@ def test_installed_reviewed_haiwell_zip_pair(tmp_path, seeds):
         request = dict(jsonrpc='2.0', id=1, method='initialize', params={'protocolVersion': '2025-06-18'})
         meta, _ = hub.parse_skill_md((folder / 'TOOL.md').read_text(encoding='utf-8'))
         _, *args = shlex.split(hub.tool_spec(meta)['run'])
+        list_tools = dict(jsonrpc='2.0', id=2, method='tools/list')
         proc = subprocess.run([sys.executable, '-E', *args], cwd=folder, timeout=15,
-                              input=json.dumps(request) + '\n', text=True, capture_output=True)
+                              input=''.join(json.dumps(msg) + '\n' for msg in (request, list_tools)),
+                              text=True, capture_output=True)
         assert proc.returncode == 0, proc.stderr
-        info = json.loads(proc.stdout)['result']['serverInfo']
+        initialize, listing = map(json.loads, proc.stdout.splitlines())
+        info = initialize['result']['serverInfo']
+        tools = {tool['name'] for tool in listing['result']['tools']}
+        assert tools
+        assert not any('offline' in tool or 'feedback' in tool for tool in tools)
         assert (info['name'], info['version']) == (name, version)
 
     payload = _clear_untimed_payload()
@@ -210,6 +242,7 @@ def test_installed_reviewed_haiwell_zip_pair(tmp_path, seeds):
 
     render(_RENDER)
     render(_TIMER)
+    render(_PUBLIC_FEEDBACK)
     (installed / 'haiwell-happy' / 'gpcaddress.py').unlink()
     render(_RENDER, 'missing')
 
