@@ -751,15 +751,17 @@ def generate_reviewed(spec_file, out_dir, *, project_dir, unit, schedule):
     request = plcspec.source_behavior_request(project_dir, unit, spec)
     if request is None:
         raise GenError('This PLC has no reviewed source behavior to generate')
+    handoff = plcspec.reviewed_build_handoff(project_dir, unit, spec)
     output_mode = _reviewed_output_mode()
     parents = checked_destination()
     try:
         files, evidence = plcreviewedgen.prepare(request['plan'], request['targets'], schedule)
-        if 'build_handoff' in request:
-            plcreviewedgen.attach_build_handoff(files, evidence, request['build_handoff'], request['targets'][0])
+        if handoff is not None:
+            plcreviewedgen.attach_build_handoff(files, evidence, handoff, request['targets'][0])
         if (Path(project_dir).resolve() != project_root or
                 plcspec.load(spec_file) != spec or
-                plcspec.source_behavior_request(project_dir, unit, spec) != request):
+                plcspec.source_behavior_request(project_dir, unit, spec) != request or
+                plcspec.reviewed_build_handoff(project_dir, unit, spec) != handoff):
             raise GenError('The source specification or PLC review changed during generation')
         if checked_destination() != parents:
             raise GenError('Reviewed generation destination changed during generation')

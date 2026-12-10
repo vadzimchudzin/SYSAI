@@ -252,6 +252,14 @@ def source_behavior_request(project_dir, unit, spec, *, dependency_adapter=None)
         raise SpecError(str(exc)) from exc
 
 
+def reviewed_build_handoff(project_dir, unit, spec):
+    import plcintake
+    try:
+        return plcintake.reviewed_build_handoff(project_dir, unit, expected_binding=spec['source_ownership'])
+    except plcintake.IntakeError as exc:
+        raise SpecError(str(exc)) from exc
+
+
 def require_source_behavior(project_dir, unit, spec, *, dependency_adapter=None):
     """Resolve the exact current plan. Only an offline draft candidate can pass."""
     request = source_behavior_request(project_dir, unit, spec, dependency_adapter=dependency_adapter)
@@ -259,8 +267,7 @@ def require_source_behavior(project_dir, unit, spec, *, dependency_adapter=None)
         return None
     try:
         catalog = plcbehavior.plcmechanisms.project_implementation_catalog(request['plan']['project_id'])
-        # Build metadata is not part of the implementation registry protocol.
-        result = catalog.call('implementation_plan', {k: v for k, v in request.items() if k != 'build_handoff'})
+        result = catalog.call('implementation_plan', request)
     except (AttributeError, KeyError, ValueError) as exc:
         raise SpecError('не установлен общий проверенный реестр реализации PLC') from exc
     if (result.get('status') != 'draft_candidate' or

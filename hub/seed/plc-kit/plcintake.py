@@ -348,12 +348,23 @@ def behavior_request(project_dir, unit, *, expected_binding=None):
         operator = plcbehavior_evidence.context(data['manifest'])
         if not operator or projection.get('project_evidence') != {k: operator[k] for k in ('project_id', 'sha256', 'implementation_map_sha256')}:
             raise plcbehavior_evidence.EvidenceError('Operator project or registry evidence changed; rerun intake')
-        request = plcbehavior_evidence.request(operator, row, data['picks'].get(row['id'], {}), projection)
-        if request is not None:
-            request['build_handoff'] = dict(**binding, hardware=row['controller'] if row.get('status') == 'ready' else '')
-        return request
+        return plcbehavior_evidence.request(operator, row, data['picks'].get(row['id'], {}), projection)
     except plcbehavior_evidence.EvidenceError as exc:
         raise IntakeError(str(exc)) from exc
+
+
+def reviewed_build_handoff(project_dir, unit, *, expected_binding):
+    """Read reviewed hardware separately from the implementation protocol."""
+    data = _load(_root(project_dir))
+    if data is None:
+        return None
+    row = next((u for u in data['units'] if u['id'].casefold() == unit.strip().casefold()), None)
+    if row is None:
+        raise IntakeError('неизвестный PLC для подготовки сборки')
+    binding = {'unit': row['id'], 'revision': row.get('evidence', {}).get('mechanism_ownership', {}).get('revision')}
+    if binding != expected_binding:
+        raise IntakeError('ревизия поведения изменилась; повторно проверьте спецификацию')
+    return dict(**binding, hardware=row['controller'] if row.get('status') == 'ready' else '')
 
 
 def ownership_revision(project_dir, unit=None):
