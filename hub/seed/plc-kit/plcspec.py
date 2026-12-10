@@ -237,19 +237,24 @@ def require_source_ownership(project_dir, unit, spec):
     _require_source_rows(spec, mechanisms, signals)
 
 
-def source_behavior_request(project_dir, unit, spec):
+def source_behavior_request(project_dir, unit, spec, *, dependency_adapter=None):
     """Build inputs for the shared library resolver, never a write authorization."""
+    if dependency_adapter not in (None, 'running_permit_v1'):
+        raise SpecError('неподдерживаемый адаптер зависимостей PLC')
     require_source_ownership(project_dir, unit, spec)
     import plcintake
     try:
-        return plcintake.behavior_request(project_dir, unit, expected_binding=spec.get("source_ownership"))
+        request = plcintake.behavior_request(project_dir, unit, expected_binding=spec.get("source_ownership"))
+        if request and request['plan']['dependencies'] and dependency_adapter:
+            request['dependency_adapter'] = dependency_adapter
+        return request
     except plcintake.IntakeError as exc:
         raise SpecError(str(exc)) from exc
 
 
-def require_source_behavior(project_dir, unit, spec):
+def require_source_behavior(project_dir, unit, spec, *, dependency_adapter=None):
     """Resolve the exact current plan. Only an offline draft candidate can pass."""
-    request = source_behavior_request(project_dir, unit, spec)
+    request = source_behavior_request(project_dir, unit, spec, dependency_adapter=dependency_adapter)
     if request is None:
         return None
     try:
@@ -261,6 +266,10 @@ def require_source_behavior(project_dir, unit, spec):
             result.get('plan_sha256') != plcbehavior.plcmechanisms._hash(request['plan']) or
             result.get('targets_sha256') != plcbehavior.plcmechanisms._hash({row['controller']: row for row in request['targets']})):
         raise SpecError('поведение механизмов PLC не квалифицировано для генерации')
+    if request['plan']['dependencies']:
+        graph = result.get('dependency_graph') or {}
+        if not dependency_adapter or graph.get('adapter') != dependency_adapter:
+            raise SpecError('зависимости PLC не подтверждены для выбранного адаптера')
     return result
 
 
