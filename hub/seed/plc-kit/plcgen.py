@@ -28,6 +28,7 @@ from collections import deque
 import os
 from pathlib import Path
 import re
+import stat
 
 import plcbuild
 import plccard
@@ -695,22 +696,47 @@ def generate_reviewed(spec_file, out_dir, *, project_dir, unit, schedule):
         raise GenError('Reviewed generation requires an explicit source-bound project and PLC')
     project_root = Path(project_dir).resolve()
 
-    def checked_destination():
-        destination = Path(out_dir).resolve()
-        if any(root != project_root for root in _managed_ancestors(out_dir)):
-            raise GenError('Reviewed generation cannot write inside a different managed project')
-        return destination
+    supplied = Path(out_dir)
+    if '..' in supplied.parts:
+        raise GenError('Reviewed generation destination cannot contain parent traversal')
+    destination = Path(os.path.abspath(supplied))
 
-    destination = checked_destination()
+    def checked_destination():
+        try:
+            if any(root != project_root for root in _managed_ancestors(destination)):
+                raise GenError('Reviewed generation cannot write inside a different managed project')
+            # Inspect the original leaf before resolving it. A broken link still
+            # occupies that name and must not redirect an exclusive mkdir.
+            try:
+                destination.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                raise GenError(f'Draft output directory already exists: {destination}')
+            parents = []
+            for parent in reversed(destination.parents):
+                info = parent.lstat()
+                # Windows junctions and other reparse points can redirect a
+                # lookup even when lstat reports a directory rather than a link.
+                redirected = getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                if not stat.S_ISDIR(info.st_mode) or redirected:
+                    raise GenError(f'Reviewed generation output parent is not a plain directory (symlink or junction): {parent}')
+                parents.append((info.st_dev, info.st_ino))
+            return parents
+        except (OSError, RuntimeError) as exc:
+            raise GenError(f'Cannot verify reviewed generation destination: {exc}') from exc
+
     request = plcspec.source_behavior_request(project_dir, unit, spec)
     if request is None:
         raise GenError('This PLC has no reviewed source behavior to generate')
+    parents = checked_destination()
     try:
         files, evidence = plcreviewedgen.prepare(request['plan'], request['targets'], schedule)
-        if (plcspec.load(spec_file) != spec or
+        if (Path(project_dir).resolve() != project_root or
+                plcspec.load(spec_file) != spec or
                 plcspec.source_behavior_request(project_dir, unit, spec) != request):
             raise GenError('The source specification or PLC review changed during generation')
-        if checked_destination() != destination:
+        if checked_destination() != parents:
             raise GenError('Reviewed generation destination changed during generation')
         written = plccontractgen._write_new(files, destination)
     except (plccontractgen.DraftError, plcmechanisms.BindingError) as exc:
