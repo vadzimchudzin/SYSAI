@@ -233,3 +233,79 @@ def test_persisted_review_generates_st_and_rejects_stale_spec(tmp_path, monkeypa
     with pytest.raises(plcspec.SpecError, match='ревизии'):
         plcgen.generate_reviewed(spec_file, output, **action)
     assert edited_files == {p: p.read_bytes() for p in output.rglob('*') if p.is_file()}
+
+
+def test_running_permit_emits_current_scan_feedback_gate_and_orders_calls():
+    from test_hub_seed_plc_contract_gen import _instance, _controller
+    gen = plcreviewedgen.gen
+    upstream, downstream = _instance('Lift', True), _instance('Belt')
+    upstream['inputs']['Feedback'] = dict(symbol='LiftFeedback', invert=True)
+    project = dict(controllers=[_controller('PLC1', downstream, upstream)])
+    files = gen.render(project, reviewed_running_permits=[('Belt', 'Lift')])
+    program = files['PLC1/Programs/Main.st'].decode()
+    assert program.index('Lift(') < program.index('Belt(')
+    assert 'Permitted := ((ContractInputs.BeltEnable) AND (Lift.DriveCommand AND (NOT ContractInputs.LiftFeedback)))' in program
+    assert json.loads(files['PLC1/draft.json'])['reviewed_running_permits'] == [['Belt', 'Lift']]
+    with pytest.raises(gen.DraftError, match='physical feedback'):
+        gen.render(project, reviewed_running_permits=[('Lift', 'Belt')])
+    with pytest.raises(gen.DraftError, match='distinct endpoints'):
+        gen.render(project, reviewed_running_permits=[('Belt', 'Belt')])
+    with pytest.raises(gen.DraftError, match='distinct endpoints'):
+        gen.render(project, reviewed_running_permits=[('Belt', 'DifferentPLC')])
+    both_feedback = dict(controllers=[_controller('PLC1', _instance('A', True), _instance('B', True))])
+    with pytest.raises(gen.DraftError, match='cycle'):
+        gen.render(both_feedback, reviewed_running_permits=[('A', 'B'), ('B', 'A')])
+    separate = dict(controllers=[_controller('PLC1', downstream), _controller('PLC2', upstream)])
+    with pytest.raises(gen.DraftError, match='one PLC'):
+        gen.render(separate, reviewed_running_permits=[('Belt', 'Lift')])
+
+
+def test_running_permit_reference_trace_stop_feedback_loss_reset_restart():
+    from test_hub_seed_plc_contract_gen import _instance
+    from test_plc_implementation_plan import run_trace
+
+    def scans(start=False, stop=False, restart='none', reset=False, trip=False, feedback=None, enable=True):
+        return dict(duration_ms=10, restart=restart, mode='manual', manual_start=start, auto_start=False, reset=reset,
+                    stops=dict(local=stop, remote=False), permits=dict(enable=enable), faults=dict(trip=trip),
+                    feedback=feedback)
+
+    steps = [  # Lift inputs, Belt start; expected Lift command, Belt command.
+        (scans(restart='cold', feedback=False), False, False, False),
+        (scans(start=True, feedback=False), True, False, False),
+        (scans(feedback=False), True, True, False),  # command != proven running
+        (scans(feedback=True), True, True, False),  # held request cannot start on permit return
+        (scans(feedback=True), False, True, False),
+        (scans(feedback=True), True, True, False),
+        (scans(feedback=True), False, True, True),
+        (scans(feedback=False), False, True, False),  # first missing-feedback scan
+        (scans(feedback=False), True, False, False),  # timeout latches producer
+        (scans(feedback=True, reset=True, trip=True), True, False, False),
+        (scans(feedback=True), True, False, False),
+        (scans(feedback=True, reset=True), True, False, False),
+        (scans(feedback=True), True, False, False),
+        (scans(start=True, feedback=True), True, False, False),
+        (scans(feedback=True), True, True, False),
+        (scans(feedback=True), False, True, False),
+        (scans(feedback=True), True, True, False),
+        (scans(feedback=True), False, True, True),
+        (scans(feedback=True, stop=True), True, False, False),  # no one-scan lag
+        (scans(feedback=True), True, False, False),
+        (scans(start=True, feedback=True), True, False, False),
+        (scans(feedback=True), True, True, False),
+        (scans(feedback=True), False, True, False),
+        (scans(feedback=True), True, True, False),
+        (scans(feedback=True), False, True, True),
+        (scans(feedback=True, restart='warm'), True, False, False),
+        (scans(feedback=True), True, False, False),
+    ]
+    up_contract = _instance('Lift', True)['contract']
+    down_contract = _instance('Belt')['contract']
+    up_trace = run_trace(up_contract, [up for up, *_ in steps])
+    assert not up_trace['scan_errors']
+    actual_up = [f['outputs']['drive_command'] for f in up_trace['frames']]
+    assert actual_up == [expected for _, _, expected, _ in steps]
+    down_trace = run_trace(down_contract, [scans(start=start, restart=up['restart'], enable=command and up['feedback'])
+                                          for (up, start, _, _), command in zip(steps, actual_up)])
+    assert not down_trace['scan_errors']
+    assert [f['outputs']['drive_command'] for f in down_trace['frames']] == [last for *_, last in steps]
+    assert [f['outputs']['fault_latched'] for f in up_trace['frames'][8:12]] == [True, True, True, False]

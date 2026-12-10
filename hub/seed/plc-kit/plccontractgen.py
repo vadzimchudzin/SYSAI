@@ -209,7 +209,32 @@ def _check_roles(name, inputs, feedback):
             raise DraftError(f'{name}: asserted feedback contradicts healthy running')
 
 
-def render(project):
+def _running_permit_order(instances, edges):
+    """Order one cyclic task by exact producer dependencies; no external signal."""
+    by_name = {row['name']: row for row in instances}
+    incoming = {name: [] for name in by_name}
+    for consumer, producer in edges:
+        if consumer == producer or consumer not in by_name or producer not in by_name:
+            raise DraftError('Running permit requires distinct endpoints in the same cyclic task')
+        if producer in incoming[consumer]:
+            raise DraftError('Duplicate running permit edge')
+        if by_name[producer]['contract']['profile'] != 'single_drive_feedback':
+            raise DraftError('Running permit producer requires reviewed physical feedback')
+        incoming[consumer].append(producer)
+    remaining = list(by_name)
+    order = []
+    while remaining:
+        ready = [name for name in remaining if all(p in order for p in incoming[name])]
+        if not ready:
+            raise DraftError('Running permit dependency cycle')
+        order.extend(ready)
+        remaining = [name for name in remaining if name not in ready]
+    if len(by_name) != len(instances):
+        raise DraftError('Duplicate running permit instance')
+    return [by_name[name] for name in order], incoming
+
+
+def render(project, *, reviewed_running_permits=()):
     """Render a closed project envelope as relative paths and UTF-8 bytes.
 
     Each instance owns a runtime contract and explicit logical bindings. BOOL
@@ -219,6 +244,9 @@ def render(project):
     No physical hardware, retain-memory configuration, or vendor build is inferred.
     """
     _object(project, 'controllers')
+    if reviewed_running_permits and (len(project['controllers']) != 1 or
+                                      len(project['controllers'][0]['tasks']) != 1):
+        raise DraftError('Running permits currently require one PLC and one cyclic task')
     validate = _validator()
     files = {}
     controller_names = set()
@@ -264,7 +292,12 @@ def render(project):
                 raise DraftError('Invalid cyclic task period or priority')
             tasks.append(dict(name=tname, pous=[program], interval=f'{period}ms', priority=priority))
             locals_, calls = {}, []
-            for inst in _sequence(task['instances']):
+            instances = _sequence(task['instances'])
+            running = {}
+            incoming = {}
+            if reviewed_running_permits:
+                instances, incoming = _running_permit_order(instances, reviewed_running_permits)
+            for inst in instances:
                 _object(inst, 'name', 'fb_type', 'contract', 'inputs', 'results')
                 name, fb_type = _identifier(inst['name']), _identifier(inst['fb_type'])
                 claim(name)
@@ -303,6 +336,11 @@ def render(project):
                     normalized[group] = {i: _input_binding(group_bindings[i], 'BOOL') for i in ids}
                     args[pin] = '(' + op.join(expression(normalized[group][i], 'BOOL') for i in ids) + ')'
                 _check_roles(name, normalized, feedback)
+                producers = incoming.get(name, ())
+                if producers:
+                    args['Permitted'] = '(' + ' AND '.join([args['Permitted'], *(running[p] for p in producers)]) + ')'
+                if feedback:
+                    running[name] = f"({name}.DriveCommand AND ({args['Feedback']}))"
                 p = contract['policy']
                 supported = dict(authority='selected_start_all_stop', startup='fresh_edge_after_ready',
                                  stop='immediate', fault='latch_until_reset', reset='clear_only_when_inactive',
@@ -331,7 +369,7 @@ def render(project):
             files[f'{cid}/IO/{gvl}.st'] = (_MARK + _vars('VAR_GLOBAL', declarations)).encode('utf-8')
         files[f'{cid}/project.json'] = _json(dict(name=cid, controller=cid, tasks=tasks, generated=True))
         files[f'{cid}/draft.json'] = _json(dict(generated=True, status='draft', origin='specified_policy',
-            target=target, language=language, compiled=False, donor_equivalence='not_established',
+            target=target, language=language, reviewed_running_permits=list(reviewed_running_permits), compiled=False, donor_equivalence='not_established',
             engineering_qualified=False, deployment_approved=False, instances=audit,
             qualification_gaps=['No vendor compilation or verification', 'No physical channel/polarity mapping',
                                 'Restart inputs and fault retention require target commissioning evidence',
