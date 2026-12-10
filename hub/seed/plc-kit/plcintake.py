@@ -17,6 +17,7 @@ import hwcat
 import plcstage
 import plcownership
 import plcbehavior
+import plcbehavior_evidence
 import plcunits
 
 STATE = Path('_work/drawing/plc-intake.json')
@@ -318,16 +319,35 @@ def require_ownership_ready(project_dir, unit=None):
     _checked_ownership(project_dir, unit)
 
 
-def require_behavior_ready(project_dir, unit):
-    """Guard behavior-driven generation independently of engineering drafts."""
-    owned, ownership = _checked_ownership(project_dir, unit)
-    if not owned:
-        return
-    uid = owned[0]['id']
-    rows = [b for b in ownership.get('behaviors', {}).get('rows', []) if b['unit'] == uid]
-    mechanisms = {m['id'] for m in ownership['mechanisms'] if m['unit'] == uid}
-    if {b['source_mechanism_id'] for b in rows} != mechanisms or any(not b['generation_allowed'] for b in rows):
-        raise IntakeError('поведение механизмов PLC не квалифицировано для генерации')
+def behavior_request(project_dir, unit):
+    """Rebuild a unit's canonical resolver request from saved choices and fresh evidence."""
+    root = _root(project_dir)
+    data = _load(root)
+    if data is None:
+        return None
+    uid = str(unit or '').strip().upper()
+    if not uid:
+        raise IntakeError('укажите PLC для подготовки поведения')
+    row = next((u for u in data['units'] if u['id'].upper() == uid), None)
+    if not row:
+        raise IntakeError('неизвестный PLC для подготовки поведения')
+    if data['version'] != VERSION or data['manifest'] != _manifest(root):
+        raise IntakeError('источники принадлежности механизмов устарели; повторите разбор документов')
+    ownership = data['mechanism_ownership']
+    if any(q['unit'].upper() in ('', uid) for q in ownership['questions']):
+        raise IntakeError('есть неподтверждённые привязки механизмов или сигналов к PLC')
+    projection = ownership.get('behaviors', {})
+    if not any(m['unit'].upper() == uid for m in ownership['mechanisms']):
+        return None
+    if any(q['unit'].upper() == uid for q in projection.get('questions', [])):
+        raise IntakeError('поведение механизмов PLC не квалифицировано для генерации: открыты вопросы')
+    try:
+        operator = plcbehavior_evidence.context(data['manifest'])
+        if not operator or projection.get('project_evidence') != {k: operator[k] for k in ('project_id', 'sha256', 'implementation_map_sha256')}:
+            raise plcbehavior_evidence.EvidenceError('Operator project or registry evidence changed; rerun intake')
+        return plcbehavior_evidence.request(operator, row, data['picks'].get(row['id'], {}), projection)
+    except plcbehavior_evidence.EvidenceError as exc:
+        raise IntakeError(str(exc)) from exc
 
 
 def ownership_revision(project_dir, unit=None):
@@ -368,7 +388,16 @@ def _plan(dig, manifest, base, pipeline, answers=None, picks=None, ownership_ans
     questions.extend(ownership['questions'])
     prior_behaviors = {b['source_mechanism_id']: b for b in
                        (base or {}).get('mechanism_ownership', {}).get('behaviors', {}).get('rows', [])}
-    behavior = plcbehavior.project(ownership, rows, ownership_answers, prior_behaviors, picks=picks)
+    try:
+        operator = plcbehavior_evidence.context(manifest)
+        behavior_evidence_error = ''
+    except plcbehavior_evidence.EvidenceError as exc:
+        operator = None
+        behavior_evidence_error = str(exc)
+    behavior = plcbehavior.project(ownership, rows, ownership_answers, prior_behaviors, picks=picks, operator=operator)
+    behavior['project_evidence'] = ({k: operator[k] for k in ('project_id', 'sha256', 'implementation_map_sha256')} if operator else None)
+    if behavior_evidence_error:
+        behavior['evidence_problem'] = behavior_evidence_error
     ownership['behaviors'] = behavior
     # Discard invalidated selections so they cannot silently reappear on a later edit.
     reviewed = {q['key'] for q in behavior['reviews']}

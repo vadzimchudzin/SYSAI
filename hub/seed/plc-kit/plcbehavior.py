@@ -2,6 +2,7 @@
 from collections import defaultdict
 
 import plcmechanisms
+import plcbehavior_evidence
 
 # Drawing's normalized family labels, not behavioral equivalence aliases.
 _FAMILIES = {'elevator': 'noria', 'noria': 'noria', 'conveyor': 'conveyor',
@@ -27,7 +28,7 @@ def validate_selections(selections):
             checked.add(checksum)
 
 
-def project(ownership, units, answers, previous=None, *, picks=None):
+def project(ownership, units, answers, previous=None, *, picks=None, operator=None):
     rows, questions, reviews = [], [], []
     groups = defaultdict(list)
     for signal in ownership['signals']:
@@ -52,7 +53,9 @@ def project(ownership, units, answers, previous=None, *, picks=None):
         key = 'behavior-contract:' + mid
         inputs = groups[mid]
         # Include current electrical/role decisions in the selection's scope.
-        basis = plcmechanisms._hash([m, inputs, cards[uid].get('controller'), (picks or {}).get(uid, {})])
+        pick = (picks or {}).get(uid, {})
+        basis = plcmechanisms._hash([m, inputs, cards[uid].get('controller'), pick,
+                                    (operator or {}).get('sha256'), (operator or {}).get('implementation_map_sha256')])
         old = (previous or {}).get(mid, {})
         family = _FAMILIES.get(m['family'])
         search = {'family': family, 'features': []}
@@ -102,8 +105,30 @@ def project(ownership, units, answers, previous=None, *, picks=None):
         reviews.append({**q, 'answer': picked})
         review = catalog.call('review', pin)
         row['issues'].extend(review.get('blockers', []) + review.get('questions', []))
+        style_options = plcbehavior_evidence.styles(operator, cards[uid], pick, mid, pin)
+        style_by_choice = {}
+        for option in style_options:
+            style = option['style']
+            style_by_choice[plcmechanisms._hash(option)] = option
+        selected_style = ask('style', 'Подтвердите точный стиль для этой среды и языка',
+                             [{'id': k, 'label': f'{v["style"]["family"]}:{v["style"]["variant"]}:{v["style"]["revision"]}'}
+                              for k, v in style_by_choice.items()])
+        option = style_by_choice.get(selected_style)
+        style = option['style'] if option else None
+        if option:
+            row['style'] = {'record': style, 'sha256': selected_style, 'provenance': 'engineer_confirmation',
+                            'implementation_sha256': option['implementation_sha256'], 'dependencies': option['dependencies'],
+                            'implementation_map_sha256': operator['implementation_map_sha256']}
         offered = set()
-        for role in contract['roles']:
+        role_defs = {role['id']: role for role in contract['roles']}
+        if style:
+            for typed in style['signals']:
+                if typed['id'] in role_defs and any(typed[field] != role_defs[typed['id']][field]
+                                                    for field in ('direction', 'plc_type', 'polarity')):
+                    row['issues'].append('Контракт и стиль расходятся: ' + typed['id'])
+                    continue
+                role_defs[typed['id']] = {**typed, 'required': True}
+        for role in role_defs.values():
             matches = [s for s in inputs if s['role'] in (role['id'], 'other_documented') and s['id'] not in offered
                        and s.get('ide_channel') and s['group'] in
                        (('di',) if role['direction'] == 'input' else ('do',)) and role['plc_type'] == 'BOOL']
@@ -117,16 +142,20 @@ def project(ownership, units, answers, previous=None, *, picks=None):
                 offered.add(picked_signal)
                 row['bindings'].append({'role': role['id'], 'signal': picked_signal, 'channel': signal['ide_channel'], 'direction': role['direction'],
                                         'provenance': 'engineer_confirmation'})
-                row['issues'].append('Подтвердите электрическую полярность: ' + role['id'])
+                proof = (operator or {}).get('points', {}).get(signal['id'])
+                if not isinstance(proof, dict) or proof.get('polarity') != role.get('polarity'):
+                    row['issues'].append('Подтвердите электрическую полярность: ' + role['id'])
             else:
                 row['issues'].append('Не установлена однозначная привязка роли: ' + role['id'])
-        if contract['dependencies']:
+        required_dependencies = option['dependencies'] if option else contract['dependencies']
+        if required_dependencies:
             local_targets = {target['id']: target for target in local[uid] if target['id'] != mid}
             edges = []
-            for dep in contract['dependencies']:
+            for dep in required_dependencies:
                 # An endpoint is engineer-declared, not evidence of the route or its semantics.
                 choices = [{'id': target['id'], 'label': target['position'], 'sources': target['sources']}
-                           for target in local_targets.values()]
+                           for target in local_targets.values()
+                           if not option or target['id'] == dep['target_instance']]
                 target = ask('dependency:' + dep['id'], 'Подтвердите зависимость: ' + dep['relationship'], choices)
                 if target:
                     previous_edge = next((e for e in (old.get('dependencies') or {}).get('edges', [])
@@ -138,13 +167,12 @@ def project(ownership, units, answers, previous=None, *, picks=None):
                         continue
                     edges.append({'requirement': dep['id'], 'relationship': dep['relationship'], 'target': target,
                                   'target_basis': target_basis, 'provenance': 'engineer_confirmation'})
-            row['dependencies'] = {'status': 'declared_unverified' if len(edges) == len(contract['dependencies'])
+            row['dependencies'] = {'status': 'declared_unverified' if len(edges) == len(required_dependencies)
                                    else 'needs_clarification', 'edges': edges}
             row['issues'].append('Требуется проверка связей по проектной документации для этого PLC')
         elif ask('dependencies', 'Подтвердите отсутствие зависимостей для этого PLC',
                  [{'id': 'none', 'label': 'Нет зависимостей'}]) == 'none':
             row['dependencies'] = {'status': 'none_declared', 'provenance': 'engineer_confirmation'}
-        ask('style', 'Требуется подтверждённый источник стиля для этой среды и языка', [])
         row['issues'] = sorted(set(row['issues']))
         row['status'] = 'blocked' if review.get('blockers') else 'selected_unverified'
     graph = {r['source_mechanism_id']: {e['target'] for e in (r['dependencies'] or {}).get('edges', [])}

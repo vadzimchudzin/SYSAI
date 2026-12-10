@@ -237,14 +237,29 @@ def require_source_ownership(project_dir, unit, spec):
     _require_source_rows(spec, mechanisms, signals)
 
 
-def require_source_behavior(project_dir, unit, spec):
-    """Generation gate for the behavior-driven path; draft checks remain separate."""
+def source_behavior_request(project_dir, unit, spec):
+    """Build inputs for the shared library resolver, never a write authorization."""
     require_source_ownership(project_dir, unit, spec)
     import plcintake
     try:
-        plcintake.require_behavior_ready(project_dir, unit)
+        return plcintake.behavior_request(project_dir, unit)
     except plcintake.IntakeError as exc:
         raise SpecError(str(exc)) from exc
+
+
+def require_source_behavior(project_dir, unit, spec):
+    """Resolve the exact current plan. Only an offline draft candidate can pass."""
+    request = source_behavior_request(project_dir, unit, spec)
+    if request is None:
+        return None
+    try:
+        catalog = plcbehavior.plcmechanisms.project_implementation_catalog(request['plan']['project_id'])
+        result = catalog.call('implementation_plan', request)
+    except (AttributeError, KeyError, ValueError) as exc:
+        raise SpecError('не установлен общий проверенный реестр реализации PLC') from exc
+    if result.get('status') != 'draft_candidate':
+        raise SpecError('поведение механизмов PLC не квалифицировано для генерации')
+    return result
 
 
 def _require_source_rows(spec, mechanisms, signals):
