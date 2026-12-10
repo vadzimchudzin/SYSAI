@@ -312,7 +312,9 @@ TOOLS = INTAKE_TOOLS + [
                      "спецификации (у механизма drawing — его номер на схеме)"},
          "io_map": {"type": "boolean", "description": "Вернуть changes для plc_io_map"}, **PAGING}, ()),
     _rw("plc_generate", "Программа по спецификации",
-        "Написать программу ПЛК по спецификации проекта — кодом, без модели: каналы и привязка (IO, BIND, BIND_OUT, «!» у "
+        "Для приёма документов генерирует только проверенный offline-черновик Machine Expert ST из актуальных "
+        "подтверждений PLC и локального каталога. Требует project_dir, unit и явное расписание; не компилирует и не перезаписывает. "
+        "Для legacy: написать программу ПЛК по спецификации проекта — кодом, без модели: каналы и привязка (IO, BIND, BIND_OUT, «!» у "
         "канала — нормально замкнутый контакт), сигналы (Signals), команды и состояния для панели (HMI: опубликованы в "
         "OPC UA или с адресами %M для Modbus), блок на механизм (свой блок вида — types.<вид>.fb и pins, иначе "
         "встроенный FB_Mech; в карточке выбранного стиля у вида есть свой блок — FB_Mech не ставится: ошибка с видом, "
@@ -333,7 +335,18 @@ TOOLS = INTAKE_TOOLS + [
                    "нет ни среди сохранённых стилей, ни среди карточек стиля, ни среди проектов библиотеки "
                    "образцов, — ошибка со списком доступных"},
          "style_source": {"type": "string", "enum": ["saved", "card", "reference"], "description": "Источник при совпадении ID стилей"},
-         "style_folder": {"type": "string", "description": r"Папка стилей, если она не ~/.sysai/styles"}}, ()),
+         "style_folder": {"type": "string", "description": r"Папка стилей legacy"},
+         "schedule": {"type": "object", "required": ["tasks", "instances"], "additionalProperties": False,
+                      "description": "Явное расписание только для проверенного черновика; ключи instances — точные ID механизмов источника",
+                      "properties": {
+                          "tasks": {"type": "array", "items": {"type": "object", "additionalProperties": False,
+                                    "required": ["name", "program", "period_ms", "priority"],
+                                    "properties": {"name": {"type": "string"}, "program": {"type": "string"},
+                                                   "period_ms": {"type": "integer"}, "priority": {"type": "integer"}}}},
+                          "instances": {"type": "object", "additionalProperties": {"type": "object", "additionalProperties": False,
+                                        "required": ["task", "fb_type", "mode", "restart"],
+                                        "properties": {key: {"type": "string"} for key in
+                                                       ("task", "fb_type", "mode", "restart", "fault_status")}}}}}}, ()),
     _rw("plc_export_st", "Проект в папку ST",
         "Разложить проект в папку: по файлу .st на каждый POU, список переменных и тип + project.json (контроллер, задачи). "
         "В таком виде проект читают, правят и пишут с нуля; plc_build собирает папку обратно.",
@@ -1455,6 +1468,21 @@ def _call(name, args):
             if not spec_file or not out_dir:
                 return _text("Назовите папку проекта (project_dir) или файл спецификации и папку (spec_file, out_dir).", True)
             spec_data = _guard_spec_ownership(base, spec_file, unit, out_dir)
+            if "source_ownership" in spec_data:
+                roots = [root for root in _spec_roots(base, spec_file, out_dir)
+                         if os.path.lexists(os.path.join(root, plcintake.STATE))]
+                if not base or not unit or roots != [os.path.realpath(base)]:
+                    raise plcgen.GenError("Для проверенной генерации явно укажите исходные project_dir и unit.")
+                if any(key in args for key in ("style", "style_source", "style_folder")):
+                    raise plcgen.GenError("Подтвердите стиль в карточке механизма, а не параметром генерации.")
+                plcspec.require_source_behavior(base, unit, spec_data)
+                if not isinstance(args.get("schedule"), dict):
+                    raise plcgen.GenError("Для проверенной генерации требуется явное расписание schedule.")
+                rep = plcgen.generate_reviewed(spec_file, out_dir, project_dir=base,
+                                               unit=unit, schedule=args["schedule"])
+                return _text("Записан проверенный offline-черновик. Компиляция и загрузка не выполнялись.", data=rep)
+            if "schedule" in args:
+                raise plcgen.GenError("Расписание schedule доступно только для спецификации с подтверждёнными источниками.")
             picked = _picked(base, unit) if base else {}
             controller = picked.get("controller") or (spec_data.get("project") or {}).get("controller")
             cpu = hwcat.find_controller(controller)["cpu"] if controller else None

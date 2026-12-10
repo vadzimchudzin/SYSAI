@@ -139,10 +139,18 @@ def test_ownership_schema_has_disjoint_review_answer_shape():
     tool = tools("plc-kit")["plc_intake_clarify"]
     assert tool["annotations"]["readOnlyHint"] is False
     alternatives = tool["inputSchema"]["properties"]["answers"]["oneOf"]
-    review, = [s for s in alternatives if "oneOf" in s["properties"].get("answer", {})]
-    assert review["required"] == ["question", "answer"]
-    assert review["additionalProperties"] is False
-    assert {entry["type"] for entry in review["properties"]["answer"]["oneOf"]} == {"string", "null"}
+    from re import search
+
+    reviews = [s for s in alternatives if "oneOf" in s["properties"].get("answer", {})]
+    assert len(reviews) == 2
+    keys = ["signal-channel:opaque", "behavior-contract:mechanism:" + "a" * 24]
+    for review in reviews:
+        assert review["required"] == ["question", "answer"]
+        assert review["additionalProperties"] is False
+        assert {entry["type"] for entry in review["properties"]["answer"]["oneOf"]} == {"string", "null"}
+        assert sum(bool(search(review["properties"]["question"]["pattern"], key)) for key in keys) == 1
+    for key in keys:
+        assert sum(bool(search(review["properties"]["question"]["pattern"], key)) for review in reviews) == 1
 
 
 def test_repeated_position_across_plcs_requires_source_correction(tmp_path):
@@ -248,6 +256,12 @@ def test_mcp_specs_follow_per_unit_ownership_revision(tmp_path):
     first_bytes = first_file.read_bytes()
     assert json.loads(first_bytes)["source_ownership"]["unit"] == first["unit"]
     assert not plc("plc_spec_check", unit=first["unit"]).get("isError")
+    out = project / "no-review-output"
+    for arguments in ({"spec_file": str(first_file)}, {"project_dir": str(project), "unit": first["unit"],
+                                                      "schedule": {"tasks": [], "instances": {}}}):
+        blocked = call("plc-kit", "plc_generate", out_dir=str(out), **arguments)
+        assert blocked.get("isError"), blocked
+        assert not out.exists() and first_file.read_bytes() == first_bytes
     current = confirm(current, second)
     second_file = new_spec(current, second["unit"])
     second_bytes = second_file.read_bytes()
