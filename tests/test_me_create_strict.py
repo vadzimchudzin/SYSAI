@@ -66,6 +66,10 @@ def test_the_modules_named_stand_on_the_bus_in_the_order_named(tmp_path):
 
 @pytest.mark.parametrize("controller, named", [
     ("TM241CE40R + TM3DI32K + TM3DIA8", "TM3DIA8"),         # the repository of Machine Expert 2.2 has no device for it
+    ("TM241CE40R + TM3XFHSC202G", "в ME 2.2 есть TM3XFHSC202"),  # … and the error names the device it has instead
+    ("TM241CE40R + TM3DI32K + TM2DDI8DT", "TM2DDI8DT — модуль TM2"),  # in the ME 2.2 repository, not put on the bus
+    ("TM241CE40R + TMC4AI2", "картридж TMC4"),
+    ("TM241CE40R + TM3XYZ99 + TM2DDI8DT", "TM3XYZ99: в каталоге оборудования такой модели нет; TM2DDI8DT — модуль TM2"),
     ("TM241CE40R + TM3DI32K + TM3XYZ99", "TM3XYZ99"),       # a module outside the catalog
     ("TM299CE40X + TM3DI32K", "TM299CE40X"),                # a processor outside the catalog, and modules with it
     ("T60S0T + H16DI", "T60S0T"),                           # not Schneider
@@ -79,6 +83,15 @@ def test_hardware_that_cannot_go_in_whole_is_one_error_with_the_model(tmp_path, 
     assert "Ошибок нет" not in text and "structuredContent" not in r
     assert not project.exists()
     _nothing_left(project)
+
+
+@pytest.mark.parametrize("controller", ["TM241CE40R + TM2DDI8DT", "TM241CE40R + TMC4AI2", "TM241CE40R + TM4ES4"])
+def test_a_device_the_repository_has_is_not_called_absent(tmp_path, controller):
+    """TM2 / TMC4 / TM4: the answer says why it is not put on the bus, not that there is no such model."""
+    project, r = _create(tmp_path, controller, **ODD)
+    text = r["content"][0]["text"]
+    assert r.get("isError") and "в репозитории ME 2.2 он есть" in text and "такой модели нет" not in text, text
+    assert not project.exists()
 
 
 def test_a_processor_outside_the_catalog_goes_alone_and_the_answer_says_it_was_not_compared(tmp_path):

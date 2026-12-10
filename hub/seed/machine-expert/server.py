@@ -332,9 +332,15 @@ def _me_tree(controller: str):
         raise HardwareError(f"{cpu['model']} — контроллер {cpu['vendor']}, не Schneider Electric: проект Machine Expert "
                             f"для него не делается. {NOT_MADE}.")
     if unknown:
-        raise HardwareError(f"{', '.join(unknown)}: в каталоге оборудования такой модели нет. Состав встаёт в проект "
-                            f"целиком или не встаёт вовсе. {NOT_MADE}: назовите модель точно (hw_plc) или дайте шаблон "
-                            f"проекта (template_file), где этот модуль уже стоит.")
+        other = getattr(hwcat, "me_other_note", None)    # a TM2 / TMC4 / TM4 device of the ME 2.2 repository says why
+        notes = {m: other(m) for m in unknown} if other else {}
+        absent = [m for m in unknown if not notes.get(m)]
+        said = [notes[m] for m in unknown if notes.get(m)]
+        if absent:
+            said.insert(0, f"{', '.join(absent)}: в каталоге оборудования такой модели нет")
+        raise HardwareError(f"{'; '.join(said)}. Состав встаёт в проект целиком или не встаёт вовсе. {NOT_MADE}: "
+                            f"назовите модель точно (hw_plc) или дайте шаблон проекта (template_file), где этот модуль "
+                            f"уже стоит.")
     try:
         tree = hwcat.me_device_tree(cpu["model"], modules)
     except hwcat.MeDeviceError as exc:

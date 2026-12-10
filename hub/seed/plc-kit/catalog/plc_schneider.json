@@ -679,7 +679,8 @@
   {
    "model": "TM3DIA8",
    "kind": "digital",
-   "di": 8
+   "di": 8,
+   "me_see": "TM3DI8A"
   },
   {
    "model": "TM3DM24R",
@@ -1052,7 +1053,8 @@
   {
    "model": "TM3XFHSC202G",
    "kind": "counter",
-   "channels": 2
+   "channels": 2,
+   "me_see": "TM3XFHSC202"
   },
   {
    "model": "TM3XHSC202",
@@ -1067,7 +1069,8 @@
   {
    "model": "TM3XHSC202G",
    "kind": "counter",
-   "channels": 2
+   "channels": 2,
+   "me_see": "TM3XHSC202"
   },
   {
    "model": "TM3XREC1",
@@ -1095,6 +1098,341 @@
     "type": 51429,
     "id": "101a 0453",
     "version": "1.0.2.5"
+   }
+  }
+ ],
+ "me_other_devices": [
+  {
+   "model": "TM200HSC206DF",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51228,
+    "id": "101a 0178",
+    "version": "3.1.1.5"
+   }
+  },
+  {
+   "model": "TM200HSC206DT",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51228,
+    "id": "101a 0178",
+    "version": "3.1.1.5"
+   }
+  },
+  {
+   "model": "TM2ALM3LT",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51215,
+    "id": "101a 0165",
+    "version": "3.1.2.24"
+   }
+  },
+  {
+   "model": "TM2AMI2HT",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51216,
+    "id": "101a 0166",
+    "version": "3.1.1.21"
+   }
+  },
+  {
+   "model": "TM2AMI2LT",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51217,
+    "id": "101a 0167",
+    "version": "3.1.1.21"
+   }
+  },
+  {
+   "model": "TM2AMI4LT",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51218,
+    "id": "101a 0168",
+    "version": "3.1.1.21"
+   }
+  },
+  {
+   "model": "TM2AMI8HT",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51219,
+    "id": "101a 0169",
+    "version": "3.1.2.22"
+   }
+  },
+  {
+   "model": "TM2AMM3HT",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51220,
+    "id": "101a 0170",
+    "version": "3.1.2.21"
+   }
+  },
+  {
+   "model": "TM2AMM6HT",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51221,
+    "id": "101a 0171",
+    "version": "3.1.2.21"
+   }
+  },
+  {
+   "model": "TM2AMO1HT",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51222,
+    "id": "101a 0172",
+    "version": "3.1.2.18"
+   }
+  },
+  {
+   "model": "TM2ARI8HT",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51223,
+    "id": "101a 0173",
+    "version": "3.1.1.26"
+   }
+  },
+  {
+   "model": "TM2ARI8LRJ",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51224,
+    "id": "101a 0174",
+    "version": "3.1.1.21"
+   }
+  },
+  {
+   "model": "TM2ARI8LT",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51225,
+    "id": "101a 0175",
+    "version": "3.1.1.21"
+   }
+  },
+  {
+   "model": "TM2AVO2HT",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51226,
+    "id": "101a 0176",
+    "version": "3.1.2.17"
+   }
+  },
+  {
+   "model": "TM2DAI8DT",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51201,
+    "id": "101a 0151",
+    "version": "3.1.1.20"
+   }
+  },
+  {
+   "model": "TM2DDI16DK",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51203,
+    "id": "101a 0153",
+    "version": "3.1.1.16"
+   }
+  },
+  {
+   "model": "TM2DDI16DT",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51202,
+    "id": "101a 0152",
+    "version": "3.1.1.15"
+   }
+  },
+  {
+   "model": "TM2DDI32DK",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51204,
+    "id": "101a 0154",
+    "version": "3.1.1.16"
+   }
+  },
+  {
+   "model": "TM2DDI8DT",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51200,
+    "id": "101a 0150",
+    "version": "3.1.1.15"
+   }
+  },
+  {
+   "model": "TM2DDO16TK",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51207,
+    "id": "101a 0157",
+    "version": "3.1.2.17"
+   }
+  },
+  {
+   "model": "TM2DDO16UK",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51208,
+    "id": "101a 0158",
+    "version": "3.1.2.17"
+   }
+  },
+  {
+   "model": "TM2DDO32TK",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51209,
+    "id": "101a 0159",
+    "version": "3.1.2.16"
+   }
+  },
+  {
+   "model": "TM2DDO32UK",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51210,
+    "id": "101a 0160",
+    "version": "3.1.2.16"
+   }
+  },
+  {
+   "model": "TM2DDO8TT",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51206,
+    "id": "101a 0156",
+    "version": "3.1.2.16"
+   }
+  },
+  {
+   "model": "TM2DDO8UT",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51205,
+    "id": "101a 0155",
+    "version": "3.1.2.17"
+   }
+  },
+  {
+   "model": "TM2DMM24DRF",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51212,
+    "id": "101a 0162",
+    "version": "3.1.2.16"
+   }
+  },
+  {
+   "model": "TM2DMM8DRT",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51211,
+    "id": "101a 0161",
+    "version": "3.1.2.15"
+   }
+  },
+  {
+   "model": "TM2DRA16RT",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51214,
+    "id": "101a 0164",
+    "version": "3.1.2.17"
+   }
+  },
+  {
+   "model": "TM2DRA8RT",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51213,
+    "id": "101a 0163",
+    "version": "3.1.2.17"
+   }
+  },
+  {
+   "model": "TM4ES4",
+   "bus": "TM4",
+   "me_device": {
+    "type": 51500,
+    "id": "101a 04a0",
+    "version": "1.0.0.20"
+   }
+  },
+  {
+   "model": "TM4PDPS1",
+   "bus": "TM4",
+   "me_device": {
+    "type": 34,
+    "id": "101a 04a2",
+    "version": "4.0.2.2"
+   }
+  },
+  {
+   "model": "TMC4AI2",
+   "bus": "TMC4",
+   "me_device": {
+    "type": 51480,
+    "id": "101a 04c0",
+    "version": "1.0.1.2"
+   }
+  },
+  {
+   "model": "TMC4AQ2",
+   "bus": "TMC4",
+   "me_device": {
+    "type": 51481,
+    "id": "101a 04c2",
+    "version": "1.0.1.4"
+   }
+  },
+  {
+   "model": "TMC4HOIS01",
+   "bus": "TMC4",
+   "me_device": {
+    "type": 51483,
+    "id": "101a 04c3",
+    "version": "1.0.1.3"
+   }
+  },
+  {
+   "model": "TMC4PACK01",
+   "bus": "TMC4",
+   "me_device": {
+    "type": 51484,
+    "id": "101a 04c4",
+    "version": "1.0.1.2"
+   }
+  },
+  {
+   "model": "TMC4TI2",
+   "bus": "TMC4",
+   "me_device": {
+    "type": 51482,
+    "id": "101a 04c1",
+    "version": "1.0.1.4"
+   }
+  },
+  {
+   "model": "TWDNOI10M3",
+   "bus": "TM2",
+   "me_device": {
+    "type": 51227,
+    "id": "101a 0177",
+    "version": "3.1.3.0"
    }
   }
  ],

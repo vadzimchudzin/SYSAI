@@ -606,7 +606,13 @@ Expert). Набор без программы и без данных заказ�
 Machine Expert 2.2: `me_devices` с `controller` и `modules` по порядку даёт `type`, `id`, `version` каждого
 устройства и проверяет лимит модулей (7, с TM3XTRA1 + TM3XREC1 — 14). Каталог: `catalog/plc_schneider.json`,
 поле `me_device`, источник — `me_device_source`; обновить — `tools/re/me_devrepo.py <папка V2.2\Devices>`.
-Сами файлы `device.xml` Schneider в репозиторий не кладём. Нет описания в ME 2.2: TM3DIA8, TM3XFHSC202G, TM3XHSC202G.
+Сами файлы `device.xml` Schneider в репозиторий не кладём. Нет описания в ME 2.2: TM3DIA8 (в ME есть TM3DI8A),
+TM3XFHSC202G (есть TM3XFHSC202), TM3XHSC202G (есть TM3XHSC202) — ошибка называет, что есть в ME, сам он не
+подставляется. Другие устройства локальной шины из ME 2.2 — поле `me_other_devices`: модули TM2 (и TM200HSC206DT/DF,
+TWDNOI10M3), картриджи TMC4, модули TM4. Их коды известны, но в дерево проекта они не ставятся: TM2 в новых проектах
+не используем, TMC4 — в слот картриджа, TM4 — слева от контроллера; `me_devices` отвечает ошибкой с причиной и
+слотом. Сверить каталог с репозиторием на ПК с ME 2.2: `tools/re/me_devrepo.py <папка V2.2\Devices> --check
+hub/seed/plc-kit/catalog/plc_schneider.json` — «совпадают» или список расхождений.
 
 ```
 _work/st/               папка ST: project.json + *.st         (пишет агент, проверяет plc_check)
