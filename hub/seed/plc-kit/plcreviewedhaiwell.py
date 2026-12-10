@@ -1,8 +1,8 @@
 """Native LD draft for the reviewed untimed, clear-on-restart policy.
 
-Mode and Restart are caller-provided logical inputs. The first logical scan
-must assert warm (1) or cold (2) restart; this is not inferred from vendor
-state. No initial memory image, retained range or scan duration is assumed.
+Mode and Restart are caller-provided logical inputs. SM2 marks entry to RUN
+and inhibits drives until a coherent explicit warm (1) or cold (2) restart.
+SM2 does not classify restarts. No initial memory image or timing is assumed.
 """
 
 from functools import lru_cache
@@ -33,7 +33,7 @@ def validate_policy(contract):
         raise HaiwellQualificationError('Reviewed Haiwell LD: ' + '; '.join(gaps))
 
 
-SCRATCH_BITS_PER_INSTANCE = 10
+SCRATCH_BITS_PER_INSTANCE = 11
 
 
 def _load_native(name):
@@ -126,7 +126,7 @@ def render(project, *, reviewed_running_permits=(), native_config=None):
 
     `native_config` has exact keys: canonical CPU `cpu`, ordered `modules`,
     `addresses` keyed by validated bare logical symbols, and `scratch_bits`
-    with ten exclusive M bits per instance in execution order. Approved point
+    with eleven exclusive M bits per instance in execution order. Approved point
     identity and mapping to the physical addresses are verified by the caller
     (the exact reviewed route), not established by this low-level renderer.
     """
@@ -195,10 +195,13 @@ def render(project, *, reviewed_running_permits=(), native_config=None):
             deployment_approved=False, donor_equivalence='not_established', reviewed_running_permits=[],
             native_config=config, instances=audit, restart_input=dict(
                 source='external_logical_port', codes=dict(none=0, warm=1, cold=2),
-                first_logical_scan_requires_explicit_restart=True, vendor_detection=False),
+                first_logical_scan_requires_explicit_restart=True, vendor_detection=False,
+                enter_run_guard=dict(signal='SM2', inhibits_drive_until_explicit_restart=True,
+                                     requires_valid_mode_word=True, classifies_restart=False)),
             qualification_gaps=[
                 'GPC readback only; no vendor compilation, runtime execution or commissioning',
-                'Caller must provide coherent logical Mode and explicit warm/cold Restart on the first scan',
+                'Caller must provide coherent logical Mode and explicit warm/cold Restart before drive commands can arm',
+                'SM2 is an entry-to-RUN guard only; pre-scan output behavior is not established',
                 'Native task period and priority are not programmed; the policy uses no elapsed time',
                 'Offline logical ports are not connected; verify physical channel binding and polarity before use',
                 'No donor replay or equivalence established'])),
@@ -223,8 +226,13 @@ def _clear_untimed_networks(pins, scratch):
         addr, invert = port if isinstance(port, tuple) else (port, False)
         return f"{op}{'I' if negate ^ invert else ''} {addr}"
 
-    pmode, amode, pmanual, pauto, preset, pready, old_fault = scratch
+    pmode, amode, pmanual, pauto, preset, pready, old_fault, armed = scratch
     return [
+        # Discard stale arming on entry to RUN. A valid explicit restart
+        # can arm on this scan, but the drive rung still requires restart=0.
+        [f'LD= {restart}, K1', f'OR= {restart}, K2',
+         f'LD= {mode}, K0', f'OR= {mode}, K1', f'OR= {mode}, K2', 'ANDB',
+         'LDI SM2', f'AND {armed}', 'ORB', f'OUT {armed}'],
         [f'LD {fault}', f'OUT {old_fault}'],
         # Physical fault wins over both explicit restart and reset edge.
         [f'LD {physical}', f'LD {old_fault}', f'AND<> {restart}, K1', f'AND<> {restart}, K2',
@@ -232,7 +240,7 @@ def _clear_untimed_networks(pins, scratch):
         # Selected stable mode, no current inhibition, and either run hold
         # or previous readiness plus a fresh selected start edge.
         [f'LD= {mode}, K1', f'AND {pmode}', f'LD= {mode}, K2', f'AND {amode}', 'ORB',
-         f'AND= {restart}, K0', f'ANDI {stop}', f'AND {permit}', f'ANDI {fault}',
+         f'AND= {restart}, K0', f'AND {armed}', f'ANDI {stop}', f'AND {permit}', f'ANDI {fault}',
          contact('AND', reset, True), f'ANDI {old_fault}',
          f'LD= {mode}, K1', contact('AND', manual), f'ANDI {pmanual}',
          f'LD= {mode}, K2', contact('AND', auto), f'ANDI {pauto}', 'ORB',

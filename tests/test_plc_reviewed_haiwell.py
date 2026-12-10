@@ -12,7 +12,7 @@ import plcreviewedhaiwell as hh
 
 PINS = dict(Mode='V0', Restart='V1', ManualStart='M0', AutoStart='M1', Reset='M2',
             StopAsserted='M3', Permitted='M4', PhysicalFault='M5', FaultLatched='M6', DriveCommand='M7')
-SCRATCH = tuple(f'M{i}' for i in range(8, 15))
+SCRATCH = tuple(f'M{i}' for i in range(8, 16))
 
 
 def _instance_clear():
@@ -88,6 +88,7 @@ def _apply(networks, memory, scan):
                   ManualStart=scan['manual_start'], AutoStart=scan['auto_start'], Reset=scan['reset'],
                   StopAsserted=any(scan['stops'].values()), Permitted=all(scan['permits'].values()),
                   PhysicalFault=any(scan['faults'].values()))
+    memory.setdefault('SM2', False)
     memory.update({PINS[key]: val for key, val in values.items()})
     return _offline_scan(networks, memory)
 
@@ -142,7 +143,7 @@ def _configured():
     config = dict(cpu='AC10S0R', modules=[], addresses=dict(OperatingMode='V0', RestartImage='V1',
                   BeltManual='X0', BeltAuto='X1', BeltReset='X2', BeltLocal='X3', BeltRemote='X4',
                   BeltEnable='M1', BeltTrip='X5', BeltDrive='Y0', BeltAlarm='M2'),
-                  scratch_bits=[f'M{i}' for i in range(100, 110)])
+                  scratch_bits=[f'M{i}' for i in range(100, 111)])
     return project, config
 
 
@@ -157,6 +158,9 @@ def test_public_native_draft_roundtrip_preserves_polarity_and_policy(tmp_path):
     gen._write_new(files, root)
     manifest = json.loads(files['Cabinet/draft.json'])
     assert manifest['native_config'] == config
+    assert manifest['restart_input']['enter_run_guard'] == dict(
+        signal='SM2', inhibits_drive_until_explicit_restart=True,
+        requires_valid_mode_word=True, classifies_restart=False)
     assert manifest['compiled'] is manifest['deployment_approved'] is manifest['engineering_qualified'] is False
     assert manifest['instances'][0]['timing']['schedule_programmed'] is False
     reopened = gpcprog.read(root / 'Cabinet/Main.gpc')
@@ -171,8 +175,8 @@ def test_public_native_draft_roundtrip_preserves_polarity_and_policy(tmp_path):
         scan['stops']['remote'] = scan['stops']['local']
     mem = dict.fromkeys(config['scratch_bits'] + ['Y0', 'M2'], True)
     actual = []
-    for scan in scans:
-        mem.update(V0=1, V1={'none': 0, 'warm': 1, 'cold': 2}[scan['restart']],
+    for index, scan in enumerate(scans):
+        mem.update(SM2=index == 0, V0=1, V1={'none': 0, 'warm': 1, 'cold': 2}[scan['restart']],
                    X0=not scan['manual_start'], X1=scan['auto_start'], X2=not scan['reset'],
                    X3=not scan['stops']['local'], X4=scan['stops']['remote'],
                    X5=scan['faults']['trip'], M1=scan['permits']['enable'])

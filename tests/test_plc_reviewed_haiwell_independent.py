@@ -10,7 +10,7 @@ from test_plc_reviewed_haiwell import _configured, _scan, gen, gpcprog, hh
 
 # Independently interpret decoded instructions; never obtain networks from a
 # lowering helper. Missing memory and unknown instructions are errors.
-_INSTRUCTION = re.compile(r'(LD|AND|OR)(<>|=|I)? ([MVXY]\d+)(?:, K(\d+))?')
+_INSTRUCTION = re.compile(r'(LD|AND|OR)(<>|=|I)? ((?:SM|[MVXY])\d+)(?:, K(\d+))?')
 
 
 def _decode(networks):
@@ -69,7 +69,7 @@ def _fixture(reverse, tmp_path):
     project['controllers'][0]['tasks'][0]['instances'] = instances
     cfg['addresses'].update(FeedManual='M10', FeedAuto='M11', FeedReset='M12', FeedLocal='M13',
                             FeedRemote='M14', FeedEnable='M15', FeedTrip='M16', FeedDrive='M17', FeedAlarm='M18')
-    cfg['scratch_bits'] += [f'M{i}' for i in range(200, 210)]
+    cfg['scratch_bits'] += [f'M{i}' for i in range(200, 211)]
     files = hh.render(project, native_config=cfg)
     path = tmp_path / 'Main.gpc'
     path.write_bytes(files['Cabinet/Main.gpc'])
@@ -114,7 +114,7 @@ def _replay(fixture, frames, memory, before_scan=None):
     for index, (mode_word, restart_word, scans) in enumerate(frames):
         if before_scan is not None:
             before_scan(index, memory)
-        memory.update(V0=mode_word, V1=restart_word)
+        memory.update(SM2=index == 0, V0=mode_word, V1=restart_word)
         for inst in instances:
             _write_inputs(memory, scans[inst['name']], inst, cfg['addresses'])
         _execute(program, memory)
@@ -184,14 +184,14 @@ def test_decoded_restart_discards_arbitrary_old_instance_images(tmp_path, restar
         (2, 'none', {}, {}),
         (2, 'none', {'auto': True}, {'stop': True}),
     ]]
-    # Poison each seven-bit prior state and its two outputs independently
+    # Poison each eight-bit prior state and its two outputs independently
     # of the policy trace. Per-instance complements catch cross-instance reads.
     pair = []
     for i, inst in enumerate(instances):
-        pair.append(cfg['scratch_bits'][i * 10 + 3:(i + 1) * 10] + list(output_map[inst['name']]))
+        pair.append(cfg['scratch_bits'][i * 11 + 3:(i + 1) * 11] + list(output_map[inst['name']]))
     # Use the same comparison as the normal trace, injecting just before the
     # second scan, so warm can be compared to the cold-initialized reference.
-    for bits in product((False, True), repeat=9):
+    for bits in product((False, True), repeat=10):
         mem = dict.fromkeys(cfg['scratch_bits'] + list(sum(output_map.values(), ())), False)
         poison = dict(zip(pair[0] + pair[1], bits + tuple(not bit for bit in bits)))
 
@@ -208,12 +208,50 @@ def test_missing_initial_restart_would_keep_drive_commands_off_with_dirty_memory
     memory = dict.fromkeys(cfg['scratch_bits'] + list(sum(output_map.values(), ())), False)
     # Deliberately violate the external restart precondition. Exercise both
     # keeping a stale command and producing a new command from stale readiness.
-    memory.update(V0=1, V1=0, M103=True, M108=not stale_command, Y0=stale_command)
+    memory.update(SM2=True, V0=1, V1=0, M103=True, M108=not stale_command,
+                  M110=True, M210=True, Y0=stale_command)
     for inst in instances:
         _write_inputs(memory, _scan(manual=not stale_command and inst['name'] == 'Belt'),
                       inst, cfg['addresses'])
     _execute(program, memory)
     observed = {name: memory[outputs[0]] for name, outputs in output_map.items()}
-    if observed == {'Belt': True, 'Feed': False}:
-        pytest.xfail(f'Optional first-RUN hardening; no external restart, decoded commands: {observed}')
     assert observed == {'Belt': False, 'Feed': False}, observed
+
+
+@pytest.mark.parametrize('restart_word', [1, 2], ids=['warm', 'cold'])
+def test_enter_run_waits_for_coherent_restart_and_fresh_start(tmp_path, restart_word):
+    program, instances, cfg, outputs = _fixture(True, tmp_path)
+    memory = dict.fromkeys(cfg['scratch_bits'] + list(sum(outputs.values(), ())), True)
+    for index, (first_run, mode, restart, start, expected) in enumerate([
+        (True, 1, 0, True, False),            # Dirty arming and output bits.
+        (False, 1, 3, False, False),         # Unknown restart is not accepted.
+        (False, 1, 0, True, False),
+        (False, 255, restart_word, True, False),  # Invalid Mode cannot arm.
+        (False, 1, 0, False, False),
+        (False, 1, 0, True, False),          # A fresh edge alone is not enough.
+        (False, 1, restart_word, True, False),
+        (False, 1, 0, True, False),          # Held through restart.
+        (False, 1, 0, False, False),
+        (False, 1, 0, True, True),
+        (True, 1, 0, True, False),           # A second RUN clears arming again.
+        (False, 1, 0, False, False),
+        (False, 1, 0, True, False),
+        (True, 1, restart_word, True, False), # Explicit restart on first RUN scan.
+        (False, 1, 0, True, False),
+        (False, 1, 0, False, False),
+        (False, 1, 0, True, True),
+    ]):
+        memory.update(SM2=first_run, V0=mode, V1=restart)
+        for inst in instances:
+            _write_inputs(memory, _scan(manual=start), inst, cfg['addresses'])
+        _execute(program, memory)
+        assert {name: memory[drive] for name, (drive, _) in outputs.items()} == {
+            'Belt': expected, 'Feed': expected,
+        }, index
+
+
+def test_native_arming_requires_its_own_reserved_bit():
+    project, cfg = _configured()
+    cfg['scratch_bits'].pop()
+    with pytest.raises(gen.DraftError, match='11 M bits per instance'):
+        hh.render(project, native_config=cfg)
