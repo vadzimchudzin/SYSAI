@@ -94,7 +94,7 @@ def _artifact_id(source_id, prefix):
         return f'{prefix}_' + sha256(source_id.encode('ascii')).hexdigest()[:40]
 
 
-def _translate(plan, spec, qualification, *, reviewed=False):
+def _translate(plan, spec, qualification, *, reviewed=False, _renderer=gen.render):
     fields = ('schema_version', 'project_id', 'controllers', 'instances')
     if isinstance(spec, dict):
         fields += tuple(k for k in ('source_semantics', 'binding_semantics') if k in spec)
@@ -283,7 +283,7 @@ def _translate(plan, spec, qualification, *, reviewed=False):
                                       inputs=translated, results=outcomes))
     # Single source of truth for generator support, pin contradictions, IEC
     # naming collisions, scheduling, policy semantics. No output is written.
-    gen.render(project)
+    _renderer(project)
     return dict(project=project, provenance=provenance, draft_generation_only=True,
                 plan_sha256=qualification['plan_sha256'], deployment_approved=False,
                 unresolved=['No physical channel assignment or output polarity adaptation',

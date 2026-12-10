@@ -55,9 +55,9 @@ def prepare(plan, targets, schedule, *, api=None):
     """
     if type(targets) is not list or len(targets) != 1 or len(plan['controllers']) != 1:
         raise gen.DraftError('Supply one exact current PLC slice to reviewed generation')
-    if (targets[0]['environment'], targets[0]['language']) != ('Machine Expert', 'ST'):
-        raise gen.DraftError('Reviewed source-style generation supports Machine Expert ST only; LD is unsupported')
-    controller = targets[0]['controller']
+    target = targets[0]
+    renderer = mechanisms._reviewed_renderer(target['environment'], target['language'])
+    controller = target['controller']
     trusted = api if api is not None else mechanisms._api(project_id=plan['project_id'], implementations=True)
     result = trusted[1].call('implementation_plan', {'plan': plan, 'targets': targets,
                                                       'dependency_adapter': 'running_permit_v1'})
@@ -81,7 +81,6 @@ def prepare(plan, targets, schedule, *, api=None):
         rows = [by_id[iid] for iid in order]
     if not rows or type(schedule['instances']) is not dict or schedule['instances'].keys() != {r['id'] for r in rows}:
         raise gen.DraftError('Explicit scheduling must cover all reviewed mechanisms exactly')
-    target = targets[0]
     spec = dict(schema_version=1, project_id=plan['project_id'],
                 controllers=[dict(id=controller, target=target['environment'], language=target['language'],
                                   tasks=deepcopy(schedule['tasks']))], instances=[], source_semantics={}, binding_semantics=[])
@@ -106,11 +105,16 @@ def prepare(plan, targets, schedule, *, api=None):
         spec['binding_semantics'].extend(row['binding_semantics'])
         spec['instances'].append(dict(id=iid, task=declaration['task'], fb_type=declaration['fb_type'],
                                       contract=row['contract'], inputs=inputs, results=results))
-    compiled = translation._translate(plan, spec, report, reviewed=True)
     executable_edges = [(translation._artifact_id(edge['consumer'], 'Mechanism'),
                          translation._artifact_id(edge['producer'], 'Mechanism'),
                          edge['consumer_pin'].partition('.')[2]) for edge in permits]
-    files = gen.render(compiled['project'], reviewed_running_permits=executable_edges)
+    files = None
+
+    def render(project):
+        nonlocal files
+        files = renderer(project, reviewed_running_permits=executable_edges)
+
+    compiled = translation._translate(plan, spec, report, reviewed=True, _renderer=render)
     artifact = compiled['project']['controllers'][0]['id']
     evidence = dict(artifact_controller=artifact, status='offline_reviewed_draft', project_id=plan['project_id'], controller=controller,
                     compiled=False, deployment_approved=False, provenance=compiled['provenance'],

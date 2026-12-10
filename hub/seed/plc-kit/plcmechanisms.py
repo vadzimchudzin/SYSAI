@@ -69,6 +69,36 @@ PLAN = obj(dict(schema_version=enum(1), project_id=ID,
                 resources=arr(obj(dict(id=ID, members=arr(ID), reference=TEXT)))))
 
 
+_REVIEWED_ST = ('Machine Expert', 'ST')
+_REVIEWED_ME_LD = ('Machine Expert', 'LD')
+
+
+def _reviewed_me_ld():
+    """Load only the adapter installed alongside this PLC kit, if present."""
+    path = Path(__file__).resolve().with_name('plcreviewedmeld.py')
+    if not path.is_file():
+        return None
+    spec = spec_from_file_location('_sysai_plc_reviewed_me_ld', path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _reviewed_renderer(environment, language):
+    """Resolve the exact reviewed target without any fallback or language alias."""
+    import plccontractgen as gen
+
+    target = (environment, language)
+    if target == _REVIEWED_ST:
+        return gen.render
+    if target == _REVIEWED_ME_LD:
+        adapter = _reviewed_me_ld()
+        if adapter is not None:
+            return adapter.render
+    detail = ' (LD is unsupported without an exact installed adapter)' if language == 'LD' else ''
+    raise gen.DraftError(f'No reviewed renderer for exact target {environment!r}/{language!r}{detail}')
+
+
 def _api(*, project_id=None, styles=False, implementations=False):
     sibling = Path(__file__).resolve().parent.parent / 'plc-mechanisms'
     if not (sibling / 'contracts.py').is_file() or not (sibling / 'catalog.json').is_file():
@@ -100,7 +130,11 @@ def _api(*, project_id=None, styles=False, implementations=False):
             digest = os.environ.get(env + 'IMPLEMENTATION_MAP_SHA256')
             if not project_id or not map_path or not Path(map_path).is_absolute() or not digest:
                 raise BindingError('Reviewed generation requires a trusted project ID and pinned implementation map.')
-            catalog = load('implementation_plan').ProjectImplementationCatalogs(map_path, digest).open(project_id)
+            adapter = _reviewed_me_ld()
+            capabilities = {} if adapter is None else dict(
+                policy_validators={_REVIEWED_ME_LD: adapter.validate_policy})
+            catalog = load('implementation_plan').ProjectImplementationCatalogs(
+                map_path, digest, **capabilities).open(project_id)
             if catalog is None:
                 raise BindingError('No operator implementation configuration for this project identity.')
             return module, catalog
