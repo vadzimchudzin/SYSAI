@@ -50,7 +50,16 @@ PROJECT_RECORD = obj(dict(project_id=ID, implementation_registry=FILE_PIN, revie
                      ['project_id', 'implementation_registry', 'review_evidence'])
 PROJECT_MAP = obj(dict(schema_version=enum(1), projects=arr(PROJECT_RECORD)))
 SCHEMA_VERSION = 1
-_ENGINE = ('Machine Expert', 'ST')
+_ST_TARGET = ('Machine Expert', 'ST')
+_LD_TARGETS = frozenset({('Machine Expert', 'LD'), ('Haiwell Happy', 'LD')})
+
+
+def _policy_validators(validators):
+    """Capabilities are trusted runtime code, not registry or request data."""
+    result = dict(validators or {})
+    if any(key not in _LD_TARGETS or not callable(check) for key, check in result.items()):
+        raise ValueError('Policy validators must be callable and keyed by an exact LD target')
+    return result
 
 
 def policy_family_for(family):
@@ -124,9 +133,14 @@ class ImplementationRegistry:
     A record authorizes a precise use of an existing policy as a local draft,
     not reuse as a proven donor. The constructor is intentionally not an MCP
     input. Packaged catalog installations have no authorized records by default.
+    ``policy_validators`` is a trusted local mapping from exact LD target to a
+    callback that returns None for a supported executable or raises ValueError.
+    It must come from the qualified adapter, not the registry or API request.
     """
 
-    def __init__(self, path=None, expected_sha256=None, *, project_id=None, evidence_digests=None):
+    def __init__(self, path=None, expected_sha256=None, *, project_id=None, evidence_digests=None,
+                 policy_validators=None):
+        self._policy_validators = _policy_validators(policy_validators)
         self._records = {}
         self._choices = defaultdict(list)
         self.project_id = project_id
@@ -153,10 +167,20 @@ class ImplementationRegistry:
         style, executable = row['style'], row['executable']
         if not validate_contract(executable)['runnable'] or executable['origin']['kind'] != 'specified_policy':
             raise ValueError('Registry requires an existing runnable specified_policy, not a donor candidate')
-        if any((value or 0) > 4294967295 for key, value in executable['policy'].items() if key.endswith('_ms')):
-            raise ValueError('Policy timing exceeds the ST adapter UDINT range')
-        if _target(style) != _ENGINE:
-            raise ValueError('No reviewed policy adapter for this exact environment and language')
+        target = _target(style)
+        if target == _ST_TARGET:
+            if any((value or 0) > 4294967295 for key, value in executable['policy'].items() if key.endswith('_ms')):
+                raise ValueError('Policy timing exceeds the ST adapter UDINT range')
+        else:
+            check = self._policy_validators.get(target)
+            if check is None:
+                raise ValueError('No reviewed policy adapter for this exact environment and language')
+            if self.project_id is None or self._evidence_digests is None:
+                raise ValueError('Reviewed LD requires project-pinned implementation evidence')
+            # Validators reject by raising ValueError; they cannot mutate the
+            # exact executable validated against the operator's pinned digest.
+            if check(deepcopy(executable)) is not None:
+                raise ValueError('LD policy validator must return None on acceptance')
         if style['family'] != row['contract_pin']['family'] or policy_family_for(style['family']) != executable['family']:
             raise ValueError('Registry mechanism, style and policy families disagree')
         features = _check_case_ids(style['features'], 'id')
@@ -194,7 +218,7 @@ class ImplementationRegistry:
         validate(selection, CHOICE_REQUEST)
         if self.project_id is not None and selection['project_id'] != self.project_id:
             return dict(status='blocked', reason='project_scope_mismatch', choices=[], generation_allowed=False)
-        if _target(selection) != _ENGINE:
+        if _target(selection) != _ST_TARGET and _target(selection) not in self._policy_validators:
             reason = ('unsupported_language' if _target(selection) == ('Haiwell Happy', 'ST')
                       else 'unsupported_target_adapter')
             return dict(status='blocked', reason=reason, choices=[], generation_allowed=False)
@@ -249,7 +273,7 @@ class ImplementationRegistry:
             env, lang = _target(target)
             if (env, lang) == ('Haiwell Happy', 'ST'):
                 issue('unsupported_language', cid, 'Haiwell Happy supports LD only.')
-            elif (env, lang) != _ENGINE:
+            elif (env, lang) != _ST_TARGET and (env, lang) not in self._policy_validators:
                 issue('unsupported_target_adapter', cid, 'No executable adapter for this environment/language.')
         for pid, point in points.items():
             if point['controller'] not in controllers:
@@ -375,6 +399,10 @@ class ImplementationRegistry:
                 graph[target].append(source)
                 indegree[source] += 1
             if adapter == RUNNING_PERMIT and expected is not None:
+                if _target(records[source]['style']) != _ST_TARGET:
+                    issue('dependency_execution_unsupported', source,
+                          f'{requirement}: this target has no reviewed running-permit implementation.')
+                    continue
                 execution = expected.get('execution')
                 if edge['kind'] != 'route' or execution is None:
                     issue('dependency_execution_unsupported', source, f'{requirement}: no reviewed running permit.')
@@ -438,7 +466,8 @@ class ProjectImplementationCatalogs:
     Callers supply the authoritative persisted project ID from server state.
     """
 
-    def __init__(self, path, expected_sha256):
+    def __init__(self, path, expected_sha256, *, policy_validators=None):
+        self._policy_validators = _policy_validators(policy_validators)
         content = _read_pinned(path, expected_sha256, 'Project implementation map')
         bundle = json.loads(content, object_pairs_hook=_pairs)
         validate(bundle, PROJECT_MAP)
@@ -480,4 +509,5 @@ class ProjectImplementationCatalogs:
         registry = row['implementation_registry']
         return Catalog(**modules, implementation_registry=registry['path'],
                        implementation_registry_sha256=registry['sha256'], implementation_project_id=project_id,
-                       implementation_evidence_digests=evidence_digests)
+                       implementation_evidence_digests=evidence_digests,
+                       policy_validators=self._policy_validators)

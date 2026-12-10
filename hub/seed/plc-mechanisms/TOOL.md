@@ -202,8 +202,12 @@ those values as request arguments. Keep the evidence and registry outside Git
 and share the same trust root across review and generation. To consume the
 plan and provision the registry, see `implementation_plan.py` and the
 `plc-mechanism-engineering` skill's implementation reference. The existing
-policy supports Machine Expert ST offline drafts only. No dependency execution,
-compiler, physical wiring, hardware safety, or donor equivalence is verified.
+standalone MCP configuration supports Machine Expert ST offline plans only.
+A managed consumer may enable an exact LD target only by supplying a trusted
+policy validator from its qualified semantic adapter and a project-pinned
+registry record with the exact LD style and review evidence. ST review is not
+LD evidence. Haiwell Happy ST is unsupported. No compiler, physical wiring,
+hardware safety, or donor equivalence is verified by this plan.
 
 `plc_mechanism_implementation_choices` takes `project_id`, `instance`, `line`,
 `cabinet`, `controller`, `contract_pin`, `environment`, and `language`. It lists

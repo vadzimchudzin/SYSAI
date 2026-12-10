@@ -249,11 +249,11 @@ def test_resolved_policy_runs_protection_delay_reset_and_fresh_start(tmp_path):
     assert 'stop_asserted' in frames[13]['effects']
 
 
-def map_for(tmp_path, projects):
+def map_for(tmp_path, projects, **kwargs):
     blob = json.dumps(dict(schema_version=1, projects=projects)).encode()
     path = tmp_path / 'synthetic-project-map.json'
     path.write_bytes(blob)
-    return ProjectImplementationCatalogs(path, sha256(blob).hexdigest())
+    return ProjectImplementationCatalogs(path, sha256(blob).hexdigest(), **kwargs)
 
 
 def map_project(tmp_path, records, name='test-project'):
@@ -441,3 +441,89 @@ def test_running_permit_graph_rejects_unsupported_or_unproven_edges(tmp_path, ca
         result = catalog.call('implementation_plan', dict(plan=plan, targets=targets, dependency_adapter='running_permit_v1'))
     assert code in codes(result)
     assert result['status'] == 'blocked' and not result['instances'] and result['dependency_graph'] is None
+
+
+def retarget(fixture, environment, language):
+    scope, target, points, item, record = deepcopy(fixture)
+    selected = dict(environment=environment, language=language)
+    for row in (target, item['style'], record['style']):
+        row.update(selected)
+    return scope, target, points, item, record
+
+
+@pytest.mark.parametrize('environment', ['Machine Expert', 'Haiwell Happy'])
+def test_ld_implementation_choices_and_resolution_require_exact_target(tmp_path, environment):
+    ld = retarget(instance(iid='C2', cid='PLC2'), environment, 'LD')
+    plan, targets, records = plan_for(instance(), ld)
+    other_environment = 'Haiwell Happy' if environment == 'Machine Expert' else 'Machine Expert'
+    callback_calls = []
+
+    def validate_ld(contract):
+        callback_calls.append(deepcopy(contract))
+        contract['policy']['start_delay_ms'] = 0  # A runtime callback cannot edit the reviewed record.
+
+    project = map_project(tmp_path, records)
+    catalogs = map_for(tmp_path, [project], policy_validators={(environment, 'LD'): validate_ld})
+    catalog = catalogs.open('test-project')
+    assert callback_calls == [records[1]['executable']]
+    query = dict(project_id=plan['project_id'], **plan['controllers'][1], instance='C2',
+                 contract_pin=plan['instances'][1]['contract'], environment=environment, language='LD')
+    choices = catalog.call('implementation_choices', query)
+    assert choices['status'] == 'choices_available'
+    assert choices['choices'][0]['style'] == ld[3]['style']
+    assert choices['generation_allowed'] is False
+    assert catalog.call('implementation_choices', dict(query, environment=other_environment))['reason'] == 'unsupported_target_adapter'
+    assert not catalog.call('implementation_choices', dict(query, language='ST'))['choices']
+    for narrowed in (True, False):
+        active = deepcopy(plan)
+        active_targets = targets
+        if narrowed:
+            active.update(controllers=plan['controllers'][1:], instances=plan['instances'][1:], points=ld[2])
+            active_targets = targets[1:]
+        result = catalog.call('implementation_plan', dict(plan=active, targets=active_targets))
+        assert result['status'] == 'draft_candidate'
+        assert not result['generation_allowed'] and not result['engineering_qualified'] and not result['deployment_approved']
+        assert result['vendor_compile_required'] and result['physical_verification_required']
+        assert result['instances'][-1]['contract'] == records[1]['executable']
+        assert result['instances'][-1]['implementation_sha256'] == choices['choices'][0]['implementation_sha256']
+    plan['instances'][1]['style']['language'] = 'ST'
+    assert codes(catalog.call('implementation_plan', dict(plan=plan, targets=targets))) == {'style_target_mismatch'}
+    plan['instances'][1]['style']['language'] = 'LD'
+    plan['instances'][1]['style']['revision'] += 1
+    assert codes(catalog.call('implementation_plan', dict(plan=plan, targets=targets))) == {'implementation_unresolved'}
+
+
+def test_ld_registry_admission_requires_adapter_policy_and_project_proof(tmp_path):
+    _, _, records = plan_for(retarget(instance(), 'Haiwell Happy', 'LD'))
+    project = map_project(tmp_path, records)
+    with pytest.raises(ValueError, match='No reviewed policy adapter'):
+        map_for(tmp_path, [project]).open('test-project')
+    validators = {('Haiwell Happy', 'LD'): lambda contract: None}
+    with pytest.raises(ValueError, match='requires project-pinned implementation evidence'):
+        ImplementationRegistry(*persist(tmp_path, records), policy_validators=validators)
+    with pytest.raises(ValueError, match='exact LD target'):
+        map_for(tmp_path, [project], policy_validators={('Haiwell Happy', 'ST'): lambda contract: None})
+    project_without_proof = dict(project, review_evidence=[])
+    with pytest.raises(ValueError, match='not pinned for this project'):
+        map_for(tmp_path, [project_without_proof], policy_validators=validators).open('test-project')
+
+    def unsupported_policy(contract):
+        assert contract == records[0]['executable']
+        raise ValueError('synthetic policy unsupported')
+
+    with pytest.raises(ValueError, match='synthetic policy unsupported'):
+        map_for(tmp_path, [project], policy_validators={('Haiwell Happy', 'LD'): unsupported_policy}).open('test-project')
+
+
+def test_ld_dependency_cannot_borrow_st_running_permit_adapter(tmp_path):
+    def retarget_ld(fixture):
+        return retarget(fixture, 'Machine Expert', 'LD')
+
+    plan, targets, records = plan_for(retarget_ld(instance()), retarget_ld(instance(iid='C2', offset=16, feedback=True)))
+    records[0]['dependencies'] = [running_permit(records[1])]
+    plan['dependencies'] = [dependency('C1', 'C2')]
+    validators = {('Machine Expert', 'LD'): lambda contract: None}
+    catalog = map_for(tmp_path, [map_project(tmp_path, records)], policy_validators=validators).open('test-project')
+    result = catalog.call('implementation_plan', dict(plan=plan, targets=targets, dependency_adapter='running_permit_v1'))
+    assert codes(result) == {'dependency_execution_unsupported'}
+    assert result['dependency_graph'] is None
