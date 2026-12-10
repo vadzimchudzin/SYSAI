@@ -225,3 +225,65 @@ def test_binding_schema_requires_feedback_but_allows_delay_only_and_untimed_peer
     task['instances'].pop(0)
     with pytest.raises(gen.DraftError, match='requires at least one feedback'):
         _render(project, config, timing)
+
+
+@pytest.mark.parametrize('stale', [1, 32767, 0x8000, 0xffff])
+def test_entry_guard_discards_dirty_feedback_state_until_explicit_restart(stale):
+    project, config, timing = _feedback_fixture(timeout=13)
+    networks = _decoded(project, config, timing)
+    # Model a dirty previous command and armed bit, but no standing fault.
+    mem = _memory(config) | {'V5': stale, 'M2': False, 'M112': True}
+    assert _step(networks, mem, sm2=True, duration_ms=32767) == (False, False)
+    assert (mem['V5'], mem['M112']) == (0, False)
+    assert _step(networks, mem, manual=True, duration_ms=32767) == (False, False)
+    assert _step(networks, mem, restart='warm') == (False, False)
+    # The start image sets the command but does not count toward timeout.
+    assert _step(networks, mem, manual=True, duration_ms=32767) == (True, False)
+    assert (mem['V5'], mem['M112']) == (0, False)
+    assert _step(networks, mem, duration_ms=12) == (True, False)
+    assert (mem['V5'], mem['M112']) == (1, True)
+    assert _step(networks, mem, duration_ms=1) == (False, True)
+
+
+@pytest.mark.parametrize('port', ['V0', 'V1'], ids=['mode', 'restart'])
+@pytest.mark.parametrize('raw', [3, 32767, 0x8000, 0xffff])
+def test_invalid_control_words_decommand_without_running_feedback_timer(port, raw):
+    from test_plc_reviewed_haiwell_timing import _simulate
+
+    project, config, timing = _feedback_fixture(timeout=13)
+    networks = _decoded(project, config, timing)
+    mem = _memory(config) | {'V5': 0}
+    _step(networks, mem, restart='warm', sm2=True)
+    _step(networks, mem, manual=True)
+    assert _step(networks, mem, duration_ms=12) == (True, False)
+    mem.update({port: raw, 'V2': 1})
+    assert _simulate(networks, mem)[:2] == (False, False)
+    assert (mem['V5'], mem['M112']) == (0, False)
+
+
+@pytest.mark.parametrize('field,address,error', [
+    ('monitor_bit', 'M3', 'overlapping'),  # alias the feedback input itself
+    ('monitor_bit', 'V5', 'canonical'),
+    ('feedback_remaining_ms_word', 'M112', 'canonical'),
+    ('feedback_remaining_ms_word', 'V5.0', 'canonical'),
+])
+def test_feedback_storage_rejects_input_alias_and_wrong_address_kind(field, address, error):
+    project, config, timing = _feedback_fixture()
+    timing['instances']['Belt'][field] = address
+    with pytest.raises(gen.DraftError, match=error):
+        _render(project, config, timing)
+
+
+@pytest.mark.parametrize('inverted', [False, True])
+def test_feedback_contact_polarity_determines_presence_at_deadline(inverted):
+    project, config, timing = _feedback_fixture(timeout=1)
+    inst = project['controllers'][0]['tasks'][0]['instances'][0]
+    inst['inputs']['Feedback']['invert'] = inverted
+    networks = _decoded(project, config, timing)
+    mem = _memory(config) | {'V5': 32767, 'M3': inverted}
+    assert _apply(networks, mem, _scan(restart='warm'), sm2=True)[:2] == (False, False)
+    assert _apply(networks, mem, _scan(manual=True))[:2] == (True, False)
+    mem['M3'] = not inverted
+    assert _apply(networks, mem, _scan(duration_ms=1))[:2] == (True, False)
+    mem['M3'] = inverted
+    assert _apply(networks, mem, _scan(duration_ms=1))[:2] == (False, True)
