@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -197,3 +198,63 @@ def test_opt_in_plan_review_and_explicit_candidate_generation(command, tmp_path)
     assert not generated['structuredContent']['compiled']
     assert (tmp_path / 'explicit' / 'CtrlA' / 'Programs' / 'Main0.st').is_file()
     assert (tmp_path / 'explicit' / 'CtrlB' / 'Programs' / 'Main1.st').is_file()
+
+
+def test_hub_packages_reviewed_me_ld_as_an_atomic_runtime(tmp_path, monkeypatch):
+    from app.net import hub, hub_bundles
+
+    for name in ('plc-kit', 'plc-mechanisms'):
+        shutil.copytree(SEED / name, tmp_path / name, ignore=shutil.ignore_patterns('__pycache__'))
+    monkeypatch.setattr(hub_bundles, 'ROOT', tmp_path)
+    monkeypatch.setattr(hub, 'allowed_hosts', lambda: hub.DEFAULT_HOSTS)
+    kit = tmp_path / 'plc-kit'
+    adapter = kit / 'plcreviewedmeld.py'
+    codec = kit / 'meldtyped.py'
+    # Real modules are exercised after integration; seed stand-ins allow this
+    # release contract to be tested independently on the library branch.
+    has_real_adapter = adapter.exists() or codec.exists()
+    if not has_real_adapter:
+        adapter.write_bytes(b'import meldtyped\n')
+        codec.write_bytes(b'MARKER = "test-only"\n')
+    assert adapter.is_file() and codec.is_file()
+    files = hub.read_zip(hub_bundles.package('plc-kit')['blob'])
+    assert files[adapter.name] == adapter.read_bytes()
+    assert files[codec.name] == codec.read_bytes()
+    hh_guard = kit / 'plcreviewedhaiwell.py'
+    if hh_guard.is_file():
+        assert files[hh_guard.name] == hh_guard.read_bytes()
+    sibling = hub.read_zip(hub_bundles.package('plc-mechanisms')['blob'])
+    assert 'implementation_plan.py' in sibling
+    assert not {adapter.name, codec.name, hh_guard.name}.intersection(sibling)
+    if has_real_adapter:
+        installed = tmp_path / 'installed'
+        for package, contents in (('plc-kit', files), ('plc-mechanisms', sibling)):
+            for name, content in contents.items():
+                path = installed / package / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+        project = dict(controllers=[dict(_controller('Cabinet', _instance('Belt')), language='LD')])
+        result = subprocess.run([sys.executable, '-E', '-c', """
+import json
+import sys
+from pathlib import Path
+import meldtyped
+import plcreviewedmeld
+
+assert Path(plcreviewedmeld.__file__).resolve().parent == Path.cwd()
+assert Path(meldtyped.__file__).resolve().parent == Path.cwd()
+project = json.load(sys.stdin)
+contract = project['controllers'][0]['tasks'][0]['instances'][0]['contract']
+assert plcreviewedmeld.validate_policy(contract) is None
+files = plcreviewedmeld.render(project)
+assert meldtyped.MARKER.encode() in files['Cabinet/Programs/Main.st']
+assert json.loads(files['Cabinet/draft.json'])['compiled'] is False
+"""], cwd=installed / 'plc-kit', input=json.dumps(project), text=True, capture_output=True, timeout=15)
+        assert result.returncode == 0, result.stderr
+
+    for path in (adapter, codec):
+        original = path.read_bytes()
+        path.unlink()
+        with pytest.raises(hub.HubError, match='Machine Expert LD'):
+            hub_bundles.package('plc-kit')
+        path.write_bytes(original)

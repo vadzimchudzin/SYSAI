@@ -60,6 +60,8 @@ _MECHANISM_FILES = {
 # Server modules only. The operator library and evidence registries must never ship.
 _PLC_LIBRARY_RUNTIME = ("deep_evidence.py", "deep-evidence.schema.json", "family_library.py")
 _EXECUTABLE_CONTRACT_RUNTIME = ("executable_contracts.py", "executable-contracts.schema.json")
+# Reviewed ME LD needs both the adapter and the native typed LD source codec.
+_REVIEWED_ME_LD_RUNTIME = {"plcreviewedmeld.py", "meldtyped.py"}
 
 
 def _mechanism_files(root: Path, names: tuple[str, ...]) -> dict:
@@ -105,6 +107,9 @@ def package(name: str):
     if name == "plc-equipment":
         files = _pack_plc_equipment(files)
     if name == "plc-kit":
+        reviewed_ld = _REVIEWED_ME_LD_RUNTIME.intersection(files)
+        if reviewed_ld and reviewed_ld != _REVIEWED_ME_LD_RUNTIME:
+            raise hub.HubError("Неполный пакет адаптера Machine Expert LD")
         runtime = ROOT / "plc-mechanisms"
         if runtime.is_symlink():
             raise hub.HubError("Ссылки в пакете не допускаются")
