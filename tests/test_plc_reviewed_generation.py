@@ -312,3 +312,16 @@ def test_running_permit_reference_trace_stop_feedback_loss_reset_restart():
     assert not down_trace['scan_errors']
     assert [f['outputs']['drive_command'] for f in down_trace['frames']] == [last for *_, last in steps]
     assert [f['outputs']['fault_latched'] for f in up_trace['frames'][8:12]] == [True, True, True, False]
+
+
+def test_catalog_running_permit_must_cover_exact_dependency():
+    edge = dict(source='Belt', target='Lift', requirement='lift-running', kind='interlock', relationship='requires_running')
+    plan = dict(dependencies=[edge], links=[], resources=[])
+    approved = {k: edge[k] for k in ('source', 'target', 'requirement')}
+    assert plcreviewedgen._running_permits(plan, dict(running_permits=[approved])) == [approved]
+    for result in ({}, dict(running_permits=[dict(approved, target='Other')])):
+        with pytest.raises(plcreviewedgen.gen.DraftError, match='explicitly approve'):
+            plcreviewedgen._running_permits(plan, result)
+    for changed in (dict(edge, relationship='ready'), dict(edge, link='remote'), dict(edge, kind='route')):
+        with pytest.raises(plcreviewedgen.gen.DraftError, match='local requires_running'):
+            plcreviewedgen._running_permits(dict(plan, dependencies=[changed]), dict(running_permits=[approved]))
