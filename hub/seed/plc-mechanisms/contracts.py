@@ -75,8 +75,10 @@ def validate(value, schema, path='$'):
         fail(f'expected {kind}')
     if kind == 'object':
         fields = schema['properties']
-        if set(value) - fields.keys() or set(schema['required']) - value.keys():
-            fail('unexpected or missing fields')
+        missing, extra = sorted(set(schema['required']) - value.keys()), sorted(set(value) - fields.keys())
+        if missing or extra:    # Russian, as the other servers of the hub: the agent sees what to pass
+            fail('; '.join(([f"нужны параметры: {', '.join(missing)}"] if missing else [])
+                           + ([f"лишние параметры: {', '.join(extra)}"] if extra else [])))
         for key, child in value.items():
             validate(child, fields[key], f'{path}.{key}')
     elif kind == 'array':

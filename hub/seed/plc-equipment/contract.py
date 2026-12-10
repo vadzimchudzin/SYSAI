@@ -65,9 +65,10 @@ def check(value, schema, path="arguments"):
         raise ValueError(f"{path}: expected one of {schema['enum']}")
     if kind == "object":
         properties = schema["properties"]
-        if set(schema["required"]) - set(value) or set(value) - set(properties):
-            raise ValueError(f"{path}: missing {sorted(set(schema["required"]) - set(value))}; "
-                             f"unexpected {sorted(set(value) - set(properties))}")
+        missing, extra = sorted(set(schema["required"]) - set(value)), sorted(set(value) - set(properties))
+        if missing or extra:    # Russian, as the other servers of the hub: the agent sees what to pass
+            raise ValueError("; ".join(([f"{path}: нужны параметры: {', '.join(missing)}"] if missing else [])
+                                       + ([f"{path}: лишние параметры: {', '.join(extra)}"] if extra else [])))
         for key, item in value.items():
             check(item, properties[key], f"{path}.{key}")
     elif kind == "array":

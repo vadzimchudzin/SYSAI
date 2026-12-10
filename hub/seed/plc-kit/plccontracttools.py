@@ -106,8 +106,8 @@ def call(name, args):
     required = schema['required']
     if type(args) is not dict or not set(required) <= args.keys() <= schema['properties'].keys():
         optional = schema['properties'].keys() - set(required)
-        extra = f' Optional: {", ".join(sorted(optional))}.' if optional else ''
-        return f'Expected required arguments: {", ".join(required)}.{extra}', True, None
+        extra = f' Необязательные: {", ".join(sorted(optional))}.' if optional else ''
+        return f'Нужны параметры: {", ".join(required)}.{extra}', True, None
     if name == VALIDATE:
         data = _RUNTIME.validate_contract(args['contract'])
         status = 'Runnable offline' if data['runnable'] else 'Not runnable offline'

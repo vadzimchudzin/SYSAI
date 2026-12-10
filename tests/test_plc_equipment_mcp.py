@@ -457,7 +457,7 @@ class EquipmentTests(unittest.TestCase):
                                     text=True, capture_output=True, timeout=5, check=True)
             error = json.loads(result.stdout)["result"]
             self.assertTrue(error["isError"])
-            self.assertIn("unexpected ['io_inventory']", error["content"][0]["text"])
+            self.assertIn("лишние параметры: io_inventory", error["content"][0]["text"])
 
     def test_stdio_discovery_and_calls(self):
         def request(i, method, **params):
