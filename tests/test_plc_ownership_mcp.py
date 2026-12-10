@@ -9,7 +9,7 @@ from test_plc_intake_mcp import call, tools
 from test_plc_intake_mcp_install import INTAKE, installed  # noqa: F401
 
 
-def _drawing(project, *, repeated_position=False, input_pin="I0"):
+def _drawing(project, *, repeated_position=False, input_pin="I0", caption="Sensor"):
     materials = project / "materials"
     materials.mkdir(parents=True, exist_ok=True)
     pages = []
@@ -17,7 +17,7 @@ def _drawing(project, *, repeated_position=False, input_pin="I0"):
         position = 10 if repeated_position else 10 * n
         pages.append([(100, 45, f"{ref} {model}"), (110, 94, ref),
                       (108, 119, "Pin"), (163, 119, "Wire"), (224, 119, "Comment"),
-                      (115, 148, input_pin), (160, 148, f"{n}-1X0"), (225, 148, f"Sensor (pos. {position})"),
+                      (115, 148, input_pin), (160, 148, f"{n}-1X0"), (225, 148, f"{caption} (pos. {position})"),
                       (115, 168, "I1"), (160, 168, f"{n}-1X1"), (225, 168, "Reserve"),
                       (509, 95, f"{ref}.1"), (520, 121, "TM3DI16"),
                       (900, 790, f"CABINET {n} LINE {10*n}")])

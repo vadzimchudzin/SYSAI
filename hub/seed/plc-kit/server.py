@@ -87,6 +87,8 @@ INTAKE_PROJECT = {"type": "string", "minLength": 1, "description": "Папка �
 INTAKE_UNIT = {"type": "string", "minLength": 1, "description": "Точный id шкафа из текущей карточки приёма"}
 INTAKE_SNAPSHOT = {"type": "string", "minLength": 1, "description": "Точный snapshot текущей карточки приёма"}
 OWNERSHIP_QUESTION_PATTERN = r"^signal-(unit|mechanism|role|channel):"
+BEHAVIOR_QUESTION_PATTERN = r"^behavior-[a-z][a-z0-9-]{0,47}(?::[A-Za-z0-9_.-]{1,96}){0,3}:mechanism:[a-f0-9]{24}$"
+BEHAVIOR_ANSWER_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$"
 INTAKE_ANSWERS = {
     "type": "object",
     "description": "Одно решение инженера из текущей карточки: язык, среда разработки, принадлежность к шкафу и линии или ответ на её открытый вопрос",
@@ -106,7 +108,11 @@ INTAKE_ANSWERS = {
                         "answer": {"oneOf": [{"type": "string", "minLength": 1}, {"type": "null"}],
                                    "description": "Точный id из choices или null для отзыва сохранённого ответа"}},
          "required": ["question", "answer"], "additionalProperties": False},
-        {"properties": {"question": {"type": "string", "minLength": 1, "not": {"anyOf": [{"pattern": "^cpu-binding:"}, {"pattern": OWNERSHIP_QUESTION_PATTERN}]}},
+        {"properties": {"question": {"type": "string", "pattern": BEHAVIOR_QUESTION_PATTERN},
+                        "answer": {"oneOf": [{"type": "string", "pattern": BEHAVIOR_ANSWER_PATTERN}, {"type": "null"}],
+                                   "description": "Точный id из choices вопроса о поведении или null для отзыва"}},
+         "required": ["question", "answer"], "additionalProperties": False},
+        {"properties": {"question": {"type": "string", "minLength": 1, "not": {"anyOf": [{"pattern": "^cpu-binding:"}, {"pattern": OWNERSHIP_QUESTION_PATTERN}, {"pattern": "^behavior-"}]}},
                         "answer": {"type": ["array", "integer"], "items": {"type": "string"}}},
          "required": ["question", "answer"], "additionalProperties": False},
     ],
@@ -1268,7 +1274,10 @@ def _call_intake(name, args):
             if not isinstance(question, str) or not question.strip():
                 return _text("В answers нужны ключ открытого вопроса и допустимый ответ из карточки.", True)
             # The backend validates the open key and exact expected_cpu atomically against the snapshot.
-            if re.match(OWNERSHIP_QUESTION_PATTERN, question):
+            if question.startswith("behavior-"):
+                valid = bool(re.fullmatch(BEHAVIOR_QUESTION_PATTERN, question)) and (
+                    value is None or (isinstance(value, str) and bool(re.fullmatch(BEHAVIOR_ANSWER_PATTERN, value))))
+            elif re.match(OWNERSHIP_QUESTION_PATTERN, question):
                 valid = value is None or (isinstance(value, str) and bool(value.strip()))
             elif question.startswith("cpu-binding:"):
                 valid = isinstance(value, str) and bool(value.strip())
