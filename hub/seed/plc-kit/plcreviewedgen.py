@@ -11,20 +11,38 @@ import plccontractplan as translation
 import plcmechanisms as mechanisms
 
 
-def _running_permits(plan, result):
-    """Accept only explicit catalog approval of all exact plan edges."""
+def _running_permits(plan, result, controller):
+    """Accept only typed, exact catalog execution edges for this PLC."""
     if plan['links'] or plan['resources']:
         raise gen.DraftError('Reviewed generation does not execute links or resource arbitration')
-    approved = result.get('running_permits', [])
-    expected = []
-    for edge in plan['dependencies']:
-        if (edge['kind'], edge['relationship']) != ('interlock', 'requires_running') or edge.get('link') or edge.get('links'):
-            raise gen.DraftError('Only reviewed local requires_running interlocks can execute')
-        expected.append({k: edge[k] for k in ('source', 'target', 'requirement')})
-    keys = lambda rows: sorted((r['source'], r['target'], r['requirement']) for r in rows)
-    if keys(expected) != keys(approved):
+    graph = result.get('dependency_graph')
+    if not plan['dependencies'] and graph is None:
+        return [], None
+    if not graph or graph['adapter'] != 'running_permit_v1' or set(graph['schedules']) != {controller}:
         raise gen.DraftError('Catalog did not explicitly approve all exact running permits')
-    return expected
+    rows = {r['id']: r for r in result['instances']}
+    order = graph['schedules'][controller]
+    if len(order) != len(rows) or set(order) != rows.keys():
+        raise gen.DraftError('Catalog running schedule does not cover the exact reviewed instances')
+    ranks = {iid: i for i, iid in enumerate(order)}
+    expected = sorted((r['source'], r['target'], r['requirement'], r['relationship']) for r in plan['dependencies'])
+    edges = graph['edges']
+    actual = sorted((r['consumer'], r['producer'], r['requirement'], r['relationship']) for r in edges)
+    if actual != expected:
+        raise gen.DraftError('Catalog did not explicitly approve all exact running permits')
+    for row in edges:
+        consumer, producer = row['consumer'], row['producer']
+        group, _, key = row['consumer_pin'].partition('.')
+        permit = rows.get(consumer, {}).get('inputs', {}).get('permits', {}).get(key, {})
+        producer_row = rows.get(producer, {})
+        if (row['controller'] != controller or row['kind'] != 'running_permit_v1' or
+                consumer not in ranks or producer not in ranks or ranks[consumer] <= ranks[producer] or
+                group != 'permits' or permit.get('role') != row['consumer_role'] or
+                row['producer_result'] != 'DriveCommand' or row['producer_feedback_pin'] != 'Feedback' or
+                producer_row.get('inputs', {}).get('Feedback', {}).get('role') != row['producer_feedback_role'] or
+                producer_row.get('implementation_sha256') != row['producer_implementation_sha256']):
+            raise gen.DraftError('Invalid catalog running permit endpoints, ports or schedule')
+    return edges, order
 
 
 def prepare(plan, targets, schedule, *, api=None):
@@ -41,7 +59,12 @@ def prepare(plan, targets, schedule, *, api=None):
         raise gen.DraftError('Reviewed source-style generation supports Machine Expert ST only; LD is unsupported')
     controller = targets[0]['controller']
     trusted = api if api is not None else mechanisms._api(project_id=plan['project_id'], implementations=True)
-    report = mechanisms.review(plan, api=trusted, generation_controller=controller)
+    result = trusted[1].call('implementation_plan', {'plan': plan, 'targets': targets,
+                                                      'dependency_adapter': 'running_permit_v1'})
+    if result['status'] != 'draft_candidate':
+        raise gen.DraftError('; '.join(f"{i['code']}: {i['message']}" for i in result['issues']))
+    permits, order = _running_permits(plan, result, controller)
+    report = mechanisms.review(plan, api=trusted, generation_controller=None if permits else controller)
     # Registry approval supplies exact scoped implementation/point evidence.
     # A draft family may not yet declare its project-specific style roles;
     # the exact style and linked contract constraints are checked by Catalog.
@@ -51,13 +74,11 @@ def prepare(plan, targets, schedule, *, api=None):
     errors = [i for i in report['issues'] if i['level'] == 'error' and i['code'] not in evidence_only]
     if errors:
         raise gen.DraftError('; '.join(f"{i['code']}: {i['subject']}: {i['message']}" for i in errors))
-    result = trusted[1].call('implementation_plan', {'plan': plan, 'targets': targets})
-    if result['status'] != 'draft_candidate':
-        raise gen.DraftError('; '.join(f"{i['code']}: {i['message']}" for i in result['issues']))
-
-    permits = _running_permits(plan, result)
     gen._object(schedule, 'tasks', 'instances')
     rows = result['instances']
+    if order:
+        by_id = {row['id']: row for row in rows}
+        rows = [by_id[iid] for iid in order]
     if not rows or type(schedule['instances']) is not dict or schedule['instances'].keys() != {r['id'] for r in rows}:
         raise gen.DraftError('Explicit scheduling must cover all reviewed mechanisms exactly')
     target = targets[0]
@@ -86,8 +107,9 @@ def prepare(plan, targets, schedule, *, api=None):
         spec['instances'].append(dict(id=iid, task=declaration['task'], fb_type=declaration['fb_type'],
                                       contract=row['contract'], inputs=inputs, results=results))
     compiled = translation._translate(plan, spec, report, reviewed=True)
-    executable_edges = [(translation._artifact_id(edge['source'], 'Mechanism'),
-                         translation._artifact_id(edge['target'], 'Mechanism')) for edge in permits]
+    executable_edges = [(translation._artifact_id(edge['consumer'], 'Mechanism'),
+                         translation._artifact_id(edge['producer'], 'Mechanism'),
+                         edge['consumer_pin'].partition('.')[2]) for edge in permits]
     files = gen.render(compiled['project'], reviewed_running_permits=executable_edges)
     artifact = compiled['project']['controllers'][0]['id']
     evidence = dict(artifact_controller=artifact, status='offline_reviewed_draft', project_id=plan['project_id'], controller=controller,

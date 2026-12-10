@@ -212,23 +212,23 @@ def _check_roles(name, inputs, feedback):
 def _running_permit_order(instances, edges):
     """Order one cyclic task by exact producer dependencies; no external signal."""
     by_name = {row['name']: row for row in instances}
-    incoming = {name: [] for name in by_name}
-    for consumer, producer in edges:
+    incoming = {name: {} for name in by_name}
+    for consumer, producer, permit in edges:
         if consumer == producer or consumer not in by_name or producer not in by_name:
             raise DraftError('Running permit requires distinct endpoints in the same cyclic task')
-        if producer in incoming[consumer]:
-            raise DraftError('Duplicate running permit edge')
+        if permit in incoming[consumer] or permit not in by_name[consumer]['contract']['signals']['permits']:
+            raise DraftError('Running permit needs a distinct consumer permit')
         if by_name[producer]['contract']['profile'] != 'single_drive_feedback':
             raise DraftError('Running permit producer requires reviewed physical feedback')
-        incoming[consumer].append(producer)
+        incoming[consumer][permit] = producer
     remaining = list(by_name)
     order = []
     while remaining:
-        ready = [name for name in remaining if all(p in order for p in incoming[name])]
-        if not ready:
+        ready = next((name for name in remaining if all(p in order for p in incoming[name].values())), None)
+        if ready is None:
             raise DraftError('Running permit dependency cycle')
-        order.extend(ready)
-        remaining = [name for name in remaining if name not in ready]
+        order.append(ready)
+        remaining.remove(ready)
     if len(by_name) != len(instances):
         raise DraftError('Duplicate running permit instance')
     return [by_name[name] for name in order], incoming
@@ -297,7 +297,7 @@ def render(project, *, reviewed_running_permits=()):
             incoming = {}
             if reviewed_running_permits:
                 instances, incoming = _running_permit_order(instances, reviewed_running_permits)
-            producers_used = {p for producers in incoming.values() for p in producers}
+            producers_used = {p for producers in incoming.values() for p in producers.values()}
             for inst in instances:
                 _object(inst, 'name', 'fb_type', 'contract', 'inputs', 'results')
                 name, fb_type = _identifier(inst['name']), _identifier(inst['fb_type'])
@@ -335,11 +335,14 @@ def render(project, *, reviewed_running_permits=()):
                     ids = contract['signals'][group]
                     group_bindings = _object(inputs[group], *ids)
                     normalized[group] = {i: _input_binding(group_bindings[i], 'BOOL') for i in ids}
-                    args[pin] = '(' + op.join(expression(normalized[group][i], 'BOOL') for i in ids) + ')'
+                    terms = []
+                    for i in ids:
+                        term = expression(normalized[group][i], 'BOOL')
+                        if group == 'permits' and (producer := incoming.get(name, {}).get(i)) is not None:
+                            term = f'({term} AND {running[producer]})'
+                        terms.append(term)
+                    args[pin] = '(' + op.join(terms) + ')'
                 _check_roles(name, normalized, feedback)
-                producers = incoming.get(name, ())
-                if producers:
-                    args['Permitted'] = '(' + ' AND '.join([args['Permitted'], *(running[p] for p in producers)]) + ')'
                 if name in producers_used:
                     # Sample the same assertion used by the producer FB once.
                     sampled = _identifier('RunFb_' + name)

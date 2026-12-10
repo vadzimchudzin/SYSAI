@@ -241,26 +241,26 @@ def test_running_permit_emits_current_scan_feedback_gate_and_orders_calls():
     upstream, downstream = _instance('Lift', True), _instance('Belt')
     upstream['inputs']['Feedback'] = dict(symbol='LiftFeedback', invert=True)
     project = dict(controllers=[_controller('PLC1', downstream, upstream)])
-    files = gen.render(project, reviewed_running_permits=[('Belt', 'Lift')])
+    files = gen.render(project, reviewed_running_permits=[('Belt', 'Lift', 'enable')])
     program = files['PLC1/Programs/Main.st'].decode()
     assert program.index('Lift(') < program.index('Belt(')
     assert 'RunFb_Lift := NOT ContractInputs.LiftFeedback;' in program
     assert program.index('RunFb_Lift :=') < program.index('Lift(')
     assert 'Feedback := RunFb_Lift' in program
-    assert 'Permitted := ((ContractInputs.BeltEnable) AND (Lift.DriveCommand AND RunFb_Lift))' in program
-    assert json.loads(files['PLC1/draft.json'])['reviewed_running_permits'] == [['Belt', 'Lift']]
+    assert 'Permitted := ((ContractInputs.BeltEnable AND (Lift.DriveCommand AND RunFb_Lift)))' in program
+    assert json.loads(files['PLC1/draft.json'])['reviewed_running_permits'] == [['Belt', 'Lift', 'enable']]
     with pytest.raises(gen.DraftError, match='physical feedback'):
-        gen.render(project, reviewed_running_permits=[('Lift', 'Belt')])
+        gen.render(project, reviewed_running_permits=[('Lift', 'Belt', 'enable')])
     with pytest.raises(gen.DraftError, match='distinct endpoints'):
-        gen.render(project, reviewed_running_permits=[('Belt', 'Belt')])
+        gen.render(project, reviewed_running_permits=[('Belt', 'Belt', 'enable')])
     with pytest.raises(gen.DraftError, match='distinct endpoints'):
-        gen.render(project, reviewed_running_permits=[('Belt', 'DifferentPLC')])
+        gen.render(project, reviewed_running_permits=[('Belt', 'DifferentPLC', 'enable')])
     both_feedback = dict(controllers=[_controller('PLC1', _instance('A', True), _instance('B', True))])
     with pytest.raises(gen.DraftError, match='cycle'):
-        gen.render(both_feedback, reviewed_running_permits=[('A', 'B'), ('B', 'A')])
+        gen.render(both_feedback, reviewed_running_permits=[('A', 'B', 'enable'), ('B', 'A', 'enable')])
     separate = dict(controllers=[_controller('PLC1', downstream), _controller('PLC2', upstream)])
     with pytest.raises(gen.DraftError, match='one PLC'):
-        gen.render(separate, reviewed_running_permits=[('Belt', 'Lift')])
+        gen.render(separate, reviewed_running_permits=[('Belt', 'Lift', 'enable')])
 
 
 def test_running_permit_reference_trace_stop_feedback_loss_reset_restart():
@@ -314,14 +314,30 @@ def test_running_permit_reference_trace_stop_feedback_loss_reset_restart():
     assert [f['outputs']['fault_latched'] for f in up_trace['frames'][8:12]] == [True, True, True, False]
 
 
-def test_catalog_running_permit_must_cover_exact_dependency():
-    edge = dict(source='Belt', target='Lift', requirement='lift-running', kind='interlock', relationship='requires_running')
-    plan = dict(dependencies=[edge], links=[], resources=[])
-    approved = {k: edge[k] for k in ('source', 'target', 'requirement')}
-    assert plcreviewedgen._running_permits(plan, dict(running_permits=[approved])) == [approved]
-    for result in ({}, dict(running_permits=[dict(approved, target='Other')])):
-        with pytest.raises(plcreviewedgen.gen.DraftError, match='explicitly approve'):
-            plcreviewedgen._running_permits(plan, result)
-    for changed in (dict(edge, relationship='ready'), dict(edge, link='remote'), dict(edge, kind='route')):
-        with pytest.raises(plcreviewedgen.gen.DraftError, match='local requires_running'):
-            plcreviewedgen._running_permits(dict(plan, dependencies=[changed]), dict(running_permits=[approved]))
+def test_project_catalog_running_permit_lowers_to_st(tmp_path, monkeypatch):
+    from test_plc_implementation_plan import dependency, map_project, running_permit
+    plan, targets, records = plan_for(instance('Consumer', 'PLC1', 'noria', 'ordinary'),
+                                       instance('Producer', 'PLC1', 'noria', 'ordinary', offset=16, feedback=True))
+    for inst, record in zip(plan['instances'], records):
+        inst['contract']['revision'] = record['contract_pin']['revision'] = 1
+    records[0]['dependencies'] = [running_permit(records[1])]
+    plan['dependencies'] = [dependency('Consumer', 'Producer')]
+    path = tmp_path / 'project-map.json'
+    path.write_text(json.dumps(dict(schema_version=1, projects=[map_project(tmp_path, records)])))
+    monkeypatch.setenv('SYSAI_PLC_MECHANISM_IMPLEMENTATION_MAP', str(path))
+    monkeypatch.setenv('SYSAI_PLC_MECHANISM_IMPLEMENTATION_MAP_SHA256', sha256(path.read_bytes()).hexdigest())
+    schedule = dict(tasks=[dict(name='Cyclic', program='DriveScan', period_ms=25, priority=10)],
+                    instances={name: dict(task='Cyclic', fb_type='FB_' + name, mode='DriveMode', restart='DriveRestart')
+                               for name in ['Consumer', 'Producer']})
+    files, evidence = plcreviewedgen.prepare(plan, targets, schedule)
+    st = files['PLC1/Programs/DriveScan.st'].decode()
+    assert st.index('Producer(') < st.index('Consumer(')
+    assert 'Producer.DriveCommand AND RunFb_Producer' in st
+    assert evidence['running_permits'][0]['consumer_pin'] == 'permits.healthy'
+    result = dict(status='draft_candidate', dependency_graph=None)
+    with pytest.raises(plcreviewedgen.gen.DraftError, match='explicitly approve'):
+        plcreviewedgen._running_permits(plan, result, 'PLC1')
+    schedule['tasks'].append(dict(name='Other', program='OtherScan', period_ms=25, priority=10))
+    schedule['instances']['Producer']['task'] = 'Other'
+    with pytest.raises(plcreviewedgen.gen.DraftError, match='one cyclic task'):
+        plcreviewedgen.prepare(plan, targets, schedule)
