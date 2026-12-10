@@ -265,7 +265,8 @@ def test_operator_catalog_style_to_reviewed_draft(tmp_path, monkeypatch):
         evidence.context({'drawing.pdf': 'b' * 64})
 
 
-def test_prepared_intake_review_to_managed_spec_candidate(tmp_path, monkeypatch):
+@pytest.mark.parametrize("bad_terminal", [False, True])
+def test_prepared_intake_review_to_managed_spec_candidate(tmp_path, monkeypatch, bad_terminal):
     import hashlib
     import plcbehavior_evidence as evidence
     if not hasattr(evidence.plcmechanisms, 'project_implementation_catalog'):
@@ -323,6 +324,10 @@ def test_prepared_intake_review_to_managed_spec_candidate(tmp_path, monkeypatch)
         pins[sid] = {k: point[k] for k in ('address', 'plc_type', 'polarity')} | {'unit': unit, 'ide_channel': signal['ide_channel']}
         hashed_bindings[b['role']] = {'binding': {**b, 'point': sid}, 'point': {**point, 'id': sid, 'controller': unit}}
     record['bindings_sha256'] = digest(hashed_bindings)
+    first_signal = hashed_bindings[inst['bindings'][0]['role']]['point']['id']
+    if bad_terminal:
+        pins[first_signal]['ide_channel'] = 'DI.I99'  # same polarity, wrong exact terminal
+
     monkeypatch.setenv('SYSAI_PLC_MECHANISM_PROJECT_ID', record['project_id'])
     pinned('SYSAI_PLC_PROJECT_EVIDENCE', {'project_id': record['project_id'], 'sources': source_manifest, 'points': pins})
     pinned('SYSAI_PLC_MECHANISM_IMPLEMENTATION_MAP', {'schema_version': 1, 'projects': [map_project(tmp_path, [record])]})
@@ -342,6 +347,19 @@ def test_prepared_intake_review_to_managed_spec_candidate(tmp_path, monkeypatch)
     assert view == plcintake.read(tmp_path)
     binding, (mechanism,), signals = plcintake.ownership_context(tmp_path, unit)
     declaration = {k: mechanism['behavior'][k] for k in ('selection', 'bindings', 'dependencies', 'style')}
+    for claim in declaration['bindings']:
+        if bad_terminal and claim['signal'] == first_signal:
+            assert 'polarity' not in claim and 'polarity_provenance' not in claim
+        else:
+            assert claim['polarity'] == pins[claim['signal']]['polarity']
+            assert claim['polarity_provenance'] == {
+                'kind': 'pinned_operator_evidence',
+                'project_evidence_sha256': evidence.context(source_manifest)['sha256']}
+    if bad_terminal:
+        with pytest.raises(evidence.EvidenceError, match='terminal'):
+            evidence.request(evidence.context(source_manifest), card, {'ide': 'machine_expert', 'language': 'st'},
+                             view['mechanism_ownership']['behaviors'])
+        return
     authored = {'id': 'M1', 'source_mechanism_id': mid, 'source_behavior': declaration, 'source_signals': {}}
     for direction in ('in', 'out'):
         roles = [r for r in declaration['bindings'] if r['direction'] == {'in': 'input', 'out': 'output'}[direction]]

@@ -140,11 +140,20 @@ def project(ownership, units, answers, previous=None, *, picks=None, operator=No
             if picked_signal:
                 signal = next(s for s in matches if s['id'] == picked_signal)
                 offered.add(picked_signal)
-                row['bindings'].append({'role': role['id'], 'signal': picked_signal, 'channel': signal['ide_channel'], 'direction': role['direction'],
-                                        'provenance': 'engineer_confirmation'})
-                proof = (operator or {}).get('points', {}).get(signal['id'])
-                if not isinstance(proof, dict) or proof.get('polarity') != role.get('polarity'):
+                binding = {'role': role['id'], 'signal': picked_signal, 'channel': signal['ide_channel'],
+                           'direction': role['direction'], 'provenance': 'engineer_confirmation'}
+                row['bindings'].append(binding)
+                try:
+                    if not operator or not operator.get('sha256') or not style:
+                        raise plcbehavior_evidence.EvidenceError('No pinned point evidence for the selected style')
+                    proof, _ = plcbehavior_evidence.verified_point(operator, uid, binding, role)
+                    if proof['polarity'] not in ('high', 'low', 'not_applicable'):
+                        raise plcbehavior_evidence.EvidenceError('Unknown polarity is not verification')
+                except plcbehavior_evidence.EvidenceError:
                     row['issues'].append('Подтвердите электрическую полярность: ' + role['id'])
+                else:
+                    binding.update(polarity=proof['polarity'], polarity_provenance={
+                        'kind': 'pinned_operator_evidence', 'project_evidence_sha256': operator['sha256']})
             else:
                 row['issues'].append('Не установлена однозначная привязка роли: ' + role['id'])
         required_dependencies = option['dependencies'] if option else contract['dependencies']

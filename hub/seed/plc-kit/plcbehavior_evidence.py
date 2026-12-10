@@ -84,6 +84,23 @@ def styles(context, card, pick, mid, pin):
         return []
 
 
+def verified_point(context, uid, bound, role):
+    """Check the same exact point identity for display and canonical planning."""
+    pid = bound['signal']
+    proof = context['points'].get(pid)
+    if not isinstance(proof, dict) or set(proof) != {'unit', 'ide_channel', 'address', 'plc_type', 'polarity'}:
+        raise EvidenceError('No verified address and polarity for source signal ' + pid)
+    if (proof['unit'], proof['ide_channel'], proof['plc_type'], proof['polarity']) != (
+            uid, bound['channel'], role['plc_type'], role['polarity']):
+        raise EvidenceError('Verified point does not match the current source terminal/device/type/polarity')
+    address = proof['address']
+    parsed = plcmechanisms._address(address) if isinstance(address, str) else None
+    size = {'BOOL': 1, 'INT': 16, 'UINT': 16, 'DINT': 32, 'UDINT': 32, 'REAL': 32, 'TIME': 32}.get(role['plc_type'])
+    if not parsed or parsed[0] != ('I' if role['direction'] == 'input' else 'Q') or len(parsed[1]) != size:
+        raise EvidenceError('Invalid verified address for source signal ' + pid)
+    return proof, parsed
+
+
 def request(context, card, pick, projection, unit=None):
     """Return a canonical graph or fail closed on unsourced addresses or roles."""
     uid = unit or card['id']
@@ -106,17 +123,8 @@ def request(context, card, pick, projection, unit=None):
         for role in style['signals']:
             bound = reviewed[role['id']]
             pid = bound['signal']
-            proof = context['points'].get(pid)
-            if not isinstance(proof, dict) or set(proof) != {'unit', 'ide_channel', 'address', 'plc_type', 'polarity'}:
-                raise EvidenceError('No verified address and polarity for source signal ' + pid)
-            if (proof['unit'], proof['ide_channel'], proof['plc_type'], proof['polarity']) != (
-                    uid, bound['channel'], role['plc_type'], role['polarity']):
-                raise EvidenceError('Verified point does not match the current source terminal/device/type/polarity')
+            proof, parsed = verified_point(context, uid, bound, role)
             address = proof['address']
-            parsed = plcmechanisms._address(address) if isinstance(address, str) else None
-            size = {'BOOL': 1, 'INT': 16, 'UINT': 16, 'DINT': 32, 'UDINT': 32, 'REAL': 32, 'TIME': 32}.get(role['plc_type'])
-            if not parsed or parsed[0] != ('I' if role['direction'] == 'input' else 'Q') or len(parsed[1]) != size:
-                raise EvidenceError('Invalid verified address for source signal ' + pid)
             bits = {(parsed[0], bit) for bit in parsed[1]}
             if bits & occupied or pid in points:
                 raise EvidenceError('Overlapping or reused source points')
