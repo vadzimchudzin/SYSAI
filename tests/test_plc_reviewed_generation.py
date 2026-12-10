@@ -143,7 +143,7 @@ _ME_LD_REQUIRED = pytest.mark.skipif(
     pytest.param('ld', True, False, marks=_ME_LD_REQUIRED),
 ])
 def test_persisted_review_generates_and_rejects_stale_spec(tmp_path, monkeypatch, language,
-                                                        with_running_permit, low_output):
+                                                        with_running_permit, low_output, tmp_path_factory):
     from test_plc_intake_backend import plcintake, _mixed, _source
     from test_plc_mechanism_ownership import _row
     from plcgen import plcspec
@@ -157,7 +157,13 @@ def test_persisted_review_generates_and_rejects_stale_spec(tmp_path, monkeypatch
         monkeypatch.setenv(name, str(path))
         monkeypatch.setenv(name + '_SHA256', hashlib.sha256(blob).hexdigest())
 
-    _source(tmp_path, _mixed())
+    pages = _mixed()
+    if language == 'ld' and not with_running_permit:
+        # Use the exact connector variant present in the archived hardware kit.
+        # Intake must approve that same SKU rather than substituting at build time.
+        pages = [[(x, y, text.replace('Module 1 TM3DI16', 'Module 1 TM3DI16K'))
+                  for x, y, text in page] for page in pages]
+    _source(tmp_path, pages)
     source_manifest = plcintake._manifest(tmp_path)
     prepared = plcintake._digest(tmp_path, source_manifest)
     file = prepared['files'][0]
@@ -341,8 +347,9 @@ def test_persisted_review_generates_and_rejects_stale_spec(tmp_path, monkeypatch
         assert 'UDINT#75' in original and 'UDINT#25' in original
         assert json.loads(next(output.rglob('draft.json')).read_text())['language'] == 'LD'
         if not with_running_permit:
-            from test_hub_seed_plc_templates import _template
             import hwcat
+            import mekit
+            import plcproj
 
             src = program.parents[1]
             meta = json.loads((src / 'project.json').read_text())
@@ -351,15 +358,32 @@ def test_persisted_review_generates_and_rejects_stale_spec(tmp_path, monkeypatch
             hardware = hwcat.find_controller(card['controller'])
             cpu = hardware['cpu']['model']
             modules = [mod['model'] for mod in hardware['modules']]
-            template = _template(tmp_path / 'matching.project', cpu + '/U', modules)
-            for folder in (src, shutil.copytree(src, installed / 'detached')):
-                native = installed / (folder.name + '.project')
-                built = mcp_call('plc_project_build', src_dir=str(folder), out_file=str(native),
-                                 template_file=str(template), io='clear')
-                assert native.is_file(), built
-                report = built['structuredContent']
-                assert not report['verify'] and 'DriveScan' in report['created'], report
-            wrong = _template(tmp_path / 'wrong.project', cpu + '/U', [*modules, 'TM3DI32K'])
+            template = tmp_path / 'matching.project'
+            mekit.compose(cpu, modules, str(template))
+            native = installed / (src.name + '.project')
+            built = mcp_call('plc_project_build', src_dir=str(src), out_file=str(native),
+                             template_file=str(template), io='clear')
+            assert not built.get('isError') and native.is_file(), built
+            report = built['structuredContent']
+            assert not report['verify'] and 'DriveScan' in report['created'], report
+            archive = plcproj.open_project(str(native))
+            application = archive.application().name
+            bound = {(row['device'], row['channel']): row['variable']
+                     for row in archive.io_channels() if row['variable']}
+            expected = {(row['device'], row['channel']): f'{application}.{row["variable"]}'
+                        for row in json.loads((src / 'io_map.json').read_text())}
+            assert len(expected) == len(pins)
+            assert bound == expected
+
+            detached = shutil.copytree(src, tmp_path_factory.mktemp('detached-reviewed-ld') / src.name)
+            detached_native = installed / 'detached.project'
+            detached_result = mcp_call('plc_project_build', src_dir=str(detached), out_file=str(detached_native),
+                                       template_file=str(template), io='clear')
+            assert detached_result.get('isError') and not detached_native.exists(), detached_result
+            assert 'отдельная копия черновика не собирается' in detached_result['content'][0]['text'], detached_result
+
+            wrong = tmp_path / 'wrong.project'
+            mekit.compose(cpu, [*modules, 'TM3DI32K'], str(wrong))
             refused = installed / 'wrong-native.project'
             built = mcp_call('plc_project_build', src_dir=str(src), out_file=str(refused),
                              template_file=str(wrong), io='clear')
