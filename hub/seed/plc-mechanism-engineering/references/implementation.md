@@ -118,3 +118,9 @@ returned style pin, role list and distinguishing features; bind roles to actual
 project signals before `implementation_plan`. Neither choosing a style nor
 confirming a dependency by name proves that the configured behavior is
 executable. The complete plan is mandatory at candidate review and draft write.
+
+Use the project catalog operation rather than the bare `ImplementationRegistry`
+for the managed path. It also refuses known source/contract blockers, missing
+required roles and dependencies, and contradictions with the exact observed
+style revision. A reviewed registry may fill an evidence gap, not erase a
+contradictory constraint.

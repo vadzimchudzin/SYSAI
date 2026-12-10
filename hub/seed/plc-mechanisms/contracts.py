@@ -218,19 +218,68 @@ class Catalog:
         return deepcopy(observed)
 
     def call(self, operation, args):
-        if operation == 'implementation_choices':
-            from implementation_plan import ImplementationRegistry
-            return (self._implementations or ImplementationRegistry()).choices(args)
-        if operation == 'implementation_plan':
-            from implementation_plan import ImplementationRegistry, REQUEST
-            validate(args, REQUEST)
-            return (self._implementations or ImplementationRegistry()).resolve(args['plan'], args['targets'])
+        if operation in ('implementation_choices', 'implementation_plan'):
+            return self._implementation(operation, args)
         if operation not in SCHEMAS:
             from family_library import FamilyLibrary, SCHEMAS as family_schemas
             validate(args, family_schemas[operation])
             return (self._families or FamilyLibrary(None, {})).call(operation, args)
         validate(args, SCHEMAS[operation])
         return getattr(self, '_' + operation)(args)
+
+    def _implementation(self, operation, args):
+        from implementation_plan import ImplementationRegistry, REQUEST
+
+        registry = self._implementations or ImplementationRegistry()
+        if operation == 'implementation_choices':
+            result = registry.choices(args)
+            if result['choices']:
+                candidates = []
+                for row in result['choices']:
+                    if not self._implementation_conflicts(args['contract_pin'], row['style'], row['dependencies']):
+                        candidates.append(row)
+                result['choices'] = candidates
+                if not candidates:
+                    result.update(status='blocked', reason='catalog_constraint_conflict')
+            return result
+        validate(args, REQUEST)
+        result = registry.resolve(args['plan'], args['targets'])
+        if result['status'] != 'draft_candidate':
+            return result
+        for row in result['instances']:
+            # The current draft adapter only emits candidates without edges.
+            for message in self._implementation_conflicts(row['contract_pin'], row['style'], []):
+                result['issues'].append(dict(code='catalog_constraint_conflict', subject=row['id'], message=message))
+        if result['issues']:
+            result.update(status='blocked', instances=[])
+        return result
+
+    def _implementation_conflicts(self, pin, style, dependency_requirements):
+        """A reviewed policy never removes constraints in linked source material."""
+        conflicts = []
+        contract = self._contracts.get(key(pin))
+        if contract is not None:
+            if self._review(pin)['blockers']:
+                conflicts.append('Resolve blocking evidence for the exact mechanism contract.')
+            known_dependencies = {d['id']: d['relationship'] for d in contract['dependencies']}
+            supplied_dependencies = {d['id']: d['relationship'] for d in dependency_requirements}
+            if any(supplied_dependencies.get(k) != v for k, v in known_dependencies.items()):
+                conflicts.append('Known mechanism dependency is missing or has different semantics.')
+            roles = indexed(style['signals'], 'id')
+            for role in contract['roles']:
+                signal = roles.get(role['id'])
+                if signal is None:
+                    mismatch = role['required']
+                else:
+                    mismatch = (any(signal[k] != role[k] for k in ('direction', 'plc_type')) or
+                                role['polarity'] not in ('unknown', signal['polarity']))
+                if mismatch:
+                    conflicts.append(f'Known mechanism role differs or is missing: {role["id"]}.')
+            if feature_diff(contract, style['features'])['different']:
+                conflicts.append('Distinguishing features contradict the exact mechanism contract.')
+        if self._families and self._families.call('style_review', style).get('blockers'):
+            conflicts.append('The reviewed style contradicts the same exact observed style revision.')
+        return conflicts
 
     def _search(self, args):
         indexed(args['features'], 'id')

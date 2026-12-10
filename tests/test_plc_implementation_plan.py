@@ -313,3 +313,36 @@ def test_project_map_rejects_stale_inventory_and_guessed_or_ambiguous_identity(t
         map_for(tmp_path, [project]).open('test-project')
     with pytest.raises(ValueError, match='Ambiguous project_id'):
         map_for(tmp_path, [project, dict(project, project_id='TEST-PROJECT')])
+
+
+def test_known_contract_dependencies_cannot_be_erased_in_policy_registry(tmp_path):
+    plan, targets, records = plan_for(instance())
+    base = next(row for row in json.loads((SEED / 'catalog.json').read_text())['contracts']
+                if row['family'] == 'conveyor')
+    contract = dict(base, **records[0]['contract_pin'], dependencies=[{'id': 'downstream', 'relationship': 'feeds'}])
+    # Keep the new fixture focused on the dependency; unrelated draft questions
+    # do not conflict with the independently supplied policy.
+    registry, pin = persist(tmp_path, records)
+    catalog = Catalog(contracts=[contract], implementation_registry=registry, implementation_registry_sha256=pin)
+    chosen = plan['instances'][0]
+    choice_args = dict(project_id=plan['project_id'], **plan['controllers'][0], instance=chosen['id'],
+                       contract_pin=chosen['contract'], environment='Machine Expert', language='ST')
+    assert catalog.call('implementation_choices', choice_args)['reason'] == 'catalog_constraint_conflict'
+    result = catalog.call('implementation_plan', dict(plan=plan, targets=targets))
+    assert 'catalog_constraint_conflict' in codes(result)
+    assert any('Known mechanism dependency' in row['message'] for row in result['issues'])
+
+
+def test_ordinary_and_z_selections_can_have_distinct_existing_policies(tmp_path):
+    ordinary = instance(family='noria', variant='ordinary', feedback=True)
+    z = instance(iid='Z1', family='noria', variant='z', offset=16, feedback=True)
+    z[4]['executable']['policy']['start_delay_ms'] = 150
+    plan, targets, records = plan_for(ordinary, z)
+    registry = ImplementationRegistry(*persist(tmp_path, records))
+    result = registry.resolve(plan, targets)
+    assert result['status'] == 'draft_candidate'
+    a, b = result['instances']
+    assert a['implementation_sha256'] != b['implementation_sha256']
+    assert (a['contract']['policy']['start_delay_ms'], b['contract']['policy']['start_delay_ms']) == (75, 150)
+    plan['instances'][0]['style'] = deepcopy(plan['instances'][1]['style'])
+    assert 'implementation_unresolved' in codes(registry.resolve(plan, targets))
