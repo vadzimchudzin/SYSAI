@@ -215,3 +215,51 @@ def test_canonical_graph_requires_exact_verified_ports_and_local_endpoints():
     points['S1']['address'] = '%IX4.2'
     with pytest.raises(evidence.EvidenceError, match='Overlapping'):
         evidence.request(operator, card, picks, projection)
+
+
+def test_operator_catalog_style_to_reviewed_draft(tmp_path, monkeypatch):
+    import hashlib
+    import plcbehavior_evidence as evidence
+    if not hasattr(evidence.plcmechanisms, 'project_implementation_catalog'):
+        pytest.skip('requires joined managed catalog loader')
+    from test_plc_implementation_plan import instance, map_project, digest
+
+    def pinned(name, value):
+        blob = json.dumps(value).encode()
+        file = tmp_path / (name + '.json')
+        file.write_bytes(blob)
+        monkeypatch.setenv(name, str(file))
+        monkeypatch.setenv(name + '_SHA256', hashlib.sha256(blob).hexdigest())
+
+    cid, mid = 'PLC1', 'M1'
+    scope, _, points, inst, record = instance(mid, cid, 'noria', 'ordinary')
+    manifest = {'drawing.pdf': 'a' * 64}
+    pins = {point['id']: {'unit': cid, 'ide_channel': f'P{i}', 'address': point['address'],
+                         'plc_type': point['plc_type'], 'polarity': point['polarity']}
+            for i, point in enumerate(points)}
+    monkeypatch.setenv('SYSAI_PLC_MECHANISM_PROJECT_ID', record['project_id'])
+    pinned('SYSAI_PLC_PROJECT_EVIDENCE', {'project_id': record['project_id'], 'sources': manifest, 'points': pins})
+    pinned('SYSAI_PLC_MECHANISM_IMPLEMENTATION_MAP', {'schema_version': 1, 'projects': [map_project(tmp_path, [record])]})
+    context = evidence.context(manifest)
+    card = {'id': cid, 'cabinet_id': scope['cabinet'], 'line_id': scope['line']}
+    picks = {'ide': 'machine_expert', 'language': 'st'}
+    choice, = evidence.styles(context, card, picks, mid, inst['contract'])
+    assert choice['style'] == inst['style']
+    assert not evidence.styles(context, card, {**picks, 'language': 'ld'}, mid, inst['contract'])
+    review = {'rows': [{'unit': cid, 'source_mechanism_id': mid, 'selection': {'contract': inst['contract']},
+                        'style': {'record': choice['style'], 'dependencies': choice['dependencies']},
+                        'dependencies': {'status': 'none_declared'},
+                        'bindings': [{**binding, 'signal': binding['point'],
+                                      'channel': pins[binding['point']]['ide_channel']}
+                                     for binding in inst['bindings']]}]}
+    request = evidence.request(context, card, picks, review)
+    resolver = context['catalog']
+    result = resolver.call('implementation_plan', request)
+    assert result['status'] == 'draft_candidate', result
+    assert result['plan_sha256'] == digest(request['plan'])
+    assert result['instances'][0]['implementation_sha256'] == choice['implementation_sha256']
+    context['points'][points[0]['id']]['address'] = '%IX500.0'
+    mutated = evidence.request(context, card, picks, review)
+    assert resolver.call('implementation_plan', mutated)['status'] == 'blocked'
+    with pytest.raises(evidence.EvidenceError, match='current uploaded sources'):
+        evidence.context({'drawing.pdf': 'b' * 64})

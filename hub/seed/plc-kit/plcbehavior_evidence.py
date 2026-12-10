@@ -48,7 +48,7 @@ def context(manifest):
         raise EvidenceError('Pinned project evidence does not match the configured project identity')
     if not manifest or record['sources'] != manifest or not all(manifest.values()):
         raise EvidenceError('Pinned project evidence does not match the current uploaded sources')
-    _, map_pin = _pinned('SYSAI_PLC_IMPLEMENTATION_MAP')
+    _, map_pin = _pinned('SYSAI_PLC_MECHANISM_IMPLEMENTATION_MAP')
     if not map_pin:
         raise EvidenceError('No pinned project implementation map')
     try:
