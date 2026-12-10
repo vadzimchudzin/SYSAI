@@ -622,6 +622,8 @@ def generate(spec_file: str, out_dir: str, card=None) -> dict:
     `card` — the card of the picked style (plccard.load): a kind of mechanism the style has a block of its own for
     is then not written with the general block (see _blocks). Nothing is written when it refuses."""
     data = plcspec.load(spec_file)
+    if any(isinstance(row, dict) and 'source_behavior' in row for row in data.get('mechanisms', [])):
+        raise GenError('Source-selected mechanism behavior requires reviewed generation; generic ST fallback is refused')
     os.makedirs(out_dir, exist_ok=True)
     got = render(data, _own_fbs(out_dir), card)
     for name in got['files']:
@@ -662,3 +664,27 @@ def generate(spec_file: str, out_dir: str, card=None) -> dict:
         f.write('\n')
     written.append(IO_MAP)
     return {**got['report'], 'out_dir': out_dir, 'written': written, 'removed': removed, 'io_map': got['io_map']}
+
+
+def generate_reviewed(spec_file, out_dir, *, project_dir, unit, plan, targets, schedule):
+    """Generate an offline draft using a trusted project adapter's source slice.
+
+    `plan`, `targets` are internal backend data, not MCP request fields. No
+    output path is opened until the source gate and registry both pass.
+    """
+    import plccontractgen
+    import plcmechanisms
+    import plcreviewedgen
+
+    spec = plcspec.load(spec_file)
+    if not project_dir or not unit or not spec.get('source_ownership'):
+        raise GenError('Reviewed generation requires an explicit source-bound project and PLC')
+    plcspec.require_source_behavior(project_dir, unit, spec)
+    try:
+        files, evidence = plcreviewedgen.prepare(plan, targets, schedule)
+        # Rendering may take time. Never restamp a stale specification.
+        plcspec.require_source_behavior(project_dir, unit, spec)
+        written = plccontractgen._write_new(files, out_dir)
+    except (plccontractgen.DraftError, plcmechanisms.BindingError) as exc:
+        raise GenError(str(exc)) from exc
+    return dict(**evidence, out_dir=str(out_dir), written=list(written))

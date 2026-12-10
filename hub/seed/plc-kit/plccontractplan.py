@@ -43,11 +43,12 @@ _EVIDENCE_ONLY = {'project_evidence_unverified', 'contract_blocker',
                   'style_unverified', 'style_blocker'}
 
 
-def _unique(rows, field):
+def _unique(rows, field, *, iec=True):
     result = {}
     for row in gen._sequence(rows):
         key = row[field]
-        gen._identifier(key)
+        if iec:
+            gen._identifier(key)
         if key.lower() in result:
             raise gen.DraftError(f'Duplicate executable {field}: {key}')
         result[key.lower()] = row
@@ -85,7 +86,15 @@ def build_draft(plan, executable=None, *, api=None):
     return deepcopy(result)
 
 
-def _translate(plan, spec, qualification):
+def _artifact_id(source_id, prefix):
+    """Keep source identities out of IEC names and filesystem path syntax."""
+    try:
+        return gen._identifier(source_id)
+    except gen.DraftError:
+        return f'{prefix}_' + sha256(source_id.encode('ascii')).hexdigest()[:40]
+
+
+def _translate(plan, spec, qualification, *, reviewed=False):
     fields = ('schema_version', 'project_id', 'controllers', 'instances')
     if isinstance(spec, dict):
         fields += tuple(k for k in ('source_semantics', 'binding_semantics') if k in spec)
@@ -142,12 +151,12 @@ def _translate(plan, spec, qualification):
             overrides[key] = assertion
     project = {'controllers': []}
     controllers, tasks, provenance = {}, {}, {}
-    for c in _unique(spec['controllers'], 'id'):
+    for c in _unique(spec['controllers'], 'id', iec=not reviewed):
         gen._object(c, 'id', 'target', 'language', 'tasks')
         cid = c['id']
         if cid not in scopes:
             raise gen.DraftError(f'Unknown exact controller ID: {cid}')
-        controller = dict(id=cid, target=c['target'], language=c['language'], tasks=[])
+        controller = dict(id=_artifact_id(cid, 'Unit') if reviewed else cid, target=c['target'], language=c['language'], tasks=[])
         project['controllers'].append(controller)
         controllers[cid] = controller
         tasks[cid] = {}
@@ -160,7 +169,7 @@ def _translate(plan, spec, qualification):
     if controllers.keys() != scopes.keys():
         raise gen.DraftError('Executable specification must cover every plan controller exactly')
 
-    instance_rows = _unique(spec['instances'], 'id')
+    instance_rows = _unique(spec['instances'], 'id', iec=not reviewed)
     if {i['id'] for i in instance_rows} != source.keys():
         raise gen.DraftError('Executable specification must cover every plan instance exactly')
     used_writers = set()
@@ -184,7 +193,10 @@ def _translate(plan, spec, qualification):
             issues = checked['errors'] + checked['blockers']
             summary = ', '.join(f'{i["path"]}: {i["code"]}: {i["message"]}' for i in issues)
             raise gen.DraftError(f'{iid}: an explicit runnable specified_policy is required ({summary})')
-        if contract['family'] != original['contract']['family']:
+        family = original['contract']['family']
+        if reviewed and family == 'noria':
+            family = 'bucket-elevator'  # resolver's catalog-to-policy namespace mapping
+        if contract['family'] != family:
             raise gen.DraftError(f'{iid}: policy family disagrees with mandatory mechanism pin')
         bindings = {b['role']: b for b in original['bindings']}
         used_roles = set()
@@ -267,7 +279,7 @@ def _translate(plan, spec, qualification):
         unused = bindings.keys() - used_roles
         if unused:
             raise gen.DraftError(f'{iid}: unmapped plan roles: {", ".join(sorted(unused))}')
-        task['instances'].append(dict(name=iid, fb_type=row['fb_type'], contract=contract,
+        task['instances'].append(dict(name=_artifact_id(iid, 'Mechanism') if reviewed else iid, fb_type=row['fb_type'], contract=contract,
                                       inputs=translated, results=outcomes))
     # Single source of truth for generator support, pin contradictions, IEC
     # naming collisions, scheduling, policy semantics. No output is written.

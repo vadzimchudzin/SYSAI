@@ -69,7 +69,7 @@ PLAN = obj(dict(schema_version=enum(1), project_id=ID,
                 resources=arr(obj(dict(id=ID, members=arr(ID), reference=TEXT)))))
 
 
-def _api(*, project_id=None, styles=False):
+def _api(*, project_id=None, styles=False, implementations=False):
     sibling = Path(__file__).resolve().parent.parent / 'plc-mechanisms'
     if not (sibling / 'contracts.py').is_file() or not (sibling / 'catalog.json').is_file():
         raise BindingError('Install the trusted plc-mechanisms bundle alongside plc-kit; no fallback contract is used.')
@@ -87,7 +87,8 @@ def _api(*, project_id=None, styles=False):
     def sibling_import(name, globals=None, locals=None, fromlist=(), level=0):
         # Upstream standalone modules use absolute imports. Resolve just their
         # local dependencies without mutating sys.path or sys.modules.
-        if not level and name in {'contracts', 'inventory', 'scheme', 'behavior', 'deep_evidence', 'family_library'}:
+        if not level and name in {'contracts', 'inventory', 'scheme', 'behavior', 'deep_evidence', 'family_library',
+                                  'implementation_plan', 'executable_contracts'}:
             return load(name)
         return builtins.__import__(name, globals, locals, fromlist, level)
 
@@ -98,6 +99,8 @@ def _api(*, project_id=None, styles=False):
         paths = {name: os.environ.get(env + name.upper())
                  for name in ('inventory', 'scheme_trace', 'source_map', 'behavior_evidence')}
         if project_id is None or not configured_project or configured_project != project_id:
+            if implementations:
+                raise BindingError('No operator implementation configuration for this project identity.')
             return module, module.Catalog()
         if styles:
             paths.update({key: os.environ.get('SYSAI_PLC_' + key.upper())
@@ -109,7 +112,15 @@ def _api(*, project_id=None, styles=False):
                                                 for p in sources.values()):
             raise ValueError('Expected source IDs mapped to absolute artifact paths')
         kwargs = {k: Path(path) for k, path in paths.items() if k != 'source_map' and path}
+        if implementations:
+            registry = os.environ.get(env + 'IMPLEMENTATION_REGISTRY')
+            digest = os.environ.get(env + 'IMPLEMENTATION_REGISTRY_SHA256')
+            if not registry or not Path(registry).is_absolute() or not digest:
+                raise BindingError('Configure the absolute implementation registry and pinned SHA-256.')
+            kwargs.update(implementation_registry=Path(registry), implementation_registry_sha256=digest)
         return module, module.Catalog(source_files=sources, **kwargs)
+    except BindingError:
+        raise
     except (OSError, ImportError, ValueError, TypeError, KeyError, AttributeError) as exc:
         raise BindingError('Cannot load the local plc-mechanisms bundle or operator-provisioned evidence.') from exc
 
