@@ -698,6 +698,15 @@ def generate(spec_file: str, out_dir: str, card=None) -> dict:
     return {**got['report'], 'out_dir': out_dir, 'written': written, 'removed': removed, 'io_map': got['io_map']}
 
 
+def _reviewed_output_mode():
+    if os.name == 'nt':
+        return 'windows_path_checked'
+    if (os.name == 'posix' and hasattr(os, 'O_NOFOLLOW') and hasattr(os, 'O_DIRECTORY')
+            and {os.open, os.mkdir} <= os.supports_dir_fd):
+        return 'posix_directory_handles'
+    raise GenError('Reviewed generation requires no-follow directory handles on this platform')
+
+
 def generate_reviewed(spec_file, out_dir, *, project_dir, unit, schedule):
     """Render an offline draft from the current project and PLC source slice."""
     import plccontractgen
@@ -742,9 +751,7 @@ def generate_reviewed(spec_file, out_dir, *, project_dir, unit, schedule):
     request = plcspec.source_behavior_request(project_dir, unit, spec)
     if request is None:
         raise GenError('This PLC has no reviewed source behavior to generate')
-    if (os.name != 'posix' or not hasattr(os, 'O_NOFOLLOW') or not hasattr(os, 'O_DIRECTORY')
-            or not {os.open, os.mkdir} <= os.supports_dir_fd):
-        raise GenError('Reviewed generation requires no-follow directory handles on this platform')
+    output_mode = _reviewed_output_mode()
     parents = checked_destination()
     try:
         files, evidence = plcreviewedgen.prepare(request['plan'], request['targets'], schedule)
@@ -754,18 +761,29 @@ def generate_reviewed(spec_file, out_dir, *, project_dir, unit, schedule):
             raise GenError('The source specification or PLC review changed during generation')
         if checked_destination() != parents:
             raise GenError('Reviewed generation destination changed during generation')
-        # Resolve each child relative to the verified open ancestor. Once open,
-        # a renamed ancestor cannot redirect output to a replacement path.
-        with ExitStack() as stack:
-            fd = None
-            for parent, expected in zip(reversed(destination.parents), parents):
-                fd = os.open(parent.name or parent.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                             dir_fd=fd)
-                stack.callback(os.close, fd)
-                info = os.fstat(fd)
-                if (info.st_dev, info.st_ino) != expected:
-                    raise GenError('Reviewed generation destination changed during generation')
-            written = plccontractgen._write_reviewed_new(files, fd, destination.name)
+        if output_mode == 'windows_path_checked':
+            # Windows stdlib has no dir_fd support. Keep exclusive creation and
+            # reject reparse points, but require a trusted output parent: path
+            # checks and creation cannot be atomic against concurrent changes.
+            written = plccontractgen._write_new(files, destination)
+        else:
+            # Resolve each child relative to the verified open ancestor. Once open,
+            # a renamed ancestor cannot redirect output to a replacement path.
+            with ExitStack() as stack:
+                fd = None
+                for parent, expected in zip(reversed(destination.parents), parents):
+                    fd = os.open(parent.name or parent.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                 dir_fd=fd)
+                    stack.callback(os.close, fd)
+                    info = os.fstat(fd)
+                    if (info.st_dev, info.st_ino) != expected:
+                        raise GenError('Reviewed generation destination changed during generation')
+                written = plccontractgen._write_reviewed_new(files, fd, destination.name)
     except (OSError, plccontractgen.DraftError, plcmechanisms.BindingError) as exc:
         raise GenError(str(exc)) from exc
-    return dict(**evidence, out_dir=str(out_dir), written=list(written))
+    result = dict(**evidence, out_dir=str(out_dir), written=list(written), output_path_safety=output_mode)
+    if output_mode == 'windows_path_checked':
+        result['output_path_warning'] = (
+            'Use a trusted local destination. On Windows, do not move or replace output folders during generation.'
+        )
+    return result

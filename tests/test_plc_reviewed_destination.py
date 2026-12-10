@@ -17,7 +17,8 @@ def _tree(root):
 
 @pytest.mark.parametrize('case', ['existing', 'direct-link', 'dangling-leaf',
                                   'parent-alias', 'parent-swap', 'leaf-arrives',
-                                  'source-change', 'detached-fresh'])
+                                  'source-change', 'detached-fresh', 'windows-path-checked',
+                                  'windows-reparse-parent'])
 def test_persisted_review_destination(tmp_path, monkeypatch, case):
     project = tmp_path / 'project'
     project.mkdir()
@@ -46,6 +47,40 @@ def test_persisted_review_destination(tmp_path, monkeypatch, case):
         elif case == 'parent-alias':
             candidate = tmp_path / 'alias' / 'draft'
             candidate.parent.symlink_to(detached)
+        elif case == 'windows-reparse-parent':
+            from pathlib import Path
+            from types import SimpleNamespace
+            import stat
+
+            lstat = Path.lstat
+
+            def report_reparse(path):
+                info = lstat(path)
+                if path == parent:
+                    return SimpleNamespace(st_mode=info.st_mode,
+                                           st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                return info
+
+            before = _tree(tmp_path)
+            with monkeypatch.context() as patch:
+                patch.setattr(plcgen, '_reviewed_output_mode', lambda: 'windows_path_checked')
+                patch.setattr(Path, 'lstat', report_reparse)
+                with pytest.raises(plcgen.GenError, match='symlink or junction'):
+                    generate(spec, candidate, **action)
+            assert _tree(tmp_path) == before
+            return generate(spec, output, **action)
+        elif case == 'windows-path-checked':
+            with monkeypatch.context() as patch:
+                patch.setattr(plcgen, '_reviewed_output_mode', lambda: 'windows_path_checked')
+                result = generate(spec, target, **action)
+                assert result['output_path_safety'] == 'windows_path_checked'
+                assert 'trusted local destination' in result['output_path_warning']
+                assert all((target / name).is_file() for name in result['written'])
+                before = _tree(tmp_path)
+                with pytest.raises(plcgen.GenError, match='already exists'):
+                    generate(spec, target, **action)
+                assert _tree(tmp_path) == before
+            return generate(spec, output, **action)
         elif case == 'detached-fresh':
             result = generate(spec, target, **action)
             assert result['written']
