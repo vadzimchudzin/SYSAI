@@ -2,7 +2,7 @@
 name: plc-mechanisms
 kind: mcp
 description: Read-only PLC mechanism contracts with exact variant and revision selection, provenance checks, and cabinet-scoped applicability.
-version: 1.0.0
+version: 1.1.0
 run: python server.py
 platform: any
 tools: plc_mechanism_search, plc_mechanism_detail, plc_mechanism_review, plc_mechanism_applicability, plc_mechanism_observation, plc_mechanism_family_list, plc_mechanism_style_detail, plc_mechanism_style_review, plc_mechanism_implementation_plan, plc_mechanism_implementation_choices

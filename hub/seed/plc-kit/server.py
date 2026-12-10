@@ -40,7 +40,7 @@ import plctpl  # noqa: E402
 import mekit  # noqa: E402
 
 PROTOCOL = "2025-06-18"
-VERSION = "2.21.0"
+VERSION = "2.22.0"
 PATH = {"type": "string", "description": r"Проект ПЛК: файл .project Machine Expert, .export или PLCopen .xml из него, "
                                          r"либо папка с файлами .st (plc_export_st), например C:\Projects\line\plc"}
 PROJECT = {"type": "string", "description": r"Файл проекта Machine Expert, например C:\Projects\line\plc\Line.project"}

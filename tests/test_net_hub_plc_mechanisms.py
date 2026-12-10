@@ -271,3 +271,58 @@ def test_binding_kit_uses_hub_installed_sibling(client, pc, tmp_path):
     legacy, unavailable = call(tool_request("plc_check", path=str(program)), tool_request(review, plan=plan))
     assert not legacy.get("isError") and "mechanism_review" not in json.loads(legacy["content"][0]["text"])
     assert unavailable["isError"] and "Install the trusted plc-mechanisms bundle" in unavailable["content"][0]["text"]
+
+
+def test_reviewed_plc_bundles_upgrade_installed_tools(client, pc, monkeypatch):
+    versions = {"plc-mechanisms": ("1.0.0", "1.1.0"), "plc-kit": ("2.21.0", "2.22.0")}
+    package = hub_bundles.package
+
+    def previous_release(name):
+        item = package(name)
+        if name not in versions:
+            return item
+        previous, current = versions[name]
+        assert item["version"] == current
+        files = hub.read_zip(item["blob"])
+        # Synthetic previous-version ZIP for exercising the real Hub/agent
+        # upgrade, with a file that the new release must remove.
+        files["TOOL.md"] = files["TOOL.md"].replace(b"version: " + current.encode(),
+                                                    b"version: " + previous.encode(), 1)
+        files["server.py"] = files["server.py"].replace(current.encode(), previous.encode(), 1)
+        files["previous_release.py"] = b"PREVIOUS_RELEASE = True\n"
+        blob = hub.build_zip(files)
+        return {**item, "version": previous, "blob": blob, "sha256": hashlib.sha256(blob).hexdigest()}
+
+    def install(name):
+        response = client.post(f"/hub/bundled/{name}/install", follow_redirects=False)
+        assert response.status_code == 303 and "error=" not in response.headers["location"]
+
+    access.set_agent_access(pc["agent_id"], overrides={"mcp": {"sysai": ["*"], TOOL: sorted(TOOLS),
+                                                             "plc-kit": ["plc_check"]}})
+    home = pc["home"]
+
+    def check_installed(position):
+        report = core.sync_once(home, transport=pc["send"])
+        assert not report["errors"], report
+        for name, pair in versions.items():
+            folder = home / "tools" / name
+            meta, _ = hub.parse_skill_md((folder / "TOOL.md").read_text(encoding="utf-8"))
+            assert meta["version"] == pair[position]
+            assert (folder / "previous_release.py").is_file() == (position == 0)
+            _, *args = shlex.split(hub.tool_spec(meta)["run"])
+            request = dict(jsonrpc="2.0", id=1, method="initialize", params={"protocolVersion": "2025-06-18"})
+            proc = subprocess.run([sys.executable, "-E", *args], cwd=folder, text=True,
+                                  timeout=10, capture_output=True, check=True, input=json.dumps(request) + "\n")
+            server = json.loads(proc.stdout)["result"]["serverInfo"]
+            assert (server["name"], server["version"]) == (name, pair[position])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hub_bundles, "package", previous_release)
+        for name in versions:
+            install(name)
+        check_installed(0)
+    for name, (previous, current) in versions.items():
+        assert hub_bundles.state_of(current, hub.version_states()[name])["state"] == "update"
+        assert hub.version_states()[name]["current"] == previous
+        install(name)
+    check_installed(1)

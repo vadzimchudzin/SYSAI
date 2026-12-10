@@ -43,7 +43,7 @@ def handle(catalog, msg):
     if method == 'initialize':
         version = params.get('protocolVersion')
         result = {'protocolVersion': version if version in ('2024-11-05', '2025-03-26', '2025-06-18') else '2025-03-26',
-                  'capabilities': {'tools': {}}, 'serverInfo': {'name': 'plc-mechanisms', 'version': '1.0.0'}}
+                  'capabilities': {'tools': {}}, 'serverInfo': {'name': 'plc-mechanisms', 'version': '1.1.0'}}
     elif method == 'ping':
         result = {}
     elif method == 'tools/list':
