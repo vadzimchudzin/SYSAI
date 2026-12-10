@@ -2,6 +2,8 @@
 
 The PLC-only Desktop project now connects materials upload, Start, local drawing analysis, separate controller cards, source-bound clarification, and persisted read-back. No HMI, vendor compilation, commissioning or physical commands are part of intake.
 
+For the reviewed mechanism behavior, exact supported ST generation, and remaining LD limits, see [PLC reviewed behavior](PLC-REVIEWED-BEHAVIOR.md).
+
 ## Operator journey
 
 1. Create a PLC-only project and add the complete drawing/document set.
