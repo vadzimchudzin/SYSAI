@@ -63,6 +63,7 @@ def descriptor(xml_bytes):
     return {'model': (info.findtext('d:Name', '', NS) if info is not None else '').strip() or order, 'order': order,
             'id': ident.findtext('d:Id', '', NS) if ident is not None else '',
             'version': ident.findtext('d:Version', '', NS) if ident is not None else '',
+            'type': ident.findtext('d:Type', '', NS) if ident is not None else '',
             'interface': conn.get('interface') if conn is not None else '', 'channels': channels,
             'signal_types': types}
 
@@ -117,6 +118,7 @@ def check(plan, descriptors, limits=None):
         known = {c['channel'].upper(): c for c in d['channels']}
         allowed = {_sig(t) for t in d['signal_types']}
         modules.append({'position': m.get('position'), 'model': d['model'], 'order': d['order'], 'id': d['id'],
+                        'type': d.get('type', ''),
                         'version': d['version'], 'interface': d['interface'], 'segment': segment,
                         'evidence': m.get('evidence'), 'status': STATUS})
         for c in m.get('channels') or []:
@@ -146,3 +148,25 @@ def check(plan, descriptors, limits=None):
                              'tag': tag, 'signal': signal, 'evidence': c.get('evidence'), 'status': STATUS})
     return {'status': STATUS, 'controller': plan.get('controller'), 'extender': ext, 'modules': modules,
             'bindings': bindings, 'questions': q, 'ready': not q}
+
+
+def me_create_inputs(result, gvl='IO'):
+    """A ready check() result -> what the machine-expert `me_create` job takes: `modules` (bus order, from the
+    device descriptions: model, type, id, version) and `io_map` rows ({device: Module_N, channel, variable,
+    direction}). Machine Expert itself puts the modules on IO_Bus and reads every binding back, then compiles.
+    The extender is not placed here: where TM3XTRA1/TM3XREC1 sit in the ME device tree is not proven yet - a plan
+    with an extender fails closed until it is."""
+    if not result.get('ready'):
+        raise BusError('the bus plan has open questions: ' + '; '.join(result.get('questions') or []))
+    if result.get('extender'):
+        raise BusError('bus extender placement in the Machine Expert device tree is not proven yet - '
+                       'put the remote modules in by hand or prove the TM3XTRA1/TM3XREC1 layout first')
+    modules = [{'model': m['model'], 'type': m['type'], 'id': m['id'], 'version': m['version']}
+               for m in sorted(result['modules'], key=lambda m: m['position'])]
+    for m in modules:
+        if not (m['type'] and m['id'] and m['version']):
+            raise BusError(f"{m['model']}: the device description lacks type/id/version")
+    io_map = [{'device': f"Module_{b['module']}", 'channel': b['channel'],
+               'variable': f"{gvl}.{b['tag']}" if gvl else b['tag'], 'direction': b['direction'],
+               'plc_type': b['plc_type'], 'status': STATUS} for b in result['bindings']]
+    return {'modules': modules, 'io_map': io_map, 'status': STATUS}

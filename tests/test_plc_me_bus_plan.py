@@ -84,3 +84,16 @@ def test_real_tm3ai4_descriptor_when_available():
     r = bus.check({'modules': [_mod(1, 'TM3AI4', [{'channel': 'IW2', 'tag': 'LT1', 'signal': '4 - 20 mA',
                                                      'evidence': 'p'}])]}, {'TM3AI4/G': d})
     assert r['ready'], r['questions']
+
+
+def test_me_create_inputs_carry_descriptor_identity_and_int_bindings():
+    plan = {'modules': [_mod(1, 'TM3DI16', [{'channel': 'I0', 'tag': 'SB1', 'evidence': 'p'}]),
+                        _mod(2, 'TM3AI4', [{'channel': 'IW0', 'tag': 'PT1', 'signal': '4 - 20 mA', 'evidence': 'p'}])]}
+    out = bus.me_create_inputs(bus.check(plan, DESC))
+    assert [m['model'] for m in out['modules']] == ['TM3DI16/G', 'TM3AI4/G'] and out['modules'][0]['type'] == '1'
+    assert out['io_map'][1] == {'device': 'Module_2', 'channel': 'IW0', 'variable': 'IO.PT1', 'direction': 'input',
+                                'plc_type': 'INT', 'status': bus.STATUS}
+    import pytest
+    with pytest.raises(bus.BusError):
+        bus.me_create_inputs(bus.check({'modules': [_mod(i) for i in range(1, 9)],
+                                        'extender': {'model': 'TM3XTRA1', 'evidence': 'x'}}, DESC))
