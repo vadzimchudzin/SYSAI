@@ -210,6 +210,30 @@ assert any('ANDI M3' in rung for rung in main['networks'])
 '''
 
 
+_PUBLIC_RETENTION_BOUNDARY = '''
+import json
+from pathlib import Path
+import sys
+
+root = Path.cwd()
+sys.path.insert(0, str(root / 'plc-kit'))
+import plcreviewedhaiwell as reviewed
+assert Path(reviewed.__file__).parent == root / 'plc-kit'
+payload = json.load(sys.stdin)
+project, config = payload['project'], payload['config']
+config['scratch_bits'] = [f'M{100 + i}' for i in range(reviewed.SCRATCH_BITS_PER_INSTANCE)]
+policy = project['controllers'][0]['tasks'][0]['instances'][0]['contract']['policy']
+for warm, cold in [('retain', 'clear'), ('clear', 'retain'), ('retain', 'retain')]:
+    policy.update(warm_fault=warm, cold_fault=cold)
+    try:
+        reviewed.render(project, native_config=config)
+    except reviewed.HaiwellQualificationError as exc:
+        assert 'retained fault storage' in str(exc), str(exc)
+    else:
+        raise AssertionError(f'Public renderer accepted warm={warm} cold={cold}')
+'''
+
+
 def _clear_untimed_payload():
     contract = dict(
         schema_version='1.0.0', contract_id='Belt', revision=1, family='conveyor', profile='single_drive',
@@ -268,7 +292,8 @@ def test_installed_reviewed_haiwell_zip_pair(tmp_path, seeds):
         info = initialize['result']['serverInfo']
         tools = {tool['name'] for tool in listing['result']['tools']}
         assert tools
-        assert not any('offline' in tool or 'feedback' in tool for tool in tools)
+        assert not any(any(part in tool.lower() for part in ('offline', 'feedback', 'retain', 'retention'))
+                       for tool in tools)
         assert (info['name'], info['version']) == (name, version)
 
     payload = _clear_untimed_payload()
@@ -281,6 +306,7 @@ def test_installed_reviewed_haiwell_zip_pair(tmp_path, seeds):
     render(_RENDER)
     render(_TIMER)
     render(_FEEDBACK)
+    render(_PUBLIC_RETENTION_BOUNDARY)
     (installed / 'haiwell-happy' / 'gpcaddress.py').unlink()
     render(_RENDER, 'missing')
 
