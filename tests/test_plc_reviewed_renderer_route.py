@@ -3,6 +3,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -50,7 +51,7 @@ def test_haiwell_missing_adapter_or_config_never_uses_another_route(monkeypatch)
         absent.setattr(plcmechanisms, '_reviewed_haiwell_ld', lambda: None)
         with pytest.raises(plcreviewedgen.gen.DraftError, match='No reviewed renderer for exact target'):
             plcreviewedgen.prepare(plan, targets, {})
-    monkeypatch.setattr(plcmechanisms, '_reviewed_haiwell_ld', lambda: object())
+    monkeypatch.setattr(plcmechanisms, '_reviewed_haiwell_ld', lambda: SimpleNamespace(render=lambda *_: pytest.fail('Unexpected rendering')))
     monkeypatch.delenv('SYSAI_PLC_MECHANISM_HAIWELL_NATIVE_CONFIG', raising=False)
     monkeypatch.delenv('SYSAI_PLC_MECHANISM_HAIWELL_NATIVE_CONFIG_SHA256', raising=False)
     with pytest.raises(plcreviewedgen.gen.DraftError, match='operator-pinned native configuration'):
