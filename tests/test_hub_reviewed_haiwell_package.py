@@ -323,6 +323,30 @@ for outputs, offline_timing in [(files, None), (timed_files, timing), (feedback_
 '''
 
 
+_PUBLIC_DEPENDENCY_BOUNDARY = """
+from pathlib import Path
+import sys
+from unittest.mock import patch
+
+root = Path.cwd()
+sys.path.insert(0, str(root / 'plc-kit'))
+import plcreviewedgen as route
+
+assert Path(route.__file__).parent == root / 'plc-kit'
+plan = dict(controllers=['Cabinet'], dependencies=[dict(source='Belt', target='Feeder')],
+            links=[], resources=[])
+targets = [dict(controller='Cabinet', environment='Haiwell Happy', language='LD')]
+with (patch.object(route, '_haiwell_config_pin', return_value=None),
+      patch.object(route.mechanisms, '_api', side_effect=AssertionError('Public path requested execution'))):
+    try:
+        route.prepare(plan, targets, {})
+    except route.gen.DraftError as exc:
+        assert 'Reviewed Haiwell LD does not execute dependencies' in str(exc), str(exc)
+    else:
+        raise AssertionError('Installed public Haiwell route accepted a dependency')
+"""
+
+
 def _clear_untimed_payload():
     contract = dict(
         schema_version='1.0.0', contract_id='Belt', revision=1, family='conveyor', profile='single_drive',
@@ -381,8 +405,8 @@ def test_installed_reviewed_haiwell_zip_pair(tmp_path, seeds):
         info = initialize['result']['serverInfo']
         tools = {tool['name'] for tool in listing['result']['tools']}
         assert tools
-        assert not any(any(part in tool.lower() for part in ('offline', 'feedback', 'retain', 'retention'))
-                       for tool in tools)
+        private_markers = ('offline', 'feedback', 'retain', 'retention', 'dependency', 'running_permit')
+        assert not any(any(part in tool.lower() for part in private_markers) for tool in tools)
         assert (info['name'], info['version']) == (name, version)
 
     payload = _clear_untimed_payload()
@@ -397,6 +421,7 @@ def test_installed_reviewed_haiwell_zip_pair(tmp_path, seeds):
     render(_FEEDBACK)
     render(_PUBLIC_RETENTION_BOUNDARY)
     render(_RETENTION)
+    render(_PUBLIC_DEPENDENCY_BOUNDARY)
     (installed / 'haiwell-happy' / 'gpcaddress.py').unlink()
     render(_RENDER, 'missing')
 
