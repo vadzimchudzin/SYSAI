@@ -14,6 +14,7 @@ sys.path.insert(0, str(SEED / 'plc-kit'))
 import plcgen
 import plcmechanisms
 import plcreviewedgen as reviewed
+from plcreviewedhaiwell import SCRATCH_BITS_PER_INSTANCE
 
 CONFIG = 'SYSAI_PLC_MECHANISM_HAIWELL_NATIVE_CONFIG'
 IMPLEMENTATIONS = 'SYSAI_PLC_MECHANISM_IMPLEMENTATION_MAP'
@@ -62,7 +63,7 @@ def _fixture(tmp_path, monkeypatch, *, policy=None, feedback=False, fault_offlin
                   plan_sha256=digest(plan), targets_sha256=digest({t['controller']: t for t in targets}),
                   registry_sha256=project['implementation_registry']['sha256'], schedule_sha256=digest(schedule),
                   cpu='T60S0T', modules=['H16DI', 'H40DI'], physical_points=point_map, offline_ports=offline_ports,
-                  scratch_bits=[f'M{i}' for i in range(100, 110)])
+                  scratch_bits=[f'M{i}' for i in range(100, 100 + SCRATCH_BITS_PER_INSTANCE)])
     document = dict(schema_version=1, bindings=[config])
     _pin(tmp_path, monkeypatch, CONFIG, document)
     return plan, targets, schedule, document
@@ -333,7 +334,7 @@ def test_managed_two_cabinet_intake_generates_only_reviewed_haiwell_slice(tmp_pa
                   targets_sha256=digest({unit: request['targets'][0]}), registry_sha256=project['implementation_registry']['sha256'],
                   schedule_sha256=digest(schedule), cpu='T60S0T', modules=['H16DI'], physical_points=physical,
                   offline_ports=dict(DriveMode='V100', DriveRestart='V101'),
-                  scratch_bits=[f'M{i}' for i in range(100, 110)])
+                  scratch_bits=[f'M{i}' for i in range(100, 100 + SCRATCH_BITS_PER_INSTANCE)])
     exact = dict(schema_version=1, bindings=[config])
     args = dict(project_dir=tmp_path, unit=unit, schedule=schedule)
 
