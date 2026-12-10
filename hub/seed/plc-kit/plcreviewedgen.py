@@ -252,9 +252,24 @@ def attach_build_handoff(files, evidence, handoff, target):
                         source_point_evidence_sha256=source_digest)
         files[f"{evidence['artifact_controller']}/reviewed-generation.json"] = gen._json(evidence)
         return
-    path = f"{evidence['artifact_controller']}/project.json"
+    if target['environment'] != 'Machine Expert' or target['language'] not in ('ST', 'LD'):
+        raise gen.DraftError('Native reviewed I/O mapping is supported for Machine Expert ST/LD only')
+    import plcreviewedmeio
+
+    rows, mapping = plcreviewedmeio.mapping(files, evidence, handoff)
+    artifact = evidence['artifact_controller']
+    path = f'{artifact}/project.json'
     meta = json.loads(files[path])
     meta['controller'] = handoff['hardware']
     meta['reviewed_source'] = dict(unit=handoff['unit'], revision=handoff['revision'],
                                    environment=target['environment'], language=target['language'])
     files[path] = gen._json(meta)
+    evidence['native_io_mapping'] = mapping
+    files[f'{artifact}/io_map.json'] = gen._json(rows)
+    files[f'{artifact}/reviewed-generation.json'] = gen._json(evidence)
+    draft_path = f'{artifact}/draft.json'
+    draft = json.loads(files[draft_path])
+    draft['qualification_gaps'] = [
+        'Native channel claims require exact archive readback and commissioning verification'
+        if gap == 'No physical channel/polarity mapping' else gap for gap in draft['qualification_gaps']]
+    files[draft_path] = gen._json(draft)

@@ -95,6 +95,13 @@ def _artifact_id(source_id, prefix):
         return f'{prefix}_' + sha256(source_id.encode('ascii')).hexdigest()[:40]
 
 
+def _point_symbol(point_id):
+    """Stable symbol for one case-insensitive source point identity."""
+    encoded = point_id.lower().encode('ascii')
+    symbol = 'Point_' + encoded.hex()
+    return symbol if len(symbol) <= 63 else 'Point_' + sha256(encoded).hexdigest()[:56]
+
+
 def _haiwell_native_config(provenance, config):
     """Join exact source point IDs to translated symbols, without guessing addresses.
 
@@ -267,9 +274,7 @@ def _translate(plan, spec, qualification, *, reviewed=False, _renderer=gen.rende
                     used_writers.add(point_id)
                 used_roles.add(role)
                 # Stable across input ordering, and never address-derived.
-                symbol = 'Point_' + point_id.encode('ascii').hex()
-                if len(symbol) > 63:
-                    symbol = 'Point_' + sha256(point_id.encode('ascii')).hexdigest()[:56]
+                symbol = _point_symbol(point_id)
                 image = dict(kind='actual_plan_point', identity=identities[point_id], point_id=p['id'],
                              source_address=p['address'], polarity=p.get('polarity', 'unknown'),
                              physical_mapping='unresolved')
