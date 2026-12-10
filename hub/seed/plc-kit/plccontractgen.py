@@ -123,14 +123,26 @@ def _validator():
     import importlib.util
     import sys
     name = '_sysai_contractgen_executable_contracts'
-    path = Path(__file__).resolve().parent.parent / 'plc-mechanisms/executable_contracts.py'
     if name not in sys.modules:
-        spec = importlib.util.spec_from_file_location(name, path)
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
+        here = Path(__file__).resolve().parent
+        path = here.parent / 'plc-mechanisms/executable_contracts.py'
+        # Source checkouts use the sibling runtime. Installed tools ship an
+        # exact copy; use it only when the source candidate does not exist.
         try:
+            path.lstat()
+        except FileNotFoundError:
+            path = here / '_contract_runtime/executable_contracts.py'
+        except OSError as exc:
+            raise DraftError('Executable contract validator is unavailable') from exc
+        try:
+            spec = importlib.util.spec_from_file_location(name, path)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = module
             spec.loader.exec_module(module)
-        except (OSError, ImportError) as exc:
+            if not callable(getattr(module, 'validate_contract', None)):
+                raise ImportError('Executable contract validator is missing validate_contract')
+        except Exception as exc:
+            # A partially imported runtime must never remain usable.
             sys.modules.pop(name, None)
             raise DraftError('Executable contract validator is unavailable') from exc
     return sys.modules[name].validate_contract

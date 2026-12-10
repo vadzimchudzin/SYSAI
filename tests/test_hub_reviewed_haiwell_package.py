@@ -1,0 +1,205 @@
+"""Exercise actual Hub ZIPs, not source-tree imports or vendor compilation."""
+import io
+import json
+import shlex
+import shutil
+import subprocess
+import sys
+from zipfile import ZipFile
+
+import pytest
+
+from app.net import hub, hub_bundles
+
+
+RUNTIME = (
+    'gpcprog.py', 'gpchw.py', 'gpcops.py', 'gpc.py', 'gpcaddress.py',
+    'templates/empty_ac10s0r.gpc', 'templates/cpu_s1.json',
+)
+VERSIONS = {'plc-kit': ('2.22.0', '2.23.0'), 'haiwell-happy': ('1.11.0', '1.12.0')}
+
+
+@pytest.fixture
+def seeds(tmp_path, monkeypatch):
+    root = tmp_path / 'seed'
+    for name in (*VERSIONS, 'plc-mechanisms'):
+        shutil.copytree(hub_bundles.ROOT / name, root / name,
+                        ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+    monkeypatch.setattr(hub_bundles, 'ROOT', root)
+    return root
+
+
+@pytest.mark.parametrize('dependency', RUNTIME)
+def test_packager_rejects_missing_haiwell_runtime(seeds, dependency):
+    (seeds / 'haiwell-happy' / dependency).unlink()
+    for name in VERSIONS:
+        with pytest.raises(hub.HubError) as error:
+            hub_bundles.package(name)
+        assert dependency in str(error.value)
+
+
+@pytest.mark.parametrize('dependency', ('plcreviewedhaiwell.py', 'plccontractgen.py'))
+def test_packager_rejects_missing_reviewed_adapter(seeds, dependency):
+    (seeds / 'plc-kit' / dependency).unlink()
+    with pytest.raises(hub.HubError) as error:
+        hub_bundles.package('plc-kit')
+    assert dependency in str(error.value)
+
+
+def test_legacy_standalone_seeds_do_not_require_reviewed_runtime(seeds):
+    for name, (old, current) in VERSIONS.items():
+        manifest = seeds / name / 'TOOL.md'
+        manifest.write_bytes(manifest.read_bytes().replace(
+            f'version: {current}'.encode(), f'version: {old}'.encode(), 1))
+    (seeds / 'plc-kit' / 'plcreviewedhaiwell.py').unlink()
+    (seeds / 'haiwell-happy' / 'gpcaddress.py').unlink()
+    assert hub_bundles.package('haiwell-happy')['version'] == '1.11.0'
+    shutil.rmtree(seeds / 'haiwell-happy')
+    assert hub_bundles.package('plc-kit')['version'] == '2.22.0'
+
+
+_RENDER = '''
+import json
+from pathlib import Path
+import sys
+
+root = Path.cwd()
+sys.path.insert(0, str(root / 'plc-kit'))
+import plcreviewedhaiwell as reviewed
+assert Path(reviewed.__file__).parent == root / 'plc-kit'
+payload = json.load(sys.stdin)
+try:
+    files = reviewed.render(payload['project'], native_config=payload['config'])
+except reviewed.HaiwellQualificationError as exc:
+    assert sys.argv[1:] == ['missing'], str(exc)
+    assert 'Native Haiwell GPC tooling is unavailable' in str(exc), str(exc)
+else:
+    assert not sys.argv[1:], 'Missing native dependency still produced artifacts'
+    assert set(files) == {'Cabinet/Main.gpc', 'Cabinet/draft.json', 'Cabinet/project.json'}
+    draft = json.loads(files['Cabinet/draft.json'])
+    assert draft['compiled'] is draft['engineering_qualified'] is draft['deployment_approved'] is False
+    assert draft['instances'][0]['timing']['kind'] == 'untimed_scan'
+    assert draft['instances'][0]['timing']['schedule_programmed'] is False
+    validator = sys.modules['_sysai_contractgen_executable_contracts']
+    assert Path(validator.__file__).parent == root / 'plc-kit' / '_contract_runtime'
+    native = reviewed._gpcprog()
+    assert Path(native.__file__).parent == root / 'haiwell-happy'
+    decoded = native.read(files['Cabinet/Main.gpc'])
+    assert decoded['complete'] and decoded['project'] == 'Cabinet'
+    assert [row['name'] for row in decoded['modules']] == ['AC10S0R']
+    main, = decoded['blocks']
+    assert main['language'] == 'LD' and main['name'] == 'Main'
+    assert main['networks'][0] == ['LDI X3', 'LD X4', 'ORB', 'OUT M100']
+'''
+
+
+def _clear_untimed_payload():
+    contract = dict(
+        schema_version='1.0.0', contract_id='Belt', revision=1, family='conveyor', profile='single_drive',
+        origin=dict(kind='specified_policy', style=None, evidence=[], gaps=[]),
+        signals=dict(stops=['local', 'remote'], permits=['enable'], faults=['trip']),
+        policy=dict(authority='selected_start_all_stop', startup='fresh_edge_after_ready',
+                    stop='immediate', fault='latch_until_reset', reset='clear_only_when_inactive',
+                    permit_loss='drop_and_require_fresh_edge', mode_change='drop_and_require_fresh_edge',
+                    warm_fault='clear', cold_fault='clear', run_retention='never', start_delay_ms=0,
+                    feedback_timeout_ms=None),
+    )
+    instance = dict(name='Belt', fb_type='FB_Belt', contract=contract,
+                    inputs=dict(Mode='OperatingMode', Restart='RestartImage', ManualStart='BeltManual',
+                                AutoStart='BeltAuto', Reset='BeltReset', permits=dict(enable='BeltEnable'),
+                                stops=dict(local=dict(symbol='BeltLocal', invert=True), remote='BeltRemote'),
+                                faults=dict(trip='BeltTrip')),
+                    results=dict(DriveCommand='BeltDrive', FaultLatched='BeltAlarm'))
+    task = dict(name='MAST', program='Main', period_ms=10, priority=15, instances=[instance])
+    project = dict(controllers=[dict(id='Cabinet', target='Haiwell Happy', language='LD', tasks=[task])])
+    config = dict(cpu='AC10S0R', modules=[], scratch_bits=[f'M{i}' for i in range(100, 110)],
+                  addresses=dict(OperatingMode='V0', RestartImage='V1', BeltManual='X0', BeltAuto='X1',
+                                 BeltReset='X2', BeltLocal='X3', BeltRemote='X4', BeltEnable='M1',
+                                 BeltTrip='X5', BeltDrive='Y0', BeltAlarm='M2'))
+    return json.dumps(dict(project=project, config=config))
+
+
+def test_installed_reviewed_haiwell_zip_pair(tmp_path, seeds):
+    # The validator is public runtime; the operator's implementation registry is not.
+    (seeds / 'plc-mechanisms' / 'implementation-registry.json').write_text('private test sentinel')
+    installed = tmp_path / 'installed'
+    for name, (old, version) in VERSIONS.items():
+        item = hub_bundles.package(name)
+        assert item['version'] == version
+        known = {'current': old, 'versions': {old: 'published'}}
+        assert hub_bundles.state_of(version, known)['state'] == 'update'
+        folder = installed / name
+        with ZipFile(io.BytesIO(item['blob'])) as archive:
+            names = set(archive.namelist())
+            assert not any('registry' in path for path in names)
+            if name == 'plc-kit':
+                assert not names.intersection(RUNTIME)
+                assert {path for path in names if path.startswith('_contract_runtime/')} == {
+                    '_contract_runtime/executable_contracts.py',
+                    '_contract_runtime/executable-contracts.schema.json',
+                }
+            archive.extractall(folder)
+        request = dict(jsonrpc='2.0', id=1, method='initialize', params={'protocolVersion': '2025-06-18'})
+        meta, _ = hub.parse_skill_md((folder / 'TOOL.md').read_text(encoding='utf-8'))
+        _, *args = shlex.split(hub.tool_spec(meta)['run'])
+        proc = subprocess.run([sys.executable, '-E', *args], cwd=folder, timeout=15,
+                              input=json.dumps(request) + '\n', text=True, capture_output=True)
+        assert proc.returncode == 0, proc.stderr
+        info = json.loads(proc.stdout)['result']['serverInfo']
+        assert (info['name'], info['version']) == (name, version)
+
+    payload = _clear_untimed_payload()
+
+    def render(*args):
+        proc = subprocess.run([sys.executable, '-I', '-c', _RENDER, *args], cwd=installed,
+                              text=True, input=payload, capture_output=True, timeout=15)
+        assert proc.returncode == 0, proc.stderr
+
+    render()
+    (installed / 'haiwell-happy' / 'gpc.py').unlink()
+    render('missing')
+
+
+_LOADER = """
+from pathlib import Path
+import sys
+
+root = Path.cwd()
+sys.path.insert(0, str(root / 'plc-kit'))
+import plccontractgen as gen
+name = '_sysai_contractgen_executable_contracts'
+if sys.argv[1] == 'corrupt':
+    try:
+        gen._validator()
+    except gen.DraftError as exc:
+        assert 'Executable contract validator is unavailable' in str(exc)
+        assert name not in sys.modules
+    else:
+        raise AssertionError('Corrupt source validator was masked by packaged fallback')
+else:
+    assert gen._validator()() == sys.argv[1]
+"""
+
+
+def test_validator_uses_source_first_and_never_masks_a_corrupt_candidate(tmp_path):
+    local = tmp_path / 'plc-kit'
+    packaged = local / '_contract_runtime'
+    packaged.mkdir(parents=True)
+    shutil.copyfile(hub_bundles.ROOT / 'plc-kit' / 'plccontractgen.py', local / 'plccontractgen.py')
+    filename = 'executable_contracts.py'
+    (packaged / filename).write_text('def validate_contract(): return "packaged"\n')
+    source = tmp_path / 'plc-mechanisms' / filename
+    source.parent.mkdir()
+
+    def load(expected):
+        proc = subprocess.run([sys.executable, '-I', '-B', '-c', _LOADER, expected], cwd=tmp_path,
+                              text=True, capture_output=True, timeout=10)
+        assert proc.returncode == 0, proc.stderr
+
+    load('packaged')
+    source.write_text('def validate_contract(): return "source"\n')
+    load('source')
+    source.write_text('def invalid syntax\n')
+    load('corrupt')
+    source.write_text('def validate_contract(): return "source"\nraise RuntimeError("bad runtime")\n')
+    load('corrupt')

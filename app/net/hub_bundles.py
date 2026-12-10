@@ -62,6 +62,17 @@ _PLC_LIBRARY_RUNTIME = ("deep_evidence.py", "deep-evidence.schema.json", "family
 _EXECUTABLE_CONTRACT_RUNTIME = ("executable_contracts.py", "executable-contracts.schema.json")
 # Reviewed ME LD needs both the adapter and the native typed LD source codec.
 _REVIEWED_ME_LD_RUNTIME = {"plcreviewedmeld.py", "meldtyped.py"}
+_REVIEWED_HH_ADAPTER = {"plcreviewedhaiwell.py", "plccontractgen.py"}
+_REVIEWED_HH_RUNTIME = {
+    "gpcprog.py", "gpchw.py", "gpcops.py", "gpc.py", "gpcaddress.py",
+    "templates/empty_ac10s0r.gpc", "templates/cpu_s1.json",
+}
+
+
+def _require_reviewed_hh(present, required):
+    missing = required.difference(present)
+    if missing:
+        raise hub.HubError("Неполный пакет Haiwell Happy LD: " + ", ".join(sorted(missing)))
 
 
 def _mechanism_files(root: Path, names: tuple[str, ...]) -> dict:
@@ -120,6 +131,16 @@ def package(name: str):
     meta, checks = hub.check(files)
     if meta.get("name") != name or checks["errors"] or not hub.VERSION_RE.fullmatch(str(meta.get("version") or "")):
         raise hub.HubError("Некорректный встроенный пакет")
+    version = hub.vkey(meta["version"])
+    if name == "plc-kit" and ("plcreviewedhaiwell.py" in files or version >= (2, 23, 0)):
+        _require_reviewed_hh(files, _REVIEWED_HH_ADAPTER)
+        # Validate the sibling seed, but keep the two ZIPs independently installable.
+        sibling = ROOT / "haiwell-happy"
+        if sibling.is_symlink():
+            raise hub.HubError("Ссылки в пакете не допускаются")
+        _mechanism_files(sibling, tuple(sorted(_REVIEWED_HH_RUNTIME)))
+    if name == "haiwell-happy" and version >= (1, 12, 0):
+        _require_reviewed_hh(files, _REVIEWED_HH_RUNTIME)
     blob = hub.build_zip(files)
     # Apply exactly the same archive limits as a manual Hub upload.
     hub.read_zip(blob)
