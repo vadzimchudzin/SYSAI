@@ -79,9 +79,16 @@ function clarifyArgs(request) {
       || (k.startsWith('signal-mechanism:') && /^(?:mechanism:[a-f0-9]{24}|not_mechanism)$/.test(v))
       || (k.startsWith('signal-channel:') && /^(?:[XY][0-9]{1,4}|(?:DI|DQ|Module_[1-9][0-9]{0,3})\.[IQ][0-9]{1,4})$/.test(v))
       || (k.startsWith('signal-role:') && /^[a-z_]{1,32}$/.test(v)))));
+  const behaviorQuestion = typeof k === 'string' && k.startsWith('behavior-');
+  const behaviorKind = behaviorQuestion && /^behavior-(contract|dependencies|(?:role|dependency):[a-z][a-z0-9_]{0,63}):mechanism:[a-f0-9]{24}$/.exec(k)?.[1];
+  const behaviorChoice = behaviorKind && (v === null || (typeof v === 'string' && (
+    (behaviorKind === 'contract' && /^[a-z][a-z0-9-]{0,63}:[a-z][a-z0-9-]{0,63}:[1-9][0-9]{0,8}$/.test(v))
+    || (behaviorKind === 'dependencies' && v === 'none')
+    || (behaviorKind.startsWith('role:') && /^signal:[a-f0-9]{24}$/.test(v))
+    || (behaviorKind.startsWith('dependency:') && /^mechanism:[a-f0-9]{24}$/.test(v)))));
   const clarification = n === 2 && own(answers, 'answer') && typeof answers.question === 'string'
     && answers.question.length > 0 && answers.question.length <= 4096
-    && (ownershipQuestion ? ownershipChoice : (answers.question.startsWith('cpu-binding:') && typeof answers.answer === 'string'
+    && (behaviorQuestion ? behaviorChoice : ownershipQuestion ? ownershipChoice : (answers.question.startsWith('cpu-binding:') && typeof answers.answer === 'string'
       && /^[A-Z0-9][A-Z0-9_.-]{0,63}$/i.test(answers.answer)) || Number.isSafeInteger(answers.answer) || (Array.isArray(answers.answer) && answers.answer.length <= 64
       && answers.answer.every((a) => typeof a === 'string' && a.length > 0 && a.length <= 128)));
   if (!language && !ide && !ownership && !clarification) throw Error('Выберите язык, среду разработки, шкаф и линию или ответ из карточки ПЛК.');

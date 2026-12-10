@@ -104,7 +104,7 @@ async function installed(t) {
   const a = await setup(t);
   const executable = execFileSync(python, ['-c', 'import pypdfium2,sys; print(sys.executable)'], { encoding: 'utf8' }).trim();
   await fs.mkdir(path.join(a.home, 'tools'), { recursive: true });
-  for (const kit of ['plc-kit', 'drawing-kit']) {
+  for (const kit of ['plc-kit', 'drawing-kit', 'plc-mechanisms'].filter((name) => existsSync(path.join(kitPath, name)))) {
     await fs.cp(path.join(kitPath, kit), path.join(a.home, 'tools', kit), { recursive: true, dereference: true });
   }
   await fs.writeFile(path.join(a.home, 'state.json'), JSON.stringify({ tools: { 'drawing-kit': { python: executable } } }));
@@ -710,5 +710,97 @@ test('source-bound signal choices use actual IPC and render separately on repeat
   await page.getByTitle('Обновить', { exact: true }).click();
   await page.locator('.pj-intake[data-status="stale"]').waitFor();
   assert.equal(await page.locator('[data-review]').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('behavior review starts from document evidence without an automatic variant', {
+  skip: (!backend || !existsSync(path.join(kitPath, 'plc-kit', 'plcbehavior.py')) || !browserModule) && 'Requires joined behavior seed and local Chromium',
+}, async (t) => {
+  const a = await installed(t);
+  const { page, sent, uploads, errors } = await renderer(t, a);
+  const name = 'Mechanism behavior';
+  const lines = [100, 132, 152, 172, 192].map((y) => [100, y, 400, y]).concat([100, 153, 212, 400].map((x) => [x, 100, x, 192]));
+  const file = path.join(a.tmp, 'Behavior evidence.pdf');
+  const sheets = ['A1', 'A2'].map((ref, i) => [[111, 94, i === 0 ? 'A3' : 'A2.1'],
+    [108, 119, 'Pin'], [163, 119, 'Wire'], [224, 119, 'Comment'],
+    [115, 148, 'I0'], [160, 148, '2-1X0'], [225, 148, `Bucket elevator local stop \\(pos. ${101 + i}\\)`],
+    [115, 168, 'I1'], [160, 168, '2-1X1'], [225, 168, 'Control system power'],
+    [560, 200, ref], [565, 217, i === 0 ? 'TM241CE40T' : 'T60S0T'],
+    [550, 80, 'Electrical equipment installation wiring diagram'], [900, 790, i === 0 ? 'CABINET 1 LINE 10' : 'CABINET 2 LINE 20']]);
+  await fs.writeFile(file, pdf(sheets, lines));
+  await newPlc(page, name);
+  uploads.push([file]);
+  await page.getByTitle('Добавить файлы в материалы').click();
+  await page.getByText('Behavior evidence.pdf', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Начать', exact: true }).click();
+  await page.locator('.pj-intake[data-status="needs_clarification"]').waitFor();
+  const read = async () => (await a.info(name)).intake;
+  let initial = await read();
+  assert.equal(initial.units.length, 2);
+  for (const position of ['101', '102']) {
+    const { signals, questions, mechanisms } = initial.mechanism_ownership;
+    const signal = signals.find((item) => item.position_literals.includes(position));
+    const unit = initial.units.find((item) => item.controller === (position === '101' ? 'TM241CE40T' : 'T60S0T')).id;
+    const unitQuestion = questions.find((item) => item.key === `signal-unit:${signal.id}`);
+    await a.clarify(name, { unit: unitQuestion.unit, snapshot: initial.snapshot, answers: { question: unitQuestion.key, answer: unit } });
+    initial = await read();
+    const link = initial.mechanism_ownership.questions.find((item) => item.key === `signal-mechanism:${signal.id}`);
+    if (link) {
+      const mechanism = mechanisms.find((item) => item.position === position);
+      assert.ok(link.choices.some((choice) => choice.id === mechanism.id));
+      await a.clarify(name, { unit: link.unit, snapshot: initial.snapshot, answers: { question: link.key, answer: mechanism.id } });
+      initial = await read();
+    }
+  }
+  await page.getByTitle('К списку проектов').click();
+  await page.getByText(name, { exact: true }).click();
+  const graph = initial.mechanism_ownership;
+  const q = graph.behaviors.questions.find((item) => item.key.startsWith('behavior-contract:') && item.choices.length > 1);
+  assert.ok(q, JSON.stringify(graph));
+  const card = page.locator(`[data-unit="${q.unit}"]`);
+  const review = card.locator(`[data-review="${q.key}"]`);
+  await card.getByText(/^Уточнить поведение · /).click();
+  assert.equal(await review.locator('select').inputValue(), '');
+  const button = review.getByRole('button', { name: 'Подтвердить выбор' });
+  assert.ok(await button.isDisabled());
+  await review.locator('select').selectOption(q.choices[0].id);
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.dismiss()), button.click()]);
+  assert.equal(sent.filter((method) => method === 'projects:intake-clarify').length, 0);
+  assert.equal((await read()).snapshot, initial.snapshot);
+  const alternate = graph.behaviors.questions.find((item) => item.key.startsWith('behavior-contract:') && item.unit !== q.unit);
+  assert.ok(alternate);
+  const answer = q.choices[0].id;
+  assert.throws(() => a.clarify(name, { unit: q.unit, snapshot: initial.snapshot,
+    answers: { question: q.key, answer: ['not-a-contract'] } }), /ответ из карточки/);
+  await assert.rejects(a.clarify(name, { unit: alternate.unit, snapshot: initial.snapshot,
+    answers: { question: q.key, answer } }));
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.accept()), button.click()]);
+  await button.waitFor({ state: 'detached' });
+  let current = await read();
+  assert.ok(current.mechanism_ownership.behaviors.reviews.some((item) => item.key === q.key && item.answer === answer));
+  assert.deepEqual(current.mechanism_ownership.behaviors.questions.find((item) => item.key === alternate.key), alternate);
+  const blocked = current.mechanism_ownership.behaviors.questions.find((item) => item.unit === q.unit && !item.choices.length);
+  assert.ok(blocked);
+  await card.getByText(/^Уточнить поведение · /).click();
+  const blockedItem = card.locator(`[data-review="${blocked.key}"]`);
+  await blockedItem.getByText('Разрешить выбором нельзя: уточните документы и повторите разбор.').waitFor();
+  assert.equal(await blockedItem.locator('select, button').count(), 0);
+  await page.getByTitle('К списку проектов').click();
+  await page.getByText(name, { exact: true }).click();
+  await card.getByText(/^Подтверждения поведения · /).click();
+  assert.equal(await review.locator('select').inputValue(), answer);
+  const otherAnswer = q.choices[1].id;
+  await review.locator('select').selectOption(otherAnswer);
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.accept()), review.getByRole('button', { name: 'Изменить подтверждение' }).click()]);
+  await review.waitFor({ state: 'detached' });
+  current = await read();
+  assert.ok(current.mechanism_ownership.behaviors.reviews.some((item) => item.key === q.key && item.answer === otherAnswer));
+  await card.getByText(/^Подтверждения поведения · /).click();
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.accept()), review.getByRole('button', { name: 'Снять подтверждение' }).click()]);
+  await review.waitFor({ state: 'detached' });
+  const reopened = await read();
+  assert.ok(reopened.mechanism_ownership.behaviors.questions.some((item) => item.key === q.key));
+  await assert.rejects(a.clarify(name, { unit: q.unit, snapshot: initial.snapshot,
+    answers: { question: q.key, answer } }), /устарел/);
   assert.deepEqual(errors, []);
 });

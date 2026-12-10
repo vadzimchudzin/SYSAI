@@ -31,7 +31,9 @@ export function mechanismOwnership(view) {
   const signals = new Map(graph.signals.map((s) => [s.id, s]));
   const mechanisms = new Map(graph.mechanisms.map((m) => [m.id, m]));
   const units = new Map((view.units || []).map((u) => [u.id, u]));
-  const questionKeys = new Set((graph.questions || []).map((q) => q.key));
+  const behavior = graph.behaviors;
+  const behaviorRows = new Map((behavior?.rows || []).map((row) => [row.source_mechanism_id, row]));
+  const questionKeys = new Set([...(graph.questions || []), ...(behavior?.questions || [])].map((q) => q.key));
   const isQuestion = (q) => questionKeys.has(q.key);
   const signalItem = (s) => h('div', {}, h('span', { text: signalLabel(s) }), h('p', { class: 'sub', text: join(
     s.unit_basis === 'engineer_confirmation' ? 'PLC подтверждён инженером' : s.unit_basis === 'printed_owner' ? 'PLC указан в таблице схемы' : 'PLC не подтверждён',
@@ -44,6 +46,29 @@ export function mechanismOwnership(view) {
     [s.mechanism_basis, s.role_basis].includes('engineer_confirmation') ? 'связь или назначение подтверждены инженером' : '') }), sources(s));
   const mechanismItem = (m) => h('div', {}, h('b', { text: mechanismLabel(m) }), sources(m),
     group('Связанные сигналы', (m.signal_ids || []).map((id) => signals.get(id)).filter(Boolean), signalItem));
+  const behaviorItem = (row) => {
+    const mechanism = mechanisms.get(row.source_mechanism_id);
+    const contract = row.selection?.contract;
+    return h('div', {}, mechanism ? h('b', { text: mechanismLabel(mechanism) }) : null,
+      h('p', { text: contract
+        ? `Выбор инженера: ${join(contract.family, contract.variant, `ревизия ${contract.revision}`)}`
+        : 'Поведение не подтверждено.' }),
+      h('p', { class: 'sub', text: 'Подтверждение выбора не означает готовность программы или оборудования.' }),
+      row.issues?.length ? h('ul', {}, row.issues.map((issue) => h('li', { text: issue }))) : null,
+      row.bindings?.length ? group('Назначения сигналов', row.bindings, (binding) => {
+        const signal = signals.get(binding.signal);
+        return h('p', { text: join(roles[binding.role] || binding.role, signal && signalLabel(signal), binding.channel) });
+      }) : null,
+      row.dependencies?.status === 'none_declared'
+        ? h('p', { class: 'sub', text: 'Инженер подтвердил отсутствие зависимостей для этого PLC.' }) : null,
+      row.dependencies?.edges?.length ? group('Подтверждённые зависимости', row.dependencies.edges, (edge) => {
+        const target = mechanisms.get(edge.target);
+        return h('div', {}, h('p', { text: join(edge.relationship, target && mechanismLabel(target)) }),
+          h('p', { class: 'sub', text: 'Цель указана инженером; связь требует проверки по документации.' }),
+          target ? sources(target) : null);
+      }) : null,
+      sources(row));
+  };
   const choiceLabel = (c) => {
     const u = units.get(c.id);
     if (u) return join(u.id, u.controller_ref, u.cabinet_id);
@@ -61,7 +86,9 @@ export function mechanismOwnership(view) {
     if (!q.choices?.length) {
       item.append(h('p', { class: 'sub', text: q.key.startsWith('signal-channel:')
         ? 'Нет подтверждаемого адреса IDE: уточните адрес контакта в исходных документах и повторите разбор.'
-        : 'Разрешить выбором нельзя: уточните документы и повторите разбор.' }));
+        : q.key.startsWith('behavior-dependency-conflict:')
+          ? 'Исправьте или снимите подтверждение одной из зависимостей в этом PLC.'
+          : 'Разрешить выбором нельзя: уточните документы и повторите разбор.' }));
       return item;
     }
     const set = (answer, label) => choose({ question: q.key, answer }, join(subject, label));
@@ -69,12 +96,19 @@ export function mechanismOwnership(view) {
       h('option', { value: '', text: 'Выберите вариант' }), q.choices.map((c) => h('option', { value: c.id, text: choiceLabel(c) })));
     choices.value = q.answer || '';
     const save = h('button', { class: 'btn sm primary', type: 'button', disabled: true,
-      text: q.answer ? 'Изменить подтверждение' : 'Подтвердить связь',
+      text: q.answer ? 'Изменить подтверждение' : q.kind === 'mechanism_behavior' ? 'Подтвердить выбор' : 'Подтвердить связь',
       onclick: () => set(choices.value, choices.selectedOptions[0].textContent) });
-    choices.addEventListener('change', () => { save.disabled = disabled || !choices.value || choices.value === q.answer; });
+    const evidence = h('div', {});
+    const update = () => {
+      save.disabled = disabled || !choices.value || choices.value === q.answer;
+      const candidate = q.choices.find((c) => c.id === choices.value);
+      evidence.replaceChildren(...(candidate?.sources?.length ? [sources(candidate)] : []));
+    };
+    choices.addEventListener('change', update);
+    update();
     item.append(q.answer ? h('p', { class: 'sub', text: `Подтверждено инженером: ${choiceLabel(q.choices.find((c) => c.id === q.answer) || { id: q.answer, label: q.answer })}` }) : null,
       h('div', { class: 'pj-intake-controls' }, choices, save, q.answer ? h('button', { class: 'btn sm', type: 'button', disabled,
-        text: 'Снять подтверждение', onclick: () => set(null, 'снять подтверждение') }) : null));
+        text: 'Снять подтверждение', onclick: () => set(null, 'снять подтверждение') }) : null), evidence);
     return item;
   }
   return {
@@ -88,7 +122,10 @@ export function mechanismOwnership(view) {
       return h('div', { class: 'pj-intake-details pj-mechanism-ownership' },
         group('Механизмы этого PLC', ownedMechanisms, mechanismItem), group('Сигналы этого PLC', ownedSignals, signalItem),
         group('Неуточнённые связи', open, (q) => review(q, choose, disabled)),
-        group('Подтверждённые связи', saved, (q) => review(q, choose, disabled)));
+        group('Подтверждённые связи', saved, (q) => review(q, choose, disabled)),
+        behavior ? group('Поведение механизмов', ownedMechanisms.map((m) => behaviorRows.get(m.id)).filter(Boolean), behaviorItem) : null,
+        behavior ? group('Уточнить поведение', (behavior.questions || []).filter(onCard), (q) => review(q, choose, disabled)) : null,
+        behavior ? group('Подтверждения поведения', (behavior.reviews || []).filter(onCard), (q) => review(q, choose, disabled)) : null);
     },
     unresolved() {
       return h('div', { class: 'pj-intake-details pj-mechanism-ownership' },
