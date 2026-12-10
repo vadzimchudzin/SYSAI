@@ -68,6 +68,44 @@ def _expiry_case(block, *, auto=False):
     ]
 
 
+_TRACES.extend([
+    pytest.param(10, _start(99) + [
+        _row(auto=True, duration_ms=9),  # Auto asserted while manual owns the drive.
+        _row(mode='auto', auto=True, duration_ms=1),
+        _row(mode='auto', auto=True, duration_ms=100),
+        _row(mode='auto', manual=True),  # Inactive manual edge cannot start.
+        _row(mode='auto', auto=True, manual=True, duration_ms=100),
+        _row(True, mode='auto', auto=True, manual=True, duration_ms=10),
+        _row(manual=True, duration_ms=100),  # Manual is held through selection.
+        _row(manual=True, duration_ms=100),
+        _row(),
+        _row(manual=True, duration_ms=100),
+        _row(True, duration_ms=10),
+    ], id='inactive-mode-start-held-across-selection-in-both-directions'),
+    pytest.param(10, _start(99) + [
+        _row(True, manual=True, duration_ms=10),
+        _row(mode='off', manual=True),
+        _row(mode='off', manual=True, duration_ms=100),
+        _row(manual=True, duration_ms=100),
+        _row(manual=True, duration_ms=100),
+        _row(),
+        _row(manual=True, duration_ms=100),
+        _row(True, duration_ms=10),
+    ], id='off-mode-drops-running-and-does-not-queue-held-start'),
+    pytest.param(10, _start(99) + [
+        _row(manual=True, duration_ms=9),
+        _row(manual=True, fault=True, alarm=True, duration_ms=1),
+        _row(manual=True, reset=True),  # Clears latch but cannot start.
+        _row(reset=True),
+        _row(manual=True, reset=True, duration_ms=100),
+        _row(manual=True, duration_ms=100),  # Reset release is not a start edge.
+        _row(manual=True, duration_ms=100),
+        _row(),
+        _row(manual=True, duration_ms=100),
+        _row(True, duration_ms=10),
+    ], id='held-reset-blocks-new-edges-after-successful-fault-clear'),
+])
+
 _TRACES.extend(pytest.param(10, _expiry_case(block, auto=auto), id=name)
                for name, block, auto in [
                    ('stop-wins-at-expiry', {'stop': True}, False),
@@ -354,8 +392,17 @@ def test_private_decoded_invalid_elapsed_cancels_and_requires_fresh_start(elapse
     _replay_decoded(*_offline_fixture(10), [(i == 0, row) for i, row in enumerate(rows)])
 
 
-def test_private_decoded_sm2_at_expiry_drops_countdown_and_requires_rearm():
-    _replay_decoded(*_offline_fixture(10), _SM2_REARM)
+@pytest.mark.parametrize('dirty_remaining', [0x8000, SIGNED_MAX], ids=['negative', 'positive'])
+def test_private_decoded_sm2_at_expiry_drops_countdown_and_requires_rearm(dirty_remaining):
+    project, config, timing, inst = _offline_fixture(10)
+    networks = _render_offline(project, config, timing)
+    memory = _dirty_memory([inst], config, timing)
+    remaining = timing['instances']['Belt']['remaining_ms_word']
+    memory[remaining] = dirty_remaining
+    for sm2, (scan, expect) in _SM2_REARM:
+        _scan_decoded(networks, config, timing, memory, sm2, [(inst, scan, expect)])
+        if sm2 or scan['restart'] != 'none':
+            assert memory[remaining] == 0
 
 
 def test_private_renderer_rejects_preset_one_past_signed_max():
@@ -378,7 +425,17 @@ def test_decoded_instances_do_not_share_countdowns_or_drive_authority(reverse, f
     instances = [feed, belt] if reverse else [belt, feed]
     project['controllers'][0]['tasks'][0]['instances'] = instances
     networks = _render_offline(project, config, timing)
-    memory = _dirty_memory(instances, config, timing)
+    elapsed = timing['elapsed_ms_input']
+
+    class CountElapsedReads(dict):
+        reads = 0
+
+        def __getitem__(self, address):
+            if address == elapsed:
+                self.reads += 1
+            return super().__getitem__(address)
+
+    memory = CountElapsedReads(_dirty_memory(instances, config, timing))
     zero = feed_delay == 0
     # Belt accepts a scan before Feed. Elapsed 3+4+3 starts Belt; elapsed
     # 4+3 starts Feed. An invalid duration cancels timed instances only.
@@ -397,6 +454,7 @@ def test_decoded_instances_do_not_share_countdowns_or_drive_authority(reverse, f
         fscan = _scan(manual=fstart, restart=restart, duration_ms=dt, stop=fstop)
         _scan_decoded(networks, config, timing, memory, i == 0,
                       [(belt, bscan, (bdrive, False)), (feed, fscan, (fdrive, False))])
+        assert memory.reads == i + 1, 'Each logical image should take exactly one shared elapsed snapshot'
 
 
 def test_invalid_elapsed_requires_valid_ready_scan_before_accepting_edge():
