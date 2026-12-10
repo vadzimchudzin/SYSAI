@@ -18,6 +18,10 @@ python -m pytest -q \
  tests/test_plc_choice_reaches_generator.py tests/test_plc_folders_reach_project.py \
  tests/test_hub_seed_plc_choice_style.py tests/test_hub_seed_plc_gen.py \
  tests/test_plc_contract_native.py \
+ tests/test_me_tm3_analog_prerequisites.py tests/test_plc_reviewed_me_io.py \
+ tests/test_plc_reviewed_build_preflight.py \
+ tests/test_plc_reviewed_io_native_independent.py \
+ tests/test_hub_reviewed_me_io_package.py \
  tests/test_plc_source_behavior.py tests/test_plc_reviewed_generation.py \
  tests/test_plc_reviewed_me_ld.py tests/test_plc_reviewed_renderer_route.py \
  tests/test_plc_reviewed_destination.py \
