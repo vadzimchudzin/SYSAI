@@ -32,6 +32,7 @@ import re
 
 import plcchan
 import plcownership
+import plcbehavior
 
 LINKS = ('opcua', 'modbus_tcp', 'modbus_rtu')
 ID = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,39}$')
@@ -228,6 +229,11 @@ def require_source_ownership(project_dir, unit, spec):
     binding, mechanisms, signals = context
     if spec.get('source_ownership') != binding:
         raise SpecError('спецификация не соответствует текущей ревизии принадлежности механизмов этого PLC')
+    selected = [m['behavior']['selection'] for m in mechanisms if m.get('behavior', {}).get('selection')]
+    try:
+        plcbehavior.validate_selections(selected)
+    except ValueError as exc:
+        raise SpecError(str(exc)) from exc
     _require_source_rows(spec, mechanisms, signals)
 
 
@@ -275,6 +281,12 @@ def _require_source_rows(spec, mechanisms, signals):
         if declaration or 'source_behavior' in row:
             if not declaration or row.get('source_behavior') != declaration:
                 raise SpecError(f'{row.get("id")}: source_behavior не соответствует подтверждённому выбору')
+        for binding in (declaration or {}).get('bindings', []):
+            side = 'in' if binding['direction'] == 'input' else 'out'
+            claimed = row.get('source_signals', {})
+            claims = claimed.get(side, {}) if isinstance(claimed, dict) else {}
+            if not isinstance(claims, dict) or claims.get(binding['role']) != binding['signal']:
+                raise SpecError(f'{row.get("id")}: роль не соответствует подтверждённой привязке поведения')
         used_mechanisms.add(mid)
         maps = row.get('source_signals') or {}
         if not isinstance(maps, dict) or set(maps) - {'in', 'out'}:

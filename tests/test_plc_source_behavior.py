@@ -35,7 +35,7 @@ def test_variants_are_candidates_only_and_printed_z_cannot_select_ordinary():
     assert all(not q['choices'] for q in selected['questions'] if q['key'].startswith('behavior-style:'))
 
 
-def test_intake_behavior_snapshot_reopen_revision_and_source_drift(tmp_path):
+def test_intake_behavior_snapshot_reopen_revision_and_source_drift(tmp_path, monkeypatch):
     src = _source(tmp_path, _mixed())
     digest = plcintake._digest(tmp_path, plcintake._manifest(tmp_path))
     f = digest['files'][0]
@@ -77,6 +77,22 @@ def test_intake_behavior_snapshot_reopen_revision_and_source_drift(tmp_path):
     spec['mechanisms'][0]['source_behavior'] = {**declaration, 'dependencies': []}
     with pytest.raises(plcspec.SpecError, match='source_behavior'):
         plcspec.require_source_ownership(tmp_path, a, spec)
+    spec['mechanisms'][0]['source_behavior'] = declaration
+    original_catalog = plcbehavior._catalog()
+
+    class ChangedCatalog:
+        def call(self, op, args):
+            result = original_catalog.call(op, args)
+            if op == 'detail':
+                result['contract']['title'] += ' changed at same revision'
+            return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(plcbehavior, '_catalog', ChangedCatalog)
+        with pytest.raises(plcspec.SpecError, match='контракта изменилась'):
+            plcspec.require_source_ownership(tmp_path, a, spec)
+        with pytest.raises(plcintake.IntakeError, match='контракт изменился'):
+            answer(ac2, q, 'noria:z:1')
     ac3 = answer(ac2, q, None)
     assert ac3['mechanism_ownership']['behaviors']['rows'][0]['selection'] is None
     ac4 = answer(ac3, q, 'noria:ordinary:1')
@@ -121,3 +137,40 @@ def test_declared_dependency_is_local_and_required_cannot_be_waved_away(monkeypa
     cycle = plcbehavior.project(ownership, units, {**contract_answers, first['key']: second['subject'],
                                                  second['key']: first['subject']}, prior)
     assert sum(q['key'].startswith('behavior-dependency-conflict:') for q in cycle['questions']) == 2
+
+
+def test_role_review_is_source_bound_and_does_not_infer_polarity(monkeypatch):
+    real = plcbehavior._catalog()
+
+    class Catalog:
+        def call(self, op, args):
+            result = real.call(op, args)
+            if op == 'detail':
+                result['contract']['roles'] = [
+                    {'id': 'local_stop', 'direction': 'input', 'plc_type': 'BOOL', 'required': True},
+                    {'id': 'run', 'direction': 'output', 'plc_type': 'BOOL', 'required': True},
+                ]
+            return result
+
+    monkeypatch.setattr(plcbehavior, '_catalog', Catalog)
+    f, units = _observed(variant='ordinary')
+    owned = plcownership.project([f], units, {})
+    prior = plcbehavior.project(owned, units, {})
+    q, = prior['questions']
+    answers = {q['key']: 'noria:ordinary:1'}
+    prior = plcbehavior.project(owned, units, answers)
+    mid = q['subject']
+    qs = {q['key']: q['choices'] for q in prior['questions']}
+    signal, = owned['signals']
+    stop_key = 'behavior-role:local_stop:' + mid
+    none_key = 'behavior-dependencies:' + mid
+    assert [c['id'] for c in qs[stop_key]] == [signal['id']]
+    assert qs['behavior-role:run:' + mid] == []
+    assert [c['id'] for c in qs[none_key]] == ['none']
+    stored = plcbehavior.project(owned, units, {**answers, stop_key: signal['id'], none_key: 'none'},
+                                {mid: prior['rows'][0]})
+    row, = stored['rows']
+    assert row['bindings'] == [{'role': 'local_stop', 'signal': signal['id'], 'channel': 'DI.I0',
+                                'direction': 'input', 'provenance': 'engineer_confirmation'}]
+    assert row['dependencies']['status'] == 'none_declared'
+    assert any('полярность' in issue for issue in row['issues']) and not row['generation_allowed']

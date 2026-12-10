@@ -611,6 +611,13 @@ def clarify(project_dir, unit, snapshot, answers):
         if changed_question.startswith('behavior-') and answers.get('answer') is not None:
             reviews = {q['key']: q['answer'] for q in state['mechanism_ownership']['behaviors']['reviews']}
             previous_reviews = {q['key']: q['answer'] for q in before['mechanism_ownership']['behaviors']['reviews']}
+            if changed_question.startswith('behavior-contract:'):
+                mid = changed_question.removeprefix('behavior-contract:')
+                actual = next((b['selection'] for b in state['mechanism_ownership']['behaviors']['rows']
+                               if b['source_mechanism_id'] == mid), None)
+                if not actual or not any(c['id'] == actual['choice'] and
+                                         c.get('contract_sha256') == actual['contract_sha256'] for c in q['choices']):
+                    raise IntakeError('контракт изменился; повторите разбор и выбор поведения')
             if reviews.get(changed_question) != answers['answer'] or (changed_question.startswith('behavior-role:') and any(
                 k != changed_question and k.startswith('behavior-role:') and reviews.get(k) != v
                 for k, v in previous_reviews.items()

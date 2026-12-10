@@ -12,6 +12,21 @@ def _catalog():
     return plcmechanisms._api()[1]
 
 
+def validate_selections(selections):
+    """Reject a persisted hash when the installed exact contract has drifted."""
+    if not selections:
+        return
+    catalog = _catalog()
+    checked = set()
+    for selection in selections:
+        checksum = selection['contract_sha256']
+        if checksum not in checked:
+            contract = catalog.call('detail', selection['contract']).get('contract')
+            if not contract or plcmechanisms._hash(contract) != checksum:
+                raise plcmechanisms.BindingError('Ревизия контракта изменилась; повторите разбор и выбор поведения')
+            checked.add(checksum)
+
+
 def project(ownership, units, answers, previous=None, *, picks=None):
     rows, questions, reviews = [], [], []
     groups = defaultdict(list)
@@ -53,7 +68,8 @@ def project(ownership, units, answers, previous=None, *, picks=None):
                 candidates[choice] = (pin, contract, plcmechanisms._hash(contract))
         q = {'key': key, 'kind': 'mechanism_behavior', 'unit': uid, 'subject': mid,
              'question': 'Подтвердите точное семейство, вариант и ревизию поведения',
-             'choices': [{'id': choice, 'label': choice} for choice in candidates]}
+             'choices': [{'id': choice, 'label': choice, 'contract_sha256': values[2]}
+                         for choice, values in candidates.items()]}
         picked = answers.get(key)
         selection = candidates.get(picked)
         if old and (old['basis'] != basis or (old.get('selection') and
@@ -99,7 +115,7 @@ def project(ownership, units, answers, previous=None, *, picks=None):
             if picked_signal:
                 signal = next(s for s in matches if s['id'] == picked_signal)
                 offered.add(picked_signal)
-                row['bindings'].append({'role': role['id'], 'signal': picked_signal, 'channel': signal['ide_channel'],
+                row['bindings'].append({'role': role['id'], 'signal': picked_signal, 'channel': signal['ide_channel'], 'direction': role['direction'],
                                         'provenance': 'engineer_confirmation'})
                 row['issues'].append('Подтвердите электрическую полярность: ' + role['id'])
             else:
