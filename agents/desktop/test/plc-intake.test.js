@@ -819,3 +819,73 @@ test('behavior review starts from document evidence without an automatic variant
     answers: { question: q.key, answer } }), /устарел/);
   assert.deepEqual(errors, []);
 });
+
+test('trusted style review survives reopening and retracts on its own PLC card', {
+  skip: (!browserModule || !existsSync(path.resolve(kitPath, '../../tests/test_plc_implementation_plan.py'))
+    || !existsSync(path.join(kitPath, 'plc-kit', 'plcbehavior_evidence.py'))) && 'Requires joined managed catalog seed and local Chromium',
+}, async (t) => {
+  const a = await installed(t);
+  const name = 'Trusted synthetic style';
+  const project = await a.projects.create(name, 'plc');
+  await material(a, name, 'mixed.pdf', pdf(mixed));
+  const fixture = JSON.parse(execFileSync(python, [path.join(__dirname, 'fixtures/plc-behavior.py'),
+    path.resolve(kitPath, '../../tests'), project.path, a.tmp], { encoding: 'utf8' }));
+  for (const [key, value] of Object.entries(fixture.environment)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+  const { page, errors } = await renderer(t, a);
+  const read = async () => (await a.info(name)).intake;
+  const first = await read();
+  const other = first.units.find((item) => item.id !== fixture.unit);
+  assert.ok(other);
+  await page.getByText(name, { exact: true }).click();
+  const card = page.locator(`[data-unit="${fixture.unit}"]`);
+  const otherCard = page.locator(`[data-unit="${other.id}"]`);
+  const open = (label, target = card) => target.getByText(new RegExp(`^${label} · `)).click();
+  const find = (view, prefix) => view.mechanism_ownership.behaviors.questions.find((item) => item.unit === fixture.unit && item.key.startsWith(prefix));
+  const answer = async (question, value) => {
+    assert.ok(question?.choices.some((choice) => choice.id === value), JSON.stringify(question));
+    await open('Уточнить поведение');
+    const item = card.locator(`[data-review="${question.key}"]`);
+    assert.equal(await item.locator('select').inputValue(), '');
+    await item.locator('select').selectOption(value);
+    await Promise.all([page.waitForEvent('dialog').then((d) => d.accept()), item.getByRole('button', { name: 'Подтвердить выбор' }).click()]);
+    await item.waitFor({ state: 'detached' });
+    await readyAfterWrite(page);
+    return read();
+  };
+  const contract = find(first, 'behavior-contract:');
+  let view = await answer(contract, contract.choices[0].id);
+  const style = find(view, 'behavior-style:');
+  assert.ok(style, JSON.stringify({ status: view.status, graph: view.mechanism_ownership.behaviors, ui: await card.innerText() }));
+  assert.equal(style.choices.length, 1);
+  view = await answer(style, style.choices[0].id);
+  const role = find(view, 'behavior-role:');
+  const roleId = role.key.split(':')[1];
+  view = await answer(role, fixture.signals[roleId]);
+  const row = view.mechanism_ownership.behaviors.rows.find((item) => item.source_mechanism_id === fixture.mechanism);
+  assert.equal(row.style.record.revision, 3);
+  assert.equal(row.bindings.find((binding) => binding.role === roleId).signal, fixture.signals[roleId]);
+  assert.equal(row.generation_allowed, false);
+  await page.getByTitle('К списку проектов').click();
+  await page.getByText(name, { exact: true }).click();
+  await open('Поведение механизмов');
+  await card.getByText('Стиль подтверждён инженером: noria · ordinary-style · ревизия 3').waitFor();
+  await open('Назначения сигналов');
+  await card.getByText(new RegExp(roleId)).waitFor();
+  await open('Подтверждения поведения', otherCard);
+  assert.equal(await otherCard.locator(`[data-review="${style.key}"]`).count(), 0);
+  await open('Подтверждения поведения');
+  const saved = card.locator(`[data-review="${style.key}"]`);
+  assert.equal(await saved.locator('select').inputValue(), style.choices[0].id);
+  assert.ok(await saved.getByRole('button', { name: 'Изменить подтверждение' }).isDisabled());
+  await Promise.all([page.waitForEvent('dialog').then((d) => d.accept()), saved.getByRole('button', { name: 'Снять подтверждение' }).click()]);
+  await saved.waitFor({ state: 'detached' });
+  await readyAfterWrite(page);
+  const cleared = await read();
+  assert.ok(find(cleared, 'behavior-style:'));
+  assert.deepEqual(cleared.units.find((item) => item.id === other.id), other);
+  assert.deepEqual(errors, []);
+});
