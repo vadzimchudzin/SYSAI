@@ -201,6 +201,8 @@ def test_running_cycle_combines_route_and_stop_semantics():
 def test_unknown_interlock_does_not_disappear():
     spec = _spec()
     spec['mechanisms'][0]['interlocks'] = {'unknown': []}
+    assert any('invalid interlock unknown' in note for note in plcgen.render(spec)['report']['notes'])
+    spec['source_ownership'] = {'unit': 'u1'}
     with pytest.raises(plcgen.GenError, match=r'N1: invalid interlock unknown'):
         plcgen.render(spec)
 
@@ -211,3 +213,12 @@ def test_invalid_timer_does_not_fall_back_or_clamp(duration):
     spec['mechanisms'][0]['params']['speed_timeout_s'] = duration
     with pytest.raises(plcgen.GenError, match='Invalid timer duration'):
         plcgen.render(spec)
+
+
+@pytest.mark.parametrize(('source', 'message'), [('opk', 'unknown or unbound role opk'),
+                                                  ('@on', 'expected out')])
+def test_donor_pin_mapping_rejects_unknown_role_or_wrong_direction(source, message):
+    spec = _spec()
+    spec['types']['fan'].update(fb='Fan_class', pins={'AZ': source})
+    with pytest.raises(plcgen.GenError, match=message):
+        plcgen.render(spec, own_fbs={'fan_class': {'az': 'in'}})

@@ -192,10 +192,10 @@ def _model(data: dict) -> dict:
         for item in t.get('optional') or []:
             r, typ = role_of(item)
             roles.setdefault(r, ('', typ))
-        kinds[name] = {'roles': roles, 'fb': str(t.get('fb') or ''), 'pins': t.get('pins') if isinstance(t.get('pins'), dict) else {},
+        kinds[name] = {'roles': roles, 'optional': {role_of(x)[0] for x in t.get('optional', [])}, 'fb': str(t.get('fb') or ''), 'pins': t.get('pins') if isinstance(t.get('pins'), dict) else {},
                        'faults': [str(x) for x in t.get('faults') or []], 'pulse': [str(x) for x in t.get('pulse') or []],
                        'run': str(t.get('run') or ''), 'title': str(t.get('title') or name)}
-    mechs, ids = [], set()
+    mechs, ids, notes = [], set(), []
     for m in data.get('mechanisms') or []:
         kind = kinds[m['type']]
         sig = []
@@ -209,10 +209,15 @@ def _model(data: dict) -> dict:
         locks = m.get('interlocks') if isinstance(m.get('interlocks'), dict) else {}
         for protection in kind['faults'] + kind['pulse']:
             role = protection.lstrip('!')
-            if not any(x['role'] == role and x['dir'] == 'in' and x['type'] == 'BOOL' for x in sig):
+            if not any(x['role'] == role and x['dir'] == 'in' and x['type'] == 'BOOL' and x['channel'] for x in sig):
                 raise GenError(f"{m['id']}: protection {protection} requires a bound BOOL input")
         for rule, targets in locks.items():
-            if rule not in ('requires_running', 'stops') or not isinstance(targets, list):
+            if rule not in ('requires_running', 'stops'):
+                message = f"{m['id']}: invalid interlock {rule}; the generator does not implement it"
+                if 'source_ownership' in data:
+                    raise GenError(message)
+                notes.append(message)  # historical standalone drafts may use custom programs
+            elif not isinstance(targets, list):
                 raise GenError(f"{m['id']}: invalid interlock {rule}; expected a list of local mechanisms")
         mechs.append({'id': m['id'], 'type': m['type'], 'title': str(m.get('title') or m['id']), 'signals': sig, 'run': run,
                       'kind': kind, 'params': params, 'requires': [str(x) for x in locks.get('requires_running') or []],
@@ -246,7 +251,7 @@ def _model(data: dict) -> dict:
     _validate_dependencies(mechs, routes)
     project = data.get('project') or {}
     programs = [str(p) for p in project.get('programs') or [] if _ID.match(str(p))]
-    return {'project': project, 'mechs': mechs, 'signals': own, 'routes': routes, 'programs': programs,
+    return {'project': project, 'notes': notes, 'mechs': mechs, 'signals': own, 'routes': routes, 'programs': programs,
             'link': str(project.get('link') or 'opcua').lower()}
 
 
@@ -450,14 +455,21 @@ def _mechs(model: dict, own_fbs: dict) -> tuple:
                 special = {'@auto': f'{mid}_auto', '@want': f'{mid}_want', '@permit': f'{mid}_permit', '@fault': f'{mid}_fault',
                            '@reset': 'Alarms_reset', '@m_start': f'{mid}_cmd_start', '@m_stop': f'{mid}_cmd_stop',
                            '@on': f'{mid}_on', '@alarm': f'{mid}_alarm', '@state': f'{mid}_state'}
+                expected = None
                 if src in special:
                     expr = special[src]
+                    expected = 'out' if src in ('@on', '@alarm', '@state') else 'in'
                 elif src.startswith('='):
                     expr = src[1:].replace('{id}', mid).strip()
                 elif src in have:
                     expr = f'{mid}_{src}'
+                    expected = have[src]['dir']
+                elif src in kind['optional']:
+                    continue  # this role is explicitly optional for this kind
                 else:
-                    continue  # a signal this mechanism does not have (optional): the pin keeps its default
+                    raise GenError(f'{mid}: pin {pin} references unknown or unbound role {src}')
+                if expected and where != expected:
+                    raise GenError(f'{mid}: pin {pin} cannot bind {src} as {where}; expected {expected}')
                 pins.append(f"{pin} {'=>' if where == 'out' else ':='} {expr}")
             if '@on' not in kind['pins'].values():
                 notes.append(f"{mid}: в pins блока {fb} нет «@on» — панель не узнает, что механизм работает")
@@ -531,6 +543,7 @@ def render(data: dict, own_fbs=None, card=None) -> dict:
     io, bind, bind_out, changes, loose = _io(model)
     blocks = _blocks(model, own_fbs or {}, card)     # refuses before anything is made: see _blocks
     mechs, mech, undriven, notes = _mechs(model, own_fbs or {})
+    notes = model['notes'] + notes
     files = {'IO.st': io, 'Signals.st': _signals(model), 'HMI.st': _hmi(model), 'Mechs.st': mechs, 'BIND.st': bind,
              'Mech.st': mech, 'Routes.st': _routes(model), 'BIND_OUT.st': bind_out}
     builtin = any(not m['kind']['fb'] for m in model['mechs'])
