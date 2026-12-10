@@ -338,6 +338,7 @@ def _render(project, reviewed_running_permits, adapter_language, emit_body):
             raise DraftError(f'Unsupported draft language: {language!r}')
         names = {'contractinputs', 'contractoutputs'}
         variables, outputs, fb_types, tasks, audit = {}, {}, {}, [], []
+        enum_roles = {}
 
         def claim(name):
             key = name.lower()
@@ -386,6 +387,15 @@ def _render(project, reviewed_running_permits, adapter_language, emit_body):
                 fixed = dict(_FIXED, Feedback='BOOL') if feedback else _FIXED
                 inputs = _object(inst['inputs'], *fixed, 'stops', 'permits', 'faults')
                 normalized = {pin: _input_binding(inputs[pin], typ) for pin, typ in fixed.items()}
+                # Mode and Restart share an IEC representation, not a meaning.
+                # In particular, manual/auto (1/2) would request warm/cold restart.
+                for pin in ('Mode', 'Restart'):
+                    symbol, _ = normalized[pin]
+                    prior_role, prior_instance = enum_roles.setdefault(symbol.lower(), (pin, name))
+                    if prior_role != pin:
+                        raise DraftError(f'{name}/{pin}: contradictory logical bindings: {symbol} '
+                                         f'is already bound to {prior_instance}/{prior_role}; '
+                                         'Mode and Restart require separate symbols')
 
                 def expression(binding, typ):
                     symbol, invert = binding
