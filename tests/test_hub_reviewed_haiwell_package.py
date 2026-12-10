@@ -323,7 +323,61 @@ for outputs, offline_timing in [(files, None), (timed_files, timing), (feedback_
 '''
 
 
+_DEPENDENCY = """
+import json
+from pathlib import Path
+import sys
+
+root = Path.cwd()
+sys.path.insert(0, str(root / 'plc-kit'))
+import plcreviewedhaiwell as reviewed
+
+assert Path(reviewed.__file__).parent == root / 'plc-kit'
+payload = json.load(sys.stdin)
+project, config = payload['project'], payload['config']
+config['scratch_bits'] = [f'M{100 + i}' for i in range(2 * reviewed.SCRATCH_BITS_PER_INSTANCE)]
+timing = dict(schema='sysai.haiwell.offline-feedback.v1', elapsed_ms_input='V10',
+              elapsed_ms_snapshot='V11',
+              instances={'Belt': dict(monitor_bit='M150', feedback_remaining_ms_word='V12')})
+files = reviewed._render_offline_running_permits(
+    project, native_config=config, offline_timing=timing,
+    dependencies=[dict(consumer='Feeder', producer='Belt', permit='enable', relationship='confirmed-running')],
+    reviewed_running_permits=[('Feeder', 'Belt', 'enable')], feedback_sample_bits={'Belt': 'M40'},
+)
+# No managed project or ordinary draft is produced by the private helper.
+assert set(files) == {'offline-running-permit.gpc', 'offline-running-permit.json'}
+meta = json.loads(files['offline-running-permit.json'])
+assert meta['schema'] == 'sysai.haiwell.offline-running-permit.v1'
+assert meta['status'] == 'offline_proof'
+for key in ('compiled', 'engineering_qualified', 'deployment_approved', 'native_feedback_qualified',
+            'native_clock_qualified', 'native_retention_qualified'):
+    assert meta[key] is False, key
+assert meta['dependency_adapter'] == 'running_permit_v1'
+assert meta['execution_order'] == ['Belt', 'Feeder']
+assert meta['reviewed_running_permits'] == [['Feeder', 'Belt', 'enable']]
+assert meta['feedback_sample_bits'] == {'Belt': 'M40'}
+assert meta['requires_coherent_input_image'] is meta['requires_coherent_injected_elapsed'] is True
+assert meta['offline_timing'] == timing
+native = reviewed._gpcprog()
+assert Path(native.__file__).parent == Path(reviewed._gpcaddress().__file__).parent == root / 'haiwell-happy'
+reopened = native.read(files['offline-running-permit.gpc'])
+assert reopened['complete'] and reopened['project'] == 'Cabinet'
+assert [row['name'] for row in reopened['modules']] == ['AC10S0R']
+main, = reopened['blocks']
+assert main['language'] == 'LD' and main['name'] == 'Main'
+networks = main['networks']
+sample = networks.index(['LDI M3', 'OUT M40'])
+assert [line for rung in networks for line in rung if 'M3' in line.split()] == ['LDI M3']
+producer = next(i for i, rung in enumerate(networks) if 'OUT Y0' in rung)
+permit = networks.index(['LD M25', 'LD Y0', 'LD M40', 'ANDB', 'ANDB', 'OUT M112'])
+consumer = next(i for i, rung in enumerate(networks) if 'OUT M27' in rung)
+assert sample < producer < permit < consumer
+assert any('ANDI M40' in rung for rung in networks)  # Producer feedback monitor uses the same sample.
+"""
+
+
 _PUBLIC_DEPENDENCY_BOUNDARY = """
+import json
 from pathlib import Path
 import sys
 from unittest.mock import patch
@@ -331,6 +385,7 @@ from unittest.mock import patch
 root = Path.cwd()
 sys.path.insert(0, str(root / 'plc-kit'))
 import plcreviewedgen as route
+import plcreviewedhaiwell as reviewed
 
 assert Path(route.__file__).parent == root / 'plc-kit'
 plan = dict(controllers=['Cabinet'], dependencies=[dict(source='Belt', target='Feeder')],
@@ -344,12 +399,21 @@ with (patch.object(route, '_haiwell_config_pin', return_value=None),
         assert 'Reviewed Haiwell LD does not execute dependencies' in str(exc), str(exc)
     else:
         raise AssertionError('Installed public Haiwell route accepted a dependency')
+
+payload = json.load(sys.stdin)
+try:
+    reviewed.render(payload['project'], reviewed_running_permits=[('Feeder', 'Belt', 'enable')],
+                    native_config=payload['config'])
+except reviewed.HaiwellQualificationError as exc:
+    assert 'running permits require a qualified feedback producer' in str(exc), str(exc)
+else:
+    raise AssertionError('Installed public Haiwell renderer accepted a reviewed running permit')
 """
 
 
-def _clear_untimed_payload():
+def _untimed_instance(name):
     contract = dict(
-        schema_version='1.0.0', contract_id='Belt', revision=1, family='conveyor', profile='single_drive',
+        schema_version='1.0.0', contract_id=name, revision=1, family='conveyor', profile='single_drive',
         origin=dict(kind='specified_policy', style=None, evidence=[], gaps=[]),
         signals=dict(stops=['local', 'remote'], permits=['enable'], faults=['trip']),
         policy=dict(authority='selected_start_all_stop', startup='fresh_edge_after_ready',
@@ -358,12 +422,18 @@ def _clear_untimed_payload():
                     warm_fault='clear', cold_fault='clear', run_retention='never', start_delay_ms=0,
                     feedback_timeout_ms=None),
     )
-    instance = dict(name='Belt', fb_type='FB_Belt', contract=contract,
-                    inputs=dict(Mode='OperatingMode', Restart='RestartImage', ManualStart='BeltManual',
-                                AutoStart='BeltAuto', Reset='BeltReset', permits=dict(enable='BeltEnable'),
-                                stops=dict(local=dict(symbol='BeltLocal', invert=True), remote='BeltRemote'),
-                                faults=dict(trip='BeltTrip')),
-                    results=dict(DriveCommand='BeltDrive', FaultLatched='BeltAlarm'))
+    return dict(
+        name=name, fb_type=f'FB_{name}', contract=contract,
+        inputs=dict(Mode='OperatingMode', Restart='RestartImage', ManualStart=f'{name}Manual',
+                    AutoStart=f'{name}Auto', Reset=f'{name}Reset', permits=dict(enable=f'{name}Enable'),
+                    stops=dict(local=dict(symbol=f'{name}Local', invert=True), remote=f'{name}Remote'),
+                    faults=dict(trip=f'{name}Trip')),
+        results=dict(DriveCommand=f'{name}Drive', FaultLatched=f'{name}Alarm'),
+    )
+
+
+def _clear_untimed_payload():
+    instance = _untimed_instance('Belt')
     task = dict(name='MAST', program='Main', period_ms=10, priority=15, instances=[instance])
     project = dict(controllers=[dict(id='Cabinet', target='Haiwell Happy', language='LD', tasks=[task])])
     config = dict(cpu='AC10S0R', modules=[],
@@ -371,6 +441,27 @@ def _clear_untimed_payload():
                                  BeltReset='X2', BeltLocal='X3', BeltRemote='X4', BeltEnable='M1',
                                  BeltTrip='X5', BeltDrive='Y0', BeltAlarm='M2'))
     return json.dumps(dict(project=project, config=config))
+
+
+def _dependency_payload():
+    payload = json.loads(_clear_untimed_payload())
+    task = payload['project']['controllers'][0]['tasks'][0]
+    config = payload['config']
+    producer, = task['instances']
+    # Use a separate physical enable for the consumer and an active-low
+    # producer feedback point so readback proves normalization and conjunction.
+    consumer = _untimed_instance('Feeder')
+    config['addresses'].update({
+        f'Feeder{suffix}': f'M{address}'
+        for address, suffix in enumerate(
+            ('Manual', 'Auto', 'Reset', 'Local', 'Remote', 'Enable', 'Trip', 'Drive', 'Alarm'), 20)
+    })
+    producer['contract']['profile'] = 'single_drive_feedback'
+    producer['contract']['policy']['feedback_timeout_ms'] = 20
+    producer['inputs']['Feedback'] = dict(symbol='BeltFeedback', invert=True)
+    config['addresses']['BeltFeedback'] = 'M3'
+    task['instances'][:] = [consumer, producer]  # Intentionally reverse execution order.
+    return json.dumps(payload)
 
 
 def test_installed_reviewed_haiwell_zip_pair(tmp_path, seeds):
@@ -411,9 +502,9 @@ def test_installed_reviewed_haiwell_zip_pair(tmp_path, seeds):
 
     payload = _clear_untimed_payload()
 
-    def render(script, *args):
+    def render(script, *args, render_payload=payload):
         proc = subprocess.run([sys.executable, '-I', '-c', script, *args], cwd=installed,
-                              text=True, input=payload, capture_output=True, timeout=15)
+                              text=True, input=render_payload, capture_output=True, timeout=15)
         assert proc.returncode == 0, proc.stderr
 
     render(_RENDER)
@@ -421,7 +512,8 @@ def test_installed_reviewed_haiwell_zip_pair(tmp_path, seeds):
     render(_FEEDBACK)
     render(_PUBLIC_RETENTION_BOUNDARY)
     render(_RETENTION)
-    render(_PUBLIC_DEPENDENCY_BOUNDARY)
+    render(_PUBLIC_DEPENDENCY_BOUNDARY, render_payload=_dependency_payload())
+    render(_DEPENDENCY, render_payload=_dependency_payload())
     (installed / 'haiwell-happy' / 'gpcaddress.py').unlink()
     render(_RENDER, 'missing')
 
