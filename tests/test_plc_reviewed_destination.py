@@ -19,7 +19,7 @@ def _tree(root):
                                   'parent-alias', 'parent-swap', 'leaf-arrives',
                                   'source-change', 'detached-fresh', 'windows-path-checked',
                                   'windows-reparse-parent'])
-def test_persisted_review_destination(tmp_path, monkeypatch, case):
+def test_persisted_review_destination(tmp_path, monkeypatch, case, tmp_path_factory):
     project = tmp_path / 'project'
     project.mkdir()
     generate = plcgen.generate_reviewed
@@ -116,7 +116,8 @@ def test_persisted_review_destination(tmp_path, monkeypatch, case):
         return generate(spec, output, **action)
 
     monkeypatch.setattr(plcgen, 'generate_reviewed', check)
-    reviewed.test_persisted_review_generates_and_rejects_stale_spec(project, monkeypatch, 'st', False, False)
+    reviewed.test_persisted_review_generates_and_rejects_stale_spec(
+        project, monkeypatch, 'st', False, False, tmp_path_factory)
     assert checked
 
 
