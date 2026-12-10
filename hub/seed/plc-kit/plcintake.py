@@ -319,7 +319,7 @@ def require_ownership_ready(project_dir, unit=None):
     _checked_ownership(project_dir, unit)
 
 
-def behavior_request(project_dir, unit):
+def behavior_request(project_dir, unit, *, expected_binding=None):
     """Rebuild a unit's canonical resolver request from saved choices and fresh evidence."""
     root = _root(project_dir)
     data = _load(root)
@@ -333,6 +333,9 @@ def behavior_request(project_dir, unit):
         raise IntakeError('неизвестный PLC для подготовки поведения')
     if data['version'] != VERSION or data['manifest'] != _manifest(root):
         raise IntakeError('источники принадлежности механизмов устарели; повторите разбор документов')
+    if expected_binding is not None and expected_binding != {
+            'unit': row['id'], 'revision': row.get('evidence', {}).get('mechanism_ownership', {}).get('revision')}:
+        raise IntakeError('ревизия поведения изменилась; повторно проверьте спецификацию')
     ownership = data['mechanism_ownership']
     if any(q['unit'].upper() in ('', uid) for q in ownership['questions']):
         raise IntakeError('есть неподтверждённые привязки механизмов или сигналов к PLC')

@@ -174,3 +174,44 @@ def test_role_review_is_source_bound_and_does_not_infer_polarity(monkeypatch):
                                 'direction': 'input', 'provenance': 'engineer_confirmation'}]
     assert row['dependencies']['status'] == 'none_declared'
     assert any('полярность' in issue for issue in row['issues']) and not row['generation_allowed']
+
+
+def test_canonical_graph_requires_exact_verified_ports_and_local_endpoints():
+    import plcbehavior_evidence as evidence
+    card = {'id': 'PLC1', 'line_id': 'L1', 'cabinet_id': 'C1'}
+    picks = {'ide': 'machine_expert', 'language': 'st'}
+    pin = {'family': 'noria', 'variant': 'ordinary', 'revision': 1}
+    role = {'id': 'stop', 'direction': 'input', 'plc_type': 'BOOL', 'polarity': 'low'}
+    approved = {'id': 'peer', 'kind': 'interlock', 'relationship': 'ready',
+                'target_contract': pin, 'target_instance': 'M2'}
+    def row(mid, pid, channel, dependencies, edges=()):
+        return {'unit': 'PLC1', 'source_mechanism_id': mid, 'selection': {'contract': pin},
+                'style': {'record': {'signals': [role]}, 'dependencies': dependencies},
+                'bindings': [{'role': 'stop', 'signal': pid, 'channel': channel}],
+                'dependencies': {'status': 'declared_unverified' if edges else 'none_declared',
+                                 'edges': list(edges)}}
+    edge = {'requirement': 'peer', 'target': 'M2', 'relationship': 'ready'}
+    projection = {'rows': [row('M1', 'S1', 'I0', [approved], [edge]), row('M2', 'S2', 'I1', [])]}
+    points = {key: {'unit': 'PLC1', 'ide_channel': ch, 'address': address, 'plc_type': 'BOOL', 'polarity': 'low'}
+              for key, ch, address in [('S1', 'I0', '%IX4.1'), ('S2', 'I1', '%IX4.2')]}
+    operator = {'project_id': 'fixture', 'points': points}
+    req = evidence.request(operator, card, picks, projection)
+    assert req['targets'] == [{'controller': 'PLC1', 'environment': 'Machine Expert', 'language': 'ST'}]
+    assert req['plan']['points'][0]['address'] == '%IX4.1'  # not derived from I0
+    assert req['plan']['dependencies'] == [dict(source='M1', requirement='peer', target='M2',
+                                                kind='interlock', relationship='ready')]
+    edge['target'] = 'M3'
+    with pytest.raises(evidence.EvidenceError, match='approved local endpoint'):
+        evidence.request(operator, card, picks, projection)
+    edge['target'] = 'M2'
+    points['S1']['polarity'] = 'high'
+    with pytest.raises(evidence.EvidenceError, match='polarity'):
+        evidence.request(operator, card, picks, projection)
+    points['S1']['polarity'] = 'low'
+    points['S1']['ide_channel'] = 'I1'
+    with pytest.raises(evidence.EvidenceError, match='terminal'):
+        evidence.request(operator, card, picks, projection)
+    points['S1']['ide_channel'] = 'I0'
+    points['S1']['address'] = '%IX4.2'
+    with pytest.raises(evidence.EvidenceError, match='Overlapping'):
+        evidence.request(operator, card, picks, projection)

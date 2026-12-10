@@ -242,7 +242,7 @@ def source_behavior_request(project_dir, unit, spec):
     require_source_ownership(project_dir, unit, spec)
     import plcintake
     try:
-        return plcintake.behavior_request(project_dir, unit)
+        return plcintake.behavior_request(project_dir, unit, expected_binding=spec.get("source_ownership"))
     except plcintake.IntakeError as exc:
         raise SpecError(str(exc)) from exc
 
@@ -257,7 +257,9 @@ def require_source_behavior(project_dir, unit, spec):
         result = catalog.call('implementation_plan', request)
     except (AttributeError, KeyError, ValueError) as exc:
         raise SpecError('не установлен общий проверенный реестр реализации PLC') from exc
-    if result.get('status') != 'draft_candidate':
+    if (result.get('status') != 'draft_candidate' or
+            result.get('plan_sha256') != plcbehavior.plcmechanisms._hash(request['plan']) or
+            result.get('targets_sha256') != plcbehavior.plcmechanisms._hash(request['targets'])):
         raise SpecError('поведение механизмов PLC не квалифицировано для генерации')
     return result
 
