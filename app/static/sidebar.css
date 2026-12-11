@@ -62,3 +62,9 @@
 .side .me .theme-tog { width: 30px; height: 30px; border-radius: 8px; margin-left: 0; flex: none; }
 .side .me .theme-tog .i { width: 16px; height: 16px; }
 html.side-mini .side .me .theme-tog { margin: 0 auto; }
+
+/* Autonomous work belongs to Siyai, not the general work list. */
+.siyai-nav-family { display: grid; gap: 2px; }
+.side a.siyai-nav-sub { margin-left: 19px; padding-left: 12px; border-left: 1px solid var(--line2); border-radius: 0 8px 8px 0; font-size: 12px; }
+.side a.siyai-nav-sub svg { width: 15px; height: 15px; }
+html.side-mini .side a.siyai-nav-sub { margin-left: 0; border-left: 0; }

@@ -70,3 +70,8 @@
 .ai-check { display: flex; align-items: center; gap: 8px; font-size: 14px; padding: 4px 0; cursor: pointer; }
 .ai-check input { accent-color: var(--accent, #c98179); }
 .ai-card h2 + .ai-check { margin-top: 4px; }
+
+.siyai-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 24px; padding: 5px; background: var(--bg2); border: 1px solid var(--line); border-radius: 12px; width: fit-content; }
+.siyai-tabs a { padding: 9px 15px; border-radius: 8px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.siyai-tabs a:hover { color: var(--text); background: var(--card); }
+.siyai-tabs a[aria-current="page"] { color: var(--clay); background: var(--clay-bg); }

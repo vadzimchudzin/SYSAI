@@ -1,6 +1,7 @@
 {% extends "base.html" %}{% block title %}{{ ai_name }} — SYSAI{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ asset('ai.css') }}">{% endblock %}
 {% block body %}
+{% include "_siyai_tabs.html" %}
 {% set t = today %}
 <section class="ai-hero">
   <div class="ai-hero-pic" tabindex="0" role="button" aria-haspopup="menu" aria-label="Фото: открыть меню">

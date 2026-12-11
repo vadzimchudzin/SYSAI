@@ -8,7 +8,7 @@
 {% set nav_open = (nav_cookie if nav_cookie else 'work').split('.') %}
 {% set on_work = path.startswith('/meetings') or path.startswith('/progress') or path.startswith('/calendar') or path.startswith('/reminders') or path == '/app/new' %}
 {% set on_company = path.startswith('/employees') or path.startswith('/departments') or path.startswith('/organization') or path.startswith('/entities') or path.startswith('/documents') or path.startswith('/tables') %}
-{% set on_ai = path.startswith('/skills') or path.startswith('/memory') or path == '/ai' or (path.startswith('/agents/spend') and not net_on) %}
+{% set on_ai = path.startswith('/skills') or path.startswith('/memory') or path.startswith('/ai') or (path.startswith('/agents/spend') and not net_on) %}
 {% set on_net = path.startswith('/agents') or path.startswith('/hub') or path.startswith('/files') %}
 {% set on_admin = path.startswith('/admin') or path.startswith('/integrations') or path.startswith('/settings') %}
 {% macro nav(href, ic, label, on, tip='') %}<a class="nav{{ ' on' if on }}" href="{{ href }}" title="{{ tip or label }}"{% if on %} aria-current="page"{% endif %}>{{ icon(ic) }}<span class="nav-t">{{ label }}</span>{% if caller is defined %}{{ caller() }}{% endif %}</a>{% endmacro %}
@@ -28,7 +28,6 @@
       {{ nav('/meetings', 'list', 'Совещания', path.startswith('/meetings')) }}
       {{ nav('/progress', 'chart', 'Прогресс', path.startswith('/progress')) }}
       {{ nav('/notifications', 'bell', 'Уведомления', path.startswith('/notifications')) }}
-      {% if me and me.role in ['superuser', 'director', 'reviewer'] %}{{ nav('/ai/autonomy', 'bot', 'Самостоятельная работа Сияй', path == '/ai/autonomy') }}{% endif %}
       {% if me and me.role == 'ai_employee' %}{{ nav('/ai/profile', 'users', 'Мой профиль Сияй', path == '/ai/profile') }}{% endif %}
       {% if boss %}
       {{ nav('/calendar', 'calendar', 'Календарь', path.startswith('/calendar')) }}
@@ -44,10 +43,18 @@
       {{ nav('/tables', 'table', 'Таблицы', path.startswith('/tables')) }}
     {% endcall %}
     {% call group('ai', 'ИИ-сотрудник', on_ai, nav_open) %}
-      {{ nav('/ai', 'bot', ai_display_name(), path == '/ai', 'Сияй: характер, когда отвечает, модели, права и фото') }}
+      <div class="siyai-nav-family">
+        {{ nav('/ai', 'bot', ai_display_name(), path == '/ai', 'Сияй: характер, когда отвечает, модели, права и фото') }}
+        <a class="nav siyai-nav-sub{{ ' on' if path == '/ai/autonomy' }}" href="/ai/autonomy" title="Самостоятельная работа Сияй"{% if path == '/ai/autonomy' %} aria-current="page"{% endif %}>{{ icon('spark') }}<span class="nav-t">Самостоятельная работа</span></a>
+      </div>
       {{ nav('/skills', 'spark', 'Навыки', path.startswith('/skills'), 'Что ИИ-сотрудник делает сам в чатах') }}
       {{ nav('/memory', 'brain', 'Память', path.startswith('/memory')) }}
       {% if not net_on %}{{ nav('/agents/spend', 'coins', 'Расходы', path.startswith('/agents/spend'), 'Сколько потрачено на ИИ сегодня и дневной лимит') }}{% endif %}
+    {% endcall %}
+    {% endif %}
+    {% if me and me.role in ['director', 'reviewer'] %}
+    {% call group('ai', 'Сияй', on_ai, nav_open) %}
+      <a class="nav siyai-nav-sub{{ ' on' if path == '/ai/autonomy' }}" href="/ai/autonomy" title="Самостоятельная работа Сияй"{% if path == '/ai/autonomy' %} aria-current="page"{% endif %}>{{ icon('spark') }}<span class="nav-t">Самостоятельная работа</span></a>
     {% endcall %}
     {% endif %}
     {% if net_on %}

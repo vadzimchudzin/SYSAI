@@ -1,31 +1,62 @@
-{% extends 'base.html' %}{% block body %}
-<h1>Самостоятельная работа Сияй</h1>
-<p class="muted">Обычные диалоги Сияй ведёт сама. Настройками инициативных сообщений и историй управляют только директор, проверяющий и администратор.</p>
-{% if msg %}<p role="status">{{ msg }}</p>{% endif %}{% if error %}<p role="alert">{{ error }}</p>{% endif %}
-<form method="post" action="/ai/autonomy">
-<input type="hidden" name="proactive_revision" value="{{ proactive_revision }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="present_siyai_stories" value="1">
-<section class="card"><h2>Инициативные личные диалоги</h2>
-<label><input type="checkbox" name="enabled" value="1"{% if proactive.enabled %} checked{% endif %}>Писать первой при естественном поводе</label>
-<p class="muted">Только выбранным сотрудникам с подтверждённым личным Telegram-контактом и историей взаимного общения. Не группам и не незнакомым людям. Не чаще лимита, с учётом отказа от инициативы. Не является рассылкой задач.</p>
-{% for key,label,low,high in [('interval_minutes','Проверять возможность диалога, минут',5,1440),('cooldown_hours','Пауза между инициативами одному человеку, часов',1,720),('idle_hours','Не прерывать общение после последнего сообщения, часов',1,720),('daily_limit','Инициативных сообщений в день всего',0,20),('min_exchanges','Минимум взаимных обменов',1,10)] %}
-<label class="f">{{ label }} <input type="range" name="{{ key }}" min="{{ low }}" max="{{ high }}" value="{{ proactive[key] }}" oninput="this.nextElementSibling.textContent=this.value"><output>{{ proactive[key] }}</output></label>{% endfor %}
-<label class="f">Тихие часы с <input type="time" name="quiet_start" value="{{ proactive.quiet_start }}" required></label>
-<label class="f">До <input type="time" name="quiet_end" value="{{ proactive.quiet_end }}" required></label>
-<label class="f">Часовой пояс <input name="timezone" value="{{ proactive.timezone }}" required></label>
-{% for p in people %}{% set pref = proactive.preferences.get(p.id|string, {}) %}
-<div class="card"><label><input type="checkbox" name="eligible_employee_ids" value="{{ p.id }}"{% if p.id in proactive.eligible_employee_ids %} checked{% endif %}>{{ p.name }}</label>
-<label><input type="checkbox" name="opt_out_{{ p.id }}" value="1"{% if pref.get('opt_out') %} checked{% endif %}>Не писать первой этому человеку</label>
-<label>Манера общения <select name="style_{{ p.id }}">{% for k,l in [('neutral','По ситуации'),('warm','Тепло'),('formal','Официально')] %}<option value="{{ k }}"{% if pref.get('style','neutral') == k %} selected{% endif %}>{{ l }}</option>{% endfor %}</select></label></div>{% endfor %}
-</section>
-<section class="card"><h2>Новости SYSAT.BY и истории Telegram</h2>
-<label><input type="checkbox" name="siyai_stories_enabled" value="1"{% if stories.enabled %} checked{% endif %}>Публиковать новые новости в историях Сияй</label>
-<label class="f">Официальный источник <input name="siyai_stories_source" value="{{ stories.source }}" readonly></label>
-<label class="f">Проверка новостей, минут <input type="number" name="siyai_stories_cadence_minutes" min="30" max="10080" value="{{ stories.cadence_minutes }}" required></label>
-<label class="f">Историй в день <input type="range" name="siyai_stories_daily_cap" min="1" max="10" value="{{ stories.daily_cap }}" oninput="this.nextElementSibling.textContent=this.value"><output>{{ stories.daily_cap }}</output></label>
-<label class="f">Тихие часы с <input type="time" name="siyai_stories_quiet_from" value="{{ stories.quiet_from }}" required></label><label class="f">До <input type="time" name="siyai_stories_quiet_to" value="{{ stories.quiet_to }}" required></label>
-<label><input type="checkbox" name="siyai_stories_memes" value="1"{% if stories.memes %} checked{% endif %}>Иногда добавлять доброжелательную подпись-мем</label>
-<p class="muted">Только подтверждённая новость со ссылкой. Истории видны контактам личного аккаунта. Если Telegram или источник недоступен, публикация не считается успешной.</p><p>Последний результат: {{ stories.message }}</p>
-</section>
-<section class="card"><h2>Поручения, обращения и ответственность</h2><p>Рассылки по поручению: уточнить адресатов, показать точный текст, исполнить подтверждённое действие. Обычный разговор не требует отчёта директору. Недельный рабочий отчёт настраивается отдельно. Ошибки, неоднозначные поручения и вопросы за пределами полномочий — администратору или проверяющему по настройкам навыков.</p><p><a href="/ai">Характер и отчёт</a> · <a href="/skills">Навыки и права</a> · <a href="/notifications">Уведомления кабинета</a></p></section>
-<button class="btn primary">Сохранить самостоятельную работу</button>
-</form>{% endblock %}
+{% extends 'base.html' %}
+{% block title %}Самостоятельная работа Сияй — SYSAI{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ asset('ai.css') }}"><link rel="stylesheet" href="{{ asset('ai_autonomy.css') }}">{% endblock %}
+{% block body %}
+{% include '_siyai_tabs.html' %}
+<header class="autonomy-heading">
+  <div><span class="ai-kicker">Сияй · самостоятельная работа</span><h1>Инициатива без лишнего шума</h1><p class="muted">Кому можно написать, когда уместно начать разговор и что публиковать в историях.</p></div>
+  <span class="autonomy-badge">{{ 'Telegram подключён' if tg else 'Telegram не подключён' }}</span>
+</header>
+{% if msg %}<div class="card note" role="status">{{ msg }}</div>{% endif %}
+{% if error %}<div class="card note warn" role="alert">{{ error }}</div>{% endif %}
+<form method="post" action="/ai/autonomy" class="autonomy-form">
+  <input type="hidden" name="proactive_revision" value="{{ proactive_revision }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="present_siyai_stories" value="1">
+  <div class="autonomy-grid">
+    <section class="card autonomy-panel" aria-labelledby="dialog-title">
+      <div class="autonomy-section-head"><span class="autonomy-number">01</span><div><h2 id="dialog-title">Личные диалоги</h2><p class="muted">Естественный повод, знакомый человек, подходящее время.</p></div></div>
+      <label class="autonomy-switch"><input type="checkbox" name="enabled" value="1"{% if proactive.enabled %} checked{% endif %}><span><b>Разрешить Сияй писать первой</b><small>Только выбранным сотрудникам с историей взаимного общения.</small></span></label>
+      <p class="autonomy-note">Не пишет в группы и незнакомым людям. Это личный разговор, а не массовая рассылка задач.</p>
+      <div class="autonomy-ranges">
+      {% for key,label,low,high in [('cooldown_hours','Пауза между инициативами одному человеку, часов',1,720),('idle_hours','Не прерывать общение после последнего сообщения, часов',1,720),('daily_limit','Инициативных сообщений в день всего',0,20),('min_exchanges','Минимум взаимных обменов',1,10),('interval_minutes','Проверять возможность диалога, минут',5,1440)] %}
+        <div class="autonomy-range"><label for="proactive-{{ key }}">{{ label }}</label><output id="value-{{ key }}" for="proactive-{{ key }}">{{ proactive[key] }}</output><input id="proactive-{{ key }}" type="range" name="{{ key }}" min="{{ low }}" max="{{ high }}" value="{{ proactive[key] }}" data-output="value-{{ key }}"></div>
+      {% endfor %}
+      </div>
+    </section>
+    <section class="card autonomy-panel" aria-labelledby="schedule-title">
+      <div class="autonomy-section-head"><span class="autonomy-number">02</span><div><h2 id="schedule-title">Расписание и границы</h2><p class="muted">Тихие часы для инициативных личных сообщений.</p></div></div>
+      <div class="autonomy-fields"><label for="quiet-start">Не писать с<input id="quiet-start" type="time" name="quiet_start" value="{{ proactive.quiet_start }}" required></label><label for="quiet-end">До<input id="quiet-end" type="time" name="quiet_end" value="{{ proactive.quiet_end }}" required></label></div>
+      <label class="autonomy-field" for="proactive-timezone">Часовой пояс<input id="proactive-timezone" name="timezone" value="{{ proactive.timezone }}" placeholder="Europe/Minsk" required><small>Часы диалогов и историй используют этот часовой пояс.</small></label>
+      <div class="autonomy-boundaries"><b>Что Сияй учитывает</b><ul><li>Выбор получателей и личный отказ от инициативы.</li><li>Паузы между разговорами и общий дневной лимит.</li><li>Подтверждённый личный контакт и взаимное общение.</li></ul></div>
+      <p class="autonomy-note">Сохранение настроек не отправляет сообщения немедленно. Если включить инициативу, последующие проверки могут начать диалог.</p>
+    </section>
+  </div>
+  <section class="card autonomy-panel" aria-labelledby="people-title">
+    <div class="autonomy-section-head"><span class="autonomy-number">03</span><div><h2 id="people-title">С кем можно начать разговор</h2><p class="muted">Отдельно выбери доступных людей, запрет на инициативу и манеру общения.</p></div><span class="autonomy-count">{{ people|length }} сотрудников</span></div>
+    {% if people %}
+    <div class="autonomy-people-tools"><label for="autonomy-person-search">Поиск сотрудника<input type="search" id="autonomy-person-search" placeholder="Имя или фамилия" autocomplete="off"></label><span class="muted" id="autonomy-person-count" aria-live="polite">Показано: {{ people|length }}</span></div>
+    <div class="autonomy-table-head" aria-hidden="true"><span>Получатель</span><span>Ограничение</span><span>Манера общения</span></div>
+    <div class="autonomy-people">
+    {% for p in people %}{% set pref = proactive.preferences.get(p.id|string, {}) %}
+      <div class="autonomy-person" data-person-name="{{ p.name|lower }}">
+        <label class="autonomy-person-choice"><input type="checkbox" name="eligible_employee_ids" value="{{ p.id }}"{% if p.id in proactive.eligible_employee_ids %} checked{% endif %}><span><b>{{ p.name }}</b><small>Разрешить личную инициативу</small></span></label>
+        <label class="autonomy-person-optout"><input type="checkbox" name="opt_out_{{ p.id }}" value="1"{% if pref.get('opt_out') %} checked{% endif %}><span>Не писать первой</span></label>
+        <label class="autonomy-person-style" for="style-{{ p.id }}"><span>Манера общения</span><select id="style-{{ p.id }}" name="style_{{ p.id }}">{% for k,l in [('neutral','По ситуации'),('warm','Тепло'),('formal','Официально')] %}<option value="{{ k }}"{% if pref.get('style','neutral') == k %} selected{% endif %}>{{ l }}</option>{% endfor %}</select></label>
+      </div>
+    {% endfor %}
+    </div><p class="muted autonomy-empty" id="autonomy-search-empty" hidden>Сотрудники не найдены. Измени поисковый запрос.</p>
+    <p class="autonomy-note">«Не писать первой» имеет приоритет над разрешением. Поиск не меняет выбранные настройки.</p>
+    {% else %}<p class="autonomy-note">Пока нет сотрудников для настройки. Добавь их в справочник компании.</p>{% endif %}
+  </section>
+  <section class="card autonomy-panel" aria-labelledby="stories-title">
+    <div class="autonomy-section-head"><span class="autonomy-number">04</span><div><h2 id="stories-title">Истории и новости SYSAT.BY</h2><p class="muted">Официальные новости со ссылкой на источник, без выдуманных событий.</p></div><span class="autonomy-badge">{{ 'Включены' if stories.enabled else 'Выключены' }}</span></div>
+    <label class="autonomy-switch"><input type="checkbox" name="siyai_stories_enabled" value="1"{% if stories.enabled %} checked{% endif %}><span><b>Публиковать новости в историях Сияй</b><small>Истории видны контактам её личного Telegram-аккаунта.</small></span></label>
+    <div class="autonomy-story-grid">
+      <div><label class="autonomy-field" for="stories-source">Официальный источник<input id="stories-source" name="siyai_stories_source" value="{{ stories.source }}" readonly></label><label class="autonomy-field" for="stories-cadence">Проверка новостей, минут<input id="stories-cadence" type="number" name="siyai_stories_cadence_minutes" min="30" max="10080" value="{{ stories.cadence_minutes }}" required></label><div class="autonomy-range"><label for="stories-cap">Историй в день</label><output id="value-stories-cap" for="stories-cap">{{ stories.daily_cap }}</output><input id="stories-cap" type="range" name="siyai_stories_daily_cap" min="1" max="10" value="{{ stories.daily_cap }}" data-output="value-stories-cap"></div></div>
+      <div><div class="autonomy-fields"><label for="stories-quiet-start">Не публиковать с<input id="stories-quiet-start" type="time" name="siyai_stories_quiet_from" value="{{ stories.quiet_from }}" required></label><label for="stories-quiet-end">До<input id="stories-quiet-end" type="time" name="siyai_stories_quiet_to" value="{{ stories.quiet_to }}" required></label></div><label class="autonomy-switch autonomy-switch-small"><input type="checkbox" name="siyai_stories_memes" value="1"{% if stories.memes %} checked{% endif %}><span><b>Доброжелательные подписи-мемы</b><small>Иногда и по теме. Не выдаются за новости.</small></span></label><p class="autonomy-note">Если Telegram или источник недоступен, публикация не считается успешной.</p></div>
+    </div><div class="autonomy-result"><span>Последний результат</span><p>{{ stories.message or 'Публикаций пока нет' }}</p></div>
+  </section>
+  <section class="autonomy-responsibility"><h2>Поручения и ответственность</h2><p class="muted">Для рассылки по поручению Сияй уточняет адресатов и текст, затем исполняет подтверждённое действие. Обычный разговор не требует отчёта директору. Недельный отчёт настраивается отдельно. Ошибки и вопросы за пределами полномочий — администратору или проверяющему по настройкам навыков.</p><div class="autonomy-related">{% if me and me.role == 'superuser' %}<a href="/ai">Характер и отчёт →</a><a href="/skills">Навыки и права →</a>{% endif %}<a href="/notifications">Уведомления кабинета →</a></div></section>
+  <footer class="autonomy-save"><div><b>Настройки применяются вместе</b><span class="muted">Управление: директор, проверяющий и администратор.</span></div><button class="btn primary" type="submit">Сохранить самостоятельную работу</button></footer>
+</form>
+<script src="{{ asset('ai_autonomy.js') }}" defer></script>
+{% endblock %}

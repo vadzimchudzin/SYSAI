@@ -1,0 +1,4 @@
+<nav class="siyai-tabs" aria-label="Настройки Сияй">
+  {% if me and me.role == 'superuser' %}<a href="/ai"{% if request.url.path == '/ai' %} aria-current="page"{% endif %}>Характер и ответы</a>{% endif %}
+  <a href="/ai/autonomy"{% if request.url.path == '/ai/autonomy' %} aria-current="page"{% endif %}>Самостоятельная работа</a>
+</nav>
