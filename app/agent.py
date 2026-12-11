@@ -35,6 +35,9 @@ MAX_ATTEMPTS = 3
 RECENT_FILES_HOURS = 48
 RETRY_AFTER = 20        # seconds before a waiting message is picked up again
 BUDGET_RETRY = 600      # seconds before a message that met the spent daily limit is tried again
+FAILURE_NOTICE_MAX_AGE = 900  # never surface an old conversation failure after restart
+FAILURE_NOTICE_COOLDOWN = 600  # at most one failure notice per chat in ten minutes
+AUTOMATIC_REPLY_MAX_AGE = 3600  # historical backlog remains visible in the cabinet, not Telegram
 TALKING_HOURS = 8       # within this time a conversation is "going on": no new greeting
 MAX_REPLY = 12000
 OPEN_STATUSES = ("draft", "sent", "awaiting_deadline", "in_progress", "blocked")
@@ -396,29 +399,62 @@ def _submit(row_id, notify=False):
 
 
 def _notify_failure(row_id):
-    with _notification_locks[row_id]:
+    with SessionLocal() as s:
+        row = s.get(ConversationMessage, row_id)
+        if row is None:
+            return
+        chat = row.chat_id
+    # Different failed messages in one conversation must not race into a burst.
+    with _notification_locks[chat]:
         _notify_failure_locked(row_id)
 
 
 def _notify_failure_locked(row_id):
     with SessionLocal() as s:
         row = s.get(ConversationMessage, row_id)
-        if row is None or row.status != "agent_failed" or (row.result or {}).get("failure_notified"):
+        if (row is None or row.status != "agent_failed" or (row.result or {}).get("failure_notified")
+                or (row.result or {}).get("failure_notice_suppressed")
+                or (row.result or {}).get("failure_notice_attempted")):
             return
         chat, result = row.chat_id, dict(row.result or {})
+        moment = now()
+        reason = None
+        if row.created_at is None or (moment - _aware(row.created_at)).total_seconds() > FAILURE_NOTICE_MAX_AGE:
+            reason = "expired"
+        elif s.query(ConversationMessage.id).filter(
+                ConversationMessage.chat_id == chat, ConversationMessage.role == "user",
+                ConversationMessage.id > row.id).first():
+            reason = "superseded"
+        else:
+            recent = s.query(ConversationMessage).filter(
+                ConversationMessage.chat_id == chat, ConversationMessage.role == "assistant",
+                ConversationMessage.created_at >= moment - dt.timedelta(seconds=FAILURE_NOTICE_COOLDOWN)).all()
+            if any((r.result or {}).get("failure_notice") for r in recent):
+                reason = "chat_cooldown"
+        if reason:
+            result["failure_notice_suppressed"] = reason
+            row.result = result
+            s.commit()
+            return
+        reply_to = row.message_id
+        # Persist before transport: a crash/uncertain delivery must never resend automatically.
+        result["failure_notice_attempted"] = True
+        row.result = result
+        s.commit()
     text = ("Не смогла завершить обработку сообщения. "
             "Часть действий могла выполниться; я не буду повторять их вслепую. "
             "Сообщение сохранено, руководитель может проверить статус в кабинете.")
     try:
         with ai_talk.anytime_for(chat, ai_talk.anytime(result)):
-            sent = userbot.send_message(chat, text, answering=True)
+            sent = userbot.send_message(chat, text, answering=True, reply_to=reply_to)
         with SessionLocal() as s:
             row = s.get(ConversationMessage, row_id)
             result = dict(row.result or {})
             result["failure_notified"] = True
             row.result = result
             s.add(ConversationMessage(chat_id=chat, message_id=sent["message_id"], role="assistant",
-                                      status="agent_done", text=text, result={}))
+                                      status="agent_done", text=text, reply_to=reply_to,
+                                      result={"failure_notice": True, "employee_id": result.get("employee_id")}))
             s.commit()
     except Exception:
         log.warning("failure notification not delivered for message %s", row_id)
@@ -430,17 +466,29 @@ def run_pending() -> None:
         return
     with SessionLocal() as s:
         failed = [r.id for r in s.query(ConversationMessage).filter_by(role="user", status="agent_failed").order_by(
-            ConversationMessage.id.desc()).limit(20).all() if not (r.result or {}).get("failure_notified")]
+            ConversationMessage.id.desc()).limit(20).all() if not (r.result or {}).get("failure_notified")
+                  and not (r.result or {}).get("failure_notice_suppressed")
+                  and not (r.result or {}).get("failure_notice_attempted")]
     for row_id in failed:
         _submit(row_id, notify=True)
     limit = now() - dt.timedelta(seconds=RETRY_AFTER)
     moment = now().isoformat()
     with SessionLocal() as s:
-        ids = [r.id for r in s.query(ConversationMessage).filter(
+        rows = s.query(ConversationMessage).filter(
             ConversationMessage.role == "user", ConversationMessage.status == "agent_pending",
             ConversationMessage.created_at < limit).order_by(ConversationMessage.id).all()
-            if str((r.result or {}).get("retry_at") or "") <= moment
-            and ai_talk.wait_until(r.result or {}) is None]  # the night holds only those not answered at any hour
+        ids = []
+        for row in rows:
+            result = dict(row.result or {})
+            if row.created_at is None or (now() - _aware(row.created_at)).total_seconds() > AUTOMATIC_REPLY_MAX_AGE:
+                result["failure_notice_suppressed"] = "expired_backlog"
+                row.result, row.status = result, "agent_failed"
+                row.error = "Automatic reply expired; retained for manual review"
+                continue
+            if (str(result.get("retry_at") or "") <= moment
+                    and ai_talk.wait_until(result) is None):
+                ids.append(row.id)
+        s.commit()
     for row_id in ids:
         process(row_id) if _testing() else _submit(row_id)
 

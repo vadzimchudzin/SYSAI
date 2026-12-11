@@ -38,7 +38,7 @@ def test_failure_notice_is_sent_once_and_remembered_verbatim(monkeypatch):
         assert saved.text == calls[0]
 
 
-def test_failed_delivery_remains_retryable(monkeypatch):
+def test_failed_delivery_remains_visible_without_claiming_success(monkeypatch):
     def unavailable(*args, **kw):
         raise RuntimeError('delivery unavailable')
     monkeypatch.setattr(agent.userbot, 'send_message', unavailable)

@@ -76,7 +76,7 @@ def _aggregate(rows, days):
             timing = row.result.get('decision_ms') if isinstance(row.result, dict) else None
             if isinstance(timing, (int, float)) and not isinstance(timing, bool) and timing >= 0:
                 timings.append(timing)
-        elif row.role == 'assistant':
+        elif row.role == 'assistant' and not (row.result or {}).get('failure_notice'):
             result['outgoing'] += 1
         if row.created_at and (result['last_contact'] is None or row.created_at > result['last_contact']):
             result['last_contact'] = row.created_at
