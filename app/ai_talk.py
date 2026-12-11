@@ -86,7 +86,7 @@ def is_anytime_chat(chat) -> bool:
 
 
 # ----------------------------------------------------------------------------- a reply as a person writes it
-def split_reply(text: str, enabled: bool | None = None) -> list:
+def _style_parts(text: str, enabled: bool | None = None) -> list:
     """A reply cut into messages: paragraphs (at most MAX_PARTS, the rest go into the last one) and a trailing smile
     as its own message. A list or a long structured answer stays one message: it is read as a whole."""
     text = (text or "").strip()
@@ -109,3 +109,20 @@ def split_reply(text: str, enabled: bool | None = None) -> list:
             parts[-1] = body
             parts.append(m.group(1))
     return parts
+
+
+def split_reply(text: str, enabled: bool | None = None) -> list:
+    """Style choices never override Telegram's message-size limit (UTF-16 units)."""
+    out = []
+    for part in _style_parts(text, enabled):
+        while len(part.encode("utf-16-le")) // 2 > 3800:
+            # At most two UTF-16 units per code point, including emoji.
+            cut = 1900
+            boundary = max(part.rfind("\n", 0, cut), part.rfind(" ", 0, cut))
+            if boundary >= 1000:
+                cut = boundary + 1
+            out.append(part[:cut])
+            part = part[cut:]
+        if part:
+            out.append(part)
+    return out

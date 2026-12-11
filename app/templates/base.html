@@ -27,6 +27,9 @@
     {% call group('work', 'Работа', on_work, nav_open) %}
       {{ nav('/meetings', 'list', 'Совещания', path.startswith('/meetings')) }}
       {{ nav('/progress', 'chart', 'Прогресс', path.startswith('/progress')) }}
+      {{ nav('/notifications', 'bell', 'Уведомления', path.startswith('/notifications')) }}
+      {% if me and me.role in ['superuser', 'director', 'reviewer'] %}{{ nav('/ai/autonomy', 'bot', 'Самостоятельная работа Сияй', path == '/ai/autonomy') }}{% endif %}
+      {% if me and me.role == 'ai_employee' %}{{ nav('/ai/profile', 'users', 'Мой профиль Сияй', path == '/ai/profile') }}{% endif %}
       {% if boss %}
       {{ nav('/calendar', 'calendar', 'Календарь', path.startswith('/calendar')) }}
       {{ nav('/reminders', 'bell', 'Напоминания', path.startswith('/reminders')) }}

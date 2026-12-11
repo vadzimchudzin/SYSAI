@@ -43,7 +43,7 @@ SYSTEM = """Ты — опытный секретарь руководителя.
   employee_id, иначе оставь пустую строку. Человека не из справочника пиши в assignee_name как прозвучало, employee_id=null.
   При нескольких однофамильцах или тёзках учитывай должность, отдел и responsibilities; не угадывай.
 - Срок: если назван («до пятницы», «к 15-му», «через неделю») — переведи в дату YYYY-MM-DD относительно даты
-  совещания {meeting_date} ({weekday}) и процитируй в deadline_quote. Если срок не назван — deadline null.
+  совещания {meeting_date} ({weekday}) и процитируй в deadline_quote фрагмент внутри quote этого же поручения. Если срок не назван — deadline null.
 - Для задач и тем укажи время в записи (MM:SS) и короткую цитату-основание.
 - Решения — то, о чём договорились. Открытые вопросы — что осталось нерешённым. Риски — проблемы и опасения.
 - Участники: сопоставь метки говорящих с людьми. Если рядом с репликой есть маркер [VOICEPRINT_CONFIRMED employee_id=N], имя и employee_id N подтверждены голосовым шаблоном; сохрани эту идентификацию, не заменяй её предположением по тексту.
@@ -420,8 +420,12 @@ def _validate_task_evidence(task, canonical_transcript, duration, meeting_date, 
             raise TaskValidationError("Для указанного срока нет цитаты-основания")
         if _evidence_text(quote) not in canonical_transcript:
             raise TaskValidationError("Цитата срока отсутствует в расшифровке")
+        if not _literal_span(quote, task["quote"]):
+            raise TaskValidationError("Цитата срока не входит в основание именно этой задачи")
         quoted_deadline = deadlines.parse(quote, base=meeting_date)
-        if quoted_deadline is not None and quoted_deadline != deadline:
+        if quoted_deadline is None:
+            raise TaskValidationError("В цитате срока нет распознаваемой даты")
+        if quoted_deadline != deadline:
             raise TaskValidationError("Дата задачи не соответствует процитированному сроку")
 
 
@@ -547,7 +551,7 @@ def analyze(segments: list, employees, settings: dict, meeting_date: dt.date, pr
         if cached is not None:
             try:
                 _validate_report(cached, employees, transcript, duration, meeting_date, source_segments=segments)
-                return normalize(cached, employees, meeting_date, source_segments=segments)
+                return _review_extracted_tasks(cached, employees, meeting_date, segments)
             except llm.LLMError:
                 pass
         if progress:
@@ -555,7 +559,7 @@ def analyze(segments: list, employees, settings: dict, meeting_date: dt.date, pr
         report = _request_verified_report(settings["report_model"], system, transcript, employees,
                                           transcript, duration, meeting_date, segments, progress)
         _checkpoint_put(checkpoint, "short", 0, fingerprint, report)
-        return normalize(report, employees, meeting_date, source_segments=segments)
+        return _review_extracted_tasks(report, employees, meeting_date, segments)
 
     reports = []
     for index, batch in enumerate(batches):
@@ -578,8 +582,8 @@ def analyze(segments: list, employees, settings: dict, meeting_date: dt.date, pr
     combined = dict(metadata)
     combined.update(_merge_metadata(reports))
     combined["requires_review"] = any(report.get("requires_review", False) for report in reports)
-    combined["tasks"] = _deduplicate_tasks([task for report in reports for task in report["tasks"]], employees)
-    return normalize(combined, employees, meeting_date, source_segments=segments)
+    combined["tasks"] = [task for report in reports for task in report["tasks"]]
+    return _review_extracted_tasks(combined, employees, meeting_date, segments)
 
 
 def _deduplicate_tasks(tasks, employees):
@@ -594,11 +598,66 @@ def _deduplicate_tasks(tasks, employees):
                _evidence_text(task.get("assignee_name") or "") if employee_id is None else "",
                _evidence_text(task.get("quote", "")), _time_seconds(task.get("time")),
                _evidence_text(task.get("description", "")), task.get("deadline"),
-               _evidence_text(task.get("deadline_quote") or ""))
+               _evidence_text(task.get("deadline_quote") or ""),
+               task.get("executor") or "person", task.get("target_employee_id"),
+               _evidence_text(task.get("target_employee_name") or ""), task.get("action_type"),
+               json.dumps(task.get("counterparts") or [], sort_keys=True, ensure_ascii=False),
+               task.get("priority") or "medium", task.get("suggested_assignee_id"),
+               _evidence_text(task.get("suggested_assignee_name") or ""))
         if key not in seen:
             seen.add(key)
             unique.append(task)
     return unique
+
+
+_DRAFT_TASKS_NOTE = ("Задачи предложены по расшифровке. Проверьте, что цитаты действительно содержат поручения, "
+                     "а не обсуждение, отказ или условие, и подтвердите протокол перед отправкой.")
+
+
+def _literal_span(text, quote):
+    """A literal phrase, not a substring inside a word or number."""
+    fragment = _evidence_text(text)
+    return bool(fragment and re.search(r"(?<!\w)" + re.escape(fragment) + r"(?!\w)", _evidence_text(quote)))
+
+
+def _named_in_quote(name, quote):
+    spoken, words = _words(name), _words(quote)
+    return bool(spoken and any(all(_same_word(a, b) for a, b in zip(spoken, words[i:]))
+                               for i in range(len(words) - len(spoken) + 1)))
+
+
+def _review_extracted_tasks(report, employees, meeting_date, segments):
+    """Text matching proves provenance, not agreement or meaning. Live model tasks are drafts."""
+    candidates = _deduplicate_tasks(report.get("tasks", []), employees)
+    out = normalize({**report, "tasks": candidates}, employees, meeting_date, source_segments=segments)
+    if not out["tasks"]:
+        return out
+    out["requires_review"] = True
+    by_id = {e.id: e for e in employees}
+    assignment_notes = list(out["assignment_notes"])
+    for raw, task in zip(candidates, out["tasks"], strict=True):
+        title, quote = task["title"], task["quote"]
+        # Keep useful wording only if it is explicitly in the evidence. A
+        # reviewer can write a more concise description once the facts are checked.
+        if not _literal_span(task["description"], quote):
+            if task["description"]:
+                assignment_notes.append(f"«{title}»: вместо неподтверждённого описания показана исходная цитата.")
+            task["description"] = quote
+        task["repeat_candidate"] = _evidence_text(raw.get("description") or "").startswith("повтор:")
+        if task["executor"] != "person":
+            continue
+        employee = by_id.get(task["employee_id"])
+        name = task["assignee_name"] or (employee.name if employee else "")
+        identities = ([employee.name, (employee.name.split() or [""])[0], *_aliases(employee)] if employee else [name])
+        named = any(_named_in_quote(label, quote) for label in identities)
+        if not named and name:
+            task["suggested_assignee_id"] = task["employee_id"]
+            task["suggested_assignee_name"] = name
+            task["employee_id"], task["assignee_name"] = None, ""
+            assignment_notes.append(f"«{title}»: возможный исполнитель — {name}. Имя не подтверждено цитатой.")
+    out["tasks"] = _deduplicate_tasks(out["tasks"], employees)
+    out["assignment_notes"] = list(dict.fromkeys([*assignment_notes, _DRAFT_TASKS_NOTE]))
+    return out
 
 
 _PAIR_ENDINGS = ("ом", "ем", "ой", "ей", "ою", "ею", "ам", "ям")

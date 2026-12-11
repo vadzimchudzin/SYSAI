@@ -491,6 +491,58 @@ class TelethonBackend:
             return {"message_id": message.id, "user_id": self._user_id(entity)}
         return self._call(go)
 
+    def publish_story(self, content: bytes, caption: str, random_id: int) -> int:
+        """Use MTProto on this user session only. Return a matching Telegram story ID."""
+        _, _, errors, _, functions, types = self._telethon()
+        can_send = getattr(functions.stories, 'CanSendStoryRequest', None)
+        send = getattr(functions.stories, 'SendStoryRequest', None)
+        if not can_send or not send:
+            raise StoryBlocked('Установленная версия Telethon не поддерживает истории')
+
+        async def go():
+            client = self._online()
+            peer = types.InputPeerSelf()
+            try:
+                account = await client.get_me()
+                if not account or account.bot:
+                    raise StoryBlocked('Истории доступны только из подключённого личного Telegram-аккаунта, не из бота')
+                slots = await client(can_send(peer=peer), flood_sleep_threshold=0)
+                if getattr(slots, 'count_remains', 0) <= 0:
+                    raise StoryBlocked('В Telegram нет свободных мест для новых историй', 3600)
+                data = io.BytesIO(content)
+                data.name = 'siyai-story.jpg'
+                file = await client.upload_file(data)
+            except StoryBlocked:
+                raise
+            except errors.RPCError as exc:
+                raise _story_rpc_block(exc, errors) or StoryBlocked('Telegram не разрешил подготовить историю') from None
+            except Exception:
+                raise StoryBlocked('Не удалось проверить Telegram-аккаунт или загрузить изображение') from None
+            try:
+                response = await client(send(peer=peer, media=types.InputMediaUploadedPhoto(file=file),
+                                             privacy_rules=[types.InputPrivacyValueAllowContacts()], noforwards=True,
+                                             caption=caption, random_id=random_id, period=86400), flood_sleep_threshold=0)
+            except errors.RPCError as exc:
+                reason = _story_rpc_block(exc, errors)
+                if reason:
+                    raise reason from None
+                raise
+            updates = getattr(response, 'updates', ())
+            for entry in updates:
+                if isinstance(entry, types.UpdateStoryID) and entry.random_id == random_id and entry.id > 0:
+                    return entry.id
+            # Some server responses include the created self story rather than an ID mapping.
+            matches = [entry.story.id for entry in updates
+                       if isinstance(entry, types.UpdateStory) and isinstance(entry.peer, types.PeerUser)
+                       and entry.peer.user_id == account.id and isinstance(entry.story, types.StoryItem)
+                       and entry.story.out and not entry.story.edited and entry.story.caption == caption
+                       and entry.story.id > 0]
+            if len(matches) == 1:
+                return matches[0]
+            raise RuntimeError('Telegram response did not confirm a matching story')
+
+        return self._run(asyncio.wait_for(go(), timeout=40), timeout=45)
+
     def whoami(self):
         """The account's name as Telegram shows it now (renamed in the app — the panel and A2A follow)."""
         async def go():
@@ -515,6 +567,29 @@ class TelethonBackend:
             if mapped is not None:
                 raise mapped from None
             raise
+
+
+class StoryBlocked(RuntimeError):
+    """Telegram was not asked to send a story, or explicitly rejected it."""
+
+    def __init__(self, message, retry_after=900):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def _story_rpc_block(exc, errors):
+    if isinstance(exc, errors.FloodWaitError):
+        return StoryBlocked('Telegram временно ограничил публикацию историй', max(60, exc.seconds))
+    if isinstance(exc, errors.BotMethodInvalidError):
+        return StoryBlocked('Telegram-бот не может публиковать личные истории Сияй')
+    if isinstance(exc, errors.PremiumAccountRequiredError):
+        return StoryBlocked('Для этого аккаунта Telegram требует Premium для публикации историй', 3600)
+    rpc = str(getattr(exc, 'message', ''))
+    if re.match(r'^STORY_(?:SEND_FLOOD|PERIOD|CAPTION|MEDIA)', rpc) or rpc == 'STORIES_TOO_MUCH':
+        seconds = re.search(r'_(\d+)$', rpc)
+        return StoryBlocked('Telegram отклонил историю: ограничение аккаунта или формата',
+                            max(900, int(seconds[1])) if seconds else 3600)
+    return None
 
 
 class PeerFlood(telegram.TelegramError):
@@ -1029,7 +1104,8 @@ def _guard_send(urgent: bool = False, answering: bool = False, ref=None):
 def _pace(typing_chars: int = 0, answering: bool = False) -> float:
     """Sleeps a human-looking pause between outgoing messages; returns the seconds to show "typing...".
     An answer to somebody waiting goes almost at once: the long pauses are for the messages she starts herself."""
-    if config.TESTING:
+    from . import ai_runtime
+    if config.TESTING or (answering and ai_runtime.current()["fast_reply"]):
         return 0.0
     wait = _last_send[0] + random.uniform(*(ANSWER_PAUSE if answering else PAUSE_RANGE)) - time.time()
     if wait > 0:
@@ -1080,3 +1156,21 @@ def send_document(chat_id, filename: str, content: bytes, caption: str = "", ans
             raise
         _record_send()
         return result
+
+
+def story_account_ready() -> None:
+    """Local preflight; never starts a bot or a second user session."""
+    if not ai_mode() or not configured() or not ready():
+        raise StoryBlocked('Подключите личный аккаунт Сияй в настройках Telegram и включите режим ИИ-сотрудника', 120)
+    if time.time() < _paused_until[0]:
+        raise StoryBlocked('Telegram временно ограничил отправку с аккаунта Сияй', 300)
+    if not callable(getattr(backend, 'publish_story', None)):
+        raise StoryBlocked('Подключение Telegram не поддерживает истории')
+
+
+def publish_story(content: bytes, caption: str, *, random_id: int) -> int:
+    """Publish a 24-hour, contacts-only story from the existing MTProto user account."""
+    story_account_ready()
+    if not take_lease():
+        raise StoryBlocked('Другой экземпляр приложения использует Telegram-аккаунт Сияй', 120)
+    return backend.publish_story(content, caption, random_id)

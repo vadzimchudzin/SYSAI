@@ -123,7 +123,8 @@ def test_large_transcript_keeps_tasks_deduplicates_only_exact_overlap_and_caches
     result = analyze.analyze(segments, EMPLOYEES, settings, MEETING_DATE, checkpoint=checkpoint)
 
     assert len(result["tasks"]) == 3
-    assert [item["employee_id"] for item in result["tasks"]] == [1, 2, 1]
+    assert [item["employee_id"] for item in result["tasks"]] == [None, 2, 1]
+    assert result["tasks"][0]["suggested_assignee_id"] == 1
     assert result["tasks"][-1]["quote"] == final_quote
     assert analyze._time_seconds(result["tasks"][-1]["time"]) == 899 * 5
     assert {d["text"] for d in result["decisions"]} == {
@@ -320,7 +321,7 @@ def test_verified_task_without_employee_preserves_heard_name(monkeypatch, name, 
     calls = setup_llm(monkeypatch, lambda _: empty_report(tasks=[proposed]))
     report = analyze.analyze([segment(0, spoken)], [], {"report_model": "test"}, MEETING_DATE)
     assert len(calls) == 1
-    assert report["requires_review"] is False
+    assert report["requires_review"] is True
     assert report["tasks"][0]["employee_id"] is None
     assert report["tasks"][0]["assignee_name"] == (name or "")
 

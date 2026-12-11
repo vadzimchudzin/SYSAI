@@ -27,7 +27,7 @@
     <label class="f">Логин <input name="username" required placeholder="ivan.petrov" autocomplete="off"></label>
     <label class="f">Имя <input name="display_name" placeholder="Иван Петров" autocomplete="off"></label>
     <label class="f">Пароль <input type="password" name="password" required minlength="8" autocomplete="new-password"></label>
-    <label class="f">Роль <select name="role"><option value="user">Пользователь</option><option value="superuser">Суперпользователь</option></select></label>
+    <label class="f">Роль <select name="role"><option value="user">Пользователь</option><option value="superuser">Суперпользователь</option><option value="ai_employee">ИИ сотрудник</option><option value="director">Директор (рассылки Сияй)</option><option value="reviewer">Проверяющий (рассылки Сияй)</option></select></label>
     <button class="btn primary">Создать</button>
   </form>
 </section>
@@ -37,7 +37,7 @@
   <div class="emp {{ '' if u.status == 'approved' else 'off' }}"><div class="row between">
     <div><b>{{ u.username }}</b>{% if self %} <span class="small muted">(вы)</span>{% endif %} <span class="muted">{{ u.display_name }}</span>
       <div class="small">
-        {% if u.role == 'superuser' %}<span class="pill green">суперпользователь</span>{% else %}<span class="pill">пользователь</span>{% endif %}
+        {% if u.role == 'superuser' %}<span class="pill green">суперпользователь</span>{% elif u.role == 'ai_employee' %}<span class="pill">ИИ сотрудник</span>{% elif u.role == 'director' %}<span class="pill">директор</span>{% elif u.role == 'reviewer' %}<span class="pill">проверяющий</span>{% else %}<span class="pill">пользователь</span>{% endif %}
         {% if u.status == 'approved' %}<span class="pill green">активен</span>
         {% elif u.status == 'rejected' %}<span class="pill red">заявка отклонена</span>
         {% else %}<span class="pill red">отключён</span>{% endif %}

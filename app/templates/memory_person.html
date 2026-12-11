@@ -13,6 +13,12 @@
     <button class="btn sm primary">Сохранить</button> <a class="small" href="/employees?edit={{ card.id }}">Должность, отделы, контакты →</a>
   </form>
 </section>
+<section class="card"><h2>Метрики общения за {{ metrics.days }} дней</h2>
+  {% if metrics_ambiguous %}<p role="status">Метрики скрыты: Telegram-контакт связан с несколькими сотрудниками. Проверьте контакты в карточках.</p>
+  {% else %}<p>Входящих сообщений: {{ metrics.incoming }} · Исходящих сообщений: {{ metrics.outgoing }} · Не обработано: {{ metrics.failed }} · Ожидают: {{ metrics.pending }}</p>
+  {% if metrics.median_decision_ms is not none %}<p>Медианное время подготовки решения: {{ metrics.median_decision_ms }} мс (не включает доставку в Telegram).</p>{% endif %}{% endif %}
+  <p class="muted small">Это факты работы сервиса, не оценка человека или его продуктивности. В исходящие входят все отправленные сообщения, в том числе уведомления о сбое. Один ответ может состоять из нескольких сообщений. Предпочтения в общении указывайте выше со слов человека; их можно исправить или удалить.</p>
+</section>
 <section class="card"><h2>Заметки <span class="muted small">{{ notes|length }}{% if archived %} · удалено {{ archived }}{% endif %}</span></h2>
   <p class="muted small">Только факты: что человек делает, за что отвечает, о чём договорились. Каждую можно исправить или удалить — это требование закона о персональных данных.</p>
   {% for n in notes %}{% include "_memory_note.html" %}{% else %}<div class="muted small">Заметок пока нет.</div>{% endfor %}

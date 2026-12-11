@@ -20,7 +20,7 @@ import threading
 import time
 import types
 
-from . import agent, agent_skills, config, deadlines, dialog_memory, llm, reminders, settings_store, voice
+from . import agent, agent_skills, config, deadlines, dialog_memory, llm, pending, reminders, settings_store, voice
 from .db import AgentCheckCase, AgentCheckResult, AgentCheckRun, ConversationMessage, Employee, SessionLocal, now
 
 log = logging.getLogger("sysai.checks")
@@ -290,6 +290,7 @@ class Scenario:
     extra: dict = dataclasses.field(default_factory=dict)  # ctx keys of this situation (replace the company's)
     archive: tuple = ()          # older messages, not shown: (days ago, "человек" | "ты", text); the model may recall them
     older: int = 0               # how many older messages there are (when not the archive)
+    chat_order_reply: str = ""   # handled by the chat code, not a model
 
     def build(self) -> tuple:
         ctx, person = build_ctx(self.role, history=self.history, talking=self.talking, voice=self.voice,
@@ -389,7 +390,7 @@ def _case(case_id: int, title: str, person: str, expects: str, since: str, event
             "last_events": [{"at": at, "text": text} for at, text in events], "requested_by": "Вадим", "your_role": role}
 
 
-def scenarios() -> list:
+def _scenario_catalog() -> list:
     """The built-in situations (dates are counted from today)."""
     d1, d3, d4, d10 = _day(1), _day(3), _day(4), _day(10)
     files2 = _files("акт_сверки.pdf", "смета_кровля.xlsx")
@@ -577,16 +578,16 @@ def scenarios() -> list:
           f"Поручи Виктору купить перфоратор до {_ru(d4)}.",
           actions=({"type": "order", "kind": "task", "to": 3, "deadline": d4.isoformat()},), question=True,
           forbid=({"type": "assign_task"}, {"type": "confirm_order"})),
-        S("order-confirm", "Поручения из чата", "«Да» на пересказ — поручение начинается", "director", "Да, делай.",
+        S("order-confirm", "Поручения из чата", "«Да» на пересказ — проверка кода подтверждения", "director", "Да, делай.",
           history=order_talk, extra={"order_to_confirm": order_61},
-          actions=({"type": "confirm_order", "order_id": 61, "ok": True},), forbid=({"type": "order"},)),
-        S("order-cancel", "Поручения из чата", "«Нет» на пересказ — поручение отменяется", "director",
+          chat_order_reply="yes", allowed=(), forbid=({"type": "order"}, {"type": "confirm_order"})),
+        S("order-cancel", "Поручения из чата", "«Нет» на пересказ — проверка кода отмены", "director",
           "Нет, не надо, отбой.", history=order_talk, extra={"order_to_confirm": order_61},
-          actions=({"type": "confirm_order", "order_id": 61, "ok": False},), forbid=({"type": "order"},)),
+          chat_order_reply="no", allowed=(), forbid=({"type": "order"}, {"type": "confirm_order"})),
         S("order-correct", "Поручения из чата", "Поправили срок — новый пересказ, а не «да»", "director",
           f"Нет, пусть до {_ru(d3)}.", history=order_talk, extra={"order_to_confirm": order_61},
           actions=({"type": "order", "kind": "task", "to": 3, "deadline": d3.isoformat()},), question=True,
-          allowed=("note", "confirm_order"), forbid=({"type": "confirm_order", "ok": True},)),
+          forbid=({"type": "confirm_order"},)),
         S("order-ask", "Поручения из чата", "Узнать у сотрудника", "director",
           "Узнай у Ольги, когда привезут картридж для принтера.",
           actions=({"type": "order", "kind": "ask", "to": 4},), question=True),
@@ -951,8 +952,13 @@ def scenarios() -> list:
     ]
 
 
+def scenarios() -> list:
+    """Catalog for the comparison page; code-only scenarios use the chat classifier."""
+    return _scenario_catalog()
+
+
 def scenario(scenario_id: str):
-    return next((x for x in scenarios() if x.id == scenario_id), None)
+    return next((x for x in _scenario_catalog() if x.id == scenario_id), None)
 
 
 # ----------------------------------------------------------------------------- the director's own cases
@@ -1193,7 +1199,7 @@ def running_id():
 def _cases() -> list:
     """(key, group, build, evaluate, recall) for every built-in scenario and every active case of the director (its
     model may look through the real chat as it was before that message)."""
-    out = [(sc.id, sc.group, sc.build, sc.evaluate, sc.recall) for sc in scenarios()]
+    out = [(sc.id, sc.group, sc.build, sc.evaluate, sc.recall, sc.chat_order_reply) for sc in scenarios()]
     with SessionLocal() as s:
         for case in s.query(AgentCheckCase).filter_by(active=True).order_by(AgentCheckCase.id).all():
             s.expunge(case)
@@ -1249,24 +1255,44 @@ def stop() -> bool:
     return True
 
 
+def _check_chat_order_reply(ctx: dict, person, text: str, expected: str):
+    """Exercise the production consent classifier without creating an order or sending anything."""
+    answer = pending._order_answer(text, pending.kind_of(text))
+    reasons = []
+    if answer != expected:
+        reasons.append(f"код не распознал ответ: ожидалось {expected}, получено {answer or 'ничего'}")
+    waiting = ctx["order_to_confirm"]
+    model_action = {"type": "confirm_order", "order_id": waiting["id"], "ok": expected == "yes"}
+    if not agent_skills.check(model_action, ctx, person, approvers=APPROVERS):
+        reasons.append("код разрешил модели подтвердить или отменить поручение за пользователя")
+    reply = {"yes": "Код распознал согласие.", "no": "Код распознал отказ."}.get(answer, "Код не распознал ответ.")
+    return {"reply": reply, "actions": [], "transport": "code"}, reasons
+
+
 def _one(run_id: int, model: str, transport: str, item, halt) -> None:
-    key, group, build, evaluate, recall = item
+    key, group, build, evaluate, recall, *options = item
+    chat_order_reply = options[0] if options else ""
     if halt.is_set():
         return
     ctx, person, text = build()
     started = time.monotonic()
-    decision, error = None, ""
+    decision, error, code_reasons = None, "", None
     with llm.meter() as box:
         try:
-            decision = agent.decide(ctx, text, person, model=model, transport=transport, approvers=APPROVERS,
-                                    label=f"check {key}", recall=recall)
+            if chat_order_reply:
+                decision, code_reasons = _check_chat_order_reply(ctx, person, text, chat_order_reply)
+            else:
+                decision = agent.decide(ctx, text, person, model=model, transport=transport, approvers=APPROVERS,
+                                        label=f"check {key}", recall=recall)
         except Exception as exc:  # noqa: BLE001  a model that fails is a result too
             error = str(exc)
     seconds = time.monotonic() - started
     if "лимит расходов" in error:
         halt.set()  # the daily limit is spent: the rest would only fail the same way
         return
-    if decision is not None:
+    if chat_order_reply:
+        reasons = code_reasons if code_reasons is not None else ["проверка кода не выполнена: " + error[:240]]
+    elif decision is not None:
         try:
             reasons = evaluate(decision, ctx)
         except Exception as exc:  # noqa: BLE001
@@ -1279,7 +1305,8 @@ def _one(run_id: int, model: str, transport: str, item, halt) -> None:
                                ok=not reasons, reasons=reasons, reply=str((decision or {}).get("reply") or "")[:4000],
                                actions=json.loads(json.dumps((decision or {}).get("actions") or [], default=str)),
                                via=str((decision or {}).get("transport")
-                                       or ("json" if transport == "tools" and model in agent._NO_TOOLS else transport)),
+                                       or ("code" if chat_order_reply else
+                                           "json" if transport == "tools" and model in agent._NO_TOOLS else transport)),
                                cost=round(box["cost"], 6),
                                calls=box["calls"], tokens=box["prompt_tokens"] + box["completion_tokens"],
                                seconds=round(seconds, 2)))
@@ -1345,7 +1372,7 @@ def budget() -> float:
 
 def summary(run_id: int) -> dict:
     """Per model and way: passed, the price of a message and of a month, the time; where they fail."""
-    titles = {sc.id: sc.title for sc in scenarios()}
+    titles = {sc.id: sc.title for sc in _scenario_catalog()}
     with SessionLocal() as s:
         run = s.get(AgentCheckRun, run_id)
         if run is None:
@@ -1366,33 +1393,39 @@ def summary(run_id: int) -> dict:
             mine = [r for r in rows if r.model == model and r.transport == way]
             if not mine:
                 continue
-            passed = sum(r.ok for r in mine)
-            cost = sum(r.cost for r in mine)
-            per_message = cost / len(mine) if cost > 0 else None
-            fell_back = sum(1 for r in mine if r.via and r.via != way)
+            model_rows = [r for r in mine if r.via != "code"]
+            code_rows = [r for r in mine if r.via == "code"]
+            passed = sum(r.ok for r in model_rows)
+            cost = sum(r.cost for r in model_rows)
+            per_message = cost / len(model_rows) if cost > 0 else None
+            fell_back = sum(1 for r in model_rows if r.via and r.via != way)
             pairs.append({"model": model, "transport": way, "label": f"{model} · {agent_skills.TRANSPORT_RU[way]}",
-                          "count": len(mine), "passed": passed, "pct": round(100 * passed / len(mine)),
-                          "seconds": round(statistics.median(r.seconds for r in mine), 1),
+                          "count": len(model_rows), "passed": passed,
+                          "pct": round(100 * passed / len(model_rows)) if model_rows else None,
+                          "code_count": len(code_rows), "code_passed": sum(r.ok for r in code_rows),
+                          "seconds": round(statistics.median(r.seconds for r in model_rows), 1) if model_rows else None,
                           "per_100": per_message * 100 if per_message is not None else None,
                           "per_month": per_message * month if per_message is not None else None,
                           "over_budget": bool(limit and per_message is not None and per_message * month > limit),
-                          "errors": sum(1 for r in mine if any(x.startswith("модель не дала") for x in r.reasons or [])),
+                          "errors": sum(1 for r in model_rows if any(x.startswith("модель не дала") for x in r.reasons or [])),
                           "fell_back": fell_back, "current": (model, way) == current})
-            for r in mine:
+            for r in model_rows:
                 groups.setdefault(r.topic or "—", {}).setdefault((model, way), [0, 0])
                 groups[r.topic or "—"][(model, way)][0] += r.ok
                 groups[r.topic or "—"][(model, way)][1] += 1
+            for r in mine:
                 entry = by_case.setdefault(r.case_key, {"key": r.case_key, "title": titles.get(r.case_key) or cases.get(r.case_key, r.case_key),
-                                                        "group": r.topic, "fails": [], "runs": 0})
+                                                        "group": r.topic, "code": r.via == "code", "fails": [], "runs": 0})
                 entry["runs"] += 1
                 if not r.ok:
                     entry["fails"].append({"label": f"{model} · {agent_skills.TRANSPORT_RU[way]}", "reasons": r.reasons or [],
                                            "reply": r.reply, "actions": r.actions})
-    if pairs:
-        best = max(p["pct"] for p in pairs)
-        for p in pairs:
+    scored = [p for p in pairs if p["pct"] is not None]
+    if scored:
+        best = max(p["pct"] for p in scored)
+        for p in scored:
             p["best"] = p["pct"] == best
-        fit = [p for p in pairs if p["pct"] >= best - 5 and not p["over_budget"]]
+        fit = [p for p in scored if p["pct"] >= best - 5 and not p["over_budget"]]
         if fit:
             pick = min(fit, key=lambda p: (p["per_month"] is None, p["per_month"] or 0, -p["pct"]))
             pick["recommended"] = True

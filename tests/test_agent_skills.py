@@ -60,7 +60,7 @@ def test_every_action_is_a_skill_with_a_form_and_a_rule():
         "reject_meeting",
         "assign_task", "deliver_files", "team_report", "remind", "cancel_reminder", "approve_case", "cancel_case",
         "order", "confirm_order", "silence_choice", "make_document", "confirm_document", "mail_reply",
-        "confirm_mail_reply", "mail_pass", "meeting_alert_switch", "meeting_alert_edit", "sysai_change"}
+        "confirm_mail_reply", "mail_pass", "meeting_alert_switch", "meeting_alert_edit", "sysai_change", "notify_panel"}
     for name, skill in agent_skills.SKILLS.items():
         assert skill.title and skill.hint and skill.when and skill.who in agent_skills.WHO_RU
         assert f'"type":"{name}"' in skill.template.replace(" ", "")

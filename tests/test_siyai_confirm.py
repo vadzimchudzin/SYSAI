@@ -199,21 +199,23 @@ def test_an_employees_own_small_things_are_done_at_once(tgacc, model):
         assert s.query(PendingAction).count() == 0 and s.query(Case).filter_by(kind="skill").count() == 0
 
 
-def test_a_reviewer_asks_for_a_mass_message_and_the_admin_decides(tgacc, model):
+def test_a_reviewer_confirms_their_own_mass_message(tgacc, model):
     make_meeting()
     settings_store.set_many({"director_chat_ids": ["@ceo"], "approver_chat_ids": ["@boss"],
                              "admin_chat_ids": ["@adm"]})
     with SessionLocal() as s:  # with a director, a reviewer is served by the card (agent._process)
-        s.add(Employee(name="Борис Проверяющий", telegram_chat_id="@boss", telegram_user_id="7", order_scope="all"))
+        s.add(Employee(name="Борис Проверяющий", telegram_chat_id="@boss", telegram_user_id="7"))
         s.commit()
     agent.invalidate_roster()
     say(model, "прямо сейчас напомни всем", lambda f: remind_all(now=True))
-    assert reminder_rows() == [] and told(tgacc, "7")[-1].startswith("Это важное, сама не делаю: передала админу")
-    assert any(ref == "@adm" for ref, _ in tgacc.sent) and not any(ref == "@ceo" for ref, _ in tgacc.sent)
+    assert reminder_rows() == [] and "Отправляю?" in told(tgacc, "7")[-1]
+    assert not any(ref in ("@adm", "@ceo") for ref, _ in tgacc.sent)
+    assert len(pending.waiting("7")) == 1
+    say(model, "да")
+    assert len(reminder_rows()) == 1
+    assert pending.waiting("7") == []
     with SessionLocal() as s:
-        case_id = s.query(Case).filter_by(kind="skill").one().id
-    assert cases.decisions_view(commander=False) == []                    # the reviewer cannot approve it himself
-    assert [c["id"] for c in cases.decisions_view(commander=True)] == [case_id]
+        assert s.query(Case).filter_by(kind="skill").count() == 0
 
 
 def test_the_director_is_never_written_to_about_cases():

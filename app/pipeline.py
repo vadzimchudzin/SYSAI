@@ -443,10 +443,50 @@ def retry_processing(meeting_id):
     return bool(changed)
 
 
+def _review_open_task_matches(s, meeting_id, report):
+    """Do not silently merge separate work or start a second copy of an open task."""
+    tasks = report.get("tasks") or []
+    if not tasks:
+        return report
+    key = lambda title: " ".join((title or "").casefold().replace("ё", "е").split())
+    roster = {}
+    rows = (s.query(Task).join(Meeting, Meeting.id == Task.meeting_id)
+            .filter(Task.meeting_id != meeting_id, Task.status.in_(OPEN_TASK_STATUSES),
+                    Task.assignee_id.is_not(None), Task.executor == "person").all())
+    for previous in rows:
+        if previous.status == "draft":
+            # Do not suppress a new candidate on the authority of an unapproved draft.
+            continue
+        roster.setdefault((key(previous.title), previous.assignee_id), []).append(previous)
+    kept, notes = [], []
+    for task in tasks:
+        matches = (roster.get((key(task["title"]), task.get("employee_id")), [])
+                   if (task.get("executor") or "person") == "person" else [])
+        if not matches:
+            kept.append(task)
+            continue
+        ids = ", ".join(f"#{previous.id}" for previous in matches)
+        notes.append(f"«{task['title']}» совпадает с открытой задачей {ids} по названию и исполнителю. "
+                     "Проверьте, повтор это или новое поручение.")
+        # Only suppress an unambiguous explicit repeat with no proposed deadline change.
+        # Other exact title/owner matches stay visible as review candidates, not automatic merges.
+        previous = matches[0]
+        same_deadline = (not task.get("deadline") or
+                         (previous.deadline and previous.deadline.isoformat() == task["deadline"]))
+        same_evidence = bool(previous.source_quote and key(previous.source_quote) == key(task.get("quote")))
+        if task.get("repeat_candidate") and len(matches) == 1 and same_deadline and same_evidence:
+            notes.append(f"Новый дубль не создан. Цитата ({task.get('time') or 'без таймкода'}): «{task.get('quote') or ''}».")
+        else:
+            kept.append(task)
+    return ({**report, "tasks": kept, "requires_review": True,
+             "assignment_notes": [*(report.get("assignment_notes") or []), *notes]} if notes else report)
+
+
 def _save_report(meeting_id: int, report: dict, settings: dict):
     _alive(meeting_id)
     with SessionLocal() as s:
         m = s.get(Meeting, meeting_id)
+        report = _review_open_task_matches(s, meeting_id, report)
         m.report = report
         _force_review_options(m)
         m.title = m.title or report.get("title", "")
@@ -454,7 +494,7 @@ def _save_report(meeting_id: int, report: dict, settings: dict):
         for t in report.get("tasks", []):
             d = dt.date.fromisoformat(t["deadline"]) if t.get("deadline") else None
             src = "stated" if d else "none"
-            if not d and settings["deadline_mode"] == "default":
+            if not d and not report.get("requires_review") and settings["deadline_mode"] == "default":
                 d, src = deadlines.add_business_days(deadlines.today(), int(settings["default_deadline_days"])), "default"
             m.tasks.append(Task(title=t["title"], description=t.get("description", ""), assignee_id=t.get("employee_id"),
                                 assignee_name=t.get("assignee_name", ""), target_employee_id=t.get("target_employee_id"),

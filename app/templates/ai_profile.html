@@ -1,0 +1,19 @@
+{% extends 'base.html' %}{% block body %}
+<h1>Профиль Сияй</h1>
+<p class="muted">ИИ-сотрудница. Здесь можно менять характер и подготовку ответов, но не права людей, ключи сервисов или рассылки.</p>
+{% if msg %}<section class="card">{{ msg }}</section>{% endif %}
+{% if error %}<section class="card" role="alert">{{ error }}</section>{% endif %}
+<form method="post" action="/ai/profile">
+<input type="hidden" name="profile_revision" value="{{ profile_revision }}">
+<section class="card"><h2>Характер</h2>
+{% for k in dials %}<label class="f">{{ dial_ru[k] }} <input type="range" name="char_{{ k }}" min="1" max="5" value="{{ character[k] }}" oninput="this.nextElementSibling.textContent=this.value"><output>{{ character[k] }}</output><span class="small muted">{{ dial_hint[k] }}</span></label>{% endfor %}
+<label class="f">Описание <textarea name="char_about" maxlength="600">{{ character.about }}</textarea></label>
+<label class="f">Пример манеры общения <textarea name="char_sample" maxlength="4000">{{ character.sample }}</textarea></label>
+</section>
+<section class="card"><h2>Ответы и память</h2>
+{% for k,b in runtime_limits.items() %}<label class="f">{{ runtime_labels[k] }} <input type="range" name="runtime_{{ k }}" min="{{ b[0] }}" max="{{ b[1] }}" value="{{ runtime[k] }}" oninput="this.nextElementSibling.textContent=this.value"><output>{{ runtime[k] }}</output></label>{% endfor %}
+<label><input type="checkbox" name="runtime_fast_reply" value="1"{% if runtime.fast_reply %} checked{% endif %}>Без искусственных пауз</label>
+<label><input type="checkbox" name="runtime_style_rewrite" value="1"{% if runtime.style_rewrite %} checked{% endif %}>Дополнительный запрос ради стиля</label>
+<p class="muted">История хранится отдельно от ограниченного контекста модели. Мгновенный ответ не гарантируется внешними сервисами.</p>
+</section><button class="btn primary">Сохранить</button></form>
+{% endblock %}

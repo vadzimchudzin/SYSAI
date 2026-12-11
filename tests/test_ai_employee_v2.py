@@ -242,6 +242,7 @@ def test_her_tab_saves_character_and_levels(client):
             "tier_medium": "", "tier_high": "", "tier_base": "light", "tier_max": "high",
             "talk_anytime_director": "1", "talk_anytime_admin": "1", "talk_others": "work", "talk_split": "1"}
     assert "Когда отвечает" in page.text and "Сияй" in page.text  # the menu: her name, «Сияй» without an account
+    form["profile_revision"] = page.text.split('name="profile_revision" value="', 1)[1].split('"', 1)[0]
     r = client.post("/ai/settings", data=form, follow_redirects=False)
     assert r.status_code == 303 and "error" not in r.headers["location"]
     from app import ai_talk

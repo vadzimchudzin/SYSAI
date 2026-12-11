@@ -164,14 +164,16 @@ def chat(model: str, messages: list, json_mode: bool = False, temperature: float
             body["tool_choice"] = tool_choice
     headers = {"Authorization": f"Bearer {key}", "X-Title": "SYSAI",
                "HTTP-Referer": config.PUBLIC_URL or "https://github.com/VadimChudin/SYSAI"}
+    from . import ai_runtime
     last = None
-    for attempt in range(3):
+    for attempt in range(1 if ai_runtime.active() else 3):
         try:
             r = httpx.post(f"{config.OPENROUTER_BASE_URL}/chat/completions", json=body, headers=headers,
-                           timeout=timeout)
+                           timeout=ai_runtime.bounded_timeout(timeout))
             if r.status_code in (408, 429, 500, 502, 503, 504):
                 last = f"HTTP {r.status_code}: {r.text[:300]}"
-                time.sleep(5 * (attempt + 1))
+                if not ai_runtime.active():
+                    time.sleep(5 * (attempt + 1))
                 continue
             if r.status_code != 200:
                 if tools and r.status_code in (400, 404) and "tool" in str(r.text).lower():
@@ -204,7 +206,8 @@ def chat(model: str, messages: list, json_mode: bool = False, temperature: float
             return content
         except httpx.HTTPError as e:
             last = str(e)
-            time.sleep(5 * (attempt + 1))
+            if not ai_runtime.active():
+                time.sleep(5 * (attempt + 1))
     raise LLMError(f"OpenRouter недоступен: {last}")
 
 

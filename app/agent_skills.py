@@ -52,7 +52,7 @@ MODE_SHORT = {"auto": "сразу", "approve": "с одобрением", "sugge
 # How the Skills page groups the built-in skills; a skill missing here is shown under «Другое».
 GROUPS = (("Задачи и поручения", ("set_deadline", "task_status", "assign_task", "order")),
           ("Потребности", ("need",)),
-          ("Напоминания и заметки", ("remind", "cancel_reminder", "meeting_alert_switch", "meeting_alert_edit",
+          ("Напоминания и заметки", ("notify_panel", "remind", "cancel_reminder", "meeting_alert_switch", "meeting_alert_edit",
                                      "silence_choice", "note")),
           ("Вопросы и решения руководителя", ("ask_reviewer", "relay_answer", "approve_case", "cancel_case")),
           ("Совещания", ("approve_meeting", "reject_meeting")),
@@ -103,6 +103,15 @@ class Person:
         if self.scope in ORDER_SCOPES:
             return self.scope
         return "all" if self.full else "self"
+
+    @property
+    def broadcast_scope(self) -> str:
+        """Separate recipient permission; it never expands task or data access."""
+        if self.director:
+            return "all"
+        if self.scope in ORDER_SCOPES:
+            return self.scope
+        return "all" if self.reviewer else self.order_scope
 
 
 def commanders_set() -> bool:
@@ -244,6 +253,14 @@ SKILLS = {s.name: s for s in (
           '{"type":"team_report","scope":"all или ID сотрудника"}',
           {"scope": _str("all — вся команда, или ID сотрудника из team")}, ("scope",), who="full", modes=True,
           after_reply=True),
+    Skill("notify_panel", "Уведомление в кабинете", "Сохранить личное уведомление выбранным учётным записям",
+          "человек просит уведомление прямо в кабинете SYS AI, не в Telegram. Выбери точные recipient_ids из panel_users. "
+          "Если адресаты неизвестны, уточни кому; не подставляй всех. Перед сохранением код покажет адресатов и текст "
+          "и дождётся подтверждения. Не обещай отправку в Telegram.",
+          '{"type":"notify_panel","recipient_ids":[1],"title":"Заголовок","body":"Текст"}',
+          {"recipient_ids": {"type": "array", "items": {"type": "integer"}},
+           "title": _str("Заголовок до 120 символов"), "body": _str("Текст до 4000 символов")},
+          ("recipient_ids", "title", "body"), who="leader"),
     Skill("remind", "Напомнить", "Напомнить себе, всем, проверяющим или выбранным сотрудникам",
           "человек просит кому-то напомнить (например, о совещании). meeting=true, если напоминание о совещании, встрече "
           "или планёрке: напоминание, которое поставлено в личном кабинете и ещё не сработало, тогда снимается для этих "
@@ -255,13 +272,13 @@ SKILLS = {s.name: s for s in (
           "может любой; остальным (all это все сотрудники из справочника, reviewers это проверяющие) напоминают только "
           "проверяющий и люди с полным доступом. Напоминание другим людям код сначала перескажет человеку и сделает "
           "только после его «да», поэтому в reply не пиши «напомнила» или «отправила». Если неясно кому, когда или о "
-          "чём, сначала спроси",
+          "чём, сначала спроси. Адресаты для рассылки — broadcast_people; это не право видеть их задачи или личные данные",
           '{"type":"remind","to":"me" или "all" или "reviewers" или [ID сотрудников из команды],"at":"ГГГГ-ММ-ДД ЧЧ:ММ" '
           'или null,"now":true только если человек прямо сказал «сейчас»,"topic":"о чём напомнить, коротко",'
           '"details":"время и место, что подготовить, если назвали","meeting":true или false}',
           {"to": _str("me — себе, all — всем сотрудникам, reviewers — проверяющим, people — сотрудникам из people",
                       ("me", "all", "reviewers", "people")),
-           "people": {"type": "array", "items": {"type": "integer"}, "description": "ID сотрудников из team, если to=people"},
+           "people": {"type": "array", "items": {"type": "integer"}, "description": "ID сотрудников из broadcast_people (или team), если to=people"},
            "at": _str("время напоминания ГГГГ-ММ-ДД ЧЧ:ММ по now.local; не указывай только вместе с now=true"),
            "now": {"type": "boolean", "description": "true — отправить сразу; только если человек прямо сказал «сейчас»"},
            "topic": _str("о чём напомнить, коротко"),
@@ -310,8 +327,8 @@ SKILLS = {s.name: s for s in (
           "(kind=request, forward_to). Задачи из unassigned_tasks и team[].open_tasks назначают через assign_task, не "
           'order. to — ID сотрудника из team или "me" (поручение себе). Поручать можно только в пределах order_scope. '
           "Если неясно кому, что или (для задачи) к какому сроку — задай один уточняющий вопрос без действия. Если ясно — "
-          "order, а в reply коротко перескажи и спроси подтверждение: «Понял: <кому> — <что> до <срока>. Делаю?». Код "
-          "запомнит поручение и начнёт только после «да» (confirm_order)",
+          "order, а в reply коротко перескажи и спроси подтверждение: «Поняла: <кому> — <что> до <срока>. Делаю?». Код "
+          "сам запомнит поручение и обработает отдельный ответ «да». Не выдавай confirm_order",
           '{"type":"order","kind":"task|ask|request","to":ID сотрудника или "me","title":"что сделать или узнать, '
           'коротко","details":"подробности, если назвали","deadline":"ГГГГ-ММ-ДД" или null,"forward_to":ID или null}',
           {"kind": _str("task — задача сотруднику, ask — узнать у сотрудника, request — запросить у него документ",
@@ -323,10 +340,8 @@ SKILLS = {s.name: s for s in (
            "forward_to": _int("только для request: ID сотрудника из team, кому передать полученный документ")},
           ("kind", "to", "title"), who="order"),
     Skill("confirm_order", "Начать поручение", "Человек ответил «да» на пересказ поручения — дело начинается",
-          "человек ответил на твой пересказ поручения из order_to_confirm: «да», «делай», «ок», «верно» — ok=true (код "
-          "начнёт дело: напишет исполнителю, проследит по сроку и доложит этому человеку); «нет», «отмена», «не надо» — "
-          "ok=false. Если человек поправил поручение (другой срок, исполнитель, суть), это не confirm_order: дай новый "
-          "order с исправлением и снова спроси «Делаю?»",
+          "Служебное действие: не вызывай confirm_order. Код проверяет ответ в чате самостоятельно. "
+          "Если человек поправил срок, исполнителя или суть — предложи новое order и снова спроси «Делаю?»",
           '{"type":"confirm_order","order_id":ID,"ok":true|false}',
           {"order_id": _int("ID поручения из order_to_confirm"),
            "ok": {"type": "boolean", "description": "true — начать, false — отменить"}},
@@ -519,7 +534,7 @@ def mode_for(name: str, person: Person) -> str:
 SAFE = {"note", "set_deadline", "task_status", "ask_reviewer", "silence_choice", "order", "confirm_order",
         "make_document", "confirm_document", "mail_reply", "confirm_mail_reply"}
 # Always important: many people at once, files and data about people, the settings of SYSAI.
-IMPORTANT = {"approve_meeting", "deliver_files", "team_report", "meeting_alert_switch", "meeting_alert_edit"}
+IMPORTANT = {"notify_panel", "approve_meeting", "deliver_files", "team_report", "meeting_alert_switch", "meeting_alert_edit"}
 # The director's requests run at once; only what reaches many people at once is retold first: a protocol to everybody,
 # a meeting alert switched on or changed (the incident of «Сияй»: the whole company got «meeting!» at once), and a mass
 # reminder (to all, to the reviewers, or to many people) — see director_confirms().
@@ -594,6 +609,8 @@ def route(action: dict, person: Person, chat: str = "", sender: dict | None = No
     that waits for their approval). The director's word is enough: what he asks is done at once, without «скажите да»;
     only a message to many people at once is retold first. The reviewers confirm their own work and send anything else
     important up; everybody else goes through the reviewers."""
+    if action.get("type") == "notify_panel":
+        return "confirm" if person.leader and allowed_skill("notify_panel", person) else "reviewers"
     level = risk(action, person, chat, sender)
     if level == "safe" or (action.get("type") in DECISIONS and person.leader):
         return "auto"
@@ -602,7 +619,10 @@ def route(action: dict, person: Person, chat: str = "", sender: dict | None = No
     if person.commander:
         return "confirm"
     if person.reviewer:
-        return "confirm" if level == "touches" or action.get("type") in REVIEWER_DUTIES else "commanders"
+        # Broadcast control belongs to director, admins and reviewers. This does not
+        # grant reviewers access to credentials or unrelated settings/personal data.
+        broadcast = action.get("type") in {"remind", "meeting_alert_switch", "meeting_alert_edit"}
+        return "confirm" if level == "touches" or action.get("type") in REVIEWER_DUTIES or broadcast else "commanders"
     return "reviewers"
 
 
@@ -616,8 +636,8 @@ IMPORTANT_COMMANDER = ("Важное (напоминание или сообще
                        "когда и сделает только после его «да». Поэтому в reply не пиши, что уже сделала или отправила, и "
                        "не спрашивай «делаю?» сама — пересказ напишет код.")
 IMPORTANT_REVIEWER = ("Твою собственную работу проверяющего (одобрить или отклонить протокол и дело, передать ответ, назначить "
-                      "исполнителя) и напоминание одному-двум людям код перескажет и сделает после «да». Другое важное "
-                      "(рассылка многим, файлы, отчёт о людях, настройки SYSAI) по просьбе проверяющего решает админ: "
+                      "исполнителя), рассылку напоминаний и уведомления о совещаниях код перескажет и сделает после «да». Другое важное "
+                      "(файлы, отчёт о людях, прочие настройки SYSAI) по просьбе проверяющего решает админ: "
                       "код передаст ему сам. Директора не беспокоим — он напишет сам, если ему это нужно. В reply не "
                       "пиши, что уже сделала.")
 IMPORTANT_OTHERS = ("Ты свободно разговариваешь с этим человеком и сразу делаешь только его собственные мелочи (свои задачи, "
@@ -789,6 +809,18 @@ def check(action: dict, ctx: dict, person: Person, approvers=None) -> str:
         return f"{kind}: {action['_error']}"
     if kind in SKILLS and why_not(kind, person):
         return f"{kind}: {why_not(kind, person)}"
+    if kind == "notify_panel":
+        ids = action.get("recipient_ids")
+        known = {p["id"] for p in ctx.get("panel_users", [])}
+        if not person.leader or not isinstance(ids, list) or not ids or len(ids) > 100:
+            return "notify_panel: укажите адресатов из panel_users"
+        if any(type(i) is not int or i not in known for i in ids):
+            return "notify_panel: неизвестный адресат, уточните учётную запись"
+        if not isinstance(action.get("title"), str) or not 1 <= len(action["title"].strip()) <= 120:
+            return "notify_panel: нужен заголовок до 120 символов"
+        if not isinstance(action.get("body"), str) or not 1 <= len(action["body"].strip()) <= 4000:
+            return "notify_panel: нужен текст до 4000 символов"
+        return ""
     if kind == "sysai_change":
         return sysai_change_error(action, person)
     if kind == "set_deadline":
@@ -877,10 +909,10 @@ def check(action: dict, ctx: dict, person: Person, approvers=None) -> str:
             return "remind: meeting это true или false"
         to = action.get("to")
         if to != "me":
-            if person.order_scope == "self":
+            if person.broadcast_scope == "self":
                 return 'remind: сотрудник может попросить напомнить только себе (to: "me")'
-            team = {p["id"]: p for p in ctx.get("team", [])}
-            if person.order_scope == "department" and not _in_team(to, person.team):
+            team = {p["id"]: p for p in ctx.get("broadcast_people", ctx.get("team", []))}
+            if person.broadcast_scope == "department" and not _in_team(to, person.team):
                 return "remind: этот человек напоминает только людям своего отдела (to — список ID из team)"
             if to == "all":
                 if not any(p.get("reachable") for p in team.values()):
@@ -962,12 +994,7 @@ def check(action: dict, ctx: dict, person: Person, approvers=None) -> str:
             return "confirm_document: ok это true или false"
         return ""
     if kind == "confirm_order":
-        waiting = ctx.get("order_to_confirm")
-        if not isinstance(waiting, dict) or action.get("order_id") != waiting.get("id"):
-            return "confirm_order: поручение не найдено среди ждущих подтверждения (order_to_confirm)"
-        if action.get("ok") not in (True, False):
-            return "confirm_order: ok это true или false"
-        return ""
+        return "confirm_order: подтверждение обрабатывается только по текущему ответу пользователя в чате"
     if kind in ("mail_reply", "confirm_mail_reply", "mail_pass"):
         return _check_mail(action, ctx, person)
     if kind in ("meeting_alert_switch", "meeting_alert_edit"):
@@ -1138,6 +1165,8 @@ def denied(action: dict, person: Person) -> bool:
     employee = person.employee
     if kind in SKILLS and not allowed_skill(kind, person):
         return True
+    if kind == "notify_panel":
+        return not person.leader
     if kind == "sysai_change":
         return not person.director
     if kind in ("team_report", "assign_task", "deliver_files"):
@@ -1146,9 +1175,9 @@ def denied(action: dict, person: Person) -> bool:
         to = action.get("to")
         if to == "me":
             return False
-        if person.order_scope == "department":
+        if person.broadcast_scope == "department":
             return not _in_team(to, person.team)
-        return person.order_scope == "self"
+        return person.broadcast_scope == "self"
     if kind == "order":
         to = action.get("to")
         if to == "me" or (to is not None and to == person.employee_id):
@@ -1207,6 +1236,16 @@ def execute(action: dict, chat: str, employee_id, author: str, sender: dict | No
     """Carries out one checked action now."""
     from . import assistant, pipeline
     kind = action["type"]
+    if kind == "notify_panel":
+        from . import panel_notifications
+        key = action.get("_confirmation_key")
+        if not key or not str(key).startswith("pending:"):
+            raise SkillError("Уведомление требует подтверждения адресатов и текста.")
+        try:
+            return panel_notifications.create(action.get("recipient_ids"), action.get("title"), action.get("body"),
+                                               author=author, key=key, source_chat=chat)
+        except ValueError as exc:
+            raise SkillError(str(exc)) from exc
     if kind == "sysai_change":
         apply_sysai_change(action, author)
         return
@@ -1370,11 +1409,9 @@ def execute(action: dict, chat: str, employee_id, author: str, sender: dict | No
             s.commit()
             orders.remember(chat, author, employee_id, action)
         elif kind == "confirm_order":
-            s.commit()
-            try:
-                orders.decide(action["order_id"], chat, bool(action.get("ok")), author)
-            except orders.OrderError as exc:
-                raise SkillError(f"confirm_order: {exc}") from exc
+            # Only pending.on_message may translate an actual reply into consent.
+            # Refuse model actions even if they came from a cached decision or a direct tool call.
+            raise SkillError("Подтверждение поручения принимается только отдельным ответом человека в чате.")
         elif kind == "silence_choice":
             s.commit()
             try:
@@ -1526,6 +1563,9 @@ def run(action: dict, chat: str, person: Person, author: str, sender: dict | Non
     """Carries out a checked action by its importance (route): at once ({"done": True}); kept for the person's own
     «да» with the retelling the code wrote ({"pending": id, "recap": ...}); or as a case waiting for the reviewers,
     or for the director and the admins ({"case_id": ..., "mode": ..., "routed": ..., "recap": ...})."""
+    if action.get("type") == "confirm_order":
+        # Reject even replayed actions before routing can create an approval Case.
+        raise SkillError("Подтверждение поручения принимается только прямым ответом в чате")
     from . import pending
     way = route(action, person, chat, sender)
     if way == "confirm":

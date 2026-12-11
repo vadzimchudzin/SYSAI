@@ -128,7 +128,9 @@ def test_the_page_groups_the_skills_and_sums_up_the_month(client):
     page = client.get("/skills").text
     for title, _ in agent_skills.GROUPS:
         assert title in page
-    assert "Напоминания и заметки</h3><span data-sk-count>5 из 6 включено" in page  # «Запомнить факт» is off
+    # «Запомнить факт» is off; the new cabinet notification skill is on.
+    assert "Напоминания и заметки</h3><span data-sk-count>6 из 7 включено" in page
+    assert "Уведомление в кабинете" in _row(page, "notify_panel")
     assert f"{len(grouped) - 1}<small> из {len(grouped)}</small>" in page  # the tile: on of all
     assert "в 1 навыке" in page and "одобрение у 1 навыка" in page
     assert 'data-sk-filter="errors"' in page and 'data-sk-filter="unused"' in page

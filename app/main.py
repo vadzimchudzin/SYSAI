@@ -19,14 +19,14 @@ import httpx
 from contextlib import asynccontextmanager
 from urllib.parse import quote, urlencode
 
-from sqlalchemy import func, text
+from sqlalchemy import func, or_, text
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import (accounts, siyai_openclaw, agent, agent_checks, agent_skills, ai_character, ai_talk, avatars, model_tiers, assistant, audio_archive, bitrix, bitrix_sync, calendars, cases, dialog_memory, diarization_eval, diarization_runs, diarize, doc_intake, doc_templates, doctext, entities, mail, mail_folders, mail_reply, mail_route, memory, org_tree, transcribe, config, llm, deadlines, meeting_alerts, participants, pipeline, progress,
+from . import (accounts, siyai_openclaw, siyai_proactive, siyai_stories, agent, agent_checks, agent_skills, ai_character, ai_runtime, ai_reports, communication_metrics, ai_talk, avatars, model_tiers, assistant, audio_archive, bitrix, bitrix_sync, calendars, cases, dialog_memory, diarization_eval, diarization_runs, diarize, doc_intake, doc_templates, doctext, entities, mail, mail_folders, mail_reply, mail_route, memory, org_tree, transcribe, config, llm, deadlines, meeting_alerts, participants, pipeline, progress,
                progress_board, render, report_archive, settings_store, speaker_hints, speaker_id, tables, voice_memory, voice_relabel, gdrive,
                server_watch, storage, stt_compare, telegram, transcript_edit, userbot, notion, voice, voice_diagram)
 from .analyze import mmss
@@ -166,6 +166,7 @@ def startup():
     config.MIC_INBOX_DIR.mkdir(parents=True, exist_ok=True)
     if config.TESTING:
         return
+    _start_siyai_autonomy()
     server_watch.start()
     pipeline.start_background()
     give_new_defaults_to_profiles()
@@ -194,6 +195,7 @@ def shutdown():
     new instance can take it at once instead of waiting for the lease to run out."""
     if config.TESTING:
         return
+    _stop_siyai_autonomy()
     server_watch.stop()  # first: a clean stop is told apart from a killed process even if the rest takes too long
     notion.stop_worker()
     from .net import memory as net_memory
@@ -1330,7 +1332,7 @@ def _note_view(n, people, departments) -> dict:
 def _ai_today() -> dict:
     """What she did today: answers, levels of models, ignored strangers, suspicious messages."""
     start = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=24)
-    out = {"answered": 0, "ignored": 0, "suspicious": 0, "tiers": {t: 0 for t in model_tiers.TIERS}}
+    out = {"answered": 0, "ignored": 0, "suspicious": 0, "pending": 0, "failed": 0, "tiers": {t: 0 for t in model_tiers.TIERS}}
     with SessionLocal() as s:
         rows = s.query(ConversationMessage).filter(ConversationMessage.role == "user",
                                                    ConversationMessage.created_at >= start).all()
@@ -1339,6 +1341,10 @@ def _ai_today() -> dict:
             if row.status == "agent_ignored":
                 out["ignored"] += 1
                 continue
+            if row.status == "agent_pending":
+                out["pending"] += 1
+            if row.status == "agent_failed":
+                out["failed"] += 1
             if row.status == "agent_done":
                 out["answered"] += 1
             if result.get("tier") in out["tiers"]:
@@ -1348,7 +1354,33 @@ def _ai_today() -> dict:
     return out
 
 
+AI_PROFILE_CONFLICT = "Профиль Сияй уже изменился. Проверьте свежие значения и внесите свои изменения заново."
+
+
+def _current_profile_revision():
+    with SessionLocal() as s:
+        return _profile_revision(s)
+
+
+def _profile_revision(s):
+    from .db import Setting
+    keys = ("ai_character", "ai_runtime")
+    rows = s.query(Setting).filter(Setting.key.in_(keys)).all()
+    values = {row.key: json.loads(row.value) for row in rows}
+    snapshot = [values.get(key, settings_store.DEFAULTS[key]) for key in keys]
+    return hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+
+
+def _lock_profile_settings(s):
+    # Serialize the revision check and write, including the case where no settings rows exist yet.
+    if s.get_bind().dialect.name == "postgresql":
+        s.execute(text("SELECT pg_advisory_xact_lock(709124361)"))
+    elif s.get_bind().dialect.name == "sqlite":
+        s.execute(text("BEGIN IMMEDIATE"))
+
+
 def _ai_context(request: Request) -> dict:
+    profile_revision = _current_profile_revision()
     status = userbot.status()
     me_ = status.get("me") or {}
     groups = []
@@ -1356,7 +1388,9 @@ def _ai_context(request: Request) -> dict:
     for g in _skill_groups(rows):
         groups.append({"title": g["title"], "skills": [{"title": r["title"], "hint": r["hint"], "on": r["on"],
                                                         "who": r["who_short"], "done": r["done"]} for r in g["skills"]]})
-    return {"character": ai_character.current(), "dials": ai_character.DIALS, "dial_ru": ai_character.DIAL_RU,
+    return {"report": ai_reports.current(), "report_people": _telegram_people(), "profile_revision": profile_revision,
+            "runtime": ai_runtime.current(), "runtime_limits": ai_runtime.LIMITS, "runtime_labels": ai_runtime.LABELS,
+            "character": ai_character.current(), "dials": ai_character.DIALS, "dial_ru": ai_character.DIAL_RU,
             "dial_hint": ai_character.DIAL_HINT, "tiers": model_tiers.TIERS, "tier_ru": model_tiers.TIER_RU,
             "tier_hint": model_tiers.TIER_HINT, "tier_models": model_tiers.models(), "tier_built_in": model_tiers.BUILT_IN,
             "tier_base": model_tiers.base(), "tier_max": model_tiers.ceiling(), "account": status,
@@ -1378,9 +1412,10 @@ def _brain_agents() -> list:
 
 
 @app.get("/ai", response_class=HTMLResponse)
-def ai_view(request: Request, msg: str = "", error: str = ""):
+def ai_view(request: Request, msg: str = "", error: str = "", report_msg: str = "", report_error: str = ""):
     guard_admin(request)
-    return page(request, "ai.html", msg=msg, error=error, **_ai_context(request))
+    return page(request, "ai.html", msg=msg, error=error, report_msg=report_msg, report_error=report_error,
+                **_ai_context(request))
 
 
 @app.post("/ai/settings")
@@ -1392,14 +1427,34 @@ async def ai_settings_save(request: Request):
     except ValueError as exc:
         return RedirectResponse("/ai?error=" + quote(str(exc)), 303)
     values["ai_character"] = ai_character.clean(form)
+    values["ai_runtime"] = ai_runtime.clean(form)
     values["ai_talk"] = ai_talk.clean(form)
     values["persona"] = str(form.get("persona") or "").strip()[:600]
     try:
         values.update(siyai_openclaw.clean(form))
     except ValueError as exc:
         return RedirectResponse("/ai?error=" + quote(str(exc)), 303)
-    settings_store.set_many(values)
+    with SessionLocal() as s:
+        _lock_profile_settings(s)
+        if form.get("profile_revision") != _profile_revision(s):
+            return RedirectResponse("/ai?error=" + quote(AI_PROFILE_CONFLICT), 303)
+        settings_store.set_many(values, session=s)
+        s.commit()
     return RedirectResponse("/ai?msg=" + quote("Сохранено: характер и модели применятся со следующего сообщения"), 303)
+
+
+@app.post("/ai/report")
+async def ai_report_save(request: Request):
+    guard_admin(request)
+    form = await request.form()
+    try:
+        values = ai_reports.clean(form, {person["id"] for person in _telegram_people()})
+        if not values:
+            raise ValueError("Откройте настройки отчёта заново.")
+    except ValueError as exc:
+        return RedirectResponse("/ai?report_error=" + quote(str(exc)) + "#ai-report", 303)
+    settings_store.set_many(values)
+    return RedirectResponse("/ai?report_msg=" + quote("Настройки отчёта сохранены.") + "#ai-report", 303)
 
 
 @app.post("/ai/tiers")
@@ -1597,6 +1652,25 @@ async def memory_note_edit(request: Request, nid: int):
     return RedirectResponse(_back(request, "/memory"), 303)
 
 
+def _metric_chat_keys(s, employee_id, chats):
+    """Fail closed when a chat has conflicting owners, including old memory associations."""
+    def contact_key(value):
+        return str(value or "").strip().lower()
+
+    keys = {contact_key(chat) for chat in chats} - {""}
+    if not keys:
+        return set(), False
+    ambiguous = s.query(Employee.id).filter(
+        Employee.id != employee_id,
+        or_(func.lower(func.trim(Employee.telegram_user_id)).in_(keys),
+            func.lower(func.trim(Employee.telegram_chat_id)).in_(keys)),
+    ).first() or s.query(PersonMemory.chat_id).filter(
+        PersonMemory.employee_id.is_not(None), PersonMemory.employee_id != employee_id,
+        func.lower(func.trim(PersonMemory.chat_id)).in_(keys),
+    ).first()
+    return (set(), True) if ambiguous else (chats, False)
+
+
 @app.get("/memory/people/{eid}", response_class=HTMLResponse)
 def memory_person(request: Request, eid: int):
     """A person's card: role, duties, how to talk to them, and every note with its source."""
@@ -1612,7 +1686,10 @@ def memory_person(request: Request, eid: int):
         archived = s.query(Note).filter(Note.employee_id == eid, Note.archived.is_(True)).count()
         memories = s.query(PersonMemory).filter_by(employee_id=eid).all()
         summaries = [m.summary for m in memories if m.summary]
-        dialogs = dialog_memory.view(s, {m.chat_id for m in memories} | {e.telegram_user_id})
+        chats = {m.chat_id for m in memories} | {e.telegram_user_id, e.telegram_chat_id}
+        dialogs = dialog_memory.view(s, chats)
+        metric_chats, metrics_ambiguous = _metric_chat_keys(s, eid, chats)
+        metrics = communication_metrics.for_employee(s, eid, metric_chats)
         card = {"id": e.id, "name": e.name, "aliases": e.aliases or "", "position": e.position or "",
                 "departments": [f"{m.department.name}" + (f" — {m.role}" if m.role else "") for m in e.department_memberships
                                 if m.department is not None],
@@ -1622,7 +1699,7 @@ def memory_person(request: Request, eid: int):
         documents = [{"id": d.id, "filename": d.filename, "at": d.created_at} for d in
                      s.query(Document).filter_by(employee_id=eid).order_by(Document.id.desc()).limit(20)]
     return page(request, "memory_person.html", card=card, notes=notes, archived=archived, summaries=summaries,
-                dialogs=dialogs, documents=documents)
+                dialogs=dialogs, documents=documents, metrics=metrics, metrics_ambiguous=metrics_ambiguous)
 
 
 @app.post("/memory/people/{eid}")
@@ -5386,3 +5463,188 @@ async def http_exc(request: Request, exc: HTTPException):
     resp = page(request, "error.html", code=exc.status_code, detail=exc.detail)
     resp.status_code = exc.status_code
     return resp
+
+
+@app.get('/notifications', response_class=HTMLResponse)
+def notifications_page(request: Request, msg: str = '', error: str = ''):
+    guard(request)
+    from . import panel_notifications
+    me = current_user(request)
+    import uuid
+    form_key = uuid.uuid4().hex
+    can_notify = me['role'] in ('superuser', 'director', 'reviewer')
+    if can_notify:
+        request.session['notification_keys'] = (request.session.get('notification_keys', []) + [form_key])[-20:]
+    return page(request, 'notifications.html', form_key=form_key, notifications=panel_notifications.inbox(me['id']),
+                recipients=panel_notifications.people() if can_notify else [], msg=msg, error=error)
+
+
+@app.post('/notifications/{notification_id}/read')
+def notification_read(request: Request, notification_id: int):
+    guard(request)
+    from . import panel_notifications
+    if not panel_notifications.mark_read(notification_id, current_user(request)['id']):
+        raise HTTPException(status_code=404, detail='Уведомление не найдено.')
+    return RedirectResponse('/notifications', 303)
+
+
+@app.post('/notifications/create')
+async def notification_create(request: Request):
+    guard_siyai_outreach(request)
+    from . import panel_notifications
+    form = await request.form()
+    form_key = str(form.get('form_key') or '')
+    if form_key not in request.session.get('notification_keys', []):
+        raise HTTPException(status_code=403, detail='Форма устарела. Откройте уведомления заново.')
+    try:
+        ids = [int(v) for v in form.getlist('recipient_ids')]
+        result = panel_notifications.create(ids, form.get('title'), form.get('body'),
+                                            author=current_user(request)['username'], key='panel:' + form_key)
+    except (ValueError, TypeError) as exc:
+        return RedirectResponse('/notifications?error=' + quote(str(exc)), 303)
+    return RedirectResponse('/notifications?msg=' + quote(f"Сохранено в кабинетах: {result['count']}"), 303)
+
+
+def guard_ai_profile(request: Request):
+    guard(request)
+    if current_user(request)['role'] not in ('superuser', 'ai_employee'):
+        raise HTTPException(status_code=403, detail='Профиль доступен администратору и ИИ-сотруднице.')
+
+
+@app.get('/ai/profile', response_class=HTMLResponse)
+def ai_profile(request: Request, msg: str = '', error: str = ''):
+    guard_ai_profile(request)
+    profile_revision = _current_profile_revision()
+    return page(request, 'ai_profile.html', character=ai_character.current(), dials=ai_character.DIALS,
+                dial_ru=ai_character.DIAL_RU, dial_hint=ai_character.DIAL_HINT,
+                runtime=ai_runtime.current(), runtime_limits=ai_runtime.LIMITS,
+                runtime_labels=ai_runtime.LABELS, msg=msg, error=error, profile_revision=profile_revision)
+
+
+@app.post('/ai/profile')
+async def ai_profile_save(request: Request):
+    guard_ai_profile(request)
+    from .db import AIProfileAudit
+    form = await request.form()
+    values = {'ai_character': ai_character.clean(form), 'ai_runtime': ai_runtime.clean(form)}
+    # Explicit allowlist: no account rights, model keys, spending or deployment credentials.
+    with SessionLocal() as s:
+        _lock_profile_settings(s)
+        if form.get("profile_revision") != _profile_revision(s):
+            return RedirectResponse('/ai/profile?error=' + quote(AI_PROFILE_CONFLICT), 303)
+        settings_store.set_many(values, session=s)
+        s.add(AIProfileAudit(actor_id=current_user(request)['id'], values=values))
+        s.commit()
+    return RedirectResponse('/ai/profile?msg=' + quote('Характер и скорость сохранены.'), 303)
+
+
+# Autonomous outreach is opt-in. Cabinet roles below grant no other administrative access.
+_siyai_autonomy_stop = None
+
+
+def _proactive_send(chat, text):
+    if not userbot.ready():
+        raise siyai_proactive.PreSendDeferred('Личный аккаунт Telegram ещё не подключён.')
+    try:
+        result = userbot.send_message(chat, text)
+    except userbot.QuietHours as exc:  # Busy is a subclass; both originate before the backend send.
+        raise siyai_proactive.PreSendDeferred() from exc
+    return result.get('message_id') if isinstance(result, dict) else None
+
+def _start_siyai_autonomy():
+    global _siyai_autonomy_stop
+    if _siyai_autonomy_stop is None or _siyai_autonomy_stop.is_set():
+        _siyai_autonomy_stop = siyai_proactive.start(send=_proactive_send)
+    siyai_stories.start()
+
+
+def _stop_siyai_autonomy():
+    if _siyai_autonomy_stop is not None:
+        _siyai_autonomy_stop.set()
+    siyai_stories.stop()
+
+
+def guard_siyai_outreach(request):
+    guard(request)
+    if current_user(request)['role'] not in ('superuser', 'director', 'reviewer'):
+        raise HTTPException(403, 'Управление рассылками доступно директору, проверяющему и администратору.')
+
+
+def _outreach_story_config(s):
+    from .db import Setting
+
+    row = s.get(Setting, siyai_stories.KEY)
+    return json.loads(row.value) if row else siyai_stories.DEFAULT.copy()
+
+
+def _outreach_revision(proactive, stories):
+    # Hash editable data only. Scheduler claims and the latest story status aren't edits.
+    values = {'proactive': proactive, 'stories': stories}
+    return hashlib.sha256(json.dumps(values, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+@app.get('/ai/autonomy', response_class=HTMLResponse)
+def siyai_autonomy_view(request: Request, msg: str = '', error: str = ''):
+    guard_siyai_outreach(request)
+    token = request.session.setdefault('siyai_outreach_csrf', secrets.token_urlsafe(32))
+    with SessionLocal() as s:
+        _lock_profile_settings(s)
+        people = [{'id': e.id, 'name': e.name} for e in s.query(Employee).filter_by(active=True).order_by(Employee.name)]
+        row = s.get(siyai_proactive.ProactiveSettings, 1)
+        pro = siyai_proactive.clean(row.values if row else None)
+        story_config = _outreach_story_config(s)
+        revision = _outreach_revision(pro, story_config)
+    try:
+        stories = siyai_stories._validated(story_config)
+    except (TypeError, ValueError):
+        stories = siyai_stories.DEFAULT.copy()
+    stories['message'] = siyai_stories.current()['message']
+    return page(request, 'ai_autonomy.html', proactive=pro, proactive_revision=revision, stories=stories,
+                people=people, csrf=token, msg=msg, error=error)
+
+
+@app.post('/ai/autonomy')
+async def siyai_autonomy_save(request: Request):
+    guard_siyai_outreach(request)
+    form = await request.form()
+    expected = request.session.get('siyai_outreach_csrf', '')
+    if not expected or not hmac.compare_digest(str(form.get('csrf') or '').encode('utf-8'), expected.encode('utf-8')):
+        raise HTTPException(403, 'Откройте настройки заново.')
+    try:
+        story_values = siyai_stories.clean(form)
+        if not story_values:
+            raise ValueError('Откройте настройки заново.')
+        with SessionLocal() as s:
+            _lock_profile_settings(s)
+            row = s.query(siyai_proactive.ProactiveSettings).filter_by(id=1).with_for_update().one_or_none()
+            old_pro = siyai_proactive.clean(row.values if row else None)
+            if form.get('proactive_revision') != _outreach_revision(old_pro, _outreach_story_config(s)):
+                raise ValueError('Настройки самостоятельной работы изменились. Откройте страницу заново, чтобы не потерять изменения.')
+            raw = {**old_pro, **dict(form), 'enabled': form.get('enabled', False)}
+            for key, low, high in [('interval_minutes', 5, 1440), ('cooldown_hours', 1, 720), ('idle_hours', 1, 720),
+                                   ('daily_limit', 0, 20), ('min_exchanges', 1, 10)]:
+                value = str(raw[key])
+                if not re.fullmatch(r'[0-9]{1,6}', value) or not low <= int(value) <= high:
+                    raise ValueError('Некорректный параметр инициативы: ' + key)
+            prefs = dict(old_pro['preferences'])
+            ids = {eid for (eid,) in s.query(Employee.id).filter_by(active=True)}
+            selected = form.getlist('eligible_employee_ids')
+            if any(not re.fullmatch(r'[1-9][0-9]{0,9}', str(v)) or int(v) not in ids for v in selected):
+                raise ValueError('Выберите действующих сотрудников из списка.')
+            for eid in ids:
+                if f'style_{eid}' not in form and f'opt_out_{eid}' not in form:
+                    continue  # no card submitted for this employee; preserve their preference
+                old_pref = prefs.get(str(eid), {})
+                prefs[str(eid)] = {'opt_out': form.get(f'opt_out_{eid}') == '1',
+                                  'style': str(form.get(f'style_{eid}', old_pref.get('style', 'neutral')))}
+            raw['eligible_employee_ids'], raw['preferences'] = selected, prefs
+            pro = siyai_proactive.clean(raw, strict=True)
+            if row is None:
+                s.add(siyai_proactive.ProactiveSettings(id=1, values=pro, revision=0))
+            else:
+                row.values, row.revision = pro, row.revision + 1
+            settings_store.set_many(story_values, session=s)
+            s.commit()
+    except ValueError as exc:
+        return RedirectResponse('/ai/autonomy?error=' + quote(str(exc)), 303)
+    return RedirectResponse('/ai/autonomy?msg=' + quote('Настройки самостоятельной работы сохранены.'), 303)

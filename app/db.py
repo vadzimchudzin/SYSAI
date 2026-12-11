@@ -117,7 +117,7 @@ class User(Base):
     username = Column(String(64), nullable=False, unique=True)
     display_name = Column(String(120), default="")
     password_hash = Column(String(255), nullable=False)
-    role = Column(String(20), default="user")        # user | superuser
+    role = Column(String(20), default="user")        # user | superuser | ai_employee
     status = Column(String(20), default="pending")   # pending | approved | rejected | disabled
     created_at = Column(DateTime(timezone=True), default=now)
     decided_at = Column(DateTime(timezone=True), nullable=True)
@@ -1353,3 +1353,26 @@ def _ensure_voice_sample_constraints():
 
 def dumps(v) -> str:
     return json.dumps(v, ensure_ascii=False)
+
+
+class PanelNotification(Base):
+    """Private cabinet inbox. No external message delivery is implied."""
+    __tablename__ = "panel_notifications"
+    id = Column(Integer, primary_key=True)
+    recipient_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    title = Column(String(120), nullable=False)
+    body = Column(Text, nullable=False)
+    created_by = Column(String(120), nullable=False)
+    source_chat = Column(String(40), default="")
+    idempotency_key = Column(String(120), nullable=False)
+    created_at = Column(DateTime(timezone=True), default=now)
+    read_at = Column(DateTime(timezone=True), nullable=True)
+    __table_args__ = (UniqueConstraint("recipient_id", "idempotency_key"),)
+
+
+class AIProfileAudit(Base):
+    __tablename__ = "ai_profile_audit"
+    id = Column(Integer, primary_key=True)
+    actor_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    values = Column(JSON, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=now)

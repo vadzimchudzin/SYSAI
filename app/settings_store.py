@@ -28,6 +28,7 @@ DEFAULTS = {
     "digest_last_sent": "",          # the day / week already covered         # see everything, never asked or reported to by the assistant (access.py)      # contacts (besides the reviewers) who may ask "who does what" and get reports
     "persona": "",                   # how the AI employee talks; empty = built-in default
     "agent_model": "google/gemini-2.5-flash",
+    "ai_runtime": {},              # bounded response time, history context and reply settings
     "ai_character": {},              # the AI employee's dials 1..5 and a free text (ai_character.py)
     "ai_talk": {},                   # whom she answers at any hour, how she cuts a reply into messages (ai_talk.py)
     "ai_tiers": {},                  # tier -> model id (model_tiers.py); empty = the built-in choice
@@ -218,8 +219,9 @@ def for_meeting(options: dict | None) -> dict:
     return out
 
 
-def set_many(values: dict):
-    with SessionLocal() as s:
+def set_many(values: dict, session=None):
+    """Store allowed settings. A supplied session owns the transaction and commit."""
+    def write(s):
         for k, v in values.items():
             if k not in DEFAULTS:
                 continue
@@ -228,7 +230,12 @@ def set_many(values: dict):
                 row.value = json.dumps(v, ensure_ascii=False)
             else:
                 s.add(Setting(key=k, value=json.dumps(v, ensure_ascii=False)))
-        s.commit()
+    if session is not None:
+        write(session)
+    else:
+        with SessionLocal() as s:
+            write(s)
+            s.commit()
 
 
 def adopt_sound_engine() -> bool:

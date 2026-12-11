@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from app import agent, agent_checks, agent_skills, cases, config, deadlines, orders, settings_store
+from app import agent, agent_checks, agent_skills, cases, config, deadlines, orders, pending, settings_store
 from app.db import (Case, CaseEvent, CaseWait, ChatOrder, Department, Employee, EmployeeDepartment, Note, SessionLocal,
                     Task, now)
 from test_ai_mode import FakeBackend, FakeModel, tgacc  # noqa: F401  (fixtures)
@@ -28,11 +28,6 @@ def order_case():
     with SessionLocal() as s:
         case = s.query(Case).filter(Case.planner == "order").order_by(Case.id.desc()).first()
         return (case.id, case.status, case.kind, [(x.tool, x.status) for x in case.steps], case.task_id) if case else None
-
-
-def confirm(facts, ok=True, reply="Передал, сообщу, когда будет готово."):
-    waiting = facts["order_to_confirm"]
-    return {"reply": reply, "actions": [{"type": "confirm_order", "order_id": waiting["id"], "ok": ok}]}
 
 
 def at_local(date: dt.date, hour: int):
@@ -151,10 +146,10 @@ def test_an_order_starts_after_yes_and_the_director_hears_the_result(office, tga
         order = s.query(ChatOrder).one()
         assert order.status == "pending" and order.payload["to"] == ivan and order.chat_id == "7"
 
-    seen = {}
-    cmodel.decisions.append(lambda facts: seen.update(facts) or confirm(facts))
+    calls = len(cmodel.calls)
     say(BOSS, "да", 2)
-    assert seen["order_to_confirm"]["to"] == "Иван Петров" and seen["order_to_confirm"]["deadline"] == deadline.isoformat()
+    assert len(cmodel.calls) == calls  # no conversational inference is needed to accept consent
+    assert tgacc.sent[-1] == ("7", "Поручение начато.")
     case_id, status, kind, steps, task_id = order_case()
     assert kind == "order" and status == "waiting"
     assert [t for t, _ in steps] == ["send_message", "wait_reply", "report", "close"]
@@ -187,6 +182,96 @@ def test_an_order_starts_after_yes_and_the_director_hears_the_result(office, tga
     assert "told_requester" in kinds and kinds[-1] == "done"
 
 
+def _pending_assignment(office, cmodel):
+    cmodel.decisions.append({"reply": "Иван проверит смету. Делаю?", "actions": [
+        {"type": "order", "kind": "task", "to": office["ivan"], "title": "Проверить смету",
+         "deadline": day(2).isoformat()}]})
+    say(BOSS, "Поручи Ивану проверить смету", 1)
+    with SessionLocal() as s:
+        order = s.query(ChatOrder).one()
+        assert order.status == "pending"
+        return order.id
+
+
+@pytest.mark.parametrize("text", ["Как погода?", "да?", "да...", "«да»", "да, но до пятницы"])
+def test_non_consent_cannot_start_order_even_if_model_confirms(text, office, tgacc, cmodel):
+    oid = _pending_assignment(office, cmodel)
+    fake_confirm = {"reply": "Передал.", "actions": [{"type": "confirm_order", "order_id": oid, "ok": True}]}
+    cmodel.decisions.extend([fake_confirm, {"reply": "Уточните поручение.", "actions": []}])
+    say(BOSS, text, 2)
+    assert order_case() is None
+    assert not any(r == "@ivan" for r, _ in tgacc.sent)
+    with SessionLocal() as s:
+        assert s.get(ChatOrder, oid).status == "replaced"
+        assert s.query(Task).count() == 0
+    say(BOSS, "да", 3)  # later assent cannot resurrect the superseded order
+    assert order_case() is None
+
+
+def test_skill_executor_cannot_bypass_chat_consent(office, tgacc, cmodel):
+    oid = _pending_assignment(office, cmodel)
+    action = {"type": "confirm_order", "order_id": oid, "ok": True}
+    person = agent_skills.Person(full=True)
+    assert "только по текущему ответу" in agent_skills.check(action, {"order_to_confirm": {"id": oid}}, person)
+    settings_store.set_many({"agent_skill_modes": {"confirm_order": "approve"}})
+    with pytest.raises(agent_skills.SkillError):
+        agent_skills.run(action, "7", person, "boss")
+    with pytest.raises(agent_skills.SkillError):
+        agent_skills.execute(action, "7", None, "boss")
+    with SessionLocal() as s:
+        assert s.get(ChatOrder, oid).status == "pending"
+        assert s.query(Task).count() == 0
+        assert s.query(Case).count() == 0
+    assert order_case() is None
+
+
+def test_order_consent_is_scoped_to_original_chat_and_is_not_reusable(office, tgacc, cmodel):
+    oid = _pending_assignment(office, cmodel)
+    say((42, "ivan"), "да", 2)
+    assert order_case() is None
+    say(BOSS, "да!", 3)
+    say(BOSS, "да", 4)
+    with SessionLocal() as s:
+        assert s.get(ChatOrder, oid).status == "started"
+        assert s.query(Task).count() == 1
+    assert sum(r == "@ivan" for r, _ in tgacc.sent) == 1
+
+
+def test_expired_order_does_not_start(office, tgacc, cmodel):
+    oid = _pending_assignment(office, cmodel)
+    with SessionLocal() as s:
+        s.get(ChatOrder, oid).created_at = now() - dt.timedelta(hours=25)
+        s.commit()
+    say(BOSS, "да", 2)
+    assert order_case() is None
+    assert "устарело" in tgacc.sent[-1][1]
+
+
+def test_switched_off_order_cannot_be_started_by_old_consent(office, tgacc, cmodel):
+    oid = _pending_assignment(office, cmodel)
+    settings_store.set_many({"agent_skills_off": ["order"]})
+    say(BOSS, "да", 2)
+    assert order_case() is None
+    assert "нет права" in tgacc.sent[-1][1]
+    with SessionLocal() as s:
+        assert s.get(ChatOrder, oid).status == "cancelled"
+
+
+def test_one_yes_does_not_start_order_and_an_unrelated_action(office, tgacc, cmodel):
+    _pending_assignment(office, cmodel)
+    from app.db import PendingAction
+    with SessionLocal() as s:
+        s.add(PendingAction(chat_id="7", status="waiting", action={"type": "test_only"},
+                            expires_at=now() + pending.TTL, recap="Другое действие"))
+        s.commit()
+    say(BOSS, "да", 2)
+    assert order_case() is None
+    assert "разные действия" in tgacc.sent[-1][1]
+    with SessionLocal() as s:
+        assert s.query(PendingAction).one().status == "superseded"
+        assert s.query(ChatOrder).one().status == "replaced"
+
+
 def test_no_and_a_correction(office, tgacc, cmodel):
     ivan = office["ivan"]
     order = {"type": "order", "kind": "task", "to": ivan, "title": "Купить перфоратор", "deadline": day(4).isoformat()}
@@ -197,7 +282,6 @@ def test_no_and_a_correction(office, tgacc, cmodel):
     say(BOSS, "нет, пусть до послезавтра", 2)
     with SessionLocal() as s:
         assert [o.status for o in s.query(ChatOrder).order_by(ChatOrder.id)] == ["replaced", "pending"]
-    cmodel.decisions.append(lambda facts: confirm(facts, ok=False, reply="Хорошо, отменил."))
     say(BOSS, "а, не надо, отбой", 3)
     with SessionLocal() as s:
         assert [o.status for o in s.query(ChatOrder).order_by(ChatOrder.id)] == ["replaced", "cancelled"]
@@ -222,7 +306,6 @@ def test_ask_a_colleague_and_bring_the_answer(office, tgacc, cmodel):
                              "actions": [{"type": "order", "kind": "ask", "to": office["anna"],
                                           "title": "Когда придёт счёт от «Монолита»"}]})
     say(BOSS, "Узнай у Анны, когда придёт счёт от «Монолита»", 1)
-    cmodel.decisions.append(confirm)
     say(BOSS, "да", 2)
     case_id, status, kind, steps, task_id = order_case()
     assert kind == "ask" and status == "waiting"
@@ -243,7 +326,6 @@ def test_request_a_document_and_pass_it_on(office, tgacc, cmodel):
                              "actions": [{"type": "order", "kind": "request", "to": office["anna"],
                                           "title": "Акт сверки с «Монолитом»", "forward_to": office["petya"]}]})
     say(BOSS, "Запроси у Анны акт сверки с «Монолитом» и передай Петру", 1)
-    cmodel.decisions.append(confirm)
     say(BOSS, "делай", 2)
     case_id, status, kind, steps, _ = order_case()
     assert kind == "forward" and status == "waiting"
@@ -262,7 +344,6 @@ def test_an_order_to_oneself_is_a_task_with_a_deadline(office, tgacc, cmodel):
     with SessionLocal() as s:
         assert s.query(ChatOrder).one().payload == {"kind": "task", "to": office["ivan"], "self": True,
                                                     "title": "Позвонить в банк", "deadline": day(2).isoformat()}
-    cmodel.decisions.append(confirm)
     say((42, "ivan"), "да", 2)
     assert order_case() is None
     with SessionLocal() as s:
@@ -291,7 +372,6 @@ def test_blocked_and_silence_reach_the_person_who_gave_the_order(office, tgacc, 
                              "actions": [{"type": "order", "kind": "task", "to": office["ivan"], "title": "Проверить смету",
                                           "deadline": deadline.isoformat()}]})
     say(BOSS, "Поручи Ивану проверить смету", 1)
-    cmodel.decisions.append(confirm)
     say(BOSS, "да", 2)
     case_id, status, kind, steps, task_id = order_case()
     with SessionLocal() as s:
@@ -330,7 +410,6 @@ def test_the_progress_page_marks_an_order_done(client, office, tgacc, cmodel):
                              "actions": [{"type": "order", "kind": "task", "to": office["ivan"], "title": "Проверить смету",
                                           "deadline": day(3).isoformat()}]})
     say(BOSS, "Поручи Ивану проверить смету", 1)
-    cmodel.decisions.append(confirm)
     say(BOSS, "да", 2)
     case_id, *_ = order_case()
     html = client.get("/progress?scope=chat").text

@@ -80,7 +80,7 @@ def test_the_manner_takes_the_sample_and_initiative():
     text = ai_character.manner(c)
     assert "как ты?" in text and "не факты" in text
     assert "сама узнаёшь, как дела" in text
-    assert "не робот" in text and "грубит" in text
+    assert "ИИ-сотрудница" in text and "грубит" in text
 
 
 def test_her_name_is_the_telegram_one(tgacc):  # noqa: F811
@@ -223,3 +223,10 @@ def test_one_model_for_ordinary_messages_on_both_pages():
     assert got["agent_model"] == "google/gemini-3-flash"
     settings_store.set_many(got)
     assert model_tiers.models()["light"] == settings_store.get("agent_model") == "google/gemini-3-flash"
+
+
+def test_long_reply_and_confirmation_fit_telegram_without_loss():
+    for text in ('Список задач\n' + 'Подробный пункт. ' * 700, '🙂' * 5000):
+        parts = ai_talk.split_reply(text, enabled=False)
+        assert ''.join(parts) == text.strip()
+        assert all(len(p.encode('utf-16-le')) // 2 <= 3800 for p in parts)

@@ -23,7 +23,7 @@ import time
 
 from sqlalchemy.exc import IntegrityError
 
-from . import (access, agent_skills, siyai_brain, siyai_openclaw, ai_agents, ai_character, ai_talk, cases, injection, model_tiers, deadlines, dialog_memory, doc_intake, doc_templates, entities,
+from . import (access, agent_skills, ai_runtime, siyai_brain, siyai_openclaw, ai_agents, ai_character, ai_talk, cases, injection, model_tiers, deadlines, dialog_memory, doc_intake, doc_templates, entities,
                meeting_alerts, memory as company_memory, llm, orders, pending, privacy, reminders, settings_store,
                transcribe, userbot, voice)
 from .db import (ConversationEscalation, ConversationMessage, Document, Employee, Meeting, Note, PersonMemory, SessionLocal,
@@ -36,10 +36,12 @@ RECENT_FILES_HOURS = 48
 RETRY_AFTER = 20        # seconds before a waiting message is picked up again
 BUDGET_RETRY = 600      # seconds before a message that met the spent daily limit is tried again
 TALKING_HOURS = 8       # within this time a conversation is "going on": no new greeting
-MAX_REPLY = 3500
+MAX_REPLY = 12000
 OPEN_STATUSES = ("draft", "sent", "awaiting_deadline", "in_progress", "blocked")
 POOL = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="agent")
+_queued, _queue_lock = set(), threading.Lock()
 _locks = collections.defaultdict(threading.Lock)
+_notification_locks = collections.defaultdict(threading.Lock)
 
 
 class AgentError(RuntimeError):
@@ -224,7 +226,7 @@ def _schedule(chat: str) -> None:
         timer, first = _BURSTS.get(chat, (None, time.time()))
         if timer is not None:
             timer.cancel()
-        delay = 0.0 if time.time() - first >= BURST_MAX else BURST_QUIET
+        delay = 0.0 if time.time() - first >= BURST_MAX else ai_runtime.current()["burst_delay_ms"] / 1000
         timer = threading.Timer(delay, _burst_due, args=(chat,))
         timer.daemon = True
         _BURSTS[chat] = (timer, first)
@@ -238,7 +240,7 @@ def _burst_due(chat: str) -> None:
         first = (s.query(ConversationMessage.id).filter_by(chat_id=chat, role="user", status="agent_pending")
                  .order_by(ConversationMessage.id).first())
     if first:
-        POOL.submit(process, first[0])
+        _submit(first[0])
 
 
 def _file_note(docs: list) -> str:
@@ -258,24 +260,34 @@ def _merge_burst(chat: str):
             start = fresh[0].created_at
             fresh = [r for r in fresh if r.created_at is None or start is None
                      or (r.created_at - start).total_seconds() <= BURST_WINDOW]
-        if len(fresh) < 2:
-            return rows[0].id if rows else None
-        lead, rest = fresh[0], fresh[1:]
-        result = dict(lead.result or {})
-        docs = [d for d in ((r.result or {}).get("document") for r in fresh) if d and d.get("document_id")]
-        texts = []
+        bounded, texts, docs = [], [], []
+        size, mentions_file, note = 0, False, ""
         for r in fresh:
             doc = (r.result or {}).get("document")
             text = (r.text or "").strip()
             if doc and text.startswith("(прислал файл"):
-                continue  # a bare file: listed once below instead of one bracket per photo
+                text = ""  # a bare file: listed once below instead of one bracket per photo
+            added_doc = bool(doc and doc.get("document_id"))
+            if added_doc:
+                docs.append(doc)
+            next_size = size + (len(text) + bool(texts) if text else 0)
+            next_mentions = mentions_file or text.startswith("(прислал")
+            next_note = _file_note(docs) if docs and (len(docs) > 1 or not next_mentions) else ""
+            if next_size + (len(next_note) + bool(next_size) if next_note else 0) > 48000:
+                if added_doc:
+                    docs.pop()
+                break  # leave overflow intact and pending for the next pass
+            bounded.append(r)
+            size, mentions_file, note = next_size, next_mentions, next_note
             if text:
                 texts.append(text)
-        if len(docs) > 1:
-            texts.append(_file_note(docs))
-        elif docs and not any(t.startswith("(прислал") for t in texts):
-            texts.append(_file_note(docs))
-        lead.text = "\n".join(texts)[:4000]
+        if len(bounded) < 2:
+            return rows[0].id if rows else None
+        lead, rest = bounded[0], bounded[1:]
+        result = dict(lead.result or {})
+        if note:
+            texts.append(note)
+        lead.text = "\n".join(texts)
         result["documents"] = docs
         if docs:
             result["document"] = docs[0]
@@ -361,10 +373,66 @@ def record_outgoing(ref: str, text: str, message_id, user_id) -> None:
             s.rollback()
 
 
+def _submit(row_id, notify=False):
+    with SessionLocal() as s:
+        row = s.get(ConversationMessage, row_id)
+        chat = row.chat_id if row is not None else f"missing:{row_id}"
+    key = ("notification" if notify else "process", chat)
+    # Background polling must not fill the executor with copies of a slow message.
+    with _queue_lock:
+        if key in _queued:
+            return
+        _queued.add(key)
+    try:
+        future = POOL.submit(_notify_failure if notify else process, row_id)
+    except Exception:
+        with _queue_lock:
+            _queued.discard(key)
+        raise
+    def finished(_):
+        with _queue_lock:
+            _queued.discard(key)
+    future.add_done_callback(finished)
+
+
+def _notify_failure(row_id):
+    with _notification_locks[row_id]:
+        _notify_failure_locked(row_id)
+
+
+def _notify_failure_locked(row_id):
+    with SessionLocal() as s:
+        row = s.get(ConversationMessage, row_id)
+        if row is None or row.status != "agent_failed" or (row.result or {}).get("failure_notified"):
+            return
+        chat, result = row.chat_id, dict(row.result or {})
+    text = ("Не смогла завершить обработку сообщения. "
+            "Часть действий могла выполниться; я не буду повторять их вслепую. "
+            "Сообщение сохранено, руководитель может проверить статус в кабинете.")
+    try:
+        with ai_talk.anytime_for(chat, ai_talk.anytime(result)):
+            sent = userbot.send_message(chat, text, answering=True)
+        with SessionLocal() as s:
+            row = s.get(ConversationMessage, row_id)
+            result = dict(row.result or {})
+            result["failure_notified"] = True
+            row.result = result
+            s.add(ConversationMessage(chat_id=chat, message_id=sent["message_id"], role="assistant",
+                                      status="agent_done", text=text, result={}))
+            s.commit()
+    except Exception:
+        log.warning("failure notification not delivered for message %s", row_id)
+
+
 def run_pending() -> None:
     """Retries messages that could not be answered yet (model unavailable, Telegram hiccup)."""
     if not userbot.ai_mode():
         return
+    with SessionLocal() as s:
+        failed = [r.id for r in s.query(ConversationMessage).filter_by(role="user", status="agent_failed").order_by(
+            ConversationMessage.id.desc()).limit(20).all() if not (r.result or {}).get("failure_notified")]
+    for row_id in failed:
+        _submit(row_id, notify=True)
     limit = now() - dt.timedelta(seconds=RETRY_AFTER)
     moment = now().isoformat()
     with SessionLocal() as s:
@@ -374,7 +442,7 @@ def run_pending() -> None:
             if str((r.result or {}).get("retry_at") or "") <= moment
             and ai_talk.wait_until(r.result or {}) is None]  # the night holds only those not answered at any hour
     for row_id in ids:
-        process(row_id) if _testing() else POOL.submit(process, row_id)
+        process(row_id) if _testing() else _submit(row_id)
 
 
 def process(row_id: int) -> None:
@@ -391,7 +459,8 @@ def process(row_id: int) -> None:
                     row_id = lead  # this message went into an earlier one: answer that one
         try:
             with ai_talk.anytime_for(chat, ai_talk.anytime(_result_of(row_id))):
-                _process(row_id)
+                with ai_runtime.response_scope():
+                    _process(row_id)
         except Exception as exc:  # noqa: BLE001
             log.warning("message %s not answered yet: %s", row_id, exc)
             with SessionLocal() as s:
@@ -407,6 +476,7 @@ def process(row_id: int) -> None:
                     if result.get("attempts", 0) >= MAX_ATTEMPTS:
                         row.status = "agent_failed"
                     s.commit()
+            _notify_failure(row_id)
 
 
 # ----------------------------------------------------------------------------- what the model gets to see
@@ -483,6 +553,17 @@ def _context(s, row, result: dict, employee, reviewer: bool, full: bool, directo
     # old messages this one seems to speak about.
     talk = dialog_memory.window(s, chat, row.id)
     history = talk["fresh"]
+    remaining = ai_runtime.current()["history_chars"]
+    history_view = []
+    for message in reversed(history):
+        excerpt = dialog_memory.clip(message.text)
+        if len(excerpt) > remaining:
+            if history_view:
+                break
+            excerpt = excerpt[:remaining - 1] + "…"
+        history_view.append({"from": "человек" if message.role == "user" else "ты", "text": excerpt})
+        remaining -= len(excerpt)
+    history = history[len(history) - len(history_view):]
     last = _aware(history[-1].created_at) if history and history[-1].created_at else None
     minutes = int((now() - last).total_seconds() // 60) if last else None
     memory = s.get(PersonMemory, chat)
@@ -502,14 +583,14 @@ def _context(s, row, result: dict, employee, reviewer: bool, full: bool, directo
         earlier = dialog_memory.related(s, chat, getattr(row, "text", "") or "", history[0].id if history else row.id)
         if earlier:
             ctx["from_earlier"] = earlier
-    ctx["history"] = [{"from": "человек" if h.role == "user" else "ты", "text": dialog_memory.clip(h.text)}
-                      for h in history]
+    ctx["history"] = list(reversed(history_view))
     if employee is not None:
         tasks = (s.query(Task).filter(Task.assignee_id == employee.id, Task.status.in_(OPEN_STATUSES + ("done",)))
                  .order_by(Task.id.desc()).limit(30).all())
         mine = [t for t in tasks if t.status in OPEN_STATUSES and t.status != "draft"]
         ctx["employee"] = {"name": employee.name, "position": employee.position or None,
                            "responsibilities": getattr(employee, "responsibilities", "") or None,
+                           "communication_preferences": (getattr(employee, "communication_style", "") or "")[:2000] or None,
                            "departments": [{"name": m.department.name, "role": m.role or "",
                                             "responsibilities": m.responsibilities or ""}
                                            for m in employee.department_memberships
@@ -590,6 +671,16 @@ def _context(s, row, result: dict, employee, reviewer: bool, full: bool, directo
                         "departments": _departments_view(p), "reachable": reminders.reachable(p),
                         **({"open_tasks": [_task_view(t, False) for t in tasks if t.assignee_id == p.id][:8]}
                            if scope == "department" else {})} for p in people]
+    if person.leader:
+        broadcast_scope = person.broadcast_scope
+        broadcast_people = s.query(Employee).filter_by(active=True).order_by(Employee.name).all()
+        ctx["broadcast_people"] = [{"id": p.id, "name": p.name, "reachable": reminders.reachable(p)}
+                                   for p in broadcast_people
+                                   if broadcast_scope == "all" or (broadcast_scope == "department" and p.id in person.team)
+                                   or (broadcast_scope == "self" and p.id == person.employee_id)]
+        ctx["broadcast_scope"] = broadcast_scope
+        from . import panel_notifications
+        ctx["panel_users"] = panel_notifications.people()
     ctx["order_scope"] = scope
     if scope != "all":
         hint = _refer_to(s, employee)
@@ -698,6 +789,8 @@ GENERAL_RULES = ORDER_RULES + DOC_RULES + MAIL_RULES + (
     "называй, когда это было. Если нужного там нет, а conversation.older_not_shown больше нуля, попроси вспомнить "
     "(поиск по всей истории чата); если не нашлось и там, честно скажи, что не помнишь, и попроси напомнить. Не "
     "выдумывай того, чего не было в разговоре. "
+    "Если человек позже явно исправил дату, факт или договорённость, используй свежую поправку из history "
+    "или текущего сообщения, а не противоречащий ей старый пересказ. Если непонятно, что именно исправлено, уточни. "
     "Дела ведёт код: если this_message_for_case задан, человек ответил или прислал документ по делу — коротко "
     "поблагодари и скажи, что передашь (кому — в forward_to); сам ничего не пересылай и не обещай сверх этого. Если "
     "в нём ambiguous_cases, спроси, к какому делу относится сообщение, и попроси ответить на твоё сообщение с "
@@ -819,7 +912,7 @@ def _decision(data) -> dict:
     if (reply is not None and not isinstance(reply, str)) or not isinstance(actions, list) \
             or (memory is not None and not isinstance(memory, str)):
         raise AgentError("модель вернула ответ в неверной форме")
-    return {"reply": (reply or "").strip()[:MAX_REPLY],
+    return {"reply": (reply or "").strip()[:ai_runtime.current()["reply_chars"]],
             "actions": [agent_skills.normalize(a) for a in actions if isinstance(a, dict)],
             "memory": (memory or "").strip()[:siyai_brain.PORTRAIT_MAX]}
 
@@ -852,7 +945,7 @@ def _recall(ctx: dict, query: str, recall) -> dict:
 
 def _ask_json(system: str, ctx: dict, text: str, feedback: str, model: str) -> dict:
     messages = [{"role": "system", "content": system}, {"role": "user", "content": _user_message(ctx, text, feedback)}]
-    return _decision(llm.parse_json(llm.chat(model, messages, json_mode=True, temperature=0.6, max_tokens=1800,
+    return _decision(llm.parse_json(llm.chat(model, messages, json_mode=True, temperature=0.3, max_tokens=4000,
                                              timeout=90)))
 
 
@@ -902,7 +995,7 @@ def _decide_tools(system: str, ctx: dict, text: str, feedback: str, model: str, 
         tools = tools + [agent_skills.RECALL_TOOL]
     actions, memory, reply, recalled = [], "", "", None
     for _ in range(2):  # the answer, or a look through the chat and then the answer
-        out = llm.chat(model, messages, tools=tools, tool_choice="auto", temperature=0.6, max_tokens=1800, timeout=90)
+        out = llm.chat(model, messages, tools=tools, tool_choice="auto", temperature=0.3, max_tokens=4000, timeout=90)
         if isinstance(out, str):  # the model answered in JSON anyway
             decision = _decision(llm.parse_json(out))
             _take_recall(decision)
@@ -931,7 +1024,7 @@ def _decide_tools(system: str, ctx: dict, text: str, feedback: str, model: str, 
         messages.append({"role": "assistant", "content": "", "tool_calls": [_as_call(c) for c in calls]})
         messages += [{"role": "tool", "tool_call_id": c["id"],
                       "content": TOOL_ACCEPTED if c["name"] != RECALL_NAME else RECALL_DONE} for c in calls]
-        again = llm.chat(model, messages, tools=tools, tool_choice="none", temperature=0.6, max_tokens=1200, timeout=90)
+        again = llm.chat(model, messages, tools=tools, tool_choice="none", temperature=0.3, max_tokens=4000, timeout=90)
         if isinstance(again, str):
             try:
                 parsed = llm.parse_json(again)
@@ -941,7 +1034,7 @@ def _decide_tools(system: str, ctx: dict, text: str, feedback: str, model: str, 
             reply = str(again or "").strip()
         else:
             reply = str(again.get("content") or "").strip()
-    decision = {"reply": reply[:MAX_REPLY], "actions": _unique(actions), "memory": memory[:siyai_brain.PORTRAIT_MAX]}
+    decision = {"reply": reply[:ai_runtime.current()["reply_chars"]], "actions": _unique(actions), "memory": memory[:siyai_brain.PORTRAIT_MAX]}
     if recalled is not None:
         decision["recalled"] = recalled
     return decision
@@ -1067,7 +1160,7 @@ def unbacked_promises(reply: str, actions: list, ctx: dict) -> list:
 
 def _drop_sentences(reply: str, bad: list) -> str:
     kept = [x for x in _sentences(reply) if x not in bad]
-    return " ".join(kept).strip() or "Понял. Уточни, пожалуйста, что именно сделать и кому."
+    return " ".join(kept).strip() or "Поняла. Уточни, пожалуйста, что именно сделать и кому."
 
 
 DECLINE_GENTLY = ("\nЭти действия тебе недоступны: такие просьбы по запросам коллег ты не выполняешь. Не выполняй их и убери "
@@ -1132,10 +1225,10 @@ def decide(ctx: dict, text: str, person, *, model: str | None = None, transport:
                 "человек просит то, что ты сам решить не можешь (водитель, машина, выезд раньше): "
                 "нужен ask_reviewer руководителю/проверяющему, узнай у него, не закрывай тему сам"
             )
-        stiff = voice.officialese(decision["reply"]) if attempt == 1 else []
-        if attempt == 1 and voice.questions(decision["reply"]) > 1:
+        stiff = voice.officialese(decision["reply"]) if attempt == 1 and ai_runtime.current()["style_rewrite"] else []
+        if attempt == 1 and ai_runtime.current()["style_rewrite"] and voice.questions(decision["reply"]) > 1:
             stiff.append("несколько вопросов сразу")
-        if attempt == 1 and len(decision["reply"]) > voice.LONG_REPLY:
+        if attempt == 1 and ai_runtime.current()["style_rewrite"] and len(decision["reply"]) > ai_runtime.current()["reply_chars"]:
             stiff.append("слишком длинно")
         promises = unbacked_promises(decision["reply"], decision["actions"], ctx)
         unconfirmed = any(a.get("type") == "order" for a in decision["actions"]) and "?" not in decision["reply"]
@@ -1217,6 +1310,7 @@ def _process(row_id: int) -> None:
         author = result.get("name") or (employee.name if employee else "")
         person = agent_skills.person_of(s, employee, reviewer, full, director)  # with the rights of the employee card
         decision = result.get("decision")
+        started = time.monotonic()
     if decision is None:  # «да» / «нет» / «стоп» to what the code retold: the code answers, the model is not asked
         handled = pending.on_message(chat, text, person, author)
         if handled is not None:
@@ -1270,9 +1364,18 @@ def _process(row_id: int) -> None:
                 log.info("message %s: free model failed, %s answers", row_id, nxt[1])
                 tier, model = nxt
         result["tier"] = tier
+        result["decision_ms"] = round((time.monotonic() - started) * 1000)
         decision["open_values"] = privacy.open_values(ctx)  # client contacts the answer may repeat
         result["decision"], result["model"], result["transport"] = decision, model, decision.get("transport")
         _store(row_id, result)
+    reaction_only = (not _received_ids(result) and not result.get("voice")
+                     and re.fullmatch(r"(?:\s*(?:👍[🏻🏼🏽🏾🏿]?|❤\ufe0f?|✅))+\s*", text or ""))
+    if not str(decision.get("reply") or "").strip() and not decision.get("actions") and not reaction_only:
+        # A blank successful model response is not a completed conversation.
+        # Do not cache a failed decision: the next attempt must ask the model again.
+        result.pop("decision", None)
+        _store(row_id, result)
+        raise AgentError("Модель вернула пустой ответ без действий")
     if not result.get("actions_done"):  # 3. act (each action once, even when a later one fails and all is retried)
         sender = {"user_id": chat, "username": result.get("username", ""), "phone": result.get("phone", "")}
         outcomes = list(result.get("outcomes") or [])

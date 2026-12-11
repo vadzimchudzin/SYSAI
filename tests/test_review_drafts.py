@@ -90,7 +90,8 @@ def test_pipeline_review_forces_approval_before_any_final_sends(monkeypatch, tg)
 
 @pytest.mark.parametrize("name", [None, "Ольга"])
 def test_pipeline_without_employees_still_creates_report_and_preserves_name(monkeypatch, name):
-    settings_store.set_many({"approval_required": False, "approver_chat_ids": [], "report_chat_ids": []})
+    settings_store.set_many({"approval_required": False, "approver_chat_ids": [], "report_chat_ids": [],
+                             "deadline_mode": "default", "default_deadline_days": 2})
     spoken = "Подготовить план." if name is None else "Ольга подготовит план."
     candidate = report([proposed("Подготовить план", spoken, None, name)])
     monkeypatch.setattr(config, "OPENROUTER_API_KEY", "test-key")
@@ -100,10 +101,12 @@ def test_pipeline_without_employees_still_creates_report_and_preserves_name(monk
     pipeline.process(mid)
     with SessionLocal() as s:
         m = s.get(Meeting, mid)
-        assert m.status == "ready"
-        assert m.report and m.report["requires_review"] is False
+        assert m.status == "awaiting_approval"
+        assert m.report and m.report["requires_review"] is True
         assert len(m.tasks) == 1 and m.tasks[0].assignee_id is None
         assert m.tasks[0].assignee_name == (name or "")
+        assert m.tasks[0].deadline is None
+        assert s.query(Delivery).filter_by(meeting_id=mid, phase="final").count() == 0
 
 
 @pytest.mark.parametrize("status", ["queued", "transcribing", "analyzing"])

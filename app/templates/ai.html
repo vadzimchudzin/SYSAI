@@ -32,6 +32,7 @@
 {% if error %}<div class="card note warn" role="alert">{{ error }}</div>{% endif %}
 
 <form method="post" action="/ai/settings" class="ai-grid">
+  <input type="hidden" name="profile_revision" value="{{ profile_revision }}">
   <section class="card ai-card">
     <h2>Характер</h2>
     <p class="small muted">Как она общается. Слова каждый раз подбирает сама: никаких заученных фраз.</p>
@@ -65,6 +66,25 @@
     <h2>Как пишет</h2>
     <label class="ai-check"><input type="checkbox" name="talk_split" value="1"{{ ' checked' if talk.split }}> Несколькими короткими сообщениями, улыбка «)))» — отдельным, как человек</label>
     <p class="small muted">Списки и длинные ответы по делу уходят одним сообщением.</p>
+  </section>
+
+  <section class="card ai-card">
+    <h2>Возможности и границы</h2>
+    <p class="muted">Сияй ведёт обычные диалоги самостоятельно. Права на поручения и получателей проверяются по карточкам сотрудников, а не по словам собеседника. Если адресат не указан, нужно уточнить его до отправки.</p>
+    <p><a href="/skills">Настроить навыки и права →</a> · <a href="/memory">Профили общения и память →</a> · <a href="/reminders">Напоминания →</a></p>
+    <p class="muted">Недельный отчёт и адресатов настраивайте ниже. Это не отчёт о каждом личном разговоре. Вопросы, требующие проверки, направляются назначенным проверяющим. Автоматические истории с новостями пока не подключены.</p>
+    <p class="muted">Сияй может предложить собственную оценку ситуации: с аргументами, оговорками и отделением фактов от предположений. Это не основание менять права доступа или раскрывать секреты.</p>
+    <h2>Скорость и память</h2>
+    <p role="status">За сутки: ждут ответа {{ today.pending }}, не завершены {{ today.failed }}. Неудачная обработка не означает отмену уже выполненных действий.</p>
+    <p class="small muted">Женская персона Сияй применяется к следующим ответам. Скорость зависит также от модели и Telegram. История хранится отдельно; здесь ограничивается только контекст одного запроса.</p>
+    {% for k, bounds in runtime_limits.items() %}
+    <label class="ai-dial"><span class="ai-dial-t">{{ runtime_labels[k] }}</span>
+      <input type="range" name="runtime_{{ k }}" min="{{ bounds[0] }}" max="{{ bounds[1] }}" step="1" value="{{ runtime[k] }}" oninput="this.nextElementSibling.textContent=this.value">
+      <output>{{ runtime[k] }}</output></label>
+    {% endfor %}
+    <label class="ai-check"><input type="checkbox" name="runtime_fast_reply" value="1"{{ ' checked' if runtime.fast_reply }}> Без искусственной паузы и имитации набора при ответе</label>
+    <label class="ai-check"><input type="checkbox" name="runtime_style_rewrite" value="1"{{ ' checked' if runtime.style_rewrite }}> Дополнительный запрос к модели ради стиля (увеличивает ожидание)</label>
+    <p class="small muted">Автоматические публикации новостей и инициативные сообщения по расписанию здесь не настроены. Инструменты отправки сообщений, в том числе при использовании OpenClaw, доступны по существующим правам. Настройки характера не расширяют доступы к информации.</p>
   </section>
 
   <section class="card ai-card">
@@ -122,6 +142,22 @@
     <p class="small"><a href="/skills">Настроить навыки →</a> · <a href="/memory">Память →</a></p>
   </section>
 
-  <div class="ai-save"><button class="btn primary">Сохранить</button></div>
+  <div class="ai-save"><button class="btn primary">Сохранить настройки Сияй</button></div>
+</form>
+
+<form method="post" action="/ai/report" class="ai-grid" id="ai-report">
+  <section class="card ai-card ai-wide">
+    <h2>Отчёт руководителю</h2>
+    {% if report_msg %}<p role="status">{{ report_msg }}</p>{% endif %}
+    {% if report_error %}<p role="alert">{{ report_error }}</p>{% endif %}
+    <input type="hidden" name="present_ai_report" value="1">
+    <p class="muted small">Выберите директора как адресата недельного отчёта. Отчёт содержит рабочие дела, а не стенограммы личных диалогов. Настройки используют существующее расписание сводки.</p>
+    <label class="f">Периодичность <select name="ai_report_frequency">{% for value, label in [('off', 'Не отправлять'), ('daily', 'Ежедневно'), ('weekly', 'Еженедельно')] %}<option value="{{ value }}" {{ 'selected' if report.frequency == value }}>{{ label }}</option>{% endfor %}</select></label>
+    <label class="f">Время сервиса <input type="time" name="ai_report_time" value="{{ '%02d:%02d'|format(report.hour, report.minute) }}" required></label>
+    <label class="f">День недели <select name="ai_report_weekday">{% for label in ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'] %}<option value="{{ loop.index0 }}" {{ 'selected' if report.weekday == loop.index0 }}>{{ label }}</option>{% endfor %}</select></label>
+    <label class="f">Адресаты <select name="ai_report_recipients" multiple>{% for person in report_people %}<option value="{{ person.id }}" {{ 'selected' if person.id in (report.recipients or []) }}>{{ person.name }}{% if person.position %} — {{ person.position }}{% endif %}</option>{% endfor %}</select></label>
+    <p class="muted small">Если отчёты включены, адресата нужно выбрать явно. Тихие часы и ограничения Telegram продолжают действовать.</p>
+  </section>
+  <div class="ai-save"><button class="btn primary">Сохранить настройки отчёта</button></div>
 </form>
 {% endblock %}

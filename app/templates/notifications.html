@@ -1,0 +1,22 @@
+{% extends 'base.html' %}
+{% block body %}
+<h1>Уведомления кабинета</h1>
+<p class="muted">Личный входящий ящик. Эти сообщения не отправляются в Telegram.</p>
+{% if msg %}<div class="card">{{ msg }}</div>{% endif %}
+{% if error %}<div class="card">{{ error }}</div>{% endif %}
+{% if recipients %}
+<section class="card"><h2>Создать уведомление</h2>
+<form method="post" action="/notifications/create" class="emp-form"><input type="hidden" name="form_key" value="{{ form_key }}">
+<label class="f">Кому <select name="recipient_ids" multiple required>{% for p in recipients %}<option value="{{ p.id }}">{{ p.name }} ({{ p.username }})</option>{% endfor %}</select></label>
+<label class="f">Заголовок <input name="title" maxlength="120" required></label>
+<label class="f">Текст <textarea name="body" maxlength="4000" required></textarea></label>
+<button class="btn primary">Сохранить выбранным адресатам</button>
+</form></section>
+{% endif %}
+{% for n in notifications %}
+<section class="card"><h2>{{ n.title }}</h2><div style="white-space:pre-wrap">{{ n.body }}</div>
+<p class="small muted">{{ n.created_at }} · Автор: {{ n.created_by }}</p>
+{% if not n.read_at %}<form method="post" action="/notifications/{{ n.id }}/read"><button class="btn">Прочитано</button></form>{% else %}<span class="muted">Прочитано</span>{% endif %}
+</section>
+{% else %}<section class="card">Уведомлений пока нет.</section>{% endfor %}
+{% endblock %}

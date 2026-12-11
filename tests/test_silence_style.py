@@ -224,7 +224,9 @@ def test_the_card_says_how_to_address_the_person(office, tgacc, cmodel):
         assert voice.address_of(s.get(Employee, office["anna"])) == {"name": None, "form": "ты"}
 
 
-def test_one_question_at_a_time_and_plain_words(monkeypatch):
+@pytest.mark.parametrize('rewrite', [False, True])
+def test_one_question_at_a_time_and_plain_words(monkeypatch, rewrite):
+    settings_store.set_many({'ai_runtime': {'style_rewrite': rewrite}})
     assert voice.questions("Какой срок? И кому?") == 2
     assert voice.questions("Кому поручить и к какому сроку?") == 1
     assert voice.questions("Сделаю до пятницы.") == 0
@@ -237,6 +239,9 @@ def test_one_question_at_a_time_and_plain_words(monkeypatch):
     monkeypatch.setattr(llm, "chat", fake)
     ctx, person, text = agent_checks.scenario("style-one-question").build()
     decision = agent.decide(ctx, text, person, model="m/x", transport="json", approvers=agent_checks.APPROVERS)
+    if not rewrite:
+        assert decision["reply"] == "Кому поручить? К какому сроку?" and len(calls) == 1
+        return
     assert decision["reply"] == "Кому поручить?" and len(calls) == 2
     assert "одним вопросом за раз" in calls[1] and "несколько вопросов сразу" in calls[1]
 

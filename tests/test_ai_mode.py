@@ -750,7 +750,7 @@ def test_a_message_waits_while_the_model_is_down_and_is_answered_later(tgacc, mo
     assert tgacc.sent == [("42", "Привет! Чем помочь?")]
 
 
-def test_after_repeated_failures_the_message_is_given_up_without_any_reply(tgacc, model):
+def test_after_repeated_failures_the_message_is_given_up_with_one_failure_notice(tgacc, model):
     make_meeting(task_status="sent")
     model.down = True
     agent.handle_incoming(incoming(text="привет"))
@@ -759,8 +759,11 @@ def test_after_repeated_failures_the_message_is_given_up_without_any_reply(tgacc
     agent.process(row_id)
     agent.process(row_id)
     with SessionLocal() as s:
-        assert s.get(ConversationMessage, row_id).status == "agent_failed"
-    assert tgacc.sent == []
+        row = s.get(ConversationMessage, row_id)
+        assert row.status == "agent_failed" and row.result["failure_notified"]
+    agent.run_pending()
+    [(recipient, notice)] = tgacc.sent
+    assert recipient == "42" and "Не смогла завершить обработку сообщения" in notice
 
 
 def test_nothing_is_answered_in_bot_mode(model, monkeypatch):

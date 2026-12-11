@@ -44,21 +44,22 @@
 <section class="card" id="compare">
   <h2>Сравнение</h2>
   <div class="ck-meta small muted"><span>Прогон №{{ r.id }} · {{ r.created.strftime('%d.%m.%Y %H:%M') if r.created }}</span>{{ status_pill(r.status) }}
-    <span>{{ r.done }} из {{ r.total }} ответов</span>{% if r.by %}<span>запустил {{ r.by }}</span>{% endif %}{% if r.note %}<span>{{ r.note }}</span>{% endif %}</div>
+    <span>{{ r.done }} из {{ r.total }} проверок</span>{% if r.by %}<span>запустил {{ r.by }}</span>{% endif %}{% if r.note %}<span>{{ r.note }}</span>{% endif %}</div>
   <div class="table-wrap"><table class="ck-table">
-    <thead><tr><th>Модель и способ</th><th>Пройдено</th><th class="num">Время ответа</th><th class="num">За 100 сообщений</th><th class="num">≈ В месяц</th><th></th></tr></thead>
+    <thead><tr><th>Модель и способ</th><th>Качество модели</th><th>Проверки кода</th><th class="num">Время ответа</th><th class="num">За 100 сообщений</th><th class="num">≈ В месяц</th><th></th></tr></thead>
     <tbody>{% for p in data.pairs %}
       <tr class="{{ 'is-current' if p.current }} {{ 'is-recommended' if p.recommended and not p.current }}">
         <td><span class="ck-model">{{ p.model }}</span><span class="small muted">{{ transports[p.transport] }}</span>
           <div class="ck-tags">{% if p.current %}<span class="pill clay">сейчас</span>{% endif %}{% if p.best %}<span class="pill green">лучшее качество</span>{% endif %}{% if p.recommended %}<span class="pill blue">рекомендуем</span>{% endif %}{% if p.over_budget %}<span class="pill amber">выше бюджета</span>{% endif %}{% if p.fell_back %}<span class="pill gray" title="Модель не принимает функции — эти ответы получены в JSON">{{ p.fell_back }} без функций</span>{% endif %}{% if p.errors %}<span class="pill red" title="Модель не ответила или ответила не по форме">{{ p.errors }} {{ plural(p.errors, 'сбой', 'сбоя', 'сбоев') }}</span>{% endif %}</div></td>
-        <td data-label="Пройдено"><div class="ck-pct"><b>{{ p.pct }}%</b><div class="ck-bar {{ level(p.passed, p.count)|trim|replace('hi', '') }}"><i style="width: {{ p.pct }}%"></i></div><span class="small muted">{{ p.passed }} из {{ p.count }}</span></div></td>
-        <td class="num ck-inline" data-label="Время ответа">{{ ('%.1f' % p.seconds)|replace('.', ',') }} с</td>
+        <td data-label="Качество модели">{% if p.count %}<div class="ck-pct"><b>{{ p.pct }}%</b><div class="ck-bar {{ level(p.passed, p.count)|trim|replace('hi', '') }}"><i style="width: {{ p.pct }}%"></i></div><span class="small muted">{{ p.passed }} из {{ p.count }}</span></div>{% else %}<span class="small muted">Модель не проверялась</span>{% endif %}</td>
+        <td data-label="Проверки кода">{% if p.code_count %}{{ p.code_passed }} из {{ p.code_count }}{% else %}—{% endif %}</td>
+        <td class="num ck-inline" data-label="Время ответа">{% if p.seconds is not none %}{{ ('%.1f' % p.seconds)|replace('.', ',') }} с{% else %}—{% endif %}</td>
         <td class="num ck-inline" data-label="За 100 сообщений">{{ usd(p.per_100) }}</td>
         <td class="num ck-inline" data-label="≈ В месяц"><b>{{ usd(p.per_month) }}</b></td>
         <td>{% if p.current %}<span class="small muted">выбрана</span>{% else %}<form method="post" action="/skills/checks"><input type="hidden" name="do" value="pick"><input type="hidden" name="model" value="{{ p.model }}"><input type="hidden" name="transport" value="{{ p.transport }}"><input type="hidden" name="run" value="{{ r.id }}"><button class="btn sm {{ 'primary' if p.recommended }}">Выбрать</button></form>{% endif %}</td></tr>
     {% endfor %}</tbody>
   </table></div>
-  <p class="small muted">Время — медиана одного ответа. Цена — по счёту OpenRouter за эти диалоги; в жизни контекст компании больше, поэтому настоящая цена может быть выше. «Рекомендуем» — самая дешёвая пара из тех, что отстают от лучшей не больше чем на 5 пунктов и укладываются в бюджет.</p>
+  <p class="small muted">Проверки кода выполняются без модели и не влияют на её оценку. Время — медиана одного ответа. Цена — по счёту OpenRouter за эти диалоги; в жизни контекст компании больше, поэтому настоящая цена может быть выше. «Рекомендуем» — самая дешёвая пара из тех, что отстают от лучшей не больше чем на 5 пунктов и укладываются в бюджет.</p>
   <div class="ck-budget">
     <form method="post" action="/skills/checks"><input type="hidden" name="do" value="budget">
       <label class="f">Бюджет, $ в месяц <input name="budget" inputmode="decimal" value="{{ ('%g' % budget) if budget else '' }}" placeholder="не задан"></label>
@@ -69,7 +70,7 @@
 
 {% if data.groups and data.pairs|length > 1 %}
 <section class="card">
-  <h2>По темам</h2>
+  <h2>По темам: качество моделей</h2>
   <div class="table-wrap"><table class="small ck-groups">
     <thead><tr><th>Тема</th>{% for p in data.pairs %}<th title="{{ p.label }}">{{ p.model.split('/')[-1] }}<br><span class="muted">{{ transports[p.transport] }}</span></th>{% endfor %}</tr></thead>
     <tbody>{% for g in data.groups %}<tr><td>{{ g.group }}</td>{% for c in g.cells %}<td>{% if c[1] %}<span class="ck-cell {{ level(c[0], c[1])|trim }}">{{ c[0] }}/{{ c[1] }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody>
@@ -80,9 +81,9 @@
 {% if data.failing %}
 <section class="card" id="failing">
   <h2>Где ошибаются</h2>
-  <p class="small muted">Ситуации, на которых хоть одна модель ответила не так. Сначала — где ошибаются чаще.</p>
+  <p class="small muted">Ситуации, где не прошла проверка модели или кода. Сначала — где ошибаются чаще.</p>
   {% for c in data.failing[:40] %}<details class="ck-fail">
-    <summary><span><b>{{ c.title }}</b> <span class="small muted">· {{ c.group }}</span></span><span class="pill {{ 'red' if c.fails|length == c.runs else 'amber' }}">{{ c.fails|length }} из {{ c.runs }}</span></summary>
+    <summary><span><b>{{ c.title }}</b> <span class="small muted">· {{ c.group }}{% if c.code %} · Проверка кода{% endif %}</span></span><span class="pill {{ 'red' if c.fails|length == c.runs else 'amber' }}">{{ c.fails|length }} из {{ c.runs }}</span></summary>
     {% for f in c.fails %}<div class="ck-miss"><b class="small">{{ f.label }}</b>
       <ul class="small">{% for why in f.reasons %}<li>{{ why }}</li>{% endfor %}</ul>
       {% if f.reply %}<p class="ck-reply">{{ f.reply }}</p>{% endif %}

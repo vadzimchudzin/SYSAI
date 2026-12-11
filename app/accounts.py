@@ -28,7 +28,7 @@ REGISTER_WINDOW = 3600      # ... per this many seconds
 LOGIN_LIMIT = 8             # wrong passwords per address ...
 LOGIN_NAME_LIMIT = 30       # ... or per login name (a looser cap: a flood cannot lock the director out for long) ...
 LOGIN_WINDOW = 600          # ... within this many seconds
-ROLES = ("user", "superuser")
+ROLES = ("user", "superuser", "ai_employee", "director", "reviewer")
 ACTIONS = ("approve", "reject", "disable", "promote", "demote", "delete")
 
 _SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}

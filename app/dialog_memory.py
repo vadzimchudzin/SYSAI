@@ -19,7 +19,7 @@ import threading
 
 from sqlalchemy import func
 
-from . import config, llm, memory as company_memory, reminders, voice
+from . import ai_runtime, config, llm, memory as company_memory, reminders, voice
 from .db import ConversationMessage, DialogMemory, SessionLocal
 
 log = logging.getLogger("sysai.dialog")
@@ -41,7 +41,7 @@ MIN_SCORE = 2.0       # code shows an old message on its own only when the share
 RARE = 3              # a single shared word is enough when no more than this many old messages have it
 MAX_QUERY_KEYS = 24
 ROLES = ("user", "assistant")
-STATUSES = ("agent_pending", "agent_done")
+STATUSES = ("agent_pending", "agent_done", "agent_merged")
 POOL = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="dialog")
 _busy, _busy_lock = set(), threading.Lock()
 
@@ -166,11 +166,11 @@ def window(s, chat: str, before_id: int) -> dict:
         summary, upto = "", 0
     total = _talk(s, chat).filter(ConversationMessage.id < before_id).count()
     recent = (_talk(s, chat).filter(ConversationMessage.id < before_id, ConversationMessage.id > upto)
-              .order_by(ConversationMessage.id.desc()).limit(MAX_FRESH).all())
+              .order_by(ConversationMessage.id.desc()).limit(ai_runtime.current()["history_messages"]).all())
     fresh, used = [], 0
     for row in recent:
         size = len(clip(row.text))
-        if fresh and used + size > FRESH_CHARS:
+        if fresh and used + size > ai_runtime.current()["history_chars"]:
             break
         fresh.append(row)
         used += size

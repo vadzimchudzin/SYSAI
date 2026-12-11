@@ -83,18 +83,16 @@ def pending_view(s, chat: str):
 
 def decide(order_id: int, chat: str, ok: bool, by: str = "") -> dict:
     """«Да» starts the order, «нет» cancels it."""
+    if ok:
+        return start(order_id, chat)
     with SessionLocal() as s:
-        order = s.get(ChatOrder, order_id)
-        if order is None or str(order.chat_id) != str(chat):
-            raise OrderError("поручение не найдено")
-        if order.status != "pending":
-            raise OrderError("поручение уже начато или отменено")
-        if not ok:
-            order.status, order.decided_at = "cancelled", now()
-            s.commit()
-            skill_stats.record("order", "cancelled", "ответ «нет» на пересказ", chat)
-            return {"cancelled": True}
-    return start(order_id)
+        changed = s.query(ChatOrder).filter_by(id=order_id, chat_id=str(chat), status="pending").update(
+            {ChatOrder.status: "cancelled", ChatOrder.decided_at: now()}, synchronize_session=False)
+        if not changed:
+            raise OrderError("поручение не найдено или уже не ждёт ответа")
+        s.commit()
+    skill_stats.record("order", "cancelled", "ответ «нет» на пересказ", chat)
+    return {"cancelled": True}
 
 
 def _person(s, employee_id, what: str) -> Employee:
@@ -104,9 +102,17 @@ def _person(s, employee_id, what: str) -> Employee:
     return person
 
 
-def start(order_id: int) -> dict:
+def start(order_id: int, chat: str) -> dict:
     """The task (and, when somebody else does it, the case) of a confirmed order. Returns their ids."""
     with SessionLocal() as s:
+        # Claim and create in one transaction: a duplicate confirmation cannot
+        # create a second Task/Case, and an error rolls back the claim as well.
+        since = now() - dt.timedelta(hours=PENDING_HOURS)
+        claimed = (s.query(ChatOrder).filter_by(id=order_id, chat_id=str(chat), status="pending")
+                   .filter(ChatOrder.created_at > since).update({ChatOrder.status: "starting"},
+                                                               synchronize_session=False))
+        if not claimed:
+            raise OrderError("поручение не найдено, устарело или уже не ждёт ответа")
         order = s.get(ChatOrder, order_id)
         p = dict(order.payload or {})
         kind = p.get("kind") if p.get("kind") in KIND_RU else "task"

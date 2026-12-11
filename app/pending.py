@@ -13,8 +13,8 @@ import datetime as dt
 import logging
 import re
 
-from . import agent_skills, meeting_alerts, reminders, skill_stats
-from .db import Meeting, PendingAction, Reminder, SessionLocal, now
+from . import agent_skills, meeting_alerts, orders, reminders, skill_stats
+from .db import ChatOrder, Meeting, PendingAction, Reminder, SessionLocal, now
 
 log = logging.getLogger("sysai.pending")
 
@@ -22,6 +22,8 @@ TTL = dt.timedelta(minutes=15)
 FUSE_WINDOW = dt.timedelta(minutes=10)    # one more mass message within this time is flagged in the retelling
 STOP_WINDOW = dt.timedelta(minutes=30)    # «стоп» stops the mass reminders asked for within this time
 ASK = "Ответьте «да» или «нет»."
+ORDER_YES = re.compile(r"(?:да,? (?:делай|сделай|подтверждаю)|да|делай|делаем|сделай|подтверждаю|ок|окей|ok|верно|согласен|согласна|разрешаю)"
+                       r"(?:,? пожалуйста)?[.!]?")
 
 YES = {"да", "делай", "делаем", "подтверждаю", "отправляй", "отправляйте", "включай", "выключай", "меняй", "ок",
        "окей", "ok", "верно", "согласен", "согласна", "разрешаю", "ага", "угу", "конечно", "давай", "сделай", "можно"}
@@ -143,6 +145,13 @@ def _alert_text(action: dict) -> str:
 def recap(action: dict, chat: str, sender: dict | None = None) -> str:
     """What the person is asked, word for word: whom, how many, what and when."""
     kind = action.get("type")
+    if kind == "notify_panel":
+        from . import panel_notifications
+        people = {p["id"]: f"{p['name']} ({p['username']})" for p in panel_notifications.people()}
+        names = ", ".join(people.get(i, f"недоступная учётная запись #{i}") for i in action.get("recipient_ids", []))
+        return (f"Сохранить уведомление в кабинетах: {names}.\n"
+                f"Заголовок: {action.get('title', '')}\nТекст: {action.get('body', '')}\n"
+                "В Telegram ничего не уйдёт. Подтвердите: да или нет.")
     if kind == "remind":
         return _remind_text(action, chat, sender)
     if kind in ("meeting_alert_switch", "meeting_alert_edit"):
@@ -194,11 +203,20 @@ def supersede(chat: str) -> list:
         out = [r.recap for r in rows if reminders.aware(r.expires_at) > now()]
         for r in rows:
             r.status, r.decided_at, r.note = "superseded", now(), "человек написал другое вместо «да»"
+        # The model can suggest a revised order, but the previous order must no
+        # longer be executable when the incoming text did not confirm it.
+        at = now()
+        for order in s.query(ChatOrder).filter_by(chat_id=str(chat), status="pending").all():
+            if reminders.aware(order.created_at) + dt.timedelta(hours=orders.PENDING_HOURS) > at:
+                out.append(orders.describe_order(s, order.id))
+            order.status, order.decided_at = "replaced", at
         s.commit()
     return out
 
 
 def _done_text(action: dict) -> str:
+    if action.get("type") == "notify_panel":
+        return f"Готово: уведомление сохранено в кабинетах ({len(set(action['recipient_ids']))})."
     if action.get("type") == "remind":
         with SessionLocal() as s:
             row = (s.query(Reminder).filter_by(topic=str(action.get("topic") or "")).order_by(Reminder.id.desc()).first())
@@ -216,11 +234,79 @@ def _done_text(action: dict) -> str:
     return f"Готово: {agent_skills.describe(action)}."
 
 
+def _order_answer(text: str, kind: str) -> str:
+    """Only unambiguous standalone assent starts an order, not a quote, question or correction."""
+    answer = re.sub(r"\s+", " ", text.strip().casefold())
+    if ORDER_YES.fullmatch(answer):
+        return "yes"
+    if kind == "no" or (answer.startswith(("а, ", "а ")) and kind_of(answer[2:].lstrip()) == "no"):
+        return "no"
+    return ""
+
+
+def _answer_order(chat: str, answer: str, person, author: str) -> dict | None:
+    with SessionLocal() as s:
+        order = (s.query(ChatOrder).filter_by(chat_id=str(chat), status="pending")
+                 .order_by(ChatOrder.id.desc()).first())
+        if order is None:
+            return None
+        at = now()
+        if reminders.aware(order.created_at) + dt.timedelta(hours=orders.PENDING_HOURS) <= at:
+            order.status, order.decided_at = "replaced", at
+            s.commit()
+            return {"kind": "expired", "reply": "Подтверждение поручения устарело. Попросите ещё раз."}
+        payload = order.payload or {}
+        recipients = {payload.get("to"), payload.get("forward_to")} - {None}
+        scope = person.order_scope
+        permitted = (payload.get("to") == person.employee_id and person.employee_id is not None
+                     if payload.get("self") else
+                     scope == "all" or (scope == "department" and recipients <= person.team))
+        if answer == "yes" and (not permitted or not agent_skills.allowed_skill("order", person)):
+            order.status, order.decided_at = "cancelled", at
+            s.commit()
+            return {"kind": "denied", "reply": "Не начала поручение: сейчас у вас нет права его дать."}
+        if answer == "yes" and agent_skills.mode_for("confirm_order", person) != "auto":
+            order.status, order.decided_at = "cancelled", at
+            s.commit()
+            return {"kind": "denied", "reply": "Не начала поручение: для него требуется решение руководителя. "
+                                              "Попросите руководителя оформить его в своём чате."}
+        oid = order.id
+    try:
+        orders.decide(oid, chat, answer == "yes", author)
+    except orders.OrderError as exc:
+        return {"kind": "failed", "reply": f"Не получилось: {exc}."}
+    if answer == "yes":
+        skill_stats.record("confirm_order", "done", chat=chat)
+        return {"kind": "yes", "reply": "Поручение начато."}
+    return {"kind": "no", "reply": "Хорошо, поручение отменено."}
+
+
 def on_message(chat: str, text: str, person, author: str) -> dict | None:
     """«да» / «нет» / «стоп» answered by the code itself (the model is not asked): {"reply", "kind"}; None otherwise."""
     kind = kind_of(text)
     if kind == "stop":
-        return {"kind": "stop", "reply": stop(chat, person, author)}
+        cancelled = _answer_order(chat, "no", person, author)
+        reply = stop(chat, person, author)
+        return {"kind": "stop", "reply": f"{reply} {cancelled['reply']}" if cancelled else reply}
+    answer = _order_answer(text, kind)
+    if answer:
+        # A bare «да» must not start an order as well as an unrelated action.
+        with SessionLocal() as s:
+            at = now()
+            order_open = s.query(ChatOrder).filter(
+                ChatOrder.chat_id == str(chat), ChatOrder.status == "pending",
+                ChatOrder.created_at > at - dt.timedelta(hours=orders.PENDING_HOURS)).first() is not None
+            other_open = s.query(PendingAction).filter(
+                PendingAction.chat_id == str(chat), PendingAction.status == "waiting",
+                PendingAction.expires_at > at).first() is not None
+        if answer == "yes" and order_open and other_open:
+            supersede(chat)
+            return {"kind": "ambiguous", "reply": "Ждали подтверждения разные действия. Ничего не сделала. "
+                                                  "Попросите о каждом действии отдельно."}
+        if not other_open or answer == "no":
+            handled = _answer_order(chat, answer, person, author)
+            if handled and not other_open:
+                return handled
     if kind not in ("yes", "no"):
         return None
     with SessionLocal() as s:
@@ -258,6 +344,8 @@ def _carry_out(pid, action, chat, person, employee_id, full, sender, author) -> 
         reply = "Не сделала: у вас больше нет права на это без проверяющего. Попросите ещё раз."
     else:
         try:
+            if action["type"] == "notify_panel":
+                action = {**action, "_confirmation_key": f"pending:{pid}"}
             agent_skills.execute(action, chat, employee_id, author, sender, full=full)
             skill_stats.record(action["type"], "done", chat=chat)
             if action["type"] == "team_report":

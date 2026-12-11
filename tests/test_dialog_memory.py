@@ -357,4 +357,7 @@ def test_the_checking_dialogs_have_a_context_topic(monkeypatch):
     ctx, _, _ = long_one.build()
     assert len(ctx["history"][0]["text"]) > 900  # the deadline is at the end of a long message
     items = agent_checks._cases()
-    assert all(len(item) == 5 for item in items)
+    assert all(len(item) in (5, 6) for item in items)
+    assert {item[0]: item[5] for item in items if len(item) == 6 and item[5]} == {
+        'order-confirm': 'yes', 'order-cancel': 'no'}
+    assert all(callable(item[4]) for item in items if item[0].startswith('ctx-'))
