@@ -3,6 +3,7 @@
 Chromium executes the real template/assets. Every request is fulfilled by the local
 TestClient; no browser or application traffic goes to a deployment.
 """
+import json
 import os
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -38,7 +39,7 @@ def studio(client):
         if not Path(chromium.executable_path).is_file():
             pytest.skip('Run python -m playwright install chromium')
         with chromium.launch() as browser:
-            def connect(http=client, width=1440):
+            def connect(http=client, width=1440, theme=None):
                 ctx = browser.new_context(viewport={'width': width, 'height': 900}, service_workers='block', reduced_motion='reduce')
                 page = ctx.new_page()
                 failures, traffic, errors = {}, [], []
@@ -54,6 +55,8 @@ def studio(client):
                         traffic.append((req.method, path, code, req.post_data))
                         return route.fulfill(status=code, json={'detail': 'Тестовый сбой сохранения'})
                     headers = {k: v for k, v in req.headers.items() if k in {'content-type', 'accept'}}
+                    if theme:
+                        http.cookies.set('sysai_theme', theme)
                     resp = http.request(req.method, req.url, content=req.post_data_buffer,
                                         headers=headers, follow_redirects=False)
                     traffic.append((req.method, path, resp.status_code, req.post_data))
@@ -367,8 +370,7 @@ def test_stale_layout_card_rolls_back_and_displays_not_found(studio):
     assert not errors
 
 
-def test_user_sized_map_starts_readable_then_pans_searches_and_fits(studio):
-    (a, b, c, *_), connect, expect, http = studio
+def seed_full_roster(a, b, c):
     with SessionLocal() as db:
         extra = [Department(name=f'Проектная группа {i:02d}') for i in range(4, 11)]
         db.add_all(extra)
@@ -380,6 +382,11 @@ def test_user_sized_map_starts_readable_then_pans_searches_and_fits(studio):
             db.flush()
             db.add(EmployeeDepartment(employee_id=person.id, department_id=departments[i % 10]))
         db.commit()
+
+
+def test_user_sized_map_starts_readable_then_pans_searches_and_fits(studio):
+    (a, b, c, *_), connect, expect, http = studio
+    seed_full_roster(a, b, c)
     page, _, _, errors = connect()
     redirect = http.get('/organization', follow_redirects=False)
     assert redirect.status_code == 303 and redirect.headers['location'] == MAP
@@ -413,3 +420,59 @@ def test_user_sized_map_starts_readable_then_pans_searches_and_fits(studio):
     for i in range(10):
         expect(visible_departments.nth(i)).to_be_in_viewport(ratio=.95)
     assert not errors
+
+
+def test_director_is_only_company_child_and_glass_cards_stay_readable(studio):
+    (a, b, c, mover, *_), connect, expect, http = studio
+    seed_full_roster(a, b, c)
+    with SessionLocal() as db:
+        director = Employee(name='Корнюшко Сергей Михайлович', position='Директор', active=True)
+        db.add(director)
+        db.flush()
+        director_id = director.id
+        db.commit()
+    # Stored links must not bypass the designated director or promote another person above them.
+    for edge in [
+        dict(source_type='company', source_id=1, target_type='department', target_id=b),
+        dict(source_type='employee', source_id=mover, target_type='employee', target_id=director_id),
+    ]:
+        assert http.post('/departments/map/relation', json=edge).is_success
+    for theme in ('dark', 'light'):
+        page, _, _, errors = connect(theme=theme)
+        load(page)
+        expect(page.locator('html')).to_have_attribute('data-theme', theme)
+        expect(page.locator('[data-node-kind=department]')).to_have_count(10)
+        expect(page.locator('[data-node-kind=employee]')).to_have_count(32)
+        director_key = f'employee:{director_id}'
+        director_node = node(page, 'employee', director_id)
+        company_node = node(page, 'company', 1)
+        expect(director_node.get_by_text('Корнюшко Сергей Михайлович', exact=True)).to_be_visible()
+        expect(director_node).to_be_in_viewport(ratio=.95)
+        assert coords(director_node)[1] > coords(company_node)[1]
+        tree = json.loads(page.locator('#org-map-tree').text_content())
+        parents = {n['key']: n['parent'] for n in tree['nodes']}
+        assert {key for key, parent in parents.items() if parent == 'company:1'} == {director_key}
+        assert len([k for k in parents if k.startswith('department:')]) == 10
+        assert len([k for k in parents if k.startswith('employee:')]) == 32
+        for key in set(parents) - {director_key, 'company:1'}:
+            child = key
+            seen = set()
+            while child != director_key:
+                assert child not in seen and child not in {None, 'company:1'}, key
+                seen.add(child)
+                child = parents[child]
+            assert page.locator(f'[data-node-key="{key}"]').evaluate(
+                'n => parseFloat(n.style.top)') > coords(director_node)[1], key
+        expect(page.locator('.org-map-edge-director')).to_have_count(1)
+        for surface in (company_node, director_node, node(page, 'department', b)):
+            style = surface.evaluate('''e => {
+                const s = getComputedStyle(e);
+                return {shadow: s.boxShadow, background: s.backgroundImage, blur: s.backdropFilter};
+            }''')
+            assert 'linear-gradient(' in style['background'] and 'blur(' in style['blur']
+            assert style['shadow'] != 'none'
+        if folder := os.getenv('SYSAI_ORG_EDITOR_PROOF_DIR'):
+            proof = Path(folder)
+            proof.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=proof / f'org-editor-director-glass-{theme}.png', animations='disabled')
+        assert not errors

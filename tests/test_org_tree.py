@@ -73,11 +73,12 @@ def test_sub_department_hangs_from_its_parent_block():
     assert nodes["department:1"]["parent"] == "employee:10"
 
 
-def test_company_block_link_keeps_department_right_under_the_company():
+def test_company_block_link_places_department_under_director_without_losing_relation():
     result = org_tree.build([dept(1)], [person(10)], [relation(5, COMPANY, "department:1")], director_id=10)
     nodes = check_tree(result)
-    assert nodes["department:1"]["parent"] == COMPANY
-    assert nodes["department:1"]["kind"] == "block" and nodes["department:1"]["label"] == "Подразделение"
+    assert children(result, COMPANY) == ["employee:10"]
+    assert nodes["department:1"] == {"key": "department:1", "parent": "employee:10", "kind": "block",
+                                     "label": "Подразделение", "relation_id": 5}
 
 
 def test_deputy_with_a_reporting_line_carries_the_department_he_heads():
@@ -154,16 +155,19 @@ def test_no_empty_group_when_everybody_has_a_place():
     assert FREE not in check_tree(result)
 
 
-def test_a_line_into_the_director_does_not_lose_anybody():
-    # The director is put under a person from a department that itself hangs from the director.
+def test_stale_reporting_and_membership_do_not_reparent_the_director():
     result = org_tree.build(
-        [dept(1)], [person(10), person(11, (1, 1, False))],
-        [relation(2, "employee:11", "employee:10")], director_id=10)
+        [dept(1), dept(2)], [person(10, (1, 1, True), (3, 2, False)), person(11, (2, 1, False))],
+        [relation(2, "employee:11", "employee:10"), relation(3, "department:2", "employee:10")],
+        director_id=10)
     nodes = check_tree(result)
-    assert set(nodes) == {COMPANY, "department:1", "employee:10", "employee:11"}
-    # The explicit line wins; the department falls back to the company.
-    assert nodes["employee:10"]["parent"] == "employee:11"
-    assert nodes["department:1"]["parent"] == COMPANY
+    assert children(result, COMPANY) == ["employee:10"]
+    assert nodes["employee:10"]["kind"] == "director"
+    assert nodes["department:1"]["parent"] == "employee:10"
+    assert nodes["department:1"]["kind"] == "heads"
+    assert nodes["department:2"]["parent"] == "employee:10"
+    assert nodes["employee:11"]["parent"] == "department:1"
+    assert result["cross"] == []
 
 
 def test_loop_through_a_head_is_broken_at_the_weakest_link():
@@ -187,14 +191,29 @@ def test_boss_without_department_stays_in_the_hierarchy():
     assert FREE not in nodes
 
 
-def test_owner_above_the_director_tops_the_chart():
-    result = org_tree.build([dept(1)], [person(10), person(50), person(51)],
-                            [relation(1, "employee:50", "employee:10", "Директор")], director_id=10)
+def test_incoming_director_link_does_not_override_real_reporting_branches():
+    result = org_tree.build(
+        [dept(1)], [person(10), person(50), person(51), person(52)],
+        [relation(1, "employee:50", "employee:10", "Устаревшая связь"),
+         relation(2, COMPANY, "employee:50", "Руководитель"),
+         relation(3, "employee:50", "employee:51", "Помощник")], director_id=10)
     nodes = check_tree(result)
-    assert children(result, COMPANY) == ["employee:50"]
-    assert nodes["employee:10"]["parent"] == "employee:50"
+    assert children(result, COMPANY) == ["employee:10"]
+    assert nodes["employee:50"]["parent"] == "employee:10"
+    assert nodes["employee:50"]["relation_id"] == 2
+    assert nodes["employee:51"]["parent"] == "employee:50"
     assert nodes["department:1"]["parent"] == "employee:10"
-    assert nodes[FREE]["parent"] == "employee:10" and children(result, FREE) == ["employee:51"]
+    assert nodes[FREE]["parent"] == "employee:10" and children(result, FREE) == ["employee:52"]
+
+
+def test_unknown_director_keeps_company_root_and_does_not_promote_any_employee():
+    result = org_tree.build([dept(1)], [person(50), person(51)],
+                            [relation(1, COMPANY, "employee:50")], director_id=999)
+    nodes = check_tree(result)
+    assert children(result, COMPANY) == ["employee:50", "department:1", FREE]
+    assert nodes["employee:50"]["kind"] == "reporting"
+    assert nodes["employee:51"]["parent"] == FREE
+    assert not any(node["kind"] == "director" for node in nodes.values())
 
 
 def test_links_to_unknown_cards_are_ignored_and_a_looped_pair_is_drawn_once():

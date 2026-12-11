@@ -214,3 +214,20 @@ def test_org_map_pan_branches_and_explicit_relation_drag(map_browser):
     proof(page, '08-explicit-relation-dialog')
     dialog.get_by_role('button', name='Отмена').click()
     expect(dialog).to_be_hidden()
+
+
+def test_org_map_glass_with_director(map_browser):
+    page, context, expect = map_browser
+    # The designation is name-based; this record exists only in the isolated test database.
+    with SessionLocal() as db:
+        db.add(Employee(name='Корнюшко Сергей Михайлович', position='Директор', active=True))
+        db.commit()
+    for theme in ('dark', 'light'):
+        context.add_cookies([{'name': 'sysai_theme', 'value': theme, 'url': 'http://testserver'}])
+        load(page, expect)
+        expect(page.locator('html')).to_have_attribute('data-theme', theme)
+        director = page.locator('.org-map-person-node.is-director')
+        expect(director).to_be_visible()
+        expect(director).to_contain_text('Корнюшко Сергей Михайлович')
+        assert 'blur' in director.evaluate('node => getComputedStyle(node).backdropFilter')
+        proof(page, f'10-frosted-glass-{theme}-director')

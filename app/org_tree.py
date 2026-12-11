@@ -11,7 +11,8 @@ in the constructor:
   otherwise from the department they joined first; a person without a department who leads
   somebody hangs from the director; people with no department and no line at all gather in
   «Без подразделения» next to the departments;
-* the director hangs from the company unless a line says otherwise.
+* the configured director is the company’s only child; company-level branches hang
+  from the director. With no configured director they still hang from the company.
 
 Links that are not used for the tree (a second department, a second line) come back as
 secondary lines. A combination of links that would close a loop never hides anybody: the
@@ -46,15 +47,16 @@ def build(departments, employees, relations, director_id=None):
     order = {key: index for index, key in enumerate(dept_keys + emp_keys)}
     director = f"employee:{director_id}" if director_id and f"employee:{director_id}" in known else None
 
+    branch_root = director or COMPANY
     incoming, leads = {}, set()
     for relation in sorted(relations, key=lambda r: r["id"]):
         source, target = relation["source"], relation["target"]
-        if source in known and target in known and source != target and target != COMPANY:
+        if source in known and target in known and source != target and target not in {COMPANY, director}:
             incoming.setdefault(target, []).append(relation)
             leads.add(source)
 
     def relation_option(relation, kind, default_label):
-        return {"parent": relation["source"], "kind": kind,
+        return {"parent": branch_root if relation["source"] == COMPANY else relation["source"], "kind": kind,
                 "label": relation.get("label") or default_label, "relation_id": relation["id"]}
 
     options = {}
@@ -71,7 +73,7 @@ def build(departments, employees, relations, director_id=None):
             if membership.get("is_primary"):
                 heads.setdefault(membership["department_id"], []).append(employee)
         if key == director:
-            own.append({"parent": COMPANY, "kind": "director", "label": "Директор"})
+            own = [{"parent": COMPANY, "kind": "director", "label": "Директор"}]
         else:
             for membership in memberships:
                 primary = bool(membership.get("is_primary"))
@@ -84,14 +86,16 @@ def build(departments, employees, relations, director_id=None):
             if not memberships and not incoming.get(key):
                 if key in leads:
                     # Nobody above and no department, but somebody reports to them: they belong to the
-                    # hierarchy, not to the pile — under the director (or above him if he reports to them).
+                    # hierarchy, not to the pile.
                     if director:
                         own.append({"parent": director, "kind": "lead", "label": "Подчинение"})
-                    own.append({"parent": COMPANY, "kind": "company", "label": "Компания"})
+                    else:
+                        own.append({"parent": COMPANY, "kind": "company", "label": "Компания"})
                 else:
                     own.append({"parent": FREE, "kind": "free", "label": "Без подразделения"})
             else:
-                own.append({"parent": COMPANY, "kind": "company", "label": "Компания"})
+                own.append({"parent": branch_root, "kind": "lead" if director else "company",
+                            "label": "Подчинение" if director else "Компания"})
         options[key] = own
 
     for department in departments:
@@ -105,7 +109,8 @@ def build(departments, employees, relations, director_id=None):
                             "employee_id": head["id"], "department_id": department["id"]})
         if director:
             own.append({"parent": director, "kind": "lead", "label": "Подразделение"})
-        own.append({"parent": COMPANY, "kind": "root", "label": "Подразделение"})
+        else:
+            own.append({"parent": COMPANY, "kind": "root", "label": "Подразделение"})
         options[key] = own
 
     pick = {key: 0 for key in options}
@@ -132,16 +137,8 @@ def build(departments, employees, relations, director_id=None):
     parent = {key: chosen(key)["parent"] for key in options}
     link = {key: chosen(key) for key in options}
     if FREE in parent.values():
-        # The pile of people without a department sits next to the departments, under the director.
-        holder = director or COMPANY
-        up = director
-        while up in parent:
-            up = parent[up]
-            if up == FREE:  # the director reports to someone from the pile: keep the pile at the top
-                holder = COMPANY
-                break
-        parent[FREE] = holder
-        link[FREE] = {"parent": holder, "kind": "group", "label": "Без подразделения"}
+        parent[FREE] = branch_root
+        link[FREE] = {"parent": branch_root, "kind": "group", "label": "Без подразделения"}
 
     children = {}
     for key, up in parent.items():
@@ -172,8 +169,11 @@ def build(departments, employees, relations, director_id=None):
     cross = []
     for relation in sorted(relations, key=lambda r: r["id"]):
         source, target = relation["source"], relation["target"]
-        if relation["id"] in used_relations or source not in known or target not in known or source == target:
+        if (relation["id"] in used_relations or source not in known or target not in known
+                or source == target or target == director):
             continue
+        if source == COMPANY:
+            source = branch_root
         if frozenset((source, target)) in adjacent:
             continue
         cross.append({"source": source, "target": target,
@@ -189,6 +189,8 @@ def build(departments, employees, relations, director_id=None):
     secondary = {}
     for employee in employees:
         key = f"employee:{employee['id']}"
+        if key == director:
+            continue
         above = ancestors(key)
         for membership in employee.get("memberships", []):
             dept_key = f"department:{membership['department_id']}"
