@@ -151,6 +151,24 @@ def save(values: dict, alert_id: int = 0) -> int:
         return alert.id
 
 
+def create_chat_self(s, *, chat: str, employee_id: int, sender: dict, day: dt.date, time: str) -> MeetingAlert:
+    """Stage one panel alert for the verified sender. The caller commits it with the chat receipt."""
+    employee = s.get(Employee, employee_id) if employee_id else None
+    if (employee is None or not employee.active or employee.telegram_user_id != chat
+            or not userbot.same_person(reminders.contact(employee), dict(sender, user_id=chat))):
+        raise AlertError("Не удалось подтвердить ваш личный Telegram в карточке сотрудника")
+    data = clean({"title": "Совещание", "meet_time": time, "once_date": day.isoformat(),
+                  "lead_minutes": 15, "recipients": [employee.id]})
+    alert = MeetingAlert(enabled=True, **data)
+    local_now = now().astimezone(reminders.zone())
+    fire, _ = _times(alert, day)
+    if fire <= local_now:
+        raise AlertError("Время напоминания уже прошло")
+    s.add(alert)
+    s.flush()
+    return alert
+
+
 def toggle(alert_id: int) -> bool:
     """Switches an alert on or off; returns the new state. Switched on, it starts with the next occurrence."""
     local_now = now().astimezone(reminders.zone())

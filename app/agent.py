@@ -831,6 +831,9 @@ MAIL_RULES = (
     "отправка): так и скажи. «Не моё», «это не ко мне» о письме — mail_pass с to=null; «передай это письмо Ольге» — "
     "mail_pass с to=ID из team. ")
 GENERAL_RULES = ORDER_RULES + DOC_RULES + MAIL_RULES + (
+    "Не подтверждай создание напоминания в разделе «Напоминания» без сохранённой записи и её ID. "
+    "Различай разовое напоминание в чате и напоминание о совещании в разделе «Напоминания». "
+    "Если не назвали время, спроси и не выдумывай. Сверяй день недели и дату с now.local. "
     "Память разговора: history — последние сообщения целиком; dialog_memory — краткий пересказ более ранней части "
     "разговора; from_earlier — старые сообщения, которые код нашёл по словам этого сообщения; recalled — что нашлось, "
     "когда ты сам попросил вспомнить. На «как договаривались», «тот акт», «как в прошлый раз» отвечай по ним и "
@@ -1337,6 +1340,128 @@ def _prepare_documents(row_id: int) -> None:
     _store(row_id, result)
 
 
+# Panel meeting alerts are different from the conversational `remind` skill. Do not let either
+# model improvise an action, time, date, or recipients when someone asks for a new panel alert.
+_PANEL_ALERT_REQUEST = re.compile(
+    r"\b(?:постав(?:ь|ьте|ить)|созда(?:й|йте|ть)|добав(?:ь|ьте|ить)|установ(?:и|ите|ить))\s+"
+    r"(?:мне\s+)?напоминание\s+в\s+sysai\b", re.I,
+)
+_ALERT_DAYS = {
+    "понедельник": 0, "пн": 0, "вторник": 1, "вт": 1, "среду": 2, "ср": 2,
+    "четверг": 3, "чт": 3, "пятницу": 4, "пт": 4, "субботу": 5, "сб": 5,
+    "воскресенье": 6, "вс": 6,
+}
+_NEXT_ALERT_DAY = r"на\s+след(?:ующ(?:ий|ую|ее))?\.?\s+(" + "|".join(_ALERT_DAYS) + r")\b"
+_ALERT_CLOCK = r"([01]\d|2[0-3]):([0-5]\d)"
+_ALERT_TIME_ANSWER = re.compile(r"(?:в\s+)?(\d{1,2}:\d{2})[.!]?", re.I)
+_ALERT_TIME_REPLY_WINDOW = dt.timedelta(hours=24)
+# Recognize the transcript's recipient clause (including its trailing weekday correction),
+# or the same self-only suffix used in the full command. Never infer self from an omitted recipient.
+_SELF_ALERT_SUFFIX = re.compile(
+    r",\s*(?:участник\s+только\s+я\s+один|только\s+мне)"
+    r"(?:\s*,\s*" + _NEXT_ALERT_DAY + r")?\s*[.!]?\s*$", re.I,
+)
+_ALERT_TOPIC = re.compile(
+    r"\s*(?:" + _NEXT_ALERT_DAY + r"|на\s+(" + "|".join(_ALERT_DAYS) + r")\b)"
+    r"\s*,?\s*тема\s*[:—-]?\s*(?:совещание|совещаине)\s*", re.I,
+)
+_ALERT_PREAMBLE = re.compile(r"(?:(?:у меня нормально\s*,\s*)?(?:можешь\s+|пожалуйста\s*,?\s*))?")
+
+# Only this unambiguous form can write. Other phrasings get a clarification, never a guessed alert.
+_EXPLICIT_SELF_ALERT = re.compile(
+    _PANEL_ALERT_REQUEST.pattern + r"\s+" + _NEXT_ALERT_DAY + r"\s+в\s+" + _ALERT_CLOCK
+    + r",\s*тема\s*[«\"]?совещание[»\"]?,\s*только\s+мне[.!]?", re.I,
+)
+
+
+def _panel_alert_decision(row_id: int, person) -> tuple[dict, dict] | None:
+    """Commit the alert and the chat receipt together, before any reply can be sent."""
+    with SessionLocal() as s:
+        row = s.query(ConversationMessage).filter_by(id=row_id).with_for_update().one()
+        result = dict(row.result or {})
+        if result.get("decision") and result["decision"].get("transport") == "meeting_alert":
+            return result["decision"], result
+        text = row.text.strip().lower()
+        received = _aware(row.created_at) if row.created_at else now()
+        explicit = _EXPLICIT_SELF_ALERT.fullmatch(text)
+        time_answer = _ALERT_TIME_ANSWER.fullmatch(text)
+        clock = ":".join(explicit.groups()[-2:]) if explicit else None
+        stale = False
+        missing_time = False
+        invalid_time = False
+        if time_answer:
+            prior = (s.query(ConversationMessage).filter_by(chat_id=row.chat_id, role="user")
+                     .filter(ConversationMessage.id < row.id).order_by(ConversationMessage.id.desc()).first())
+            prior_result = (prior.result or {}) if prior else {}
+            waiting = prior_result.get("meeting_alert_time_requested")
+            if not waiting:
+                if (prior_result.get("decision") or {}).get("transport") != "meeting_alert":
+                    return None  # ordinary conversation, not the answer to our latest clarification
+                day, stale = None, True
+            else:
+                asked = dt.datetime.fromisoformat(waiting["asked_at"])
+                stale = (not prior_result.get("reply_sent") or waiting["employee_id"] != person.employee_id
+                         or not dt.timedelta(0) <= received - asked <= _ALERT_TIME_REPLY_WINDOW)
+                day = dt.date.fromisoformat(waiting["date"])
+                clock = time_answer.group(1).zfill(5)
+                invalid_time = not re.fullmatch(_ALERT_CLOCK, clock)
+        else:
+            local_day = received.astimezone(reminders.zone()).date()
+            next_monday = local_day + dt.timedelta(days=7 - local_day.weekday())
+            weekdays = {_ALERT_DAYS[m] for m in re.findall(_NEXT_ALERT_DAY, text)}
+            day = next_monday + dt.timedelta(days=next(iter(weekdays))) if len(weekdays) == 1 else None
+            request, self_suffix = _PANEL_ALERT_REQUEST.search(text), _SELF_ALERT_SUFFIX.search(text)
+            if request and self_suffix and _ALERT_PREAMBLE.fullmatch(text[:request.start()]):
+                topic = _ALERT_TOPIC.fullmatch(text[request.end():self_suffix.start()])
+                if topic and day:
+                    mentioned_day = topic.group(1) or topic.group(2)
+                    missing_time = _ALERT_DAYS[mentioned_day] == day.weekday()
+        date_text = f"{reminders.WEEKDAYS[day.weekday()]}, {day:%d.%m.%Y}" if day else ""
+        labels = ("понедельник", "вторник", "среду", "четверг", "пятницу", "субботу", "воскресенье")
+        example = (f"Поставь напоминание в SYSAI на след. {labels[day.weekday()] if day else 'четверг'} "
+                   "в ЧЧ:ММ, тема совещание, только мне")
+        sender = {"user_id": row.chat_id, "username": result.get("username"), "phone": result.get("phone")}
+        # The panel creation route is superuser-only; Telegram admins and directors are its trusted analogues.
+        # A reviewer can use ordinary reminders and review/edit alerts according to separate skill permissions.
+        authorized = person.director and any(_in_refs(key, sender) for key in ("admin_chat_ids", "director_chat_ids"))
+        decision = {"actions": [], "memory": "", "transport": "meeting_alert"}
+        if not authorized or not agent_skills.allowed_skill("remind", person):
+            reply = "Не поставила напоминание в SYSAI: для этого нужен доступ к управлению напоминаниями."
+        elif stale:
+            reply = "Этот запрос уже не актуален. Укажите дату, время и получателя заново. Новое напоминание не создано."
+        elif invalid_time:
+            result["meeting_alert_time_requested"] = waiting
+            reply = "Такого времени нет. Укажите время начала в формате ЧЧ:ММ. Напоминание ещё не создано."
+        elif clock:
+            try:
+                alert = meeting_alerts.create_chat_self(s, chat=row.chat_id, employee_id=person.employee_id,
+                                                        day=day, time=clock, sender=sender)
+            except meeting_alerts.AlertError as exc:
+                reply = f"Не поставила напоминание: {exc}."
+            else:
+                result["outcomes"] = [{"done": True, "meeting_alert_id": alert.id}]
+                reply = (f"Поставила напоминание в SYSAI №{alert.id}: «{alert.title}», {date_text}, "
+                         f"начало в {alert.meet_time} ({reminders.zone()}). Напомню за {alert.lead_minutes} минут "
+                         "только вам.")
+        elif missing_time and person.employee_id:
+            result["meeting_alert_time_requested"] = {
+                "date": day.isoformat(), "employee_id": person.employee_id, "asked_at": received.isoformat(),
+            }
+            reply = (f"Следующая дата — {date_text}. Во сколько начнётся совещание ({reminders.zone()})? "
+                     "Напоминание ещё не создано. Можете ответить только временем: ЧЧ:ММ.")
+        else:
+            reply = ("Не поставила напоминание: укажите следующий день недели, точное время и только себя "
+                     f"как получателя. Формат: «{example}».")
+        decision["reply"] = reply
+        result["decision"] = decision
+        result["actions_done"] = True
+        # Also discard reply chunks cached from a legacy, unexecuted model decision.
+        result.pop("reply_chunks", None)
+        row.result = dict(result)
+        s.commit()
+        return decision, result
+
+
 def _process(row_id: int) -> None:
     from . import assistant
     _prepare_documents(row_id)
@@ -1366,6 +1491,13 @@ def _process(row_id: int) -> None:
             result["decision"] = decision
             _store(row_id, result)
     not_confirmed = pending.supersede(chat) if decision is None else []  # anything else replaces the wait
+    if (not result.get("reply_sent") and not result.get("reply_parts") and not result.get("outcomes")
+            and not (decision or {}).get("pending") and not _received_ids(result)
+            and ((_PANEL_ALERT_REQUEST.search(text or "") and "совеща" in text.lower())
+                 or _ALERT_TIME_ANSWER.fullmatch((text or "").strip()))):
+        panel = _panel_alert_decision(row_id, person)
+        if panel is not None:
+            decision, result = panel
     with SessionLocal() as s:
         row = s.get(ConversationMessage, row_id)
         employee = s.get(Employee, employee.id) if employee is not None else None
