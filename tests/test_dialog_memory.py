@@ -61,6 +61,20 @@ def test_a_short_conversation_has_nothing_older():
     assert len(seen["fresh"]) == 5 and seen["total"] == 5
 
 
+@pytest.mark.parametrize("boundary,show_summary", [(1, False), (2, False), (3, True)])
+def test_historical_window_only_uses_summary_ending_before_boundary(boundary, show_summary):
+    ids = talk(4)
+    with SessionLocal() as s:
+        s.add(DialogMemory(chat_id="42", summary="История по третье сообщение", upto_id=ids[2], messages=3))
+        s.commit()
+
+        seen = dialog_memory.window(s, "42", ids[boundary])
+
+        assert seen["summary"] == ("История по третье сообщение" if show_summary else "")
+        assert [row.id for row in seen["fresh"]] == ([] if show_summary else ids[:boundary])
+        assert seen["total"] == boundary
+
+
 def test_the_fresh_part_keeps_within_its_size():
     talk(30, special={i: "х" * 3000 for i in range(30)})
     with SessionLocal() as s:
@@ -194,6 +208,37 @@ def test_words_are_matched_whatever_their_ending():
 
 
 # ----------------------------------------------------------------------------- the model asks to remember
+def test_recall_finds_exact_ancient_code_late_in_message(monkeypatch):
+    code = "KST-80417"
+    long = "KST-80418 — старый номер. " + "пояснение " * 240 + f"Точный код: {code}. " + "обсуждение " * 200
+    talk(1, special={0: f"{code} ЧУЖОЙ ЧАТ"}, chat="foreign")
+    ids = talk(3005, special={0: long, 1: "Это код поставки.",
+                              3001: "KST-80418 и KST-80417-B — похожие коды."})
+
+    def texts(chat, before_id):
+        return [m["text"] for e in dialog_memory.recall(chat, code, before_id) for m in e["messages"]]
+
+    found = texts("42", ids[-1])
+    assert any(f"Точный код: {code}" in text for text in found)
+    assert all("ЧУЖОЙ ЧАТ" not in text for text in found)
+    assert all("похожие коды" not in text for text in found)
+    assert texts("42", ids[0]) == []
+    assert len(texts("42", ids[1])) == 1  # the adjacent answer is exactly at the boundary
+    monkeypatch.setattr(dialog_memory, "RECALL_PAGE", 2)
+    assert "Это код поставки." in texts("42", ids[3])  # hit and neighbor straddle a page
+
+
+def test_recall_many_matches_does_not_expand_result_budget():
+    code = "KST-80634"
+    ids = talk(16, special={i: "пояснение " * 240 + code + " продолжение" * 150 for i in range(16)})
+    episodes = dialog_memory.recall("42", code, ids[-1])
+    texts = [m["text"] for e in episodes for m in e["messages"]]
+    assert 1 <= len(episodes) <= dialog_memory.RECALL
+    assert sum(map(len, texts)) <= dialog_memory.RECALL_CHARS
+    assert max(map(len, texts)) <= dialog_memory.RECALL_TEXT
+    assert any(code in text for text in texts)
+
+
 def test_the_model_asks_to_remember_and_answers_with_what_was_found(tgacc, model):
     make_meeting(task_status="sent")
     talk(70, special={2: "С «Монолитом» договорились: скидка 7% при оплате до 25-го числа.",

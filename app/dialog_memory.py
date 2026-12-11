@@ -9,6 +9,8 @@ what was found. Nothing here stops a reply: without a model there is no retellin
 """
 import collections
 import concurrent.futures
+import heapq
+import itertools
 import json
 import logging
 import math
@@ -32,6 +34,7 @@ MAX_CHUNKS = 3        # calls per refresh: a long old chat catches up over sever
 MAX_SUMMARY = 2000    # the model is asked for 1500 characters
 SCAN = 3000           # the newest old messages searched for a new message
 SCAN_CHARS = 1500     # of each of them
+RECALL_PAGE = 128     # full texts held at once for explicit recall, not a total history limit
 EARLIER, EARLIER_CHARS, EARLIER_TEXT = 3, 2500, 600   # found by code for a new message: episodes, characters
 RECALL, RECALL_CHARS, RECALL_TEXT = 5, 5000, 900      # found when the model asks
 MIN_SCORE = 2.0       # code shows an old message on its own only when the shared words are rare enough
@@ -119,12 +122,13 @@ def clip(text: str) -> str:
     return text if len(text) <= MESSAGE_CHARS else text[:MESSAGE_CHARS] + "…"
 
 
-def _snippet(text: str, wanted, limit: int) -> str:
+def _snippet(text: str, wanted, limit: int, at=None) -> str:
     """The message, or the part of a long one around the first word that was looked for."""
     text = text or ""
     if len(text) <= limit:
         return text
-    at = next((m.start() for m in _WORD.finditer(text) if _same_word(key(m.group(0)), wanted)), 0)
+    if at is None:
+        at = next((m.start() for m in _WORD.finditer(text) if _same_word(key(m.group(0)), wanted)), 0)
     start = max(0, at - limit // 3)
     end = start + limit
     return ("…" if start else "") + text[start:end].strip() + ("…" if end < len(text) else "")
@@ -157,6 +161,9 @@ def window(s, chat: str, before_id: int) -> dict:
     stored = s.get(DialogMemory, chat)
     summary = (stored.summary or "").strip() if stored else ""
     upto = (stored.upto_id or 0) if summary else 0
+    if upto >= before_id:
+        # The summary includes the boundary message or later ones; use only raw history before it.
+        summary, upto = "", 0
     total = _talk(s, chat).filter(ConversationMessage.id < before_id).count()
     recent = (_talk(s, chat).filter(ConversationMessage.id < before_id, ConversationMessage.id > upto)
               .order_by(ConversationMessage.id.desc()).limit(MAX_FRESH).all())
@@ -242,11 +249,85 @@ def related(s, chat: str, text: str, before_id: int) -> list:
     return search(text, _rows(s, chat, before_id), strict=True)
 
 
+def _recall_rows(s, chat: str, before_id):
+    """Newest first, full texts, with a strict keyset boundary in the selected chat."""
+    query = _talk(s, chat).with_entities(ConversationMessage.id, ConversationMessage.role,
+                                        ConversationMessage.text, ConversationMessage.created_at)
+    while True:
+        page = query if before_id is None else query.filter(ConversationMessage.id < before_id)
+        rows = page.order_by(ConversationMessage.id.desc()).limit(RECALL_PAGE).all()
+        yield from rows
+        if len(rows) < RECALL_PAGE:
+            return
+        before_id = rows[-1].id
+
+
+def _recall_episodes(rows, query: str) -> list:
+    wanted = list(dict.fromkeys(keys(query)))[:MAX_QUERY_KEYS]
+    if not wanted:
+        return []
+    # Preserve identifiers verbatim before considering stem/prefix matches (e.g. PRJ-991 vs PRJ-992).
+    phrase = query.strip()
+    identifier = (re.fullmatch(r"[\w./-]+", phrase) and any(c.isdigit() for c in phrase)
+                  and any(c.isalpha() for c in phrase))
+    left, right = (r"(?<!\w)(?<!\w[./-])", r"(?!\w|[./-]\w)") if identifier else (r"(?<!\w)", r"(?!\w)")
+    literal = re.compile(left + re.escape(phrase) + right, re.IGNORECASE)
+    probes = {q if len(q) < 4 or q.isdigit() else q[:4] for q in wanted}
+    best = []
+    rows = iter(rows)
+    newer, row = None, next(rows, None)
+    if row is None:
+        return []
+    for older in itertools.chain(rows, (None,)):
+        text = row.text or ""
+        exact = literal.search(text)
+        coverage = 0
+        if not exact and not identifier:
+            low = text.lower().replace("ё", "е")
+            if any(p in low for p in probes):
+                stems, grown = _index(low)
+                coverage = sum(_hit(q, stems, grown) for q in wanted)
+        rank = (bool(exact), coverage, row.id)
+        if (exact or coverage) and (len(best) < RECALL or rank > best[0][0]):
+            pair = [row]
+            if row.role == "user" and newer is not None and newer.role == "assistant":
+                pair.append(newer)
+            elif row.role == "assistant" and older is not None and older.role == "user":
+                pair.insert(0, older)
+            snippets = {}
+            for r in pair:
+                match = exact if r is row else literal.search(r.text or "")
+                excerpt = _snippet(r.text, wanted, RECALL_TEXT - 2, match.start() if match else None)
+                snippets[r.id] = (r.created_at, {"from": _who(r.role), "text": excerpt})
+            item = (rank, snippets)
+            if len(best) < RECALL:
+                heapq.heappush(best, item)
+            else:
+                heapq.heapreplace(best, item)
+        newer, row = row, older
+
+    # Accept ranked episodes within the text budget, then present them chronologically.
+    episodes, seen, used = [], set(), 0
+    for _, snippets in sorted(best, reverse=True):
+        ids = set(snippets)
+        extra = sum(len(snippets[i][1]["text"]) for i in ids - seen)
+        if used + extra > RECALL_CHARS:
+            continue
+        for episode in episodes[:]:
+            if ids.intersection(episode):
+                snippets.update(episode)  # already accepted higher-ranked excerpts take precedence
+                episodes.remove(episode)
+        episodes.append(snippets)
+        seen.update(ids)
+        used += extra
+    return [{"when": _when(episode[min(episode)][0]), "messages": [episode[i][1] for i in sorted(episode)]}
+            for episode in sorted(episodes, key=min)]
+
+
 def recall(chat: str, query: str, before_id=None) -> list:
     """The model asked to remember: the whole history of the chat before `before_id` is searched."""
     with SessionLocal() as s:
-        rows = _rows(s, chat, before_id)
-    return search(query, rows)
+        return _recall_episodes(_recall_rows(s, chat, before_id), query)
 
 
 # ----------------------------------------------------------------------------- the retelling of the older part
