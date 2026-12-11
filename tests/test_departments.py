@@ -249,7 +249,7 @@ def test_departments_mind_map_renders_department_members_and_unassigned_people(c
     assert f"Карта подразделений {suffix}" in response.text
     assert f"Участник карты {suffix}" in response.text
     assert f"Без подразделения {suffix}" in response.text
-    assert "Mind map" in response.text
+    assert "<h2>Карта команды</h2>" in response.text
 
 
 def test_create_department_employee_full_profile_in_one_submit_and_keep_add_panel_open(client):
@@ -625,7 +625,7 @@ def test_department_map_opens_fullscreen_and_supports_background_pan(client):
     assert response.status_code == 200
     assert 'class="shell map-fullscreen-shell"' in response.text
     assert 'class="content map-fullscreen-content"' in response.text
-    assert 'ЛКМ по пустому месту' in response.text
+    assert 'Потяните за пустое место' in response.text
     assert "org-map.js" in response.text and "org-map.css" in response.text
     from pathlib import Path
     script = (Path(__file__).resolve().parents[1] / "app" / "static" / "org-map.js").read_text(encoding="utf-8")
@@ -734,7 +734,13 @@ def test_department_roster_shows_head_first_without_reordering_memberships(clien
 
     canvas = client.get('/organization')
     assert canvas.status_code == 200
-    card = canvas.text.split(f'id="org-department-{department_id}"', 1)[1].split('</article>', 1)[0]
-    head, members = card.split('class="org-member-list"', 1)
-    assert 'Roster Head QZ' in head and 'Roster Head QZ' not in members
-    assert members.index('Roster First QZ') < members.index('Roster Second QZ')
+    assert canvas.url.path == '/departments' and canvas.url.params['view'] == 'map'
+    card = canvas.text.split(f'data-node-key="department:{department_id}"', 1)[1].split('</article>', 1)[0]
+    head = card.split('class="org-dept-head"', 1)[1].split('</div>', 1)[0]
+    assert 'Roster Head QZ' in head
+    payload = json.loads(canvas.text.split('id="org-map-data">', 1)[1].split('</script>', 1)[0])
+    members = [(employee['name'], membership['is_primary'])
+               for employee in payload['employees'] for membership in employee['memberships']
+               if membership['department_id'] == department_id]
+    assert [name for name, primary in members if primary] == ['Roster Head QZ']
+    assert [name for name, primary in members if not primary] == ['Roster First QZ', 'Roster Second QZ']

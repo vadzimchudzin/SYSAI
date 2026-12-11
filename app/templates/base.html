@@ -36,8 +36,8 @@
     {% endcall %}
     {% if boss %}
     {% call group('company', 'Компания', on_company, nav_open) %}
-      {{ nav('/employees', 'users', 'Сотрудники', path.startswith('/employees') or path.startswith('/departments')) }}
-      {{ nav('/organization', 'users', 'Оргструктура', path == '/organization') }}
+      {{ nav('/employees', 'users', 'Сотрудники', path.startswith('/employees') or (path == '/departments' and request.query_params.get('view') == 'list')) }}
+      {{ nav('/organization', 'users', 'Оргструктура', path == '/organization' or (path == '/departments' and request.query_params.get('view') != 'list')) }}
       {{ nav('/entities', 'building', 'Объекты и клиенты', path.startswith('/entities')) }}
       {{ nav('/documents', 'doc', 'Документы', path.startswith('/documents')) }}
       {{ nav('/tables', 'table', 'Таблицы', path.startswith('/tables')) }}

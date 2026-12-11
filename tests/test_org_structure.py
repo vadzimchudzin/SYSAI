@@ -3,7 +3,7 @@ import uuid
 from app.db import Department, Employee, EmployeeDepartment, SessionLocal
 
 
-def test_organization_canvas_groups_all_departments_under_one_manager(client):
+def test_organization_entry_opens_map_and_renders_manager_once(client):
     suffix = uuid.uuid4().hex[:8]
     with SessionLocal() as session:
         first = Department(name=f"Технический отдел {suffix}")
@@ -18,13 +18,34 @@ def test_organization_canvas_groups_all_departments_under_one_manager(client):
                                role="Руководитель", is_primary=True),
         ])
         session.commit()
+        manager_id = manager.id
 
+    redirect = client.get("/organization", follow_redirects=False)
+    assert redirect.status_code == 303
+    assert redirect.headers["location"] == "/departments?view=map"
     response = client.get("/organization")
     assert response.status_code == 200
+    assert response.url.path == "/departments" and response.url.params["view"] == "map"
+    assert 'id="org-map-canvas"' in response.text
+    assert 'id="org-map-data"' in response.text
     assert f"Технический отдел {suffix}" in response.text
     assert f"ОПО {suffix}" in response.text
     # The manager is rendered once as a graph node, not duplicated per department.
-    assert response.text.count('class="org-manager-node"') == 1
+    assert response.text.count(f'data-node-key="employee:{manager_id}"') == 1
+
+
+def test_organization_entry_requires_superuser(client):
+    from fastapi.testclient import TestClient
+
+    from app import accounts
+
+    accounts.create_user("org-viewer", "org-viewer-test-password", "user", "test")
+    with TestClient(client.app) as other:
+        signed_out = other.get("/organization", follow_redirects=False)
+        assert signed_out.status_code == 303
+        assert signed_out.headers["location"] == "/login"
+        other.post("/login", data={"username": "org-viewer", "password": "org-viewer-test-password"})
+        assert other.get("/organization", follow_redirects=False).status_code == 403
 
 
 def test_drag_assignment_creates_membership_without_duplicating_employee(client):
@@ -207,7 +228,7 @@ def test_concurrent_quick_creation_rejects_normalized_duplicate(client):
     names = [f'Synthetic employee {i}' for i in range(40)]
     with TestClient(app) as other, ThreadPoolExecutor(2) as pool:
         other.post('/login', data={'username': 'sysai', 'password': 'pw'})
-        assert other.get('/organization', follow_redirects=False).status_code == 200
+        assert other.get('/organization').status_code == 200
         for name in names:
             first = pool.submit(create, client, name)
             second = pool.submit(create, other, f' {name.swapcase()} ')

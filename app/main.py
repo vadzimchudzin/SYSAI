@@ -4443,8 +4443,15 @@ def employee_voice_samples_cleanup(request: Request):
 def departments_view(request: Request, edit: int = 0, msg: str = "",
                      view: str = "map", open_add: int = 0):
     guard_admin(request)
+    from .db import Setting
     view = "list" if view == "list" else "map"
     with SessionLocal() as s:
+        root_x = s.get(Setting, "org_map_root_x")
+        root_y = s.get(Setting, "org_map_root_y")
+        map_company = {
+            "map_x": json.loads(root_x.value) if root_x else None,
+            "map_y": json.loads(root_y.value) if root_y else None,
+        }
         departments = s.query(Department).order_by(Department.active.desc(), Department.name).all()
         employees = s.query(Employee).filter(Employee.active.is_(True)).order_by(Employee.name, Employee.id).all()
         from . import access
@@ -4484,6 +4491,7 @@ def departments_view(request: Request, edit: int = 0, msg: str = "",
                 "id": department.id, "name": department.name,
                 "description": department.description or "",
                 "active": bool(department.active),
+                "map_x": department.map_x, "map_y": department.map_y,
                 "members": members,
                 "head_name": department_heads[department.id].employee.name
                     if department_heads[department.id] else "",
@@ -4515,6 +4523,7 @@ def departments_view(request: Request, edit: int = 0, msg: str = "",
             ]
             map_employees.append({
                 "id": employee.id, "name": employee.name, "position": employee.position or "",
+                "map_x": employee.map_x, "map_y": employee.map_y,
                 "access_level": access_levels.get(employee.id, "employee"),
                 "is_director": director is not None and employee.id == director.id,
                 "department_summary": ", ".join(department_names),
@@ -4592,7 +4601,7 @@ def departments_view(request: Request, edit: int = 0, msg: str = "",
         request, "departments.html", departments=departments, edit=edit, msg=msg, view=view,
         open_add=open_add, map_departments=map_departments, map_employees=map_employees,
         map_unassigned=[e for e in map_employees if not e["department_ids"] and not e["is_director"]],
-        map_edges=map_edges, map_tree={"nodes": map_tree["nodes"], "cross": map_tree["cross"]},
+        map_company=map_company, map_edges=map_edges, map_tree={"nodes": map_tree["nodes"], "cross": map_tree["cross"]},
         map_free_count=sum(1 for node in map_tree["nodes"] if node["parent"] == org_tree.FREE),
         map_member_count=len(map_employees),
         available_employees_by_department=available_employees_by_department,
@@ -4605,6 +4614,26 @@ def departments_view(request: Request, edit: int = 0, msg: str = "",
 _ORG_RELATION_TYPE_LABELS = {"deputy": "Заместитель", "project_lead": "Курирует направление"}
 
 
+def _org_map_id(value):
+    """Accept JSON integers and legacy decimal strings without truncating floats."""
+    if type(value) is not int and not (isinstance(value, str) and value.strip().isascii() and value.strip().isdecimal()):
+        raise ValueError("invalid id")
+    result = int(value)
+    if not 0 < result <= 2**63 - 1:
+        raise ValueError("invalid id")
+    return result
+
+
+def _org_map_coordinates(data):
+    values = data.get("map_x"), data.get("map_y")
+    if any(isinstance(value, bool) for value in values):
+        raise ValueError("invalid coordinate")
+    x, y = map(float, values)
+    if not (0 <= x <= 20000 and 0 <= y <= 20000):
+        raise ValueError("coordinates out of bounds")
+    return x, y
+
+
 @app.post("/departments/map/position")
 async def department_map_position(request: Request):
     """Save the free position of one graph node without changing its relationships."""
@@ -4612,10 +4641,8 @@ async def department_map_position(request: Request):
     try:
         data = await request.json()
         node_type = str(data.get("node_type") or "")
-        map_x, map_y = float(data.get("map_x")), float(data.get("map_y"))
-        if not (0 <= map_x <= 20000 and 0 <= map_y <= 20000):
-            raise ValueError("coordinates out of bounds")
-    except (TypeError, ValueError, AttributeError):
+        map_x, map_y = _org_map_coordinates(data)
+    except (TypeError, ValueError, AttributeError, OverflowError):
         raise HTTPException(400, "Некорректные координаты карточки")
 
     if node_type == "company":
@@ -4624,13 +4651,13 @@ async def department_map_position(request: Request):
     with SessionLocal() as s:
         if node_type == "department":
             try:
-                node_id = int(data.get("department_id") or 0)
+                node_id = _org_map_id(data.get("department_id"))
             except (TypeError, ValueError):
                 raise HTTPException(400, "Некорректное подразделение")
             node = s.get(Department, node_id)
         elif node_type == "employee":
             try:
-                node_id = int(data.get("employee_id") or 0)
+                node_id = _org_map_id(data.get("employee_id"))
             except (TypeError, ValueError):
                 raise HTTPException(400, "Некорректный сотрудник")
             node = s.get(Employee, node_id)
@@ -4645,24 +4672,51 @@ async def department_map_position(request: Request):
     return JSONResponse({"ok": True})
 
 
+@app.post("/departments/map/reset-layout")
+@app.post("/departments/map/position/reset", include_in_schema=False)
+def department_map_reset_layout(request: Request):
+    """Restore automatic layout without altering map links or memberships."""
+    guard_admin(request)
+    from .db import Setting
+
+    with SessionLocal() as s:
+        for model in (Department, Employee):
+            s.query(model).filter(
+                model.map_x.is_not(None) | model.map_y.is_not(None)
+            ).update({model.map_x: None, model.map_y: None}, synchronize_session=False)
+        s.query(Setting).filter(Setting.key.in_(("org_map_root_x", "org_map_root_y"))).delete(
+            synchronize_session=False
+        )
+        s.commit()
+    return JSONResponse({"ok": True})
+
+
 @app.post("/departments/map/assign")
 async def department_map_assign(request: Request):
-    """Add/update an employee's membership in a department without removing other memberships."""
+    """Add or edit a membership, or move it when an explicit source is supplied."""
     guard_admin(request)
     try:
         data = await request.json()
-        employee_id = int(data.get("employee_id") or 0)
-        department_id = int(data.get("department_id") or 0)
+        employee_id = _org_map_id(data.get("employee_id"))
+        department_id = _org_map_id(data.get("department_id"))
+        move_from = data.get("move_from_department_id")
+        source_id = data.get("source_department_id")
+        if move_from is not None and source_id is not None and _org_map_id(move_from) != _org_map_id(source_id):
+            raise ValueError("conflicting source departments")
+        source_id = _org_map_id(move_from if move_from is not None else source_id) if (
+            move_from is not None or source_id is not None
+        ) else None
     except (TypeError, ValueError, AttributeError):
-        raise HTTPException(400, "Некорректный сотрудник или подразделение")
-    role = str(data.get("role") or "").strip()[:200]
-    responsibilities = str(data.get("responsibilities") or "").strip()[:4000]
-    is_primary = bool(data.get("is_primary"))
-    try:
-        map_x = float(data.get("map_x")) if data.get("map_x") is not None else None
-        map_y = float(data.get("map_y")) if data.get("map_y") is not None else None
-    except (TypeError, ValueError):
-        raise HTTPException(400, "Некорректные координаты карточки")
+        raise HTTPException(400, "Некорректный сотрудник или подразделение") from None
+    is_primary = data.get("is_primary")
+    if is_primary is not None and type(is_primary) is not bool:
+        raise HTTPException(400, "Некорректный признак руководителя")
+    coordinates = None
+    if data.get("map_x") is not None or data.get("map_y") is not None:
+        try:
+            coordinates = _org_map_coordinates(data)
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(400, "Некорректные координаты карточки") from None
     with SessionLocal() as s:
         employee = s.get(Employee, employee_id)
         department = s.get(Department, department_id)
@@ -4670,11 +4724,22 @@ async def department_map_assign(request: Request):
             raise HTTPException(404, "Активный сотрудник не найден")
         if department is None or not department.active:
             raise HTTPException(400, "Подразделение не найдено или неактивно")
+        source = None
+        if source_id is not None and source_id != department_id:
+            source = s.query(EmployeeDepartment).filter_by(
+                employee_id=employee_id, department_id=source_id
+            ).one_or_none()
+            if source is None:
+                raise HTTPException(409, "Сотрудник больше не состоит в исходном подразделении")
         membership = s.query(EmployeeDepartment).filter_by(
             employee_id=employee_id, department_id=department_id
         ).one_or_none()
         if membership is None:
-            membership = EmployeeDepartment(employee_id=employee_id, department_id=department_id)
+            membership = EmployeeDepartment(
+                employee_id=employee_id, department_id=department_id,
+                role=(source.role or "") if source else "",
+                responsibilities=(source.responsibilities or "") if source else "",
+            )
             s.add(membership)
             s.flush()
         if is_primary:
@@ -4682,20 +4747,30 @@ async def department_map_assign(request: Request):
                 EmployeeDepartment.department_id == department_id,
                 EmployeeDepartment.id != membership.id,
             ).update({EmployeeDepartment.is_primary: False}, synchronize_session=False)
-        membership.role = role
-        membership.responsibilities = responsibilities
-        membership.is_primary = is_primary
-        if map_x is not None and map_y is not None:
-            employee.map_x, employee.map_y = map_x, map_y
+        if "role" in data:
+            membership.role = str(data["role"] or "").strip()[:200]
+        if "responsibilities" in data:
+            membership.responsibilities = str(data["responsibilities"] or "").strip()[:4000]
+        if is_primary is not None:
+            membership.is_primary = is_primary
+        if coordinates is not None:
+            employee.map_x, employee.map_y = coordinates
+        elif source is not None:
+            # An explicit membership move follows its new department's layout.
+            employee.map_x = employee.map_y = None
+        if source is not None:
+            s.delete(source)
         s.commit()
     agent.invalidate_roster()
     return JSONResponse({"ok": True})
 
 
-def _org_cycle_exists(session, source_type: str, source_id: int, target_type: str, target_id: int) -> bool:
+def _org_cycle_exists(session, source_type: str, source_id: int, target_type: str, target_id: int, *, ignore_relation_id=None) -> bool:
     """True when adding source -> target would close a directed cycle among people and departments."""
     children = {}
     for edge in session.query(OrgRelation).all():
+        if edge.id == ignore_relation_id:
+            continue
         children.setdefault((edge.source_type, edge.source_id), set()).add((edge.target_type, edge.target_id))
     pending, visited = [(target_type, target_id)], set()
     while pending:
@@ -4716,9 +4791,12 @@ async def department_map_relation(request: Request):
     try:
         data = await request.json()
         source_type = str(data.get("source_type") or "")
-        source_id = int(data.get("source_id") or 0)
+        source_id = _org_map_id(data.get("source_id"))
         target_type = str(data.get("target_type") or "employee")
-        target_id = int(data.get("target_id") or 0)
+        target_id = _org_map_id(data.get("target_id"))
+        replace_id = data.get("replace_relation_id")
+        if replace_id is not None:
+            replace_id = _org_map_id(replace_id)
     except (TypeError, ValueError, AttributeError):
         raise HTTPException(400, "Некорректные параметры связи")
     label = str(data.get("label") or "").strip()[:200]
@@ -4752,13 +4830,18 @@ async def department_map_relation(request: Request):
             target_dept = s.get(Department, target_id)
             if target_dept is None:
                 raise HTTPException(404, "Целевое подразделение не найдено")
-        if _org_cycle_exists(s, source_type, source_id, target_type, target_id):
-            raise HTTPException(409, "Эта связь создаст замкнутый цикл")
+        previous = None
+        if replace_id is not None:
+            previous = s.get(OrgRelation, replace_id)
+            if previous is None or (previous.target_type, previous.target_id) != (target_type, target_id):
+                raise HTTPException(409, "Исходная связь больше не соответствует карточке")
         relation = s.query(OrgRelation).filter_by(
             source_type=source_type, source_id=source_id,
             target_type=target_type, target_id=target_id, relation_type=relation_type,
         ).one_or_none()
         if relation is None:
+            if _org_cycle_exists(s, source_type, source_id, target_type, target_id, ignore_relation_id=replace_id):
+                raise HTTPException(409, "Эта связь создаст замкнутый цикл")
             relation = OrgRelation(
                 source_type=source_type, source_id=source_id,
                 target_type=target_type, target_id=target_id,
@@ -4777,6 +4860,8 @@ async def department_map_relation(request: Request):
             relation.label = "Директор"
         else:
             relation.label = "Подчинение"
+        if previous is not None and previous is not relation:
+            s.delete(previous)
         s.commit()
     return JSONResponse({"ok": True})
 
@@ -4794,71 +4879,11 @@ def department_map_relation_delete(request: Request, relation_id: int):
 
 
 
-@app.get("/organization", response_class=HTMLResponse)
+@app.get("/organization", response_class=RedirectResponse)
 def organization_view(request: Request):
-    """Visual organization constructor. Employee records remain canonical; department membership rows are links."""
+    """Keep existing links and bookmarks pointed at the unified organization editor."""
     guard_admin(request)
-    with SessionLocal() as s:
-        departments = s.query(Department).order_by(Department.active.desc(), Department.name).all()
-        employees = s.query(Employee).order_by(Employee.active.desc(), Employee.name).all()
-        for department in departments:
-            for membership in department.memberships:
-                if membership.employee is not None:
-                    _ = membership.employee.name, membership.employee.position, membership.employee.active
-        for employee in employees:
-            for membership in employee.department_memberships:
-                if membership.department is not None:
-                    _ = membership.department.name
-        active_employees = [employee for employee in employees if employee.active]
-        director = next((employee for employee in active_employees if agent.rights_of(employee) == "director"), None)
-        department_heads = {
-            department.id: next(
-                (membership for membership in department.memberships
-                 if membership.is_primary and membership.employee is not None and membership.employee.active),
-                None,
-            )
-            for department in departments
-        }
-        manager_groups_by_id = {}
-        director_departments = []
-        unassigned_departments = []
-        assigned_employee_ids = set()
-        for department in departments:
-            for membership in department.memberships:
-                if membership.employee is not None:
-                    assigned_employee_ids.add(membership.employee_id)
-            head = department_heads[department.id]
-            if head is None:
-                unassigned_departments.append(department)
-            elif director is not None and head.employee_id == director.id:
-                director_departments.append(department)
-            else:
-                group = manager_groups_by_id.setdefault(head.employee_id, {
-                    "employee": head.employee,
-                    "departments": [],
-                    "role_label": (
-                        "Заместитель директора"
-                        if "замест" in (head.employee.position or "").casefold()
-                        else "Руководитель подразделений"
-                    ),
-                })
-                group["departments"].append(department)
-        manager_groups = sorted(
-            manager_groups_by_id.values(),
-            key=lambda group: (group["employee"].name or "").casefold(),
-        )
-        unassigned_employees = [
-            employee for employee in active_employees
-            if employee.id not in assigned_employee_ids
-        ]
-    return page(
-        request, "organization.html",
-        departments=departments, employees=active_employees,
-        department_heads=department_heads, director=director,
-        director_departments=director_departments,
-        manager_groups=manager_groups, unassigned_departments=unassigned_departments,
-        unassigned_employees=unassigned_employees,
-    )
+    return RedirectResponse("/departments?view=map", status_code=303)
 
 
 @app.post("/api/org/departments/{department_id}/members/{employee_id}")
@@ -5288,6 +5313,10 @@ def department_delete(request: Request, department_id: int, view: str = Form("li
     with SessionLocal() as s:
         department = s.get(Department, department_id)
         if department:
+            s.query(OrgRelation).filter(
+                ((OrgRelation.source_type == "department") & (OrgRelation.source_id == department_id))
+                | ((OrgRelation.target_type == "department") & (OrgRelation.target_id == department_id))
+            ).delete(synchronize_session=False)
             s.delete(department)
             s.commit()
     agent.invalidate_roster()

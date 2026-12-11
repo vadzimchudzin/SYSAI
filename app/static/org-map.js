@@ -34,15 +34,15 @@
   }));
   const errorInto = (form, message) => {
     const target = form.querySelector('.org-map-dialog-error');
-    if (target) target.textContent = message || 'Не удалось сохранить изменения.';
+    if (target) target.textContent = message ?? 'Не удалось сохранить изменения.';
   };
   const readError = async response => {
     try { const r = await response.json(); return r.detail || r.message || ''; } catch (_) { return ''; }
   };
   async function fetchJson(url, payload) {
-    const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload || {}) });
+    const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }, body: JSON.stringify(payload || {}) });
     const result = await response.json().catch(() => ({}));
-    if (!response.ok || !result.ok) throw new Error(result.detail || 'Не удалось сохранить изменения.');
+    if (!response.ok || result.ok !== true) throw new Error(result.detail || 'Не удалось сохранить изменения.');
     return result;
   }
   const removeMembership = (employeeId, departmentId) => {
@@ -70,7 +70,9 @@
     });
   }
   let currentInspect = null;
+  let rememberView = () => {};
   function reloadWith(message, extra = {}) {
+    rememberView();
     try {
       sessionStorage.setItem(STATE_KEY, JSON.stringify({ toast: message || '', inspect: currentInspect, ...extra }));
     } catch (_) {}
@@ -136,6 +138,15 @@
   const deptById = new Map(data.departments.map(d => [d.id, d]));
   const empById = new Map(data.employees.map(e => [e.id, e]));
   const nodeByKey = new Map($$('[data-map-node]', canvas).map(n => [n.dataset.nodeKey, n]));
+  const manualPositions = new Map([
+    ['company:1', data.company],
+    ...data.departments.map(dep => [`department:${dep.id}`, dep]),
+    ...data.employees.map(emp => [`employee:${emp.id}`, emp]),
+  ].flatMap(([key, row]) => (
+    Number.isFinite(row?.map_x) && Number.isFinite(row?.map_y) ? [[key, { x: row.map_x, y: row.map_y }]] : []
+  )));
+  const savingPositions = new Set();
+  let resettingPositions = false;
   const root = canvas.querySelector('[data-node-kind="company"]');
   const ROOT_KEY = 'company:1';
   const idOf = key => Number(String(key).split(':')[1]);
@@ -343,6 +354,7 @@
     L.MAX_ROWS = best.rows;
     const out = { pos: new Map(), links: [] };
     place(ROOT_KEY, L.MARGIN, L.MARGIN, best.memo, out);
+    manualPositions.forEach((position, key) => { if (out.pos.has(key)) out.pos.set(key, position); });
     return { ...out, w: best.info.w + L.MARGIN * 2, h: best.info.h + L.MARGIN * 2 };
   }
 
@@ -406,20 +418,23 @@
   function draw() { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => drawNow()); }
   function drawNow(linkPts = null) {
     const lit = litSets();
+    const draggedKey = activeDrag?.mode === 'position' && activeDrag.moved ? activeDrag.node.dataset.nodeKey : null;
+    const moved = key => manualPositions.has(key) || key === draggedKey;
     // Shared trunks overlap: each layer is composited as a whole so overlaps never look brighter.
     let base = '', cross = '', top = '', hits = '', labels = '';
     for (const l of layout.links) {
       const link = linkOf.get(l.child) || {};
+      const geo = moved(l.parent) || moved(l.child) ? curve(box(nodeByKey.get(l.parent)), box(nodeByKey.get(l.child))) : null;
       const pts = linkPts?.get(l.child) || l.pts;
       const isLit = !!(lit && lit.links.has(l.child));
-      const path = `<path class="org-map-edge org-map-edge-${esc(link.kind || 'membership')}" style="--edge:${lineColor(l.parent)}" d="${roundedPath(pts)}"/>`;
+      const path = `<path class="org-map-edge org-map-edge-${esc(link.kind || 'membership')}" style="--edge:${lineColor(l.parent)}" d="${geo?.d || roundedPath(pts)}"/>`;
       if (isLit) top += path; else base += path;
       if (linkPts) continue;
       const attrs = hitAttrs(link);
-      if (attrs) hits += `<path class="org-map-edge-hit" ${attrs} d="M ${f1(l.hit[0][0])} ${f1(l.hit[0][1])} L ${f1(l.hit[1][0])} ${f1(l.hit[1][1])}"><title>${esc(link.label || 'Связь')} — ${hitTitle(link)}</title></path>`;
+      if (attrs) hits += `<path class="org-map-edge-hit" ${attrs} d="${geo?.d || `M ${f1(l.hit[0][0])} ${f1(l.hit[0][1])} L ${f1(l.hit[1][0])} ${f1(l.hit[1][1])}`}"><title>${esc(link.label || 'Связь')} — ${hitTitle(link)}</title></path>`;
       // People carry the caption of their line on the card; captions on the chart are for departments.
       if (l.label && link.relation_id && kindOfKey(l.child) !== 'employee' && !DEFAULT_LABELS.has(link.label)) {
-        labels += `<text class="org-map-edge-label${isLit ? ' is-lit' : ''}" x="${f1(l.label[0] + 9)}" y="${f1(l.label[1] + 3.5)}">${esc(link.label)}</text>`;
+        labels += `<text class="org-map-edge-label${isLit ? ' is-lit' : ''}" x="${f1((geo?.mid.x ?? l.label[0]) + 9)}" y="${f1((geo?.mid.y ?? l.label[1]) + 3.5)}">${esc(link.label)}</text>`;
       }
     }
     if (!linkPts) {
@@ -447,7 +462,7 @@
 
   /* ---------------- applying the layout (with a short, calm transition) ---------------- */
   const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-  let layoutAnim = 0;
+  let layoutAnim = 0, finishLayout = null;
   function positionToggles(pos) {
     toggles.forEach((button, key) => {
       const p = pos.get(key);
@@ -474,7 +489,9 @@
     }
     cancelAnimationFrame(layoutAnim);
     const finish = () => {
-      layout.pos.forEach((p, key) => { const n = nodeByKey.get(key); n.style.left = `${Math.round(p.x)}px`; n.style.top = `${Math.round(p.y)}px`; n.classList.remove('is-entering'); });
+      cancelAnimationFrame(layoutAnim); layoutAnim = 0; finishLayout = null;
+      nodeByKey.forEach(n => { n.style.opacity = ''; n.classList.remove('is-entering'); });
+      layout.pos.forEach((p, key) => { const n = nodeByKey.get(key); n.style.left = `${Math.round(p.x)}px`; n.style.top = `${Math.round(p.y)}px`; });
       positionToggles(layout.pos);
       drawNow();
     };
@@ -508,15 +525,16 @@
       const pts = new Map();
       layout.links.forEach(l => { const a = fromLinks.get(l.child); pts.set(l.child, l.pts.map((q, i) => [a[i][0] + (q[0] - a[i][0]) * e, a[i][1] + (q[1] - a[i][1]) * e])); });
       if (t < 1) { drawNow(pts); layoutAnim = requestAnimationFrame(step); }
-      else { nodeByKey.forEach(n => { n.style.opacity = ''; }); finish(); }
+      else finish();
     };
-    layoutAnim = requestAnimationFrame(step);
+    finishLayout = finish; layoutAnim = requestAnimationFrame(step);
   }
 
   /* ---------------- view: zoom & pan ---------------- */
   const view = { x: 0, y: 0, k: 1 };
   const zoomLabel = document.getElementById('org-zoom-value');
   let viewSaveTimer = 0;
+  rememberView = () => { try { localStorage.setItem(VIEW_KEY, JSON.stringify(view)); } catch (_) {} };
   function applyView() {
     canvas.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.k})`;
     const g = 28 * view.k;
@@ -524,7 +542,7 @@
     viewport.style.backgroundPosition = `${view.x}px ${view.y}px`;
     if (zoomLabel) zoomLabel.textContent = `${Math.round(view.k * 100)}%`;
     clearTimeout(viewSaveTimer);
-    viewSaveTimer = setTimeout(() => { try { localStorage.setItem(VIEW_KEY, JSON.stringify(view)); } catch (_) {} }, 250);
+    viewSaveTimer = setTimeout(rememberView, 250);
   }
   const clampK = k => Math.max(0.15, Math.min(2, k));
   const vpRect = () => viewport.getBoundingClientRect();
@@ -558,21 +576,21 @@
   }
   const inspector = document.getElementById('org-inspector');
   const inspectorWidth = () => (inspector && !inspector.hidden && window.innerWidth > 980 ? inspector.offsetWidth + 28 : 0);
-  const READABLE_K = 0.45, START_K = 0.6;
+  const START_K = 0.9;
   function fitView(animate = true, { readable = false } = {}) {
     const r = vpRect(), b = contentBounds();
     const padX = 60, padTop = 78, padBottom = 92, availW = Math.max(200, r.width - inspectorWidth());
     let k = clampK(Math.min((availW - padX * 2) / b.w, (r.height - padTop - padBottom) / b.h, 1));
     let x = (availW - b.w * k) / 2 - b.x * k;
     const top = layout.pos.get(ROOT_KEY);
-    if (readable && k < READABLE_K && top) {
+    if (readable && k < START_K && top) {
       // On a small screen the whole company would be too small to read: open at a readable scale
       // with the company and the director in the middle; «Вписать» still shows everything.
       k = clampK(START_K);
       x = availW / 2 - (top.x + sizeOf(ROOT_KEY).w / 2) * k;
     }
     // A tall chart starts from the top (company and director in view) rather than from its middle.
-    const y = b.h * k > r.height - padTop - padBottom ? padTop - b.y * k : padTop + (r.height - padTop - padBottom - b.h * k) / 2 - b.y * k;
+    const y = readable && top && k === START_K ? padTop - top.y * k : b.h * k > r.height - padTop - padBottom ? padTop - b.y * k : padTop + (r.height - padTop - padBottom - b.h * k) / 2 - b.y * k;
     const target = { k, x, y };
     if (animate) animateView(target); else { Object.assign(view, target); applyView(); }
   }
@@ -583,11 +601,10 @@
   }
 
   viewport.addEventListener('wheel', event => {
-    event.preventDefault();
+    event.preventDefault(); cancelAnimationFrame(viewAnim);
     const mouseLike = event.deltaMode === 1 || (event.deltaX === 0 && Math.abs(event.deltaY) >= 50 && Number.isInteger(event.deltaY));
     if (event.ctrlKey || event.metaKey || mouseLike) {
       const factor = Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.0016) * (event.deltaMode === 1 ? 16 : 1));
-      cancelAnimationFrame(viewAnim);
       zoomAt(view.k * factor, event.clientX, event.clientY);
     } else {
       view.x -= event.deltaX; view.y -= event.deltaY; applyView();
@@ -604,14 +621,18 @@
   }));
 
   /* ---------------- hit testing ---------------- */
-  function nodeAt(world, except) {
-    let found = null;
-    nodeByKey.forEach(node => {
-      if (node === except || found || node.classList.contains('is-hidden')) return;
-      const b = box(node);
-      if (world.x >= b.x && world.x <= b.x + b.w && world.y >= b.y && world.y <= b.y + b.h) found = node;
-    });
-    return found;
+  function insideViewport(x, y) {
+    const rect = vpRect();
+    return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+  }
+  function nodeAt(x, y, except) {
+    if (!insideViewport(x, y)) return null;
+    for (const element of document.elementsFromPoint(x, y)) {
+      const node = element.closest('[data-map-node]');
+      if (node && node !== except && canvas.contains(node)) return node;
+      if (element === viewport) break;
+    }
+    return null;
   }
   const kindOf = node => node?.dataset.nodeKind;
   function dropIntent(dragged, target) {
@@ -648,11 +669,16 @@
   viewport.addEventListener('pointerdown', event => {
     if (event.button !== 0 && event.pointerType === 'mouse') return;
     if (event.target.closest('.org-map-edge-hit, .org-map-toggle')) return;
+    if (pointers.size >= 2) return;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (pointers.size === 2) {
       const [p1, p2] = [...pointers.values()];
-      activeDrag = null; activePan = null;
-      pinch = { d: Math.hypot(p2.x - p1.x, p2.y - p1.y), k: view.k };
+      if (activeDrag) finishDrag({ pointerId: activeDrag.pointerId, type: 'pointercancel' });
+      activePan = null;
+      viewport.classList.remove('is-panning');
+      const world = toWorld((p1.x + p2.x) / 2, (p1.y + p2.y) / 2);
+      viewport.setPointerCapture(event.pointerId);
+      pinch = { world, d: Math.hypot(p2.x - p1.x, p2.y - p1.y), k: view.k };
       return;
     }
     const node = event.target.closest('[data-map-node]');
@@ -663,9 +689,12 @@
       cancelAnimationFrame(viewAnim);
       return;
     }
-    if (event.target.closest('button, input, select, textarea')) return;
+    const relationHandle = event.target.closest('[data-map-relate]');
+    if (!relationHandle && event.target.closest('button, input, select, textarea')) return;
+    if (kindOf(node) === 'group' || resettingPositions || savingPositions.has(node.dataset.nodeKey)) return;
+    cancelAnimationFrame(viewAnim); finishLayout?.();
     const w = toWorld(event.clientX, event.clientY), b = box(node);
-    activeDrag = { node, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, offX: w.x - b.x, offY: w.y - b.y, home: { x: b.x, y: b.y }, moved: false };
+    activeDrag = { node, relationHandle, mode: kindOf(node) === 'department' && !relationHandle && !event.shiftKey ? 'position' : 'relation', pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, offX: w.x - b.x, offY: w.y - b.y, home: { x: b.x, y: b.y }, moved: false };
     node.setPointerCapture(event.pointerId);
     event.preventDefault();
   });
@@ -673,7 +702,11 @@
     if (pointers.has(event.pointerId)) pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (pinch && pointers.size === 2) {
       const [p1, p2] = [...pointers.values()];
-      zoomAt(pinch.k * Math.hypot(p2.x - p1.x, p2.y - p1.y) / Math.max(pinch.d, 1), (p1.x + p2.x) / 2, (p1.y + p2.y) / 2);
+      const r = vpRect();
+      view.k = clampK(pinch.k * Math.hypot(p2.x - p1.x, p2.y - p1.y) / Math.max(pinch.d, 1));
+      view.x = (p1.x + p2.x) / 2 - r.left - pinch.world.x * view.k;
+      view.y = (p1.y + p2.y) / 2 - r.top - pinch.world.y * view.k;
+      applyView();
       return;
     }
     if (activePan && activePan.pointerId === event.pointerId) {
@@ -693,7 +726,18 @@
     const w = toWorld(event.clientX, event.clientY);
     drag.node.style.left = `${Math.round(w.x - drag.offX)}px`;
     drag.node.style.top = `${Math.round(w.y - drag.offY)}px`;
-    const target = nodeAt(w, drag.node);
+    if (drag.mode === 'position') {
+      positionToggles(layout.pos);
+      const toggle = toggles.get(drag.node.dataset.nodeKey);
+      if (toggle) {
+        const b = box(drag.node);
+        toggle.style.left = `${Math.round(b.x + b.w / 2)}px`;
+        toggle.style.top = `${Math.round(b.y + b.h - 11)}px`;
+      }
+      draw();
+      return;
+    }
+    const target = nodeAt(event.clientX, event.clientY, drag.node);
     setDropHover(dropIntent(drag.node, target) ? target : null);
     showHint(drag, target, event);
   });
@@ -704,17 +748,30 @@
     const pan = activePan; activePan = null;
     viewport.classList.remove('is-panning');
     if (pan.moved) { suppressClick = true; setTimeout(() => { suppressClick = false; }, 300); }
-    else if (!event.target.closest?.('[data-map-node]')) closeInspector();
+    else if (event.type === 'pointerup' && !event.target.closest?.('[data-map-node]')) closeInspector();
   };
-  function snapBack(node, home) {
-    if (reduceMotion) { node.style.left = `${home.x}px`; node.style.top = `${home.y}px`; return; }
-    const from = box(node), t0 = performance.now(), ms = 260;
-    const step = now => {
-      const t = Math.min(1, (now - t0) / ms), e = 1 - Math.pow(1 - t, 3);
-      node.style.left = `${Math.round(from.x + (home.x - from.x) * e)}px`; node.style.top = `${Math.round(from.y + (home.y - from.y) * e)}px`;
-      if (t < 1) requestAnimationFrame(step);
+  async function commitPosition(node, { x, y }) {
+    const key = node.dataset.nodeKey;
+    if (savingPositions.has(key) || resettingPositions) return;
+    const coord = value => Math.max(0, Math.min(20000, Math.round(value)));
+    const pos = { x: coord(x), y: coord(y) };
+    const original = layout.pos.get(key);
+    const placeCard = point => {
+      if (!point) return;
+      node.style.left = `${point.x}px`; node.style.top = `${point.y}px`;
+      positionToggles(layout.pos); draw();
     };
-    requestAnimationFrame(step);
+    placeCard(original);
+    if (original?.x === pos.x && original?.y === pos.y) return;
+    savingPositions.add(key);
+    node.setAttribute('aria-busy', 'true');
+    try {
+      await fetchJson('/departments/map/position', { node_type: 'department', department_id: Number(node.dataset.departmentId), map_x: pos.x, map_y: pos.y });
+      manualPositions.set(key, pos);
+      if (layout.pos.has(key)) { layout.pos.set(key, pos); placeCard(pos); }
+      toast('Положение подразделения сохранено');
+    } catch (error) { toast(error.message, true); }
+    finally { savingPositions.delete(key); node.removeAttribute('aria-busy'); }
   }
   const finishDrag = event => {
     if (!activeDrag || activeDrag.pointerId !== event.pointerId) return;
@@ -722,16 +779,34 @@
     drag.node.classList.remove('is-map-dragging');
     canvas.classList.remove('is-dragging');
     dropHint.hidden = true;
-    const target = dropHover; setDropHover(null);
-    if (!drag.moved) { openInspectorFor(drag.node); return; }
+    setDropHover(null);
+    const released = event.type === 'pointerup';
+    if (!drag.moved) {
+      if (released) {
+        openInspectorFor(drag.node);
+        if (drag.relationHandle) $('[data-map-relation-picker] select', inspector)?.focus();
+      }
+      return;
+    }
     suppressClick = true; setTimeout(() => { suppressClick = false; }, 300);
-    snapBack(drag.node, drag.home);
-    const intent = event.type === 'pointerup' ? dropIntent(drag.node, target) : null;
+    if (released && drag.mode === 'position' && insideViewport(event.clientX, event.clientY)) {
+      const w = toWorld(event.clientX, event.clientY);
+      commitPosition(drag.node, { x: w.x - drag.offX, y: w.y - drag.offY });
+      return;
+    }
+    const target = released && drag.mode !== 'position' && nodeAt(event.clientX, event.clientY, drag.node);
+    drag.node.style.left = `${drag.home.x}px`; drag.node.style.top = `${drag.home.y}px`;
+    positionToggles(layout.pos); draw();
+    const intent = dropIntent(drag.node, target);
     if (intent === 'assign') openAssign(drag.node, target);
-    else if (intent === 'relation') openRelation(target, drag.node);
+    else if (intent === 'relation') {
+      if (kindOf(drag.node) === 'company') openRelation(drag.node, target);
+      else openRelation(target, drag.node);
+    }
   };
   viewport.addEventListener('pointerup', event => { finishPan(event); finishDrag(event); });
   viewport.addEventListener('pointercancel', event => { finishPan(event); finishDrag(event); });
+  viewport.addEventListener('lostpointercapture', event => { finishPan(event); finishDrag(event); });
   viewport.addEventListener('dblclick', event => {
     if (event.target.closest('[data-map-node], .org-map-toggle')) return;
     const r = vpRect(), w = toWorld(event.clientX, event.clientY), k = clampK(view.k * 1.5);
@@ -744,8 +819,13 @@
     if (edge) { event.preventDefault(); event.stopPropagation(); onEdgeClick(edge); return; }
     const inspectDept = event.target.closest('[data-inspect-department]');
     if (inspectDept) { event.preventDefault(); event.stopPropagation(); openInspector('department', Number(inspectDept.dataset.inspectDepartment)); return; }
-    if (event.target.closest('.org-map-person-node')) event.preventDefault();
-    if (suppressClick) { event.preventDefault(); event.stopPropagation(); }
+    if (suppressClick && event.detail > 0) { event.preventDefault(); event.stopPropagation(); return; }
+    const node = event.target.closest('[data-map-node]');
+    if (event.target.closest('[data-map-relate]') && node) {
+      event.preventDefault(); openInspectorFor(node); $('[data-map-relation-picker] select', inspector)?.focus(); return;
+    }
+    if (node && event.detail === 0) { event.preventDefault(); openInspectorFor(node); }
+    else if (event.target.closest('.org-map-person-node')) event.preventDefault();
   }, true);
 
   async function onEdgeClick(edge) {
@@ -764,6 +844,27 @@
 
   /* ---------------- assign / relation dialogs ---------------- */
   const assignForm = document.getElementById('org-assign-form');
+  let assignmentPending = false;
+  let relationPending = false;
+  let assignmentBaseline = {};
+  if (assignForm && !assignForm.elements.source_department_id) {
+    const label = document.createElement('label'); label.className = 'f';
+    label.textContent = 'Переместить из подразделения';
+    const select = document.createElement('select'); select.name = 'source_department_id';
+    label.append(select);
+    assignForm.prepend(label);
+  }
+  function setFormPending(form, pending) {
+    const controls = $$('input:not([type="hidden"]), textarea, select, button', form).filter(control => !control.disabled);
+    controls.forEach(control => { control.disabled = pending; });
+    form.setAttribute('aria-busy', String(pending));
+    return () => { controls.forEach(control => { control.disabled = false; }); form.removeAttribute('aria-busy'); };
+  }
+  ['org-assign-dialog', 'org-relation-dialog'].forEach((id, index) => {
+    document.getElementById(id)?.addEventListener('cancel', event => {
+      if (index === 0 ? assignmentPending : relationPending) event.preventDefault();
+    });
+  });
   const nodeTitle = node => {
     if (!node) return 'блок';
     if (kindOf(node) === 'company') return root.querySelector('strong')?.textContent || 'Компания';
@@ -771,50 +872,102 @@
     if (kindOf(node) === 'department') return node.querySelector(':scope > strong')?.textContent || 'подразделение';
     return node.querySelector('.org-map-person-copy strong')?.textContent || 'сотрудник';
   };
+  function updateAssignmentFields() {
+    const f = assignForm.elements;
+    const emp = empById.get(Number(f.employee_id.value));
+    const target = Number(f.department_id.value);
+    const existing = emp?.memberships.find(m => m.department_id === target);
+    const source = emp?.memberships.find(m => m.department_id === Number(f.source_department_id.value));
+    const preset = existing || source;
+    f.role.value = preset?.role || '';
+    f.responsibilities.value = preset?.responsibilities || '';
+    f.is_primary.checked = Boolean(existing?.is_primary);
+    assignmentBaseline = { role: f.role.value, responsibilities: f.responsibilities.value, is_primary: f.is_primary.checked };
+    const dep = deptById.get(target), old = deptById.get(source?.department_id);
+    $('#org-assign-summary').textContent = source
+      ? `${emp?.name} → «${dep?.name}». Назначение в «${old?.name}» будет снято.`
+      : `${emp?.name} → «${dep?.name}». Другие назначения останутся без изменений.`;
+  }
   function openAssign(employeeNode, departmentNode) {
-    assignForm.reset(); assignForm.querySelector('.org-map-dialog-error').textContent = '';
-    assignForm.elements.employee_id.value = employeeNode.dataset.employeeId;
-    assignForm.elements.department_id.value = departmentNode.dataset.departmentId;
-    const emp = empById.get(Number(employeeNode.dataset.employeeId));
-    const existing = emp?.memberships.find(m => m.department_id === Number(departmentNode.dataset.departmentId));
-    if (existing) { assignForm.elements.role.value = existing.role; assignForm.elements.responsibilities.value = existing.responsibilities; assignForm.elements.is_primary.checked = existing.is_primary; }
-    $('#org-assign-summary').textContent = `${nodeTitle(employeeNode)} → ${nodeTitle(departmentNode)}. Другие назначения останутся без изменений.`;
+    if (!assignForm || assignmentPending) return;
+    assignForm.reset(); errorInto(assignForm, '');
+    const f = assignForm.elements;
+    f.employee_id.value = employeeNode.dataset.employeeId;
+    f.department_id.value = departmentNode.dataset.departmentId;
+    const memberships = empById.get(Number(f.employee_id.value))?.memberships || [];
+    const sources = memberships.filter(m => m.department_id !== Number(f.department_id.value));
+    const visualDepartment = ancestors(employeeNode.dataset.nodeKey).find(key => kindOfKey(key) === 'department' && memberships.some(m => m.department_id === idOf(key)));
+    const sourceId = visualDepartment ? idOf(visualDepartment) : memberships.length === 1 ? memberships[0].department_id : 0;
+    const assignmentSource = f.source_department_id;
+    assignmentSource.replaceChildren(new Option('Не перемещать — сохранить другие назначения', ''));
+    sources.forEach(m => assignmentSource.append(new Option(deptById.get(m.department_id)?.name || `Подразделение ${m.department_id}`, m.department_id)));
+    const label = assignmentSource.closest('label');
+    if (label) label.hidden = !sources.length;
+    assignmentSource.value = sources.some(m => m.department_id === sourceId) ? String(sourceId) : '';
+    updateAssignmentFields();
     openDialog('org-assign-dialog');
   }
+  assignForm?.elements.source_department_id?.addEventListener('change', updateAssignmentFields);
   assignForm?.addEventListener('submit', async event => {
     event.preventDefault();
+    if (assignmentPending) return;
     const f = assignForm.elements;
+    const source = Number(f.source_department_id.value);
+    const payload = { employee_id: Number(f.employee_id.value), department_id: Number(f.department_id.value) };
+    if (source) payload.source_department_id = source;
+    for (const [field, value] of Object.entries({ role: f.role.value, responsibilities: f.responsibilities.value, is_primary: f.is_primary.checked })) {
+      if (value !== assignmentBaseline[field]) payload[field] = value;
+    }
+    assignmentPending = true; errorInto(assignForm, '');
+    const unlock = setFormPending(assignForm.closest('dialog'), true);
     try {
-      await fetchJson('/departments/map/assign', {
-        employee_id: Number(f.employee_id.value), department_id: Number(f.department_id.value),
-        role: f.role.value, responsibilities: f.responsibilities.value, is_primary: f.is_primary.checked,
-      });
-      const emp = empById.get(Number(f.employee_id.value)), dep = deptById.get(Number(f.department_id.value));
-      reloadWith(`${emp?.name || 'Сотрудник'} добавлен(а) в «${dep?.name || 'подразделение'}»`);
-    } catch (error) { errorInto(assignForm, error.message); }
+      await fetchJson('/departments/map/assign', payload);
+      reloadWith(source ? 'Сотрудник перемещён' : 'Назначение сохранено');
+    } catch (error) { errorInto(assignForm, error.message); unlock(); assignmentPending = false; }
   });
   const relationForm = document.getElementById('org-relation-form');
+  if (relationForm && !relationForm.elements.replace_relation_id) {
+    const label = document.createElement('label'); label.className = 'f';
+    label.textContent = 'Заменить существующую связь';
+    const select = document.createElement('select'); select.name = 'replace_relation_id';
+    label.append(select);
+    relationForm.elements.relation_type.closest('label').after(label);
+  }
   const nodeIdentity = node => kindOf(node) === 'company' ? { type: 'company', id: 1 }
     : kindOf(node) === 'department' ? { type: 'department', id: Number(node.dataset.departmentId) } : { type: 'employee', id: Number(node.dataset.employeeId) };
   function openRelation(sourceNode, targetNode) {
+    if (!relationForm || relationPending) return;
     relationForm.reset(); relationForm.querySelector('.org-map-dialog-error').textContent = '';
     const s = nodeIdentity(sourceNode), t = nodeIdentity(targetNode);
     relationForm.elements.source_type.value = s.type; relationForm.elements.source_id.value = s.id;
     relationForm.elements.target_type.value = t.type; relationForm.elements.target_id.value = t.id;
     $('#org-relation-summary').textContent = `${nodeTitle(sourceNode)} → ${nodeTitle(targetNode)}`;
-    relationForm.elements.relation_type.value = t.type === 'department' && s.type !== 'employee' ? 'linked_to' : 'reports_to';
+    const f = relationForm.elements;
+    f.relation_type.value = t.type === 'department' && s.type !== 'employee' ? 'linked_to' : 'reports_to';
+    const candidates = data.relations.filter(relation => relation.target === targetNode.dataset.nodeKey);
+    f.replace_relation_id.replaceChildren(new Option('Не заменять — добавить связь', ''));
+    candidates.forEach(relation => {
+      const from = nodeByKey.get(relation.source);
+      f.replace_relation_id.append(new Option([nodeTitle(from), relation.label].filter(Boolean).join(' · '), relation.id));
+    });
+    const label = f.replace_relation_id.closest('label');
+    if (label) label.hidden = !candidates.length;
     openDialog('org-relation-dialog');
   }
   relationForm?.addEventListener('submit', async event => {
     event.preventDefault();
+    if (relationPending) return;
     const f = relationForm.elements;
+    relationPending = true; errorInto(relationForm, '');
+    const unlock = setFormPending(relationForm.closest('dialog'), true);
     try {
       await fetchJson('/departments/map/relation', {
         source_type: f.source_type.value, source_id: Number(f.source_id.value), target_type: f.target_type.value,
         target_id: Number(f.target_id.value), relation_type: f.relation_type.value, label: f.label.value,
+        ...(f.replace_relation_id.value ? { replace_relation_id: Number(f.replace_relation_id.value) } : {}),
       });
       reloadWith('Связь сохранена');
-    } catch (error) { errorInto(relationForm, error.message); }
+    } catch (error) { errorInto(relationForm, error.message); unlock(); relationPending = false; }
   });
 
   /* ---------------- inspector ---------------- */
@@ -847,6 +1000,7 @@
     inspector.innerHTML = kind === 'employee' ? views.employeeHtml(empById.get(id), node) : kind === 'department' ? views.departmentHtml(deptById.get(id)) : views.companyHtml();
     inspector.hidden = false;
     selectNode(select || key);
+    bindRelationPicker(node);
     if (kind === 'employee') bindEmployee(empById.get(id));
     else if (kind === 'department') bindDepartment(deptById.get(id));
     else bindCompany();
@@ -854,6 +1008,22 @@
     const r = vpRect(), b = box(node);
     const sx = view.x + b.x * view.k, sw = b.w * view.k;
     if (doCenter || sx + sw > r.width - inspectorWidth() - 20 || sx < 0) centerOn(node, Math.max(view.k, 0.75));
+  }
+
+  function bindRelationPicker(node) {
+    const form = $('[data-map-relation-picker]', inspector);
+    if (!form) return;
+    const select = form.elements.source;
+    nodeByKey.forEach(source => {
+      if (source !== node && ['company', 'employee', 'department'].includes(kindOf(source))) {
+        select.append(new Option(nodeTitle(source), source.dataset.nodeKey));
+      }
+    });
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const source = nodeByKey.get(select.value);
+      if (source) openRelation(source, node);
+    });
   }
 
   function bindEmployee(emp) {
@@ -865,7 +1035,7 @@
       const input = $('[data-role]', row);
       const save = async (patch, message) => {
         try {
-          await fetchJson('/departments/map/assign', { employee_id: emp.id, department_id: depId, role: m.role, responsibilities: m.responsibilities, is_primary: m.is_primary, ...patch });
+          await fetchJson('/departments/map/assign', { employee_id: emp.id, department_id: depId, ...patch });
           return message;
         } catch (error) { toast(error.message, true); return null; }
       };
@@ -889,7 +1059,7 @@
       event.preventDefault();
       const f = event.currentTarget.elements;
       try {
-        await fetchJson('/departments/map/assign', { employee_id: emp.id, department_id: Number(f.department_id.value), role: f.role.value, responsibilities: '', is_primary: false });
+        await fetchJson('/departments/map/assign', { employee_id: emp.id, department_id: Number(f.department_id.value), role: f.role.value });
         reloadWith(`${emp.name} добавлен(а) в «${deptById.get(Number(f.department_id.value))?.name}»`);
       } catch (error) { toast(error.message, true); }
     });
@@ -930,7 +1100,7 @@
       const emp = empById.get(Number(row.dataset.member));
       const m = emp.memberships.find(x => x.department_id === dep.id);
       const input = $('[data-role]', row);
-      const save = patch => fetchJson('/departments/map/assign', { employee_id: emp.id, department_id: dep.id, role: m.role, responsibilities: m.responsibilities, is_primary: m.is_primary, ...patch });
+      const save = patch => fetchJson('/departments/map/assign', { employee_id: emp.id, department_id: dep.id, ...patch });
       input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); input.blur(); } });
       input.addEventListener('change', async () => {
         try { await save({ role: input.value.trim() }); m.role = input.value.trim(); toast('Роль сохранена'); } catch (error) { toast(error.message, true); }
@@ -987,13 +1157,14 @@
   /* ---------------- search ---------------- */
   const searchInput = document.getElementById('org-map-search');
   const searchResults = document.getElementById('org-map-search-results');
+  const searchScope = document.getElementById('org-map-search-scope');
   let searchIndex = -1;
   function searchItems(q) {
     const needle = q.trim().toLowerCase();
     if (!needle) return [];
-    const out = [];
-    data.departments.forEach(d => { if (d.name.toLowerCase().includes(needle)) out.push({ kind: 'department', id: d.id, title: d.name, sub: `${membersOf(d.id).length} в составе`, accent: deptAccent(d.id), ini: initials(d.name) }); });
-    data.employees.forEach(e => {
+    const out = [], scope = searchScope?.value;
+    if (scope !== 'employees') data.departments.forEach(d => { if (d.name.toLowerCase().includes(needle)) out.push({ kind: 'department', id: d.id, title: d.name, sub: `${membersOf(d.id).length} в составе`, accent: deptAccent(d.id), ini: initials(d.name) }); });
+    if (scope !== 'departments') data.employees.forEach(e => {
       if (`${e.name} ${e.position} ${e.aliases}`.toLowerCase().includes(needle)) {
         out.push({ kind: 'employee', id: e.id, title: e.name, sub: e.position || e.memberships.map(m => deptById.get(m.department_id)?.name).join(', '), accent: accentOf(nodeByKey.get(`employee:${e.id}`)), ini: initials(e.name) });
       }
@@ -1016,6 +1187,12 @@
     node?.classList.remove('is-pulse'); void node?.offsetWidth; node?.classList.add('is-pulse');
   }
   searchInput?.addEventListener('input', () => { searchIndex = 0; renderSearch(); });
+  searchInput?.addEventListener('focus', () => { if (searchInput.value.trim()) renderSearch(); });
+  searchScope?.addEventListener('change', () => {
+    if (!searchInput || !searchResults) return;
+    searchIndex = 0;
+    renderSearch();
+  });
   searchInput?.addEventListener('keydown', event => {
     const buttons = $$('button', searchResults);
     if (event.key === 'ArrowDown') { event.preventDefault(); searchIndex = Math.min(buttons.length - 1, searchIndex + 1); renderSearch(); }
@@ -1023,8 +1200,11 @@
     else if (event.key === 'Enter') { event.preventDefault(); chooseSearch(buttons[Math.max(0, searchIndex)]); }
     else if (event.key === 'Escape') { searchInput.value = ''; renderSearch(); searchInput.blur(); }
   });
-  searchResults?.addEventListener('mousedown', event => { event.preventDefault(); chooseSearch(event.target.closest('button')); });
-  searchInput?.addEventListener('blur', () => setTimeout(() => { searchResults.hidden = true; }, 120));
+  searchResults?.addEventListener('mousedown', event => { if (event.target.closest('button')) event.preventDefault(); });
+  searchResults?.addEventListener('click', event => chooseSearch(event.target.closest('button')));
+  searchInput?.addEventListener('blur', () => setTimeout(() => {
+    if (searchResults && document.activeElement !== searchInput && document.activeElement !== searchScope && !searchResults.contains(document.activeElement)) searchResults.hidden = true;
+  }, 120));
 
   document.addEventListener('keydown', event => {
     if (event.target.closest?.('input, textarea, select, [contenteditable]') || document.querySelector('dialog[open]')) return;
@@ -1034,6 +1214,50 @@
     else if (event.key === '+' || event.key === '=') $('[data-zoom="in"]')?.click();
     else if (event.key === '-' || event.key === '_') $('[data-zoom="out"]')?.click();
     else if (event.key === '0') $('[data-zoom="reset"]')?.click();
+  });
+
+  searchScope?.addEventListener('blur', event => {
+    if (searchResults && event.relatedTarget !== searchInput && !searchResults.contains(event.relatedTarget)) searchResults.hidden = true;
+  });
+
+  $$('[data-map-reset-positions]').forEach(button => button.addEventListener('click', async () => {
+    if (!manualPositions.size || savingPositions.size || resettingPositions) return;
+    resettingPositions = true; button.disabled = true;
+    try {
+      if (!await confirmAction('Вернуть автоматическое расположение?', 'Сохранённые позиции всех карточек будут сброшены.', 'Сбросить')) return;
+      await fetchJson('/departments/map/reset-layout', {});
+      manualPositions.clear(); autoLayout(); fitView(true, { readable: true });
+      toast('Автоматическое расположение восстановлено');
+    } catch (error) { toast(error.message, true); }
+    finally { resettingPositions = false; button.disabled = false; }
+  }));
+  nodeByKey.forEach(node => { if (kindOf(node) !== 'group' && !node.hasAttribute('tabindex')) node.tabIndex = 0; });
+  viewport.addEventListener('focusin', event => {
+    const node = event.target.closest('[data-map-node]');
+    if (!node || activeDrag) return;
+    // Browser focus can scroll an overflow:hidden viewport without changing the camera state.
+    viewport.scrollLeft = 0; viewport.scrollTop = 0;
+    const b = node.getBoundingClientRect(), r = vpRect();
+    if (b.left < r.left || b.right > r.right - inspectorWidth() || b.top < r.top || b.bottom > r.bottom) centerOn(node, view.k);
+  });
+  const directions = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
+  viewport.addEventListener('keydown', event => {
+    if (event.target !== viewport || !directions[event.key]) return;
+    const [x, y] = directions[event.key];
+    event.preventDefault(); cancelAnimationFrame(viewAnim);
+    view.x -= x * 60; view.y -= y * 60; applyView();
+  });
+  canvas.addEventListener('keydown', event => {
+    const node = event.target.closest('[data-map-node]');
+    if (!node || event.target !== node) return;
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault(); openInspectorFor(node); return;
+    }
+    const direction = directions[event.key];
+    if (!direction || !event.shiftKey || kindOf(node) !== 'department') return;
+    event.preventDefault();
+    const b = box(node);
+    commitPosition(node, { x: b.x + 24 * direction[0], y: b.y + 24 * direction[1] });
   });
 
   /* ---------------- boot ---------------- */

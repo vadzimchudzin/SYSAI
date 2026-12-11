@@ -3,6 +3,10 @@ window.SysaiOrgMapViews = function (ctx) {
   'use strict';
   const { esc, initials, deptById, deptAccent, accentOf, nodeByKey, nodeTitle, membersOf, data, root, ICON_X, ICON_CROWN } = ctx;
   const levelLabel = { full: 'Полный доступ', reviewer: 'Проверяющий', observer: 'Наблюдатель', director: 'Директор' };
+  const relationPicker = `<form class="org-insp-add" data-map-relation-picker>
+    <div class="row2"><select name="source" required aria-label="От какого блока провести связь"><option value="">От какого блока провести связь?</option></select></div>
+    <div class="row2"><button class="btn sm">Настроить связь</button></div>
+  </form>`;
   function employeeHtml(emp, node) {
     if (!emp) return '';
     const isDirector = node.classList.contains('is-director');
@@ -55,7 +59,7 @@ window.SysaiOrgMapViews = function (ctx) {
             <div class="org-insp-actions"><button class="btn sm primary">Сохранить профиль</button></div>
           </form>
         </section>` : ''}
-        ${relRows ? `<section class="org-insp-section"><h4>Связи на карте <span>${rels.length}</span></h4><div class="org-insp-list">${relRows}</div></section>` : ''}
+        <section class="org-insp-section"><h4>Связи на карте <span>${rels.length}</span></h4><div class="org-insp-list">${relRows}</div>${relationPicker}</section>
       </div>
       <footer class="org-insp-foot"><span class="muted">${emp.telegram ? 'Telegram: ' + esc(emp.telegram) : 'Telegram не привязан'}</span><a href="/employees?edit=${emp.id}">Доступы и голос →</a></footer>`;
   }
@@ -102,6 +106,7 @@ window.SysaiOrgMapViews = function (ctx) {
             <div class="org-insp-actions"><button type="button" class="btn sm danger" data-dept-delete>Удалить</button><button class="btn sm primary">Сохранить</button></div>
           </form>
         </section>
+        <section class="org-insp-section"><h4>Связи на карте</h4>${relationPicker}</section>
       </div>
       <footer class="org-insp-foot"><span class="muted">Перетащите карточку сотрудника на отдел, чтобы добавить</span></footer>`;
   }

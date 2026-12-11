@@ -37,12 +37,13 @@
     panY = y - worldY * zoom;
     render();
   };
-  const fit = () => {
+  const fit = (readable = false) => {
     const width = Math.max(stage.offsetWidth, 1);
     const height = Math.max(stage.offsetHeight, 1);
     const availableWidth = Math.max(viewport.clientWidth - 44, 1);
     const availableHeight = Math.max(viewport.clientHeight - 76, 1);
     zoom = clamp(Math.min(availableWidth / width, availableHeight / height, 1), 0.15, 1);
+    if (readable && zoom < 0.85) zoom = 0.85;
     panX = (viewport.clientWidth - width * zoom) / 2;
     panY = Math.max(22, (viewport.clientHeight - height * zoom) / 2);
     render();
@@ -64,7 +65,7 @@
     });
     let result = {};
     try { result = await response.json(); } catch (_) {}
-    if (!response.ok) throw new Error(result.detail || result.message || 'Не удалось сохранить изменения');
+    if (!response.ok || result.ok !== true) throw new Error(result.detail || result.message || 'Не удалось сохранить изменения');
     return result;
   };
 
@@ -186,19 +187,20 @@
     const target = dropTarget(event.target);
     if (target && !target.contains(event.relatedTarget)) target.classList.remove('is-drop-target');
   });
+  let dropPending = false;
   document.addEventListener('drop', async event => {
     const target = dropTarget(event.target);
     if (!target) return;
     event.preventDefault();
     target.classList.remove('is-drop-target');
 
-    const employeeId = draggedEmployeeId ||
-      event.dataTransfer.getData('application/x-sysai-employee') ||
-      event.dataTransfer.getData('text/plain');
+    if (dropPending) return;
+    const employeeId = draggedEmployeeId || event.dataTransfer.getData('application/x-sysai-employee');
     const sourceDepartmentId = draggedSourceDepartmentId ||
       event.dataTransfer.getData('application/x-sysai-source-department');
     if (!employeeId) return;
 
+    dropPending = true;
     target.classList.add('is-saving');
     try {
       if (target.hasAttribute('data-drop-unassign')) {
@@ -219,10 +221,12 @@
         const result = await api('/api/org/departments/' + departmentId + '/members/' + employeeId, payload);
         showToast(result.message || 'Назначение сохранено');
       }
-      setTimeout(() => window.location.reload(), 450);
+      await new Promise(resolve => setTimeout(resolve, 450));
+      window.location.reload();
     } catch (error) {
       showToast(error.message, true);
     } finally {
+      dropPending = false;
       target.classList.remove('is-saving');
     }
   });
@@ -302,7 +306,7 @@
   }
 
   window.addEventListener('resize', () => {
-    if (!interacted) fit();
+    if (!interacted) fit(true);
   });
-  requestAnimationFrame(() => requestAnimationFrame(fit));
+  requestAnimationFrame(() => requestAnimationFrame(() => { if (!interacted) fit(true); }));
 })();

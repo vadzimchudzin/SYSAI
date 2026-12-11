@@ -139,7 +139,8 @@
     <div class="org-map-heading-main">
       <div class="org-map-heading-copy">
         <span class="org-studio-kicker"><i class="org-studio-tile" aria-hidden="true"></i>Организационная структура</span>
-        <h2>{{ company_title }} <em>— карта команды</em></h2>
+        <h2>Карта команды</h2>
+        <p class="org-studio-subtitle">{{ company_title }} · Подразделения, сотрудники и рабочие связи</p>
       </div>
       <ul class="org-studio-stats" aria-label="Сводка">
         <li><b>{{ map_departments|length }}</b><span>{{ plural(map_departments|length, 'подразделение', 'подразделения', 'подразделений') }}</span></li>
@@ -149,7 +150,7 @@
       </ul>
       <nav class="org-map-top-actions" aria-label="Инструменты конструктора">
         <div class="org-view-toggle" role="group" aria-label="Представление структуры">
-          <a class="active" href="/departments?view=map#org-map">Mind map</a>
+          <a class="active" href="/departments?view=map#org-map"{% if view == 'map' %} aria-current="page"{% endif %}>Карта</a>
           <a href="/departments?view=list#departments-list">Список</a>
         </div>
         <a class="btn sm ghost" href="/employees">Справочник</a>
@@ -166,6 +167,42 @@
       <button class="btn primary" type="button" data-create-department>＋ Создать подразделение</button>
     </div>
   {% else %}
+  <div class="org-workbench">
+    <div class="org-map-search" role="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+      <input id="org-map-search" type="search" placeholder="Найти сотрудника или отдел" autocomplete="off" aria-label="Поиск по карте">
+      <kbd aria-hidden="true">/</kbd>
+      <select id="org-map-search-scope" aria-label="Область поиска">
+        <option value="all">Все</option>
+        <option value="employees">Сотрудники</option>
+        <option value="departments">Подразделения</option>
+      </select>
+      <div class="org-map-search-results" id="org-map-search-results" hidden></div>
+    </div>
+
+    <div class="org-map-toolbar" role="toolbar" aria-label="Масштаб и ветки">
+      <button type="button" data-zoom="out" title="Уменьшить (−)" aria-label="Уменьшить">−</button>
+      <button type="button" class="org-zoom-value" data-zoom="reset" title="Масштаб 100% (0)" id="org-zoom-value">100%</button>
+      <button type="button" data-zoom="in" title="Увеличить (+)" aria-label="Увеличить">＋</button>
+      <span class="sep" aria-hidden="true"></span>
+      <button type="button" data-zoom="fit" title="Показать всю структуру (F)" aria-label="Вписать всю структуру"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span class="lbl">Вписать</span></button>
+      <button type="button" data-collapse-all title="Свернуть или развернуть все ветки"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="5" rx="1.4"/><rect x="2.5" y="16" width="6" height="5" rx="1.4"/><rect x="15.5" y="16" width="6" height="5" rx="1.4"/><path d="M12 8v4M5.5 16v-4h13v4"/></svg><span class="lbl org-branch-label" data-collapse-label>Свернуть всё</span></button>
+      <button type="button" data-map-reset-positions title="Вернуть автоматическую раскладку" aria-label="Вернуть автоматическую раскладку"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 1 1 2 6M4 5v6h6"/></svg><span class="lbl org-reset-label">Авто</span></button>
+    </div>
+
+      <details class="org-map-help">
+        <summary><span aria-hidden="true">?</span> Как работать</summary>
+        <div class="org-map-hint">
+          <strong>Управление картой</strong>
+          <dl>
+            <dt>Перемещение</dt><dd>Потяните за пустое место. Колесо меняет масштаб; «Вписать» показывает всю структуру.</dd>
+            <dt>Работа с карточками</dt><dd>Нажмите на карточку для просмотра. Потяните подразделение на свободное место, чтобы переместить блок. С клавиатуры: Shift и стрелки. Кнопка «Авто» возвращает исходную раскладку.</dd>
+            <dt>Связи</dt><dd>Перетащите сотрудника на подразделение, чтобы назначить его. У подразделения потяните за значок связи, затем отпустите его на другой карточке.</dd>
+            <dt>Ветки и поиск</dt><dd>Нажмите кружок под карточкой, чтобы свернуть ветку, или найдите человека либо отдел через поиск.</dd>
+          </dl>
+        </div>
+      </details>
+  </div>
   <div class="org-map-stage" id="org-map-stage">
     <div class="org-map-scroll" id="org-map-scroll" tabindex="0" aria-label="Карта структуры: колесо — масштаб, перетаскивание пустого места — перемещение">
       <div class="org-map-canvas org-map-grid" id="org-map-canvas">
@@ -197,27 +234,12 @@
           <div class="org-map-node-actions">
             <button type="button" data-inspect-department="{{ d.id }}">Состав</button>
             {% if d.active %}<button type="button" class="is-add" data-create-employee-for="{{ d.id }}" data-department-name="{{ d.name }}">＋ Сотрудник</button>{% endif %}
+            <button type="button" class="org-relate-handle" data-map-relate title="Перетащите, чтобы связать" aria-label="Связать подразделение"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 15l6-6m-7.8 4.2-1.4 1.4a3.2 3.2 0 0 0 4.5 4.5l3.1-3.1a3.2 3.2 0 0 0 0-4.5m3.4-.7 1.4-1.4a3.2 3.2 0 0 0-4.5-4.5l-3.1 3.1a3.2 3.2 0 0 0 0 4.5"/></svg></button>
           </div>
         </article>
         {% endfor %}
         {% for member in map_employees %}{{ map_person_node(member) }}{% endfor %}
       </div>
-    </div>
-
-    <div class="org-map-search" role="search">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
-      <input id="org-map-search" type="search" placeholder="Найти сотрудника или отдел" autocomplete="off" aria-label="Поиск по карте">
-      <kbd>/</kbd>
-      <div class="org-map-search-results" id="org-map-search-results" hidden></div>
-    </div>
-
-    <div class="org-map-toolbar" role="toolbar" aria-label="Масштаб и ветки">
-      <button type="button" data-zoom="out" title="Уменьшить (−)" aria-label="Уменьшить">−</button>
-      <button type="button" class="org-zoom-value" data-zoom="reset" title="Масштаб 100% (0)" id="org-zoom-value">100%</button>
-      <button type="button" data-zoom="in" title="Увеличить (+)" aria-label="Увеличить">＋</button>
-      <span class="sep" aria-hidden="true"></span>
-      <button type="button" data-zoom="fit" title="Показать всю структуру (F)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span class="lbl">Вписать</span></button>
-      <button type="button" data-collapse-all title="Свернуть или развернуть все ветки"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="5" rx="1.4"/><rect x="2.5" y="16" width="6" height="5" rx="1.4"/><rect x="15.5" y="16" width="6" height="5" rx="1.4"/><path d="M12 8v4M5.5 16v-4h13v4"/></svg><span class="lbl" data-collapse-label>Свернуть всё</span></button>
     </div>
 
     <div class="org-map-legend" aria-label="Обозначения">
@@ -227,12 +249,9 @@
       <span><i class="org-legend-line is-also"></i> Также в отделе</span>
       <span class="org-legend-reviewer"><i></i> Проверяющий</span>
       <span class="org-legend-director"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.2 8.2 7.6 12 12 4.8l4.4 7.2 4.4-3.8-1.9 10.3H5.1Z"/></svg> Директор</span>
-      <details class="org-map-help"><summary>Как работать</summary>
-        <p class="org-map-hint">ЛКМ по пустому месту — двигать доску · колесо — масштаб · кружок под карточкой — свернуть ветку · карточку сотрудника на отдел — добавить в состав · карточку на карточку — подчинить или связать блоки · клик по линии — удалить связь · клик по карточке — редактировать. Дерево раскладывается само: сверху компания и директор, ниже отделы и их люди.</p>
-      </details>
     </div>
 
-    <aside class="org-inspector" id="org-inspector" aria-live="polite" hidden></aside>
+    <aside class="org-inspector" id="org-inspector" aria-label="Сведения о выбранной карточке" aria-live="polite" hidden></aside>
   </div>
   <script type="application/json" id="org-map-tree">{{ map_tree|tojson }}</script>
   <script type="application/json" id="org-map-data">
@@ -248,7 +267,7 @@
   {%- for me in map_employees -%}{%- set e = orm_emps.get(me.id) -%}{%- set ms = memberships_by_emp.get(me.id, []) -%}
     {%- set _ = payload_emps.append({
       'id': me.id, 'name': me.name, 'position': me.position, 'access_level': me.access_level,
-      'editable': e is not none,
+      'editable': e is not none, 'map_x': me.map_x, 'map_y': me.map_y,
       'aliases': (e.aliases or '') if e else '', 'competencies': (e.competencies or '') if e else '',
       'responsibilities': (e.responsibilities or '') if e else '', 'context': (e.context or '') if e else '',
       'telegram': (e.telegram_chat_id or '') if e else '', 'bitrix': (e.bitrix_user_id or '') if e else '',
@@ -256,10 +275,10 @@
       'memberships': ms}) -%}
   {%- endfor -%}
   {%- set payload_depts = [] -%}
-  {%- for d in departments -%}{%- set _ = payload_depts.append({'id': d.id, 'name': d.name, 'description': d.description or '', 'regulations': d.regulations or '', 'active': true if d.active else false, 'accent': accent_by_dept.get(d.id, 0)}) -%}{%- endfor -%}
+  {%- for d in departments -%}{%- set _ = payload_depts.append({'id': d.id, 'name': d.name, 'description': d.description or '', 'regulations': d.regulations or '', 'active': true if d.active else false, 'accent': accent_by_dept.get(d.id, 0), 'map_x': d.map_x, 'map_y': d.map_y}) -%}{%- endfor -%}
   {%- set payload_rel = [] -%}
   {%- for edge in map_edges if edge.relation_id -%}{%- set _ = payload_rel.append({'id': edge.relation_id, 'source': edge.source, 'target': edge.target, 'label': edge.label}) -%}{%- endfor -%}
-  {{- {'departments': payload_depts, 'employees': payload_emps, 'relations': payload_rel, 'accents': ACCENTS}|tojson -}}
+  {{- {'company': map_company, 'departments': payload_depts, 'employees': payload_emps, 'relations': payload_rel, 'accents': ACCENTS}|tojson -}}
   </script>
   {% endif %}
   <div class="org-toast" id="org-toast" role="status" data-initial="{{ msg }}"></div>
