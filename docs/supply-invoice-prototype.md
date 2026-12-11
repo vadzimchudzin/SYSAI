@@ -1,0 +1,84 @@
+# Supply department invoice prototype
+
+## What changes in SYS AI
+
+The desktop agent has a separate **Supply** workspace. PLC remains the default.
+Supply replaces Projects with invoice queues and a nomenclature lookup. The
+right pane offers Original, Document card and Canvas. Chat stays in the center;
+the document pane can be expanded deliberately. Contextual question buttons
+insert the selected document/line into the composer rather than claiming an
+agent has already processed it.
+
+The Swarm controls move out of the composer into agent settings for all
+permitted profiles. This does not remove Swarm functionality.
+
+## Standalone backend
+
+`app.invoice_service` is an optional, separately launched FastAPI service. It is
+**not mounted in the main cabinet**, does not create a department automatically,
+and does not change existing organization, PLC or Siyai data.
+
+It provides private JPEG/PNG originals, revision-bound draft editing, catalog
+lookup (up to four candidates), arithmetic checks, explicit approval, and
+generic JSON/CSV downloads. Changes revoke approval. Saved catalog selections
+require an explicit confirmed status and an unambiguous existing catalog code.
+Confirming a catalog match does not establish the separate Material type flag.
+
+Recognition is opt-in. OpenRouter reads the existing `vision_model` setting and
+requires per-photo consent. The optional Tesseract adapter is text-only. Neither
+recognizer makes a draft approved. Real model accuracy has not been measured.
+
+A separately authenticated MCP endpoint offers catalog lookup and draft
+read/validation/export tools. Connecting that MCP endpoint to a live department
+agent is a separate configuration step, not completed by this patch.
+
+## Setup
+
+See [service setup](../app/README.invoice-service.md). Install optional Python
+dependencies with `pip install -r requirements-invoice.txt`.
+
+Set `SYSAI_DESKTOP_INVOICE_URL` to the service origin before starting desktop.
+Set `SYSAI_DESKTOP_INVOICE_TOKEN` to the corresponding service token for
+authenticated access. Credentials stay in the desktop main process, not in the
+renderer or inherited agent subprocess environments. Unconfigured desktop
+shows an explicit disconnected state.
+
+## Boundaries
+
+- JSON/CSV are generic exports, **not verified 1C import files**.
+- No live 1C connection, posting, or production deployment is included.
+- JPEG/PNG only. PDF and HEIC ingestion are not implemented in the service.
+- Export history is current-window only and labeled accordingly.
+- Catalog and invoice originals are external private files, not included here.
+- The service token protects one shared workspace, not a multi-tenant role model.
+- Phone capture, page grouping, duplicate-invoice detection, persistent mapping
+  memory and a full edit audit are future work, not features of this prototype.
+
+## Verification
+
+Root independently ran:
+
+```sh
+python -m pytest -q tests/test_invoice_catalog.py tests/test_invoice_draft.py \
+  tests/test_invoice_ocr.py tests/test_invoice_vision.py \
+  tests/test_invoice_service.py tests/test_doc_intake.py
+# 90 passed
+node --test agents/desktop/test/*.test.js
+# 190 passed, 7 skipped
+```
+
+Native Electron exercised synthetic upload, mocked recognition, editing,
+manual catalog selection, approval, JSON/CSV export and reopening against the
+authenticated local service. No production account or real document was sent to
+OpenRouter. Live OpenRouter, PostgreSQL settings access and actual 1C imports
+remain unverified.
+
+## Synthetic local previews
+
+These screenshots show test documents, not production data or live 1C.
+
+![Sidebar, chat and document card together (local agent offline)](images/supply/chat-and-document.png)
+
+![Original alongside the editable document card](images/supply/document-card.png)
+
+![Supply processing canvas](images/supply/workflow-canvas.png)

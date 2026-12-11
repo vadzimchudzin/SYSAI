@@ -1,0 +1,46 @@
+export const STAGES = Object.freeze([
+  ['document', 'Документ'], ['recognition', 'Распознавание'],
+  ['catalog', 'Сопоставление с каталогом'], ['review', 'Проверка'], ['export', 'Экспорт'],
+]);
+export const CARDS = Object.freeze({original: 'Оригинал', header: 'Реквизиты', items: 'Позиции', issues: 'Замечания'});
+export const HEADERS = Object.freeze({number: 'Номер', date: 'Дата', supplier: 'Поставщик', supplier_tax_id: 'УНП / ИНН', currency: 'Валюта', subtotal: 'Без НДС', vat: 'НДС', total: 'С НДС'});
+export const ITEMS = Object.freeze({name: 'Наименование', country: 'Страна', code: 'Код из документа', unit: 'Ед. изм.', quantity: 'Количество', unit_price: 'Цена без НДС', subtotal: 'Без НДС', vat_rate: 'Ставка НДС, %', vat: 'НДС', total: 'С НДС'});
+export const RECOGNITION = Object.freeze({unavailable:'Распознавание не настроено', ready:'Готово к распознаванию', draft_ready:'Есть предложенные поля', text_ready:'Распознан текст без готовых полей', empty:'Читаемые данные не найдены', failed:'Распознавание не удалось'});
+export const modeOf = (value) => value === 'supply' ? 'supply' : 'plc';
+export const approved = (doc) => Boolean(doc && doc.review_status === 'approved' && Number.isInteger(doc.revision) && doc.approved_revision === doc.revision);
+export const selectedMaterial = (row) => row?.material_status === 'confirmed' && typeof row.material_id === 'string' ? row.material_id.trim() : '';
+export const validatedMaterial = (row, item) => {
+  const code = selectedMaterial(row);
+  return code && item?.material_status === 'confirmed' && item.material_id === code ? code : '';
+};
+export const clearMatch = (row) => { delete row.material_id; delete row.material_status; };
+export const canChoose = (candidate) => Boolean(candidate && typeof candidate.code === 'string' && candidate.code && candidate.code_status !== 'conflicting_code');
+export const candidateList = (result) => Array.isArray(result?.candidates) ? result.candidates.slice(0, 4) : [];
+export const catalogQuery = (row) => String(row?.name || row?.code || '').trim();
+export function stageStates(doc, draft, validation, dirty, materialOf = selectedMaterial) {
+  if (!doc) return ['Нет документа', 'Ожидает документа', 'Ожидает документа', 'Ожидает документа', 'Недоступен'];
+  const rows = draft?.items || [];
+  const matched = rows.filter(materialOf).length;
+  const currentApproval = !dirty && approved(doc);
+  const validationCurrent = !dirty && validation?.revision === doc.revision;
+  return ['Загружен', RECOGNITION[doc.ocr_status] || 'Статус неизвестен',
+    !doc.catalog_configured ? 'Каталог не подключён' : rows.length ? `Выбрано ${matched} из ${rows.length}${dirty ? ' · не сохранено' : ''}` : 'Нет позиций',
+    currentApproval ? 'Подтверждено' : dirty ? 'Сохраните изменения' : validationCurrent ? 'Проверка выполнена' : 'Ожидает проверки',
+    currentApproval ? 'Доступен для этой версии' : 'Нужно подтверждение'];
+}
+export function questionContext(id, card, row) {
+  const topic = Object.hasOwn(CARDS, card) ? CARDS[card] : 'Карточка';
+  // Explicitly do not copy OCR, image bytes, invoice fields or catalog data into chat.
+  const ref = typeof id === 'string' && /^[a-f0-9]{32}$/.test(id) ? `, ID ${id}` : '';
+  const position = Number.isSafeInteger(row) && row >= 0 ? `, позиция ${row + 1}` : '';
+  return `Режим: Снабжение. Накладная${ref}; раздел: ${topic}${position}. Содержимое документа не приложено. Не предполагай доступ к сервису накладных и не выполняй операции без указания пользователя.`;
+}
+
+export const QUEUES = Object.freeze({ all:'Все накладные', review:'Требуют проверки', ready:'Готовы к выгрузке', exported:'Выгружено в этом сеансе', catalog:'Номенклатура' });
+export function queueInvoices(invoices, key, exported) {
+  if (key === 'catalog') return [];
+  if (key === 'review') return invoices.filter(i => i.review_status === 'needs_review');
+  if (key === 'ready') return invoices.filter(i => i.review_status === 'approved' && !exported.has(i.id));
+  if (key === 'exported') return invoices.filter(i => i.review_status === 'approved' && exported.has(i.id));
+  return invoices;
+}

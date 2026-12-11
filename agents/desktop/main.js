@@ -26,6 +26,7 @@ const controllerActions = require('./lib/controller-actions');
 const plcGates = require('./lib/plc-gates');
 const { registerPlcProjectHandlers } = require('./lib/plc-project-ipc');
 const { registerPlcIntakeHandlers } = require('./lib/plc-intake');
+const { registerSupplyHandlers } = require('./lib/supply-ipc');
 const { Projects, prompts: projectPrompts, STAGES: projectStages, UNIT_STAGES: projectUnitStages } = require('./lib/projects');
 const shortcuts = require('./lib/shortcuts');
 const { Bridge } = require('./lib/bridge');
@@ -40,6 +41,12 @@ const { A2A } = require('./lib/a2a');
 const { Awake } = require('./lib/awake');
 const pkg = require('./package.json');
 
+// Keep invoice credentials out of inherited agent/synchronizer subprocess environments.
+const invoiceEnv = {};
+for (const name of ['SYSAI_DESKTOP_INVOICE_URL', 'SYSAI_DESKTOP_INVOICE_TOKEN']) {
+  if (process.env[name] !== undefined) invoiceEnv[name] = process.env[name];
+  delete process.env[name];
+}
 const VERSION = pkg.version;
 const WIN = process.platform === 'win32';
 const HOME = config.sysaiHome(__dirname);
@@ -1075,6 +1082,7 @@ function handle(channel, fn) {
 }
 
 function ipc() {
+  registerSupplyHandlers(handle, { env: invoiceEnv });
   // окно говорит, идёт ли ход агента: пока идёт — ПК не засыпает
   handle('app:busy', (on) => (awake ? awake.set('turn', Boolean(on)) : false));
   handle('a2a:state', () => (a2a ? a2a.snapshot() : null));
@@ -1103,7 +1111,7 @@ function ipc() {
     try {
       child = spawn(run.exe, run.args, {
         cwd: run.cwd, detached: true, stdio: 'ignore',
-        env: { ...process.env, SYSAI_RELAUNCH_READY: ready },
+        env: { ...process.env, ...invoiceEnv, SYSAI_RELAUNCH_READY: ready },
       });
       child.unref();
     } catch (err) {

@@ -91,7 +91,7 @@ export class Composer {
     this.queueBtn.addEventListener('click', () => this.submit());
     this.slash = null;
     this.box = h('div', { class: 'composer' }, this.list, this.input,
-      h('div', { class: 'bar' }, this.attachBtn, this.autoBtn, this.pickers, this.combBtn, this.swarmCtl, h('span', { class: 'grow' }), this.sendBtn,
+      h('div', { class: 'bar' }, this.attachBtn, this.autoBtn, this.pickers, h('span', { class: 'grow' }), this.sendBtn,
         this.queueBtn));
     this.hint = h('div', { class: 'hint' }, h('span', { text: 'Enter — отправить · Shift+Enter — новая строка' }),
       h('span', { class: 'more', text: ' · агент работает в пределах доступов SYSAI' }), this.planPill);
@@ -369,10 +369,11 @@ export class Composer {
 
   // Соты: включены ли они для профиля (тогда значок есть) и идёт ли рой сейчас (тогда он светится)
   updateSwarm({ on = false, busy = false } = {}) {
-    // значок сот — окно хода роя, который запустил агент: виден, только пока рой работает
-    this.combBtn.hidden = !(on && busy);
+    // Кнопка в настройках открывает рой, если профиль это разрешает.
+    this.combBtn.hidden = !on;
     this.combBtn.classList.toggle('busy', Boolean(on && busy));
-    this.combBtn.title = 'Соты: рой работает — посмотреть ход';
+    this.combBtn.title = busy ? 'Соты: рой работает — посмотреть ход' : 'Открыть окно роя';
+    this.combBtn.setAttribute('aria-label', this.combBtn.title);
   }
 
   update() {

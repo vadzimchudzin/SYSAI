@@ -19,6 +19,27 @@ function on(channel) {
 
 contextBridge.exposeInMainWorld('sysai', {
   info: () => call('app:info'),
+  supply: {
+    status: async () => {
+      try { return await call('supply:status'); }
+      catch (err) {
+        // Older/unwired main processes leave supply mode available in its empty state.
+        if (/no handler registered/i.test(err.message)) return { configured: false };
+        throw err;
+      }
+    },
+    list: () => call('supply:list'),
+    card: (id) => call('supply:card', id),
+    original: (id) => call('supply:original', id),
+    upload: (mime, bytes) => call('supply:upload', mime, bytes),
+    recognize: (id, external) => call('supply:recognize', id, external),
+    catalog: (query) => call('supply:catalog', query),
+    save: (id, revision, draft) => call('supply:save', id, revision, draft),
+    validate: (id) => call('supply:validate', id),
+    approve: (id, revision, confirmed) => call('supply:approve', id, revision, confirmed),
+    export: (id, revision, format) => call('supply:export', id, revision, format),
+  },
+
   ready: () => ipcRenderer.send('ui:ready'),
   // пока агент работает, ПК не засыпает; проснулся — окно продолжает оборванный сном разговор
   busy: (on) => call('app:busy', Boolean(on)),
