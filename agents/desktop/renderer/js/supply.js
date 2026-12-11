@@ -1,5 +1,5 @@
 import { h, icon } from './dom.js';
-import { STAGES, CARDS, HEADERS, ITEMS, QUEUES, queueInvoices, approved, candidateList, canChoose, catalogQuery, clearMatch, questionContext, selectedMaterial, validatedMaterial, stageStates } from './supply-model.mjs';
+import { STAGES, CARDS, HEADERS, ITEMS, QUEUES, queueInvoices, approved, candidateList, canChoose, checkedSavedCard, catalogQuery, clearMatch, questionContext, selectedMaterial, validatedMaterial, stageStates } from './supply-model.mjs';
 
 const text = (value) => h('p', { text: value });
 const btn = (label, click, disabled = false, kind = '') => h('button', { class: `btn ${kind}`, type: 'button', text: label, onclick: click, disabled });
@@ -81,15 +81,20 @@ export class SupplyView {
 
   setCard(card) {
     if (card.id !== this.card?.id) this.rowIndex = 0;
-    if (card.review_status !== 'approved' || (this.exported.has(card.id) && this.exported.get(card.id) !== card.revision)) this.exported.delete(card.id);
     this.card = card; this.draft = localCopy(card.draft); this.dirty = false;
     window.removeEventListener('beforeunload', this.warnUnsaved);
+    this.updateSavedStatus(card);
+  }
+
+  updateSavedStatus(card) {
+    this.card = card;
+    if (card.review_status !== 'approved' || (this.exported.has(card.id) && this.exported.get(card.id) !== card.revision)) this.exported.delete(card.id);
     const i = this.invoices.findIndex(item => item.id === card.id);
     const summary = { id: card.id, number: card.draft?.number, review_status: card.review_status };
     if (i < 0) this.invoices.push(summary);
     else this.invoices[i] = summary;
     this.validation = card.validation ? { ...card.validation, revision: card.revision } : null;
-    this.syncMaterialChoices();
+    if (!this.dirty) this.syncMaterialChoices();
   }
 
   markDirty() {
@@ -127,10 +132,15 @@ export class SupplyView {
   }
   loadPhoto() { return this.run(() => this.fetchPhoto()); }
   async validate() {
-    const result = await this.api.validate(this.card.id);
-    if (result.revision !== this.card.revision) throw new Error('Карточка изменилась. Откройте её заново.');
-    this.validation = result;
-    this.syncMaterialChoices();
+    if (!this.card || this.dirty) return;
+    const current = this.card;
+    // The full card contains validation and readiness computed in the same response.
+    let latest;
+    try { latest = await this.api.card(current.id); }
+    catch (error) { this.updateSavedStatus(checkedSavedCard(current, null)); throw error; }
+    const checked = checkedSavedCard(current, latest);
+    this.updateSavedStatus(checked);
+    if (!checked.validation) throw new Error('Статус версии не подтверждён. Откройте карточку заново.');
   }
   mayReplace() { return !this.dirty || window.confirm('Открыть другой документ и отбросить несохранённые изменения?'); }
 
@@ -363,15 +373,42 @@ export class SupplyView {
 
   exportControls() {
     const available = !this.dirty && approved(this.card);
-    return h('div', {}, text(available ? 'Доступен обычный экспорт, не импорт в 1С.' : 'Экспорт доступен после сверки и подтверждения сохранённой версии.'),
-      ['json','csv'].map(format => btn(`Выгрузить ${format.toUpperCase()}`, () => this.run(async () => {
-        const out = await this.api.export(this.card.id, this.card.revision, format);
-        const bytes = Uint8Array.from(atob(out.base64), c => c.charCodeAt(0));
-        const url = URL.createObjectURL(new Blob([bytes], { type: out.mime }));
-        const a = h('a', { href: url, download: `invoice-${this.card.id}-generic.${format}` });
-        document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-        this.exported.set(this.card.id, this.card.revision);
-        this.message = 'Файл передан в загрузки.';
-      }), this.busy || !available)));
+    const exchangeAvailable = available && this.card.exchange1c_ready === true;
+    const exportButton = (label, format, filename, title) => {
+      const button = btn(label, () => this.downloadExport(format, filename), this.busy || !(format === 'exchange1c' ? exchangeAvailable : available));
+      if (title) button.title = title;
+      return button;
+    };
+    const exchangeHelp = 'JSON-пакет; нужна настроенная внешняя обработка. Не прямая загрузка в 1С.';
+    return h('div', { class: 'supply-review-controls' },
+      text(available ? 'Обычные JSON и CSV не предназначены для импорта в 1С.' : 'Экспорт доступен после сверки и подтверждения сохранённой версии.'),
+      h('div', { class: 'supply-actions' }, ['json','csv'].map(format => exportButton(`Выгрузить ${format.toUpperCase()}`,
+        format, (id) => `invoice-${id}-generic.${format}`)),
+        exportButton('Для обработки 1С', 'exchange1c', (id, revision) => `invoice-${id}-r${revision}-exchange1c.json`, exchangeHelp)),
+      h('small', { text: exchangeHelp }),
+      available && !exchangeAvailable && h('small', { text: this.card.exchange1c_ready === false
+        ? 'Для пакета подтвердите код каталога по каждой позиции и подтвердите исправленную версию.'
+        : 'Этот сервис не сообщил, что пакет для обработки 1С доступен.' }));
+  }
+
+  downloadExport(format, filename) {
+    if (this.dirty || !approved(this.card) || (format === 'exchange1c' && this.card.exchange1c_ready !== true)) return;
+    return this.run(async () => {
+      const { id, revision } = this.card;
+      let out;
+      try { out = await this.api.export(id, revision, format); }
+      catch (error) {
+        // A rejection may invalidate previously cached approval (e.g. catalog changed).
+        // Refresh the server view but never retry a download automatically.
+        try { await this.validate(); } catch { /* Keep export unavailable without current status. */ }
+        throw error;
+      }
+      const bytes = Uint8Array.from(atob(out.base64), c => c.charCodeAt(0));
+      const url = URL.createObjectURL(new Blob([bytes], { type: out.mime }));
+      const a = h('a', { href: url, download: filename(id, revision) });
+      document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+      this.exported.set(id, revision);
+      this.message = format === 'exchange1c' ? 'JSON-пакет передан в загрузки. Данные в 1С не передавались.' : 'Файл передан в загрузки.';
+    });
   }
 }

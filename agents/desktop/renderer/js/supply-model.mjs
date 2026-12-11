@@ -44,3 +44,14 @@ export function queueInvoices(invoices, key, exported) {
   if (key === 'exported') return invoices.filter(i => i.review_status === 'approved' && exported.has(i.id));
   return invoices;
 }
+
+// Refresh metadata for the same saved revision without replacing the editable draft.
+export function checkedSavedCard(current, latest) {
+  if (latest?.id !== current.id || latest.revision !== current.revision || !Array.isArray(latest.validation?.issues)) {
+    return { ...current, review_status: 'needs_review', exchange1c_ready: false, validation: null };
+  }
+  const invalid = latest.validation.issues.some(issue => issue.severity === 'error');
+  return { ...current, validation: latest.validation, catalog_configured: latest.catalog_configured,
+    approved_revision: latest.approved_revision, review_status: invalid ? 'needs_review' : latest.review_status,
+    exchange1c_ready: !invalid && approved(latest) && latest.exchange1c_ready === true };
+}

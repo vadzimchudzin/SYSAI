@@ -43,6 +43,7 @@ from starlette.concurrency import run_in_threadpool
 from PIL import Image
 
 from . import invoice_draft as draftlib
+from .invoice_exchange import export_exchange
 
 MAX_PHOTO = 8 * 1024 * 1024
 MAX_JSON = 512 * 1024
@@ -51,6 +52,8 @@ MAX_ITEMS = 100
 DOC_ID = r"[0-9a-f]{32}"
 PHOTO_TYPES = {"JPEG": "image/jpeg", "PNG": "image/png"}
 GENERIC = "Generic invoice draft export — not a 1C import file"
+EXCHANGE_1C = "For 1C external processing — requires configuration; not a native import or .epf"
+EXPORT_FORMATS = ("json", "csv", "exchange1c")
 PROTOCOL = "2025-03-26"
 
 
@@ -220,9 +223,9 @@ TOOLS = [
      "inputSchema": _schema({"document_id": _DOC})},
     {"name": "draft_validate", "description": "Validate the current saved invoice without modifying or approving it.",
      "inputSchema": _schema({"document_id": _DOC})},
-    {"name": "draft_export", "description": "Return generic UTF-8 file content for a reviewed revision approved in the workspace, not a 1C import.",
+    {"name": "draft_export", "description": "Return an approved revision as generic JSON/CSV, or as a versioned JSON package for separately configured 1C external processing. The package requires a verified catalog selection for each line and is not a native import or .epf.",
      "inputSchema": _schema({"document_id": _DOC, "revision": {"type": "integer", "minimum": 1},
-                             "format": {"enum": ["json", "csv"]}})},
+                             "format": {"enum": list(EXPORT_FORMATS)}})},
 ]
 
 
@@ -285,6 +288,15 @@ def create_app(*, storage_dir: str | Path, catalog_path: str | Path | None,
         blocking = any(issue["severity"] == "error" for issue in validation["issues"])
         return "approved" if approved and not blocking else "needs_review"
 
+    def readiness(card, validation):
+        status = review_status(card, validation)
+        return {"review_status": status,
+                "exchange1c_ready": status == "approved" and has_exchange_matches(validation)}
+
+    def current_validation(card):
+        validation = validate_current(card["draft"])
+        return {"revision": card["revision"], **validation, **readiness(card, validation)}
+
     def view(card):
         status = card["ocr_status"]
         active_mode = "openrouter" if ocr_sends_external else "local"
@@ -294,7 +306,7 @@ def create_app(*, storage_dir: str | Path, catalog_path: str | Path | None,
         validation = validate_current(card["draft"])
         return {**card, "ocr_status": status, "ocr_enabled": ocr is not None,
                 "ocr_mode": active_mode if ocr else None, "validation": validation,
-                "catalog_configured": catalog is not None, "review_status": review_status(card, validation)}
+                "catalog_configured": catalog is not None, **readiness(card, validation)}
 
     def require_revision(card, revision):
         if type(revision) is not int or revision != card["revision"]:
@@ -345,16 +357,30 @@ def create_app(*, storage_dir: str | Path, catalog_path: str | Path | None,
                 raise HTTPException(503, "Catalog unavailable. Restore it or clear the catalog selection.")
             raise HTTPException(422, f"Line {index + 1}: catalog code is unknown or conflicting")
 
+    def has_exchange_matches(validation):
+        return bool(validation["items"]) and all(item["material_status"] == "confirmed" and item["material_id"]
+                                                 for item in validation["items"])
+
     def export(card, revision, fmt):
         require_revision(card, revision)
-        if fmt not in ("json", "csv"):
-            raise HTTPException(422, "Export format must be json or csv")
+        if fmt not in EXPORT_FORMATS:
+            raise HTTPException(422, "Export format must be json, csv or exchange1c")
         if card["approved_revision"] != card["revision"]:
             raise HTTPException(409, "Approve this saved revision before exporting")
         validation = validate_current(card["draft"])
         if review_status(card, validation) != "approved":
             raise HTTPException(409, "Saved approval cannot be used. Check the draft and catalog selections before exporting.")
+        if fmt == "exchange1c" and not has_exchange_matches(validation):
+            raise HTTPException(422, "Select a valid catalog code for every line before downloading the 1C processing package.")
         draft = draftlib.confirm_draft(card["draft"], confirmed=True)
+        if fmt == "exchange1c":
+            doc_id = card["id"]
+            try:
+                content = export_exchange(draft, document_id=doc_id, revision=revision)
+            except ValueError:
+                raise HTTPException(422, "This invoice does not meet the 1C processing package requirements.") from None
+            return {"filename": f"invoice-{doc_id}-r{revision}-exchange1c.json", "format": fmt,
+                    "media_type": "application/json", "description": EXCHANGE_1C, "content": content}
         mime = "application/json" if fmt == "json" else "text/csv"
         return {"filename": f"invoice-{card['id']}-generic.{fmt}", "format": fmt, "media_type": mime,
                 "description": GENERIC, "content": (draftlib.export_json(draft) if fmt == "json"
@@ -476,14 +502,15 @@ def create_app(*, storage_dir: str | Path, catalog_path: str | Path | None,
     @app.get("/api/invoices/{doc_id}/validate")
     def validate(doc_id: str):
         card = read(directory(doc_id))
-        return {"revision": card["revision"], **validate_current(card["draft"])}
+        return current_validation(card)
 
     @app.get("/api/invoices/{doc_id}/export")
     def download(doc_id: str, revision: int, format: str):
         file = export(read(directory(doc_id)), revision, format)
         return Response(file["content"], media_type=file["media_type"],
                         headers={"Content-Disposition": f'attachment; filename="{file["filename"]}"',
-                                 "X-Invoice-Export-Type": "generic-not-1c"})
+                                 "X-Invoice-Export-Type": ("exchange1c-requires-setup" if format == "exchange1c"
+                                                           else "generic-not-1c")})
 
     @app.get("/api/catalog")
     def search_catalog(query: str):
@@ -532,7 +559,7 @@ def create_app(*, storage_dir: str | Path, catalog_path: str | Path | None,
                                           or not re.fullmatch(DOC_ID, args["document_id"])):
             return error(-32602, "Invalid document_id")
         if name == "draft_export" and (type(args["revision"]) is not int or args["revision"] < 1
-                                        or args["format"] not in ("json", "csv")):
+                                        or args["format"] not in EXPORT_FORMATS):
             return error(-32602, "Invalid revision or export format")
         try:
             if name == "catalog_lookup":
@@ -542,7 +569,7 @@ def create_app(*, storage_dir: str | Path, catalog_path: str | Path | None,
                 if name == "draft_read":
                     result = view(card)
                 elif name == "draft_validate":
-                    result = {"revision": card["revision"], **validate_current(card["draft"])}
+                    result = current_validation(card)
                 else:
                     result = export(card, args["revision"], args["format"])
             return reply("result", {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]})

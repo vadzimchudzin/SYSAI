@@ -2,8 +2,9 @@
 
 This is a separate FastAPI application. It is not mounted on SYSAI’s main app.
 It stores originals and review cards in a private directory, reads an optional
-catalog workbook, and produces generic CSV/JSON. It does not update the catalog
-or send anything to 1C. The exports are **not 1C import files**.
+catalog workbook, and produces generic CSV/JSON and a separate versioned JSON
+package for configured 1C external processing. It does not update the catalog
+or connect to 1C. None of these downloads is a ready-to-import 1C file.
 
 ## Run on this machine
 
@@ -68,13 +69,34 @@ an explicit selection. Omit both (or send null values) for unmatched lines;
 `validation.items` entries and `validation.issues` to distinguish currently
 valid selections from raw saved values that need correction.
 
+## Package for 1C external processing (setup required)
+
+After verifying and explicitly approving a saved revision, choose **Скачать пакет
+для обработки 1С (.json)**. The `exchange1c` download is separate from generic
+JSON/CSV. Its exchange ID identifies the document and the approved revision and
+is unchanged when the same revision is downloaded again. Editing the draft
+requires a new approval and creates a different exchange ID. When a catalog
+selection no longer validates, the package cannot be downloaded until every
+line has a valid selected catalog code and the corrected draft is approved.
+An approved draft with unmatched lines can still use generic JSON/CSV.
+
+The package is input for a separately built and configured external 1C
+processing module. It is not an `.epf`, not a native 1C import, and does not
+create, update, or post documents. For the integration sources and hand-off
+instructions, see [`integrations/1c`](../integrations/1c). Build the external
+processor and map and verify fields and reference data for the intended 1C
+configuration in a test database before any operational use. A selected catalog
+code is not a confirmation of item type or a guarantee of a match in that 1C
+configuration.
+
 ## MCP and tests
 
 The stateless `/mcp` endpoint accepts JSON-RPC POSTs (`initialize`, `tools/list`,
 `tools/call`). The tools are `catalog_lookup(query)`, `draft_read(document_id)`,
 `draft_validate(document_id)`, and `draft_export(document_id, revision, format)`.
-Export supports `json` or `csv` and returns UTF-8 contents of an already approved
-revision. Upload, recognition, correcting and approving are workspace actions.
+Export supports `json`, `csv`, or `exchange1c` and returns UTF-8 contents of an
+already approved revision. The HTTP download uses the same format values in
+`GET /api/invoices/{document_id}/export?revision=…&format=…`. Upload, recognition, correcting and approving are workspace actions.
 
 ```bash
 python -m pytest -q tests/test_invoice_service.py

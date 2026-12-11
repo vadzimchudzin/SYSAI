@@ -92,8 +92,8 @@ function createClient(env = {}, fetcher = globalThis.fetch) {
       return request(`${docPath(id)}/approve`, 'POST', {revision: revision(rev), confirmed});
     },
     export: (id, rev, format) => {
-      if (!['json','csv'].includes(format)) throw new Error('Неизвестный формат экспорта.');
-      return request(`${docPath(id)}/export?revision=${revision(rev)}&format=${format}`, 'GET', undefined, undefined, [format === 'json' ? 'application/json' : 'text/csv']);
+      if (!['json','csv','exchange1c'].includes(format)) throw new Error('Неизвестный формат экспорта.');
+      return request(`${docPath(id)}/export?revision=${revision(rev)}&format=${format}`, 'GET', undefined, undefined, [format === 'csv' ? 'text/csv' : 'application/json']);
     },
   };
 }

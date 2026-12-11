@@ -1,0 +1,59 @@
+{
+  "format": "sysai.invoice.exchange",
+  "version": 1,
+  "source_document_id": "0000000000000000000000000000002a",
+  "revision": 1,
+  "exchange_id": "295fe0e478db705817f1db91a7f95ad9e7b705a5117e0f8376fbe07ee5364539",
+  "document_intent": "unposted",
+  "target_validation": {
+    "compatible_with_1c": false,
+    "requires_configuration_mapping": true,
+    "requires_material_type_verification": true
+  },
+  "target_duplicate_policy": {
+    "document_identity": "source_document_id",
+    "retry_identity": "exchange_id",
+    "same_revision": "no_duplicate_create",
+    "newer_revision": "manual_review_no_create",
+    "older_revision": "reject"
+  },
+  "draft": {
+    "schema_version": 1,
+    "number": "TEST-0007",
+    "date": "2024-02-29",
+    "supplier": "Учебный поставщик (вымышленный)",
+    "supplier_tax_id": null,
+    "currency": "BYN",
+    "subtotal": "100.00",
+    "vat": "20.00",
+    "total": "120.00",
+    "items": [
+      {
+        "name": "Уголок учебный",
+        "country": null,
+        "code": "00019",
+        "unit": "шт.",
+        "quantity": "2.000",
+        "unit_price": "50.00",
+        "subtotal": "100.00",
+        "vat_rate": "20",
+        "vat": "20.00",
+        "total": "120.00",
+        "material_id": "000077",
+        "material_status": "confirmed"
+      }
+    ],
+    "issues": [
+      {
+        "path": "supplier_tax_id",
+        "code": "missing",
+        "severity": "warning"
+      },
+      {
+        "path": "items[0].country",
+        "code": "missing",
+        "severity": "warning"
+      }
+    ]
+  }
+}

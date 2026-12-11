@@ -132,3 +132,43 @@ test('saved desktop selection requires matching raw and current validated confir
   assert.equal(validatedMaterial(row,{...row,material_status:'needs_confirmation'}),'');
   assert.equal(validatedMaterial({...row, material_status:undefined},row),'');
 });
+
+test('1C processing package is an allowlisted JSON download scoped to a saved revision', async () => {
+  const calls = [];
+  const bundle = {format:'sysai.invoice.exchange'};
+  const client = createClient(env, async (url, options) => {
+    calls.push({url:new URL(url),method:options.method});
+    return json(bundle);
+  });
+  const file = await client.export(id, 7, 'exchange1c');
+  assert.equal(file.mime, 'application/json');
+  assert.deepEqual(JSON.parse(Buffer.from(file.base64,'base64').toString('utf8')),bundle);
+  assert.equal(calls[0].method,'GET');
+  assert.equal(calls[0].url.pathname,`/api/invoices/${id}/export`);
+  assert.equal(calls[0].url.search,'?revision=7&format=exchange1c');
+  assert.throws(() => client.export(id,0,'exchange1c'));
+  assert.throws(() => client.export(id,7,'1c'));
+  const stale = createClient(env, async () => json({detail:'Not approved'},409));
+  await assert.rejects(stale.export(id,6,'exchange1c'), /Карточка изменилась/);
+  const wrong = createClient(env, async () => new Response('fixture',{headers:{'Content-Type':'text/csv'}}));
+  await assert.rejects(wrong.export(id,7,'exchange1c'), /Неожиданный формат/);
+});
+
+test('checking saved metadata disables stale approval and 1C readiness without replacing draft', async () => {
+  const {checkedSavedCard, approved} = await model;
+  const card = {id, revision:2, approved_revision:2, review_status:'approved', exchange1c_ready:true, draft:{items:[{name:'fixture'}]}, validation:{issues:[]}};
+  const blocked = checkedSavedCard(card, {...card, draft:{items:[]}, validation:{issues:[{severity:'error'}]}});
+  assert.equal(blocked.draft,card.draft);
+  assert.equal(approved(blocked),false);
+  assert.equal(blocked.exchange1c_ready,false);
+  for (const response of [null, {...card,revision:3}]) {
+    const unknown = checkedSavedCard(card,response);
+    assert.equal(approved(unknown),false);
+    assert.equal(unknown.exchange1c_ready,false);
+    assert.equal(unknown.validation,null);
+  }
+  const genericOnly = checkedSavedCard(card,{...card,exchange1c_ready:false});
+  assert.equal(approved(genericOnly),true);
+  assert.equal(genericOnly.exchange1c_ready,false);
+  assert.equal(checkedSavedCard(card,card).exchange1c_ready,true);
+});

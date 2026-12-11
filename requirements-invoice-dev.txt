@@ -1,0 +1,4 @@
+# Standalone invoice workspace tests, including the 1C exchange JSON schema.
+-r requirements-invoice.txt
+pytest==8.3.5
+jsonschema==4.26.0

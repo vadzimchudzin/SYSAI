@@ -450,6 +450,9 @@ def test_live_catalog_invalidates_use_of_saved_match_approval(tmp_path, photo, c
     assert c.post(route + '/approve', json={'revision': 2, 'confirmed': True}).json()['review_status'] == 'approved'
     assert c.get(route + '/export?revision=2&format=json').json()['items'][0]['material_id'] == 'MATCH'
 
+    ready = c.get(route + '/validate').json()
+    assert (ready['revision'], ready['review_status'], ready['exchange1c_ready']) == (2, 'approved', True)
+
     if catalog_change == 'removed_code':
         _write_match_catalog(catalog, [('DIFFERENT', 'Фитинг', 'шт')])
     elif catalog_change == 'conflicting_code':
@@ -459,10 +462,15 @@ def test_live_catalog_invalidates_use_of_saved_match_approval(tmp_path, photo, c
 
     card = c.get(route).json()
     assert card['review_status'] == 'needs_review' and card['revision'] == 2
+    assert card['exchange1c_ready'] is False
+    assert c.get(route + '/export?revision=2&format=exchange1c').status_code == 409
+    blocked_package = call(c, 'draft_export', {'document_id': original['id'], 'revision': 2, 'format': 'exchange1c'})
+    assert blocked_package['result']['isError'] is True
     assert card['draft']['items'][0]['material_id'] == 'MATCH'  # retained only for correction
     assert card['validation']['items'][0]['material_id'] is None
     expected = 'catalog_unavailable' if catalog_change == 'missing_catalog' else 'catalog_code_unknown_or_conflicting'
     check = c.get(route + '/validate').json()
+    assert (check['revision'], check['review_status'], check['exchange1c_ready']) == (2, 'needs_review', False)
     assert any(i['code'] == expected and i['severity'] == 'error' for i in check['issues'])
     assert c.get('/api/invoices').json()['invoices'][0]['review_status'] == 'needs_review'
     assert c.post(route + '/approve', json={'revision': 2, 'confirmed': True}).status_code == 422
@@ -498,3 +506,75 @@ def test_legacy_saved_approval_cannot_export_unverified_code(tmp_path, photo, st
     assert card['validation']['items'][0]['material_id'] is None
     assert c.post(route + '/approve', json={'revision': 1, 'confirmed': True}).status_code == 422
     assert c.get(route + '/export?revision=1&format=json').status_code == 409
+
+
+def test_exchange_download_identity_matches_mcp_and_requires_current_approval(tmp_path, photo):
+    catalog = tmp_path / 'catalog.xlsx'
+    _write_match_catalog(catalog, [('MATCH', 'Фитинг', 'шт')])
+    c = client(tmp_path, catalog_path=catalog)
+    route, original = upload(c, photo)
+    download = route + '/export'
+    doc_id = original['id']
+    assert original['exchange1c_ready'] is False
+    matched = _catalog_invoice(material_id='MATCH', material_status='confirmed')
+    saved = c.put(route, json={'revision': 1, 'draft': matched}).json()
+    assert saved['revision'] == 2 and saved['exchange1c_ready'] is False
+    params = {'revision': 2, 'format': 'exchange1c'}
+    assert c.get(download, params=params).status_code == 409
+    request_args = {'document_id': doc_id, **params}
+    assert call(c, 'draft_export', request_args)['result']['isError'] is True
+    assert c.post(route + '/approve', json={'revision': 2, 'confirmed': True}).json()['exchange1c_ready'] is True
+    assert TestClient(c.app).get(download, params=params).status_code == 401
+
+    response = c.get(download, params=params)
+    assert response.status_code == 200 and response.headers['content-type'] == 'application/json'
+    assert response.headers['x-invoice-export-type'] == 'exchange1c-requires-setup'
+    filename = f'invoice-{doc_id}-r2-exchange1c.json'
+    assert response.headers['content-disposition'] == f'attachment; filename="{filename}"'
+    assert response.headers['cache-control'] == 'no-store'
+    package = response.json()
+    assert (package['format'], package['version']) == ('sysai.invoice.exchange', 1)
+    assert package['source_document_id'] == doc_id and package['revision'] == 2
+    assert package['document_intent'] == 'unposted'
+    assert package['target_validation']['compatible_with_1c'] is False
+    assert package['target_validation']['requires_configuration_mapping'] is True
+    assert package['draft']['items'][0]['material_id'] == 'MATCH'
+    assert len(package['exchange_id']) == 64
+
+    c = client(tmp_path, catalog_path=catalog)
+    assert c.get(download, params=params).content == response.content
+    tools = c.post('/mcp', json={'jsonrpc': '2.0', 'id': 3, 'method': 'tools/list'}).json()['result']['tools']
+    export_tool = next(tool for tool in tools if tool['name'] == 'draft_export')
+    assert export_tool['inputSchema']['properties']['format']['enum'] == ['json', 'csv', 'exchange1c']
+    mcp_file = text_result(call(c, 'draft_export', request_args))
+    assert mcp_file['filename'] == filename and mcp_file['content'].encode('utf-8') == response.content
+    assert 'requires configuration' in mcp_file['description']
+    assert c.put(route, json={'revision': 2, 'draft': {**matched, 'number': 'CAT-2'}}).json()['exchange1c_ready'] is False
+    assert c.get(download, params=params).status_code == 409
+    next_params = {**params, 'revision': 3}
+    assert c.get(download, params=next_params).status_code == 409
+    assert c.post(route + '/approve', json={'revision': 3, 'confirmed': True}).json()['exchange1c_ready'] is True
+    next_package = c.get(download, params=next_params).json()
+    assert next_package['source_document_id'] == doc_id and next_package['revision'] == 3
+    assert next_package['exchange_id'] != package['exchange_id']
+
+
+def test_one_unmatched_line_blocks_exchange_but_not_generic_exports(tmp_path, photo):
+    catalog = tmp_path / 'catalog.xlsx'
+    _write_match_catalog(catalog, [('MATCH', 'Фитинг', 'шт')])
+    c = client(tmp_path, catalog_path=catalog)
+    route, original = upload(c, photo)
+    draft = _catalog_invoice(material_id='MATCH', material_status='confirmed')
+    draft['total'] = '20'
+    draft['items'] += _catalog_invoice(material_status='needs_confirmation')['items']
+    assert c.put(route, json={'revision': 1, 'draft': draft}).status_code == 200
+    card = c.post(route + '/approve', json={'revision': 2, 'confirmed': True}).json()
+    assert card['review_status'] == 'approved' and card['exchange1c_ready'] is False
+    for extension in ('json', 'csv'):
+        generic = c.get(route + f'/export?revision=2&format={extension}')
+        assert generic.status_code == 200 and generic.headers['x-invoice-export-type'] == 'generic-not-1c'
+    params = {'revision': 2, 'format': 'exchange1c'}
+    exchange = c.get(route + '/export', params=params)
+    assert exchange.status_code == 422 and 'every line' in exchange.json()['detail']
+    rpc = call(c, 'draft_export', {'document_id': original['id'], **params})['result']
+    assert rpc['isError'] is True and 'every line' in rpc['content'][0]['text']

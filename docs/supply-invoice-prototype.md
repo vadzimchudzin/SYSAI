@@ -20,7 +20,7 @@ and does not change existing organization, PLC or Siyai data.
 
 It provides private JPEG/PNG originals, revision-bound draft editing, catalog
 lookup (up to four candidates), arithmetic checks, explicit approval, and
-generic JSON/CSV downloads. Changes revoke approval. Saved catalog selections
+generic JSON/CSV downloads and a versioned JSON handoff for a separately configured 1C processor. Changes revoke approval. Saved catalog selections
 require an explicit confirmed status and an unambiguous existing catalog code.
 Confirming a catalog match does not establish the separate Material type flag.
 
@@ -46,7 +46,7 @@ shows an explicit disconnected state.
 ## Boundaries
 
 - JSON/CSV are generic exports, **not verified 1C import files**.
-- No live 1C connection, posting, or production deployment is included.
+- No live 1C connection, posting, or production deployment is included. The 1C processing source is a fail-closed scaffold, not a compiled `.epf`.
 - JPEG/PNG only. PDF and HEIC ingestion are not implemented in the service.
 - Export history is current-window only and labeled accordingly.
 - Catalog and invoice originals are external private files, not included here.
@@ -56,15 +56,18 @@ shows an explicit disconnected state.
 
 ## Verification
 
+For the schema checks, install `pip install -r requirements-invoice-dev.txt`.
+
 Root independently ran:
 
 ```sh
 python -m pytest -q tests/test_invoice_catalog.py tests/test_invoice_draft.py \
   tests/test_invoice_ocr.py tests/test_invoice_vision.py \
-  tests/test_invoice_service.py tests/test_doc_intake.py
-# 90 passed
+  tests/test_invoice_service.py tests/test_invoice_exchange.py \
+  tests/test_invoice_exchange_audit.py tests/test_doc_intake.py
+# 117 passed
 node --test agents/desktop/test/*.test.js
-# 190 passed, 7 skipped
+# 192 passed, 7 skipped
 ```
 
 Native Electron exercised synthetic upload, mocked recognition, editing,
@@ -82,3 +85,19 @@ These screenshots show test documents, not production data or live 1C.
 ![Original alongside the editable document card](images/supply/document-card.png)
 
 ![Supply processing canvas](images/supply/workflow-canvas.png)
+
+## External 1C processing handoff
+
+After approval and confirmed, valid catalog selections on every line, download
+**«Для обработки 1С»**. This is `sysai.invoice.exchange` v1 JSON, not a compiled
+processing file or a native import format. Same-revision retries share an
+exchange ID; the source document identity stays stable across revisions.
+
+[1C source and build instructions](../integrations/1c/README.md) include managed
+form/object BSL modules, a schema and a synthetic example. They need a 1C
+specialist to map the actual configuration, implement persistent duplicate
+protection and Material-type checks, compile an `.epf`, and test it on a copy of
+the target base. Creation is deliberately blocked until that work is complete.
+No guessed configuration names, automatic writes on opening, posting, or direct
+base-file edits are included. Changed revisions require manual review, not a
+second document.
