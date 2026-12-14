@@ -411,13 +411,31 @@ def create_app(*, storage_dir: str | Path, catalog_path: str | Path | None,
 
 def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False, ocr=None,
                       ocr_sends_external=False, hosted_guard=None, ocr_pages=None, ocr_unavailable_reason=None,
-                      classify_batch=None, recheck_pages=None):
-    root = Path(storage_dir).resolve()
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if root.stat().st_mode & 0o077 or root.stat().st_uid != os.getuid():
-        raise ValueError("Invoice storage must be owned by this process and private (mode 0700)")
-    catalog = Path(catalog_path).resolve() if catalog_path is not None else None
-    read_catalog, read_catalog_codes = _catalog_reader(catalog)
+                      classify_batch=None, recheck_pages=None, storage=None):
+    if storage is None:
+        root = Path(storage_dir).resolve()
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if root.stat().st_mode & 0o077 or root.stat().st_uid != os.getuid():
+            raise ValueError("Invoice storage must be owned by this process and private (mode 0700)")
+        catalog = Path(catalog_path).resolve() if catalog_path is not None else None
+    else:
+        root, catalog = storage.root, storage.catalog
+    read_catalog, read_catalog_codes = _catalog_reader(catalog, source=storage.catalog_source if storage else None)
+
+    def exists(path):
+        return storage.exists(path) if storage else path.is_file()
+
+    def read_file(path):
+        return storage.read(path) if storage else path.read_bytes()
+
+    def write_file(path, data, *, claims=(), operation="write"):
+        if storage:
+            storage.write(path, data, claims=claims, operation=operation)
+        else:
+            _write(path, data)
+
+    def encode(record):
+        return json.dumps(record, ensure_ascii=False, allow_nan=False).encode("utf-8")
     app = FastAPI(title="Invoice Workspace", docs_url=None, redoc_url=None, openapi_url=None)
     page = (Path(__file__).parent / "templates" / "invoice_workspace.html").read_text(encoding="utf-8") if hosted_guard is None else None
 
@@ -441,18 +459,22 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         if not isinstance(doc_id, str) or not re.fullmatch(DOC_ID, doc_id):
             raise HTTPException(404, "Invoice not found")
         path = root / doc_id
-        if not (path / "card.json").is_file():
+        if not exists(path / "card.json"):
             raise HTTPException(404, "Invoice not found")
         return path
 
     def read(folder):
-        return json.loads((folder / "card.json").read_bytes())
+        return json.loads(read_file(folder / "card.json"))
 
-    def write(folder, card):
-        _write(folder / "card.json", json.dumps(card, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+    def write(folder, card, *claims):
+        write_file(folder / "card.json", encode(card), claims=claims, operation="write_card")
 
     @contextmanager
     def locked(folder, *, nonblocking=False):
+        if storage:
+            with storage.locked(folder, nonblocking=nonblocking) as owner:
+                yield owner
+            return
         fd = os.open(folder / ".lock", os.O_CREAT | os.O_RDWR, 0o600)
         with os.fdopen(fd, "rb") as lock:
             try:
@@ -499,7 +521,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
             query.encode("utf-8")
         except UnicodeError:
             raise HTTPException(422, "Invalid catalog query") from None
-        if catalog is None or not catalog.is_file():
+        if catalog is None or not exists(catalog):
             raise HTTPException(503, "Catalog unavailable. Configure the local catalog file.")
         return read_catalog(query)
 
@@ -576,6 +598,8 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
     else:
         @app.get("/api/status")
         def hosted_status():
+            if storage:
+                storage.exists(catalog)  # A DB outage is not an empty catalog or workspace.
             try:
                 catalog_loaded = bool(read_catalog_codes())
             except HTTPException:
@@ -584,7 +608,10 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                     "ocr_mode": "openrouter" if ocr else None,
                     **({"ocr_unavailable_reason": ocr_unavailable_reason} if ocr_unavailable_reason else {})}
 
-    def invoice_folders():
+    def invoice_folders(after="", limit=None):
+        if storage:
+            yield from storage.folders(after=after, limit=limit)
+            return
         for folder in sorted(root.iterdir()):
             if re.fullmatch(DOC_ID, folder.name) and (folder / "card.json").is_file():
                 yield folder
@@ -600,7 +627,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
 
     def list_mcp_drafts(after):
         result = []
-        for folder in invoice_folders():
+        for folder in invoice_folders(after, MCP_DRAFT_PAGE + 1):
             if folder.name <= after:
                 continue
             if len(result) == MCP_DRAFT_PAGE:
@@ -621,6 +648,11 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         doc_id = secrets.token_hex(16)
         folder = root / doc_id
         card = blank_card(doc_id, [mime for _, mime in pages])
+        if storage:
+            originals = ((folder / _original_name(i), data) for i, (data, _) in enumerate(pages, 1))
+            if not storage.publish(folder / "card.json", encode(card), originals, operation="publish_card"):
+                raise HTTPException(503, "Invoice storage unavailable")
+            return view(card)
         try:
             folder.mkdir(mode=0o700)
         except OSError:
@@ -658,6 +690,8 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
     batch_root = root / "batches"
 
     def batch_storage(*, create=False):
+        if storage:
+            return True
         try:
             if create:
                 batch_root.mkdir(mode=0o700, exist_ok=True)
@@ -680,7 +714,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         if not re.fullmatch(DOC_ID, batch_id) or not batch_storage():
             raise HTTPException(404, "Invoice batch not found")
         folder = batch_root / batch_id
-        if not (folder / "batch.json").is_file():
+        if not exists(folder / "batch.json"):
             raise HTTPException(404, "Invoice batch not found")
         return folder
 
@@ -690,7 +724,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
 
     def batch_read(folder):
         try:
-            batch = json.loads((folder / "batch.json").read_bytes())
+            batch = json.loads(read_file(folder / "batch.json"))
         except (ValueError, OSError, RecursionError):
             raise BatchManifestUnavailable() from None
         if (not isinstance(batch, dict) or batch.get("batch_id") != folder.name
@@ -701,8 +735,8 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
             raise BatchManifestUnavailable()
         return batch
 
-    def batch_write(folder, batch):
-        _write(folder / "batch.json", json.dumps(batch, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+    def batch_write(folder, batch, *claims):
+        write_file(folder / "batch.json", encode(batch), claims=claims, operation="write_batch")
 
     def batch_view(batch):
         return {k: v for k, v in batch.items() if k != "upload_digest"}
@@ -712,7 +746,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         if batch["status"] != "running":
             return batch_view(batch)
         try:
-            with locked(folder, nonblocking=True):
+            with locked(folder, nonblocking=True) as owner:
                 batch = batch_read(folder)
                 if batch["status"] == "running":
                     batch["status"] = "partial" if any(g["status"] == "completed" for g in batch["groups"]) else "failed"
@@ -720,7 +754,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                     for group in batch["groups"]:
                         if group["status"] == "running":
                             group.update(status="failed", error="interrupted")
-                    batch_write(folder, batch)
+                    batch_write(folder, batch, owner)
         except HTTPException as exc:
             if exc.status_code != 409:
                 raise
@@ -738,7 +772,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                 raise HTTPException(409, "This upload key already belongs to another batch")
             return read_batch_state(folder)
 
-        if batch_storage() and folder.exists():
+        if batch_storage() and (exists(folder / "batch.json") if storage else folder.exists()):
             return existing()
         for photo, mime in originals:
             _check_photo(photo, mime)
@@ -746,6 +780,11 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         batch = {"batch_id": batch_id, "status": "uploaded", "error": None, "upload_digest": digest,
                  "pages": [{"page_index": i, "mime": mime, "size": len(photo)} for i, (photo, mime) in enumerate(originals)],
                  "groups": [], "duplicates": [], "uncertain": [], "requires_review": False}
+        if storage:
+            blob_files = ((folder / _original_name(i), photo) for i, (photo, _) in enumerate(originals, 1))
+            if not storage.publish(folder / "batch.json", encode(batch), blob_files, operation="publish_batch"):
+                return existing()
+            return batch_view(batch)
         stage = None
         try:
             stage = Path(tempfile.mkdtemp(prefix=".upload-", dir=batch_root))
@@ -784,8 +823,9 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
             raise HTTPException(422, "Invalid batch cursor")
         if not batch_storage():
             return {"batches": [], "next_after_batch_id": None}
-        dirs = sorted(p for p in batch_root.iterdir() if re.fullmatch(DOC_ID, p.name)
-                      and p.name > after_batch_id and (p / "batch.json").is_file())
+        dirs = (storage.folders(batches=True, after=after_batch_id) if storage else
+                sorted(p for p in batch_root.iterdir() if re.fullmatch(DOC_ID, p.name)
+                       and p.name > after_batch_id and (p / "batch.json").is_file()))
         batches = []
         for folder in dirs:
             try:
@@ -808,7 +848,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         pages = batch_read(folder)["pages"]
         if not 0 <= page_index < len(pages):
             raise HTTPException(404, "Invoice batch page not found")
-        return Response((folder / _original_name(page_index + 1)).read_bytes(), media_type=pages[page_index]["mime"])
+        return Response(read_file(folder / _original_name(page_index + 1)), media_type=pages[page_index]["mime"])
 
     def validate_batch_group(indices, pages):
         if (type(indices) is not list or not indices
@@ -876,7 +916,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         if type(body) is not dict or set(body) != {"groups"} or type(body["groups"]) is not list or not body["groups"]:
             raise HTTPException(422, "Provide nonempty confirmed group page lists")
         folder = batch_directory(batch_id)
-        with locked(folder, nonblocking=True):
+        with locked(folder, nonblocking=True) as owner:
             batch = batch_read(folder)
             if (batch["status"] == "uploaded" and batch["groups"]
                     and body["groups"] == [g["page_indices"] for g in batch["groups"]]
@@ -905,20 +945,27 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
             proposed = {tuple(g["page_indices"]): g.get("identity") for g in batch["groups"]}
             batch.update(status="uploaded", groups=[pending_group(g, identity=proposed.get(tuple(g))) for g in groups],
                          duplicates=duplicates, requires_review=False, uncertain=[], error=None)
-            batch_write(folder, batch)
+            batch_write(folder, batch, owner)
             return batch_view(batch)
 
     @app.post("/api/invoices/batches/{batch_id}/confirm")
     async def confirm_batch(batch_id: str, request: Request):
         return await run_in_threadpool(confirm_batch_groups, batch_id, await _json(request))
 
-    def materialize_batch_invoice(folder, batch, group):
+    def materialize_batch_invoice(folder, batch, group, owner):
         doc_id = group["invoice_id"]
         invoice = root / doc_id
+        indices = group["page_indices"]
+        card = blank_card(doc_id, [batch["pages"][index]["mime"] for index in indices])
+        if storage:
+            links = ((invoice / _original_name(number), folder / _original_name(index + 1))
+                     for number, index in enumerate(indices, 1))
+            storage.publish(invoice / "card.json", encode(card), (), links=links, claims=(owner,),
+                            operation="materialize_card")
+            return
         if (invoice / "card.json").is_file():
             return
         invoice.mkdir(mode=0o700, exist_ok=True)
-        indices = group["page_indices"]
         for number, index in enumerate(indices, 1):
             source = folder / _original_name(index + 1)
             target = invoice / _original_name(number)
@@ -929,7 +976,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
             except FileExistsError:
                 if not os.path.samefile(source, target):
                     raise
-        write(invoice, blank_card(doc_id, [batch["pages"][index]["mime"] for index in indices]))
+        write(invoice, card)
         _fsync_directory(root)
 
     def batch_failure(exc, fallback):
@@ -938,39 +985,41 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                     503: "recognition_unavailable"}.get(exc.status_code, fallback)
         return fallback
 
-    def process_batch(folder, batch, claim, classifier, runner, group_runner, rechecker):
+    def process_batch(folder, batch, claim, owner, classifier, runner, group_runner, rechecker):
         try:
             if not batch["groups"]:
                 try:
-                    originals = [((folder / _original_name(i + 1)).read_bytes(), page["mime"])
+                    originals = [(read_file(folder / _original_name(i + 1)), page["mime"])
                                  for i, page in enumerate(batch["pages"])]
+                    if storage:
+                        storage.ensure(owner)
                     result = classifier(originals)
                     batch.update(checked_classification(result, batch["pages"]))
                     del originals
                 except Exception as exc:
                     batch.update(status="failed", error=batch_failure(exc, "classification_failed"))
-                    batch_write(folder, batch)
+                    batch_write(folder, batch, owner)
                     return
                 if batch["requires_review"]:
                     batch.update(status="needs_confirmation")
-                    batch_write(folder, batch)
+                    batch_write(folder, batch, owner)
                     return
-                batch_write(folder, batch)
+                batch_write(folder, batch, owner)
             for group in batch["groups"]:
                 if group["status"] == "completed":
                     continue
                 group.update(status="running", error=None, invoice_id=group["invoice_id"] or secrets.token_hex(16))
                 # Persist the identity before writing the card. A crash before
                 # the result checkpoint retries the same card, not a new one.
-                batch_write(folder, batch)
+                batch_write(folder, batch, owner)
                 try:
-                    materialize_batch_invoice(folder, batch, group)
-                    card = recognize_card(group["invoice_id"], False, runner, group_runner, require_draft=True, rechecker=rechecker)
+                    materialize_batch_invoice(folder, batch, group, owner)
+                    card = recognize_card(group["invoice_id"], False, runner, group_runner, require_draft=True, rechecker=rechecker, parent_claim=owner)
                     success = card["ocr_status"] == "draft_ready"
                     group.update(status="completed" if success else "failed", error=None if success else "extraction_failed")
                 except Exception as exc:
                     group.update(status="failed", error=batch_failure(exc, "extraction_failed"))
-                batch_write(folder, batch)
+                batch_write(folder, batch, owner)
                 if group["error"] in {"authorization_changed", "budget_exceeded", "recognition_unavailable"}:
                     # Avoid spending further work when access, budget or the
                     # configured gateway must first be restored.
@@ -978,7 +1027,12 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
             completed = sum(g["status"] == "completed" for g in batch["groups"])
             batch.update(status=("completed" if completed == len(batch["groups"]) else "partial" if completed else "failed"),
                          error=next((g["error"] for g in batch["groups"] if g["error"]), None))
-            batch_write(folder, batch)
+            batch_write(folder, batch, owner)
+        except HTTPException:
+            if not storage:
+                raise
+            # An expired or unavailable database claim must not checkpoint
+            # stale results. A later reader/retry recovers persisted state.
         finally:
             claim.__exit__(None, None, None)
             _BATCH_WORKERS.release()
@@ -1010,7 +1064,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         handed_off = acquired_slot = entered = False
         try:
             try:
-                claim.__enter__()
+                owner = claim.__enter__()
                 entered = True
             except HTTPException as exc:
                 batch = batch_read(folder)
@@ -1029,11 +1083,11 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                 raise HTTPException(503, "Batch recognition is busy. Please try again later")
             acquired_slot = True
             batch.update(status="running", error=None)
-            batch_write(folder, batch)
+            batch_write(folder, batch, owner)
             response = JSONResponse(batch_view(batch), status_code=202)
             # Admit work independently of response consumption. A disconnected
             # desktop cannot leave a claim stranded or a job unfired.
-            _BATCH_EXECUTOR.submit(process_batch, folder, batch, claim, classifier, runner, group_runner, rechecker)
+            _BATCH_EXECUTOR.submit(process_batch, folder, batch, claim, owner, classifier, runner, group_runner, rechecker)
             handed_off = True
             return response
         finally:
@@ -1057,7 +1111,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         pages = _pages(read(folder))
         if not 1 <= page <= len(pages):
             raise HTTPException(404, "Invoice page not found")
-        return Response((folder / _original_name(page)).read_bytes(), media_type=pages[page - 1]["mime"])
+        return Response(read_file(folder / _original_name(page)), media_type=pages[page - 1]["mime"])
 
     @app.post("/api/invoices/{doc_id}/recognize")
     async def recognize(doc_id: str, request: Request):
@@ -1071,9 +1125,9 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         group_runner = ocr_pages if hosted_guard is None else request.scope.get("sysai.invoice_pages_recognizer") if ocr else None
         return await run_in_threadpool(recognize_card, doc_id, body.get("preserve_draft", False), runner, group_runner)
 
-    def recognize_card(doc_id, preserve_draft, runner, group_runner, require_draft=False, rechecker=None):
+    def recognize_card(doc_id, preserve_draft, runner, group_runner, require_draft=False, rechecker=None, parent_claim=None):
         folder = directory(doc_id)
-        with locked(folder, nonblocking=True):
+        with locked(folder, nonblocking=True) as owner:
             card = read(folder)
             pages = _pages(card)
             if runner is None or (len(pages) > 1 and ocr_sends_external and group_runner is None):
@@ -1081,11 +1135,13 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
             if view(card)["ocr_status"] in (("draft_ready",) if require_draft else ("text_ready", "draft_ready", "empty")):
                 if require_draft and (card.get("ocr_recheck") or {}).get("status") == "attempting":
                     card["ocr_recheck"]["status"] = "interrupted"
-                    write(folder, card)
+                    write(folder, card, owner, parent_claim)
                 return view(card)
             card["ocr_run_mode"] = "openrouter" if ocr_sends_external else "local"
             try:
-                originals = [((folder / _original_name(page["page"])).read_bytes(), page["mime"]) for page in pages]
+                originals = [(read_file(folder / _original_name(page["page"])), page["mime"]) for page in pages]
+                if storage:
+                    storage.ensure(owner, parent_claim)
                 if len(originals) == 1:
                     data, mime = originals[0]
                     recognized = runner(data, mime, _photo_filename(mime))
@@ -1111,8 +1167,10 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                 card["ocr_original_suggestion"] = card["ocr_suggestion"]
                 card["ocr_original_validation"] = card["ocr_validation"]
                 card["ocr_recheck"] = {"status": "attempting"}
-                write(folder, card)  # Persist before any external call, including across worker restarts.
+                write(folder, card, owner, parent_claim)  # Persist before any external call, including across worker restarts.
                 try:
+                    if storage:
+                        storage.ensure(owner, parent_claim)
                     corrected = rechecker(originals, recognized)
                     changes = corrected.get("recheck", {}).get("changes")
                     if corrected is not recognized and changes and corrected.get("reviewed") is False:
@@ -1129,7 +1187,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                         card["ocr_recheck"]["status"] = "no_improvement"
                 except Exception:
                     card["ocr_recheck"]["status"] = "failed"
-            write(folder, card)
+            write(folder, card, owner, parent_claim)
             return view(card)
 
     def update(doc_id, body, approving):
@@ -1137,7 +1195,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         if not isinstance(body, dict) or set(body) != expected:
             raise HTTPException(422, f"Expected fields: {', '.join(sorted(expected))}")
         folder = directory(doc_id)
-        with locked(folder):
+        with locked(folder) as owner:
             card = read(folder)
             require_revision(card, body["revision"])
             if approving:
@@ -1150,7 +1208,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                 next_draft = _draft_fields(body["draft"])
                 check_matches_for_save(next_draft)
                 card.update(draft=next_draft, revision=card["revision"] + 1, approved_revision=None)
-            write(folder, card)
+            write(folder, card, owner)
             return view(card)
 
     @app.put("/api/invoices/{doc_id}")
@@ -1257,7 +1315,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
     return app
 
 
-def _catalog_reader(path):
+def _catalog_reader(path, *, source=None):
     lock = Lock()
     cached_key, cached, valid_codes = None, None, frozenset()
 
@@ -1266,12 +1324,17 @@ def _catalog_reader(path):
         nonlocal cached_key, cached, valid_codes
         with lock:
             try:
-                if path is None:
-                    raise FileNotFoundError
-                stat = path.stat()
-                key = stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+                if source:
+                    key, data = source(cached_key)
+                    workbook = BytesIO(data) if data is not None else None
+                else:
+                    if path is None:
+                        raise FileNotFoundError
+                    stat = path.stat()
+                    key = stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+                    workbook = path
                 if key != cached_key:
-                    cached = load_catalog(path)
+                    cached = load_catalog(workbook)
                     valid_codes = frozenset(record.code for record in cached.records
                                             if cached.code_status.get(record.code) != "conflicting_code")
                     cached_key = key

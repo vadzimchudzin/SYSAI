@@ -129,6 +129,113 @@ def test_hosted_tenant_scope_persistence_and_catalog(tmp_path, net_on, monkeypat
         assert c.get(path, headers=other).status_code == 404
 
 
+def test_hosted_invoice_database_survives_replaced_container(tmp_path, net_on, monkeypatch):
+    from app.main import app
+    first_data = tmp_path / "first-container"
+    first_data.mkdir()
+    second_data = tmp_path / "second-container"
+    second_data.mkdir()
+    monkeypatch.setattr(config, "DATA_DIR", first_data)
+    monkeypatch.setenv("SUPPLY_INVOICE_STORAGE", "database")
+    supply = _department("Supply volume", "supply")
+    _, _, auth = _agent("qa-supply-volume", supply)
+    listing = BASE + "/api/invoices"
+    photo = _photo()
+    with TestClient(app) as c:
+        card = c.post(listing, headers={**auth, "Content-Type": "image/png"}, content=photo)
+        assert card.status_code == 201, card.text
+        card_path = listing + "/" + card.json()["id"]
+        batches = listing + "/batches"
+        uploaded = c.post(batches, headers=auth, files={"pages": ("page.png", photo, "image/png")})
+        assert uploaded.status_code == 201, uploaded.text
+        batch_id = uploaded.json()["batch_id"]
+        catalog = BASE + "/api/catalog"
+        assert c.put(catalog, headers={**auth, "Content-Type": invoices.XLSX}, content=_catalog("FIT")).status_code == 200
+    monkeypatch.setattr(config, "DATA_DIR", second_data)
+    invoices._workspace.cache_clear()
+    with TestClient(app) as c:
+        assert c.get(card_path, headers=auth).raise_for_status().json()["id"] == card.json()["id"]
+        assert c.get(card_path + "/original", headers=auth).content == photo
+        assert c.get(batches, headers=auth).raise_for_status().json()["batches"][0]["batch_id"] == batch_id
+        assert c.get(batches + f"/{batch_id}/original/0", headers=auth).content == photo
+        assert c.get(catalog + "?query=FIT", headers=auth).json()["candidates"][0]["code"] == "FIT"
+    assert not (first_data / "supply-invoices").exists()
+    assert not (second_data / "supply-invoices").exists()
+
+
+def test_legacy_files_block_empty_inbox_until_startup_import(tmp_path, net_on, monkeypatch):
+    from app.main import app
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    department = _department("Supply legacy", "supply")
+    _, _, auth = _agent("qa-supply-legacy", department)
+    listing = BASE + "/api/invoices"
+    batches = listing + "/batches"
+    catalog = BASE + "/api/catalog"
+    photo = _photo()
+    # Simulate the previous release while creating real legacy files, even
+    # when the database test suite runs on PostgreSQL.
+    from app import invoice_legacy
+    with monkeypatch.context() as previous_release:
+        previous_release.setattr(invoices, "use_database", lambda _: False)
+        previous_release.setattr(invoice_legacy, "use_database", lambda _: False)
+        with TestClient(app) as c:
+            card_id = c.post(listing, headers={**auth, "Content-Type": "image/png"}, content=photo).raise_for_status().json()["id"]
+            card_path = listing + "/" + card_id
+            saved = {"revision": 1, "draft": {"number": "LEGACY-01", "items": []}}
+            assert c.put(card_path, headers=auth, json=saved).raise_for_status().json()["revision"] == 2
+            batch_id = c.post(batches, headers=auth, files={"pages": ("page.png", photo, "image/png")}).raise_for_status().json()["batch_id"]
+            assert c.put(catalog, headers={**auth, "Content-Type": invoices.XLSX}, content=_catalog("FIT")).status_code == 200
+    legacy_card, = (tmp_path / "supply-invoices").glob(f"*/{card_id}/card.json")
+    original_legacy_card = legacy_card.read_bytes()
+    monkeypatch.setenv("SUPPLY_INVOICE_STORAGE", "database")
+    with TestClient(app) as c:
+        assert c.get(listing, headers=auth).status_code == 503
+        assert c.get(card_path, headers=auth).json()["detail"].startswith("Saved invoices require a storage migration")
+    monkeypatch.setenv("SUPPLY_INVOICE_IMPORT_LEGACY", "1")
+    with TestClient(app) as c:
+        assert c.get(card_path, headers=auth).raise_for_status().json()["draft"]["number"] == "LEGACY-01"
+        assert c.get(card_path + "/original", headers=auth).content == photo
+        assert c.get(batches + f"/{batch_id}/original/0", headers=auth).content == photo
+        assert c.get(catalog + "?query=FIT", headers=auth).json()["candidates"][0]["code"] == "FIT"
+        edited = {"revision": 2, "draft": {"number": "DATABASE-02", "items": []}}
+        assert c.put(card_path, headers=auth, json=edited).raise_for_status().json()["revision"] == 3
+    monkeypatch.delenv("SUPPLY_INVOICE_IMPORT_LEGACY")
+    invoices._workspace.cache_clear()
+    with TestClient(app) as c:
+        assert c.get(card_path, headers=auth).raise_for_status().json()["draft"]["number"] == "DATABASE-02"
+    assert legacy_card.read_bytes() == original_legacy_card
+
+
+def test_incomplete_legacy_record_is_not_partially_published(tmp_path, net_on, monkeypatch):
+    from app import db
+    from app.invoice_storage import DatabaseInvoiceStorage, invoice_tenant
+    from app.main import app
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setenv("SUPPLY_INVOICE_STORAGE", "database")
+    monkeypatch.setenv("SUPPLY_INVOICE_IMPORT_LEGACY", "1")
+    department = _department("Supply incomplete legacy", "supply")
+    _, _, auth = _agent("qa-supply-incomplete-legacy", department)
+    unrelated = _department("Other supply", "supply")
+    _, _, other_auth = _agent("qa-supply-legacy-unrelated", unrelated)
+    with SessionLocal() as session:
+        tenant = invoice_tenant(department, session.get(Department, department).created_at)
+    doc_id = "7" * 32
+    source = tmp_path / "supply-invoices" / tenant
+    source.mkdir(mode=0o700, parents=True)
+    folder = source / doc_id
+    folder.mkdir(mode=0o700)
+    manifest = folder / "card.json"
+    manifest.write_text(json.dumps({"id": doc_id, "mime": "image/png"}))  # The required original file is absent.
+    listing = BASE + "/api/invoices"
+    with TestClient(app) as c:
+        assert c.get(listing, headers=auth).status_code == 503
+        assert c.get(listing, headers=other_auth).raise_for_status().json() == {"invoices": []}
+    storage = DatabaseInvoiceStorage(db.engine, tenant)
+    assert not storage.exists(storage.root / doc_id / "card.json")
+    assert not storage.exists(storage.legacy_imported)
+    assert manifest.is_file()
+
+
 def test_hosted_agent_revocation_current_workspace_transfer_and_network_switch(tmp_path, net_on, monkeypatch):
     from app.main import app
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)

@@ -155,6 +155,8 @@ def _probe_jev_later() -> None:
 
 def startup():
     init_db()
+    from .invoice_legacy import prepare_legacy_invoices
+    app.state.invoice_legacy_blocked = prepare_legacy_invoices()
     if settings_store.adopt_sound_engine():
         log.info("speaker labelling moved from the part labels to the sound engine (voice_local.py)")
     accounts.ensure_superuser()
