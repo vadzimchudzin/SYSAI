@@ -139,6 +139,17 @@ test('readiness is authenticated and returns only available catalog and OCR meta
   await assert.rejects(unavailable.readiness(), /недоступны/);
 });
 
+test('readiness forwards a bounded OCR setup reason only when recognition is disabled', async t => {
+  const {svc} = fixture(t);
+  let enabled = false;
+  const client = createClient(svc, async () => new Response(JSON.stringify({available:true,
+    catalog_loaded:false, ocr_enabled:enabled, ocr_unavailable_reason:'Agent access does not allow Vision'}),
+    {headers:{'Content-Type':'application/json'}}));
+  assert.equal((await client.readiness()).ocr_unavailable_reason, 'Agent access does not allow Vision');
+  enabled = true;
+  assert.equal((await client.readiness()).ocr_unavailable_reason, undefined);
+});
+
 test('shared desktop APIs read the linked credential without Hermes and reject a changed registration', async t => {
   const f = fixture(t);
   f.workspace('general');

@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.routing import get_route_path
 
-from .. import config, invoice_vision, settings_store
+from .. import config, invoice_vision
 from ..db import SessionLocal, User
 from ..invoice_catalog import load_catalog
 from ..invoice_service import _body, _create_workspace, _media_type
@@ -137,11 +137,13 @@ def _replace_catalog(path, data):
 
 
 @lru_cache(maxsize=8)
-def _workspace(data_dir, tenant, ocr_enabled):
+def _workspace(data_dir, tenant, ocr_unavailable_reason):
+    ocr_enabled = ocr_unavailable_reason is None
     path = Path(data_dir) / "supply-invoices" / tenant
     service = _create_workspace(storage_dir=path, catalog_path=path / "catalog.xlsx",
                                 ocr=invoice_vision.recognize if ocr_enabled else None,
                                 ocr_sends_external=ocr_enabled,
+                                ocr_unavailable_reason=ocr_unavailable_reason,
                                 hosted_guard=lambda request: request.scope.get("sysai.invoice_authorized") is _AUTHORIZED)
 
     @service.put("/api/catalog")
@@ -179,7 +181,7 @@ async def hosted_invoices(scope, receive, send):
     if path.endswith("/recognize"):
         wrapped["sysai.invoice_recognizer"] = lambda data, mime, filename: _recognize(request, tenant, data, mime, filename)
         wrapped["sysai.invoice_pages_recognizer"] = lambda pages: invoice_vision.recognize_pages(
-            pages, chat=_recognition_chat(request, tenant))
+            pages, chat=_recognition_chat(request, tenant), model=gateway.model_for("vision"))
     await service(wrapped, receive, send)
 
 
@@ -192,7 +194,8 @@ class LegacyInvoiceMCP:
 
 
 def _recognize(request, tenant, data, mime, filename):
-    return invoice_vision.recognize(data, mime, filename, chat=_recognition_chat(request, tenant))
+    return invoice_vision.recognize(data, mime, filename, chat=_recognition_chat(request, tenant),
+                                    model=gateway.model_for("vision"))
 
 
 def _recognition_chat(request, tenant):
@@ -210,18 +213,23 @@ def _recognition_chat(request, tenant):
             if exc.code == "model_not_allowed":
                 raise HTTPException(403, "Agent access does not allow Vision") from None
             if exc.code == "no_key":
-                raise HTTPException(503, "OCR unavailable. Enter fields manually.") from None
+                raise HTTPException(503, exc.message) from None
             raise
 
     return chat
 
 
 def _configured_workspace(tenant, ctx):
-    ocr_enabled = bool(str(settings_store.get("vision_model") or "").strip() and config.openrouter_key()
-                       and "vision" in access.rules_for(ctx.agent_id)["models"]["tiers"])
+    reason = None
+    if "vision" not in access.rules_for(ctx.agent_id)["models"]["tiers"]:
+        reason = "Agent access does not allow Vision"
+    elif not gateway.model_for("vision"):
+        reason = "Select an image-capable invoice recognition model in SYSAI settings"
+    elif not str(config.openrouter_key() or "").strip():
+        reason = gateway.INVOICE_VISION_NO_KEY
     data_dir = config.DATA_DIR.resolve()
     root = data_dir / "supply-invoices"
     tenant_path = root / tenant
     if root.resolve() != root or tenant_path.resolve() != tenant_path:
         raise ValueError("Invoice storage cannot be symlinked outside its tenant directory")
-    return _workspace(data_dir, tenant, ocr_enabled)
+    return _workspace(data_dir, tenant, reason)

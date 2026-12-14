@@ -42,7 +42,7 @@ GROUP_SYSTEM = (
 )
 
 
-def recognize(data: bytes, mime: str, filename: str = "photo.jpg", *, chat=None) -> dict:
+def recognize(data: bytes, mime: str, filename: str = "photo.jpg", *, chat=None, model=None) -> dict:
     if not data or len(data) > 20 * 1024 * 1024:
         raise ValueError("Документ пустой или превышает 20 МБ")
     if not mime.startswith("image/") and mime != "application/pdf":
@@ -52,7 +52,7 @@ def recognize(data: bytes, mime: str, filename: str = "photo.jpg", *, chat=None)
         part = {"type": "file", "file": {"filename": "invoice.pdf", "file_data": f"data:{mime};base64,{encoded}"}}
     else:
         part = _image(data, mime)
-    return _extract(SYSTEM, [{"type": "text", "text": "Распознай накладную."}, part], chat=chat)
+    return _extract(SYSTEM, [{"type": "text", "text": "Распознай накладную."}, part], chat=chat, model=model)
 
 
 def _image(data, mime):
@@ -60,7 +60,7 @@ def _image(data, mime):
     return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}}
 
 
-def recognize_pages(pages, *, chat=None):
+def recognize_pages(pages, *, chat=None, model=None):
     """Extract one draft using the ordered original images in a single Vision call."""
     from .invoice_service import MAX_PAGE_BYTES, MAX_PAGES, MAX_PHOTO, PHOTO_TYPES
 
@@ -70,7 +70,7 @@ def recognize_pages(pages, *, chat=None):
     parts = [{"type": "text", "text": f"Распознай одну накладную из {len(pages)} страниц."}]
     for number, (data, mime) in enumerate(pages, 1):
         parts.extend([{"type": "text", "text": f"Страница {number} из {len(pages)}"}, _image(data, mime)])
-    return _extract(GROUP_SYSTEM, parts, chat=chat, page_count=len(pages))
+    return _extract(GROUP_SYSTEM, parts, chat=chat, model=model, page_count=len(pages))
 
 
 def _unique_json_keys(pairs):
@@ -82,8 +82,10 @@ def _unique_json_keys(pairs):
     return value
 
 
-def _extract(system, parts, *, chat, page_count=0):
-    model = str(settings_store.get("vision_model") or "").strip()
+def _extract(system, parts, *, chat, model=None, page_count=0):
+    if model is None:
+        model = settings_store.get("vision_model")
+    model = str(model or "").strip()
     if not model:
         raise RuntimeError("Выберите модель распознавания с поддержкой изображений в настройках SYSAI")
     raw = (chat or llm.chat)(model, [{"role": "system", "content": system}, {"role": "user", "content": parts}],

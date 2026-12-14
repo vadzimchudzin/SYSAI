@@ -487,6 +487,23 @@ def ensure_builtin(session=None) -> None:
                         p.rules, p.description, p.version, p.updated_at = fresh, description, 2, now()
                         p.given = {"mcp": sorted(fresh["mcp"]), "main": fresh["models"]["main"]}
                         journal.log("access.profile", "profile:supply", {"версия": 2}, actor="SYSAI", session=s)
+                    elif p.updated_by == "SYSAI" and p.version == 2:
+                        # Repair managed v2 rows only if they exactly match a seed shape
+                        # with the legacy cheap-only policy. Do not touch
+                        # a custom profile or an agent's explicit tier override.
+                        was = normalize(p.rules)
+                        legacy = normalize(rules)
+                        legacy["models"] = normalize(_SUPPLY_V1)["models"]
+                        if was in (legacy, normalize(_SUPPLY_V1)):
+                            fresh = copy.deepcopy(was)
+                            fresh["models"]["tiers"].append("vision")
+                            fresh = normalize(fresh)
+                            changed = s.query(NetAccessProfile).filter_by(
+                                id=p.id, version=2, updated_by="SYSAI", updated_at=p.updated_at, builtin=True,
+                            ).update({"rules": fresh, "version": 3, "updated_at": now()}, synchronize_session="fetch")
+                            if changed:
+                                journal.log("access.profile", "profile:supply", {"версия": 3, "изменения": journal.changes(
+                                    {"models": was["models"]}, {"models": fresh["models"]})}, actor="SYSAI", session=s)
                     continue
                 _give_new_defaults(s, p, normalize(rules))
                 first = FIRST_DEFAULTS.get(code) or {}

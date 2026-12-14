@@ -15,7 +15,16 @@ const maxPhoto = 8 * 1024 * 1024;
 const maxGroupedPhotos = 5;
 const maxGroupedBytes = 24 * 1024 * 1024;
 const scopeChanged = 'Подключение или доступ к снабжению изменились.';
+const retryableJob = job => ['failed','consent','retryReady'].includes(job.state);
 const recognitionRetry = 'Фото уже сохранено. Повторите распознавание без загрузки.';
+const ocrUnavailableReasons = new Map([
+  ['Agent access does not allow Vision', 'Попросите администратора разрешить этому агенту распознавание изображений (Vision).'],
+  ['Select an image-capable invoice recognition model in SYSAI settings', 'В настройках SYSAI выберите для распознавания накладных модель с поддержкой изображений.'],
+  ['Configure an OpenRouter API key in SYSAI settings to enable invoice recognition', 'Добавьте ключ API OpenRouter в настройках SYSAI, чтобы включить распознавание накладных.'],
+]);
+const ocrUnavailable = data => data?.ocr_enabled === false || data?.ocr_status === 'unavailable'
+  ? `Автоматическое распознавание недоступно. ${ocrUnavailableReasons.get(data.ocr_unavailable_reason) || 'Проверьте настройки распознавания накладных в SYSAI или обратитесь к администратору.'}`
+  : null;
 // IPC discards HTTP error bodies. Keep only known public adapter messages;
 // arbitrary exceptions can include private diagnostics even when short.
 const recognitionErrors = new Map([
@@ -82,6 +91,7 @@ export class SupplyView {
     if (this.batchRunning) return;
     return this.run(async () => {
       try {
+        this.ocrReadiness = null;
         const service = await this.api?.status();
         const ready = service?.configured && this.api.readiness ? await this.api.readiness() : null;
         const scope = typeof ready?.consentScope === 'string' && ready.consentScope ? ready.consentScope : null;
@@ -95,10 +105,17 @@ export class SupplyView {
         if (this.api.readiness) {
           if (ready?.available !== true) throw new Error('Обработчик накладных пока не готов.');
           this.catalogLoaded = ready.catalog_loaded;
+          this.ocrReadiness = ocrUnavailable(ready);
         }
         await this.list(); this.status = 'connected';
       }
       catch (error) { this.status = 'failed'; throw error; }
+      if (this.card) {
+        const latest = await this.api.card(this.card.id);
+        if (latest?.id !== this.card.id) throw new Error('Не удалось обновить карточку.');
+        if (!this.dirty) this.setCard(latest);
+        else this.syncJobRecognition(latest);
+      }
     });
   }
 
@@ -125,7 +142,31 @@ export class SupplyView {
     this.updateSavedStatus(card);
   }
 
+  syncJobRecognition(card) {
+    const job = this.batch.find(entry => entry.scope === this.scope && entry.id === card.id);
+    if (!job || !['unavailable','retryReady','failed','consent'].includes(job.state)) return;
+    this.setJobRecognition(job, card);
+    if (!job.enabled) {
+      job.state = 'unavailable';
+      job.detail = this.unavailableJobDetail(job);
+    } else if (job.state === 'unavailable') {
+      job.state = 'retryReady';
+      job.detail = 'Фото уже сохранено. Можно распознать без повторной загрузки.';
+    }
+  }
+
+  unavailableJobDetail(job) {
+    return `Фото сохранено. ${job.unavailable || ocrUnavailable({ocr_enabled:false})}`;
+  }
+
+  setJobRecognition(job, card) {
+    job.unavailable = ocrUnavailable(card);
+    job.enabled = card.ocr_enabled === true && !job.unavailable;
+    job.mode = card.ocr_mode;
+  }
+
   updateSavedStatus(card) {
+    this.syncJobRecognition(card);
     this.card = card;
     if (card.review_status !== 'approved' || (this.exported.has(card.id) && this.exported.get(card.id) !== card.revision)) this.exported.delete(card.id);
     this.rememberInvoice(card);
@@ -262,7 +303,8 @@ export class SupplyView {
             for (const file of job.pages) pages.push({mime:file.type, bytes:new Uint8Array(await file.arrayBuffer())});
             const uploaded = pages.length === 1 ? await this.api.upload(pages[0].mime, pages[0].bytes, job.scope) : await this.api.uploadMany(pages, job.scope);
             if (typeof uploaded?.id !== 'string' || !uploaded.id) throw new Error();
-            job.id = uploaded.id; job.mode = uploaded.ocr_mode; job.enabled = uploaded.ocr_enabled;
+            job.id = uploaded.id;
+            this.setJobRecognition(job, uploaded);
             job.pages = null;
             this.rememberInvoice(uploaded);
           } catch (error) {
@@ -275,7 +317,7 @@ export class SupplyView {
             continue;
           }
         }
-        if (!job.enabled) { update(job, 'manual', 'Распознавание недоступно. Заполните карточку вручную.'); continue; }
+        if (!job.enabled) { update(job, 'unavailable', this.unavailableJobDetail(job)); continue; }
         if (job.mode === 'openrouter' && !(consent ??= this.externalConsent(job.scope))) {
           update(job, 'consent', 'Фото сохранено. Для распознавания нужно разрешение на отправку в OpenRouter.');
           continue;
@@ -318,17 +360,17 @@ export class SupplyView {
     if (!jobs.length) return null;
     const labels = {scopeChanged:'Подключение изменилось', queued:'В очереди', uploading:'Загрузка…', recognizing:'Распознавание…',
       done:'Готово к сверке', failed:'Ошибка распознавания', uploadFailed:'Загрузка не подтверждена',
-      invalid:'Фото не принято', manual:'Нужно заполнить вручную', consent:'Ожидает согласия'};
+      invalid:'Фото не принято', retryReady:'Можно распознать сохранённое фото', unavailable:'Распознавание недоступно', manual:'Нужно заполнить вручную', consent:'Ожидает согласия'};
     return h('section', {class:'supply-batch', 'aria-label':'Пакетная обработка'},
       h('h3', {text:'Обработка фото'}), h('ul', {}, jobs.map(job => h('li', {},
         h('strong', {text:job.names.join(' → ')}), h('p', {role:'status', text:labels[job.state]}),
         job.detail && text(job.detail),
-        ['failed','consent','uploadFailed'].includes(job.state) && btn(job.state === 'uploadFailed' ? 'Повторить загрузку' : 'Повторить распознавание',
+        (retryableJob(job) || job.state === 'uploadFailed') && btn(job.state === 'uploadFailed' ? 'Повторить загрузку' : 'Повторить распознавание',
           () => {
             if (job.state === 'uploadFailed' && !window.confirm('Продолжить загрузку? Сначала убедитесь, что этого документа нет в списке.')) return;
-            this.processBatch([job]);
+            return this.processBatch([job]);
           }, this.batchRunning || this.status !== 'connected' || (job.id === this.card?.id && (this.dirty || this.busy))),
-        job.id && ['done','manual','failed','consent'].includes(job.state) && btn('Открыть карточку',
+        job.id && ['done','manual','unavailable','retryReady','failed','consent'].includes(job.state) && btn('Открыть карточку',
           () => this.selectInvoice(job.id), this.busy || this.status !== 'connected')))));
   }
 
@@ -341,6 +383,7 @@ export class SupplyView {
       onchange: (event) => this.upload(event.target.files) });
     const filtered = queueInvoices(this.invoices, this.queue, this.exported);
     this.panel.replaceChildren(h('h2', { text: QUEUES[this.queue] }), h('p', { role: 'status', text: status }),
+      !unavailable && this.ocrReadiness && text(this.ocrReadiness),
       btn(unavailable ? 'Проверить подключение' : 'Обновить список', () => this.refresh(), this.busy || this.batchRunning),
       this.queue === 'catalog' ? this.catalogPane(unavailable) : h('div', { class: 'supply-queue' },
         this.queue === 'all' && h('div', { class: 'supply-upload' }, btn('Загрузить фото', () => photoInput.click(), unavailable || this.batchRunning, 'primary'),
@@ -351,7 +394,8 @@ export class SupplyView {
         this.queue === 'exported' && text('Показаны выгрузки, выполненные в этом окне. История на сервере пока не ведётся.'),
         this.queue === 'all' && !filtered.length && !unavailable && h('div', { class: 'supply-surface supply-onboarding' },
           h('h3', { text: 'Добавьте первую накладную' }),
-          text('Загрузите фото: распознавание начнётся автоматически. После сверки и подтверждения сохранённой версии можно скачать файл.'),
+          text(this.ocrReadiness ? 'Можно загрузить фото и сохранить оригинал в карточке.' :
+            'Загрузите фото: распознавание начнётся автоматически. После сверки и подтверждения сохранённой версии можно скачать файл.'),
           this.catalogLoaded !== true && text('Если каталог отдела ещё не загружен, добавьте книгу Excel в разделе «Номенклатура».'),
           btn('Открыть номенклатуру', () => { this.setQueue('catalog'); this.back(); }, false, 'outline')),
         filtered.length ? h('ul', {}, filtered.map(i => h('li', {}, btn(i.number ? `Накладная № ${i.number}` : `Накладная · ${String(i.id).slice(0, 8)}`,
@@ -414,11 +458,13 @@ export class SupplyView {
 
   documentCard() {
     const active = this.editSection || 'header';
+    const unavailable = ocrUnavailable(this.card);
     return h('div', { class: 'supply-review-layout' }, this.original(true), h('div', { class: 'supply-data supply-surface' },
       h('div', { class: 'supply-cards', role: 'group', 'aria-label': 'Разделы карточки' },
         ...[['header','Реквизиты'],['items','Позиции'],['issues','Замечания']].map(([key,label]) => h('button', { class: 'supply-segment',
           type:'button', text:label, 'aria-pressed': String(key === active), onclick: () => this.open(key) }))),
       h('p', { class: 'supply-issues-count', text: this.issueSummary() }),
+      unavailable && text(unavailable),
       this.card.review_status !== 'approved' && this.card.ocr_status === 'draft_ready' && text('Поля заполнены распознаванием. Сверьте значения со всеми страницами оригинала.'),
       (this.card.ocr_warnings || []).map(text),
       active === 'header' && this.section('header'), this.rowTable(), active === 'items' && this.section('items')));
@@ -562,18 +608,20 @@ export class SupplyView {
 
   recognition() {
     const doc = this.card;
+    const unavailable = ocrUnavailable(doc);
     const job = this.batch.find(entry => entry.scope === this.scope && entry.id === doc.id);
-    const retry = job ? ['failed','consent'].includes(job.state) : ['ready','failed'].includes(doc.ocr_status);
+    const retry = job ? retryableJob(job) : ['ready','failed'].includes(doc.ocr_status);
     return h('div', {}, text(stageStates(doc, this.draft, this.validation, this.dirty, row => this.materialOf(row))[1]),
       this.dirty && text('Сохраните изменения перед распознаванием.'),
-      job?.detail && text(job.detail),
+      unavailable && text(unavailable),
+      job?.detail && job.state !== 'unavailable' && text(job.detail),
       retry && btn('Повторить распознавание', () => {
         if (job) return this.processBatch([job]);
         const recovery = {id:doc.id, names:[doc.draft?.number || doc.id], mode:doc.ocr_mode,
           enabled:doc.ocr_enabled, scope:this.scope, state:'queued'};
         this.batch.push(recovery);
         return this.processBatch([recovery]);
-      }, this.busy || this.batchRunning || this.dirty || !doc.ocr_enabled),
+      }, this.busy || this.batchRunning || this.dirty || !(job ? job.enabled : doc.ocr_enabled)),
       doc.ocr_text && h('pre', { text: doc.ocr_text }),
       (doc.ocr_warnings || []).map(text),
       doc.ocr_suggestion && h('details', {}, h('summary', { text: 'Предложенные поля' }),
