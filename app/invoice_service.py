@@ -341,6 +341,11 @@ def _recognition_result(result, *, strict=False):
             "ocr_status": "draft_ready" if suggestion is not None else "text_ready" if text else "empty"}
 
 
+def _blocking_issues(validation):
+    return {(issue["path"], issue["code"]) for issue in (validation or {}).get("issues", [])
+            if issue["severity"] == "error"}
+
+
 def _photo_filename(mime):
     return "original.jpeg" if mime == "image/jpeg" else "original.png"
 
@@ -392,7 +397,8 @@ def create_app(*, storage_dir: str | Path, catalog_path: str | Path | None,
                ocr: Callable[[bytes, str, str], dict] | None = None,
                ocr_sends_external: bool = False,
                ocr_pages: Callable[[list[tuple[bytes, str]]], dict] | None = None,
-               classify_batch: Callable[[list[tuple[bytes, str]]], dict] | None = None) -> FastAPI:
+               classify_batch: Callable[[list[tuple[bytes, str]]], dict] | None = None,
+               recheck_pages: Callable[[list[tuple[bytes, str]], dict], dict] | None = None) -> FastAPI:
     """Build the app with an explicit storage directory; OCR is off unless injected."""
     root = Path(storage_dir).resolve()
     repo = Path(__file__).resolve().parents[1]
@@ -400,12 +406,12 @@ def create_app(*, storage_dir: str | Path, catalog_path: str | Path | None,
         raise ValueError("Use a dedicated invoice storage directory outside the repository")
     return _create_workspace(storage_dir=root, catalog_path=catalog_path, token=token, local_dev=local_dev,
                              ocr=ocr, ocr_sends_external=ocr_sends_external, ocr_pages=ocr_pages,
-                             classify_batch=classify_batch)
+                             classify_batch=classify_batch, recheck_pages=recheck_pages)
 
 
 def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False, ocr=None,
                       ocr_sends_external=False, hosted_guard=None, ocr_pages=None, ocr_unavailable_reason=None,
-                      classify_batch=None):
+                      classify_batch=None, recheck_pages=None):
     root = Path(storage_dir).resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if root.stat().st_mode & 0o077 or root.stat().st_uid != os.getuid():
@@ -932,7 +938,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                     503: "recognition_unavailable"}.get(exc.status_code, fallback)
         return fallback
 
-    def process_batch(folder, batch, claim, classifier, runner, group_runner):
+    def process_batch(folder, batch, claim, classifier, runner, group_runner, rechecker):
         try:
             if not batch["groups"]:
                 try:
@@ -959,7 +965,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                 batch_write(folder, batch)
                 try:
                     materialize_batch_invoice(folder, batch, group)
-                    card = recognize_card(group["invoice_id"], False, runner, group_runner, require_draft=True)
+                    card = recognize_card(group["invoice_id"], False, runner, group_runner, require_draft=True, rechecker=rechecker)
                     success = card["ocr_status"] == "draft_ready"
                     group.update(status="completed" if success else "failed", error=None if success else "extraction_failed")
                 except Exception as exc:
@@ -986,14 +992,15 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         if ocr_sends_external and body.get("allow_external") is not True:
             raise HTTPException(422, "Explicit permission to send batch photos to OpenRouter is required")
         if hosted_guard is None:
-            classifier, runner, group_runner = classify_batch, ocr, ocr_pages
+            classifier, runner, group_runner, rechecker = classify_batch, ocr, ocr_pages, recheck_pages
         else:
             classifier = request.scope.get("sysai.invoice_batch_classifier") if ocr else None
             runner = request.scope.get("sysai.invoice_recognizer") if ocr else None
             group_runner = request.scope.get("sysai.invoice_pages_recognizer") if ocr else None
-        return await run_in_threadpool(admit_batch, batch_id, classifier, runner, group_runner)
+            rechecker = request.scope.get("sysai.invoice_pages_rechecker") if ocr else None
+        return await run_in_threadpool(admit_batch, batch_id, classifier, runner, group_runner, rechecker)
 
-    def admit_batch(batch_id, classifier, runner, group_runner):
+    def admit_batch(batch_id, classifier, runner, group_runner, rechecker):
         folder = batch_directory(batch_id)
         batch = batch_read(folder)
         terminal = {"completed", "needs_confirmation"}
@@ -1026,7 +1033,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
             response = JSONResponse(batch_view(batch), status_code=202)
             # Admit work independently of response consumption. A disconnected
             # desktop cannot leave a claim stranded or a job unfired.
-            _BATCH_EXECUTOR.submit(process_batch, folder, batch, claim, classifier, runner, group_runner)
+            _BATCH_EXECUTOR.submit(process_batch, folder, batch, claim, classifier, runner, group_runner, rechecker)
             handed_off = True
             return response
         finally:
@@ -1064,7 +1071,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         group_runner = ocr_pages if hosted_guard is None else request.scope.get("sysai.invoice_pages_recognizer") if ocr else None
         return await run_in_threadpool(recognize_card, doc_id, body.get("preserve_draft", False), runner, group_runner)
 
-    def recognize_card(doc_id, preserve_draft, runner, group_runner, require_draft=False):
+    def recognize_card(doc_id, preserve_draft, runner, group_runner, require_draft=False, rechecker=None):
         folder = directory(doc_id)
         with locked(folder, nonblocking=True):
             card = read(folder)
@@ -1072,15 +1079,18 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
             if runner is None or (len(pages) > 1 and ocr_sends_external and group_runner is None):
                 raise HTTPException(503, ocr_unavailable_reason or "OCR unavailable. Enter fields manually.")
             if view(card)["ocr_status"] in (("draft_ready",) if require_draft else ("text_ready", "draft_ready", "empty")):
+                if require_draft and (card.get("ocr_recheck") or {}).get("status") == "attempting":
+                    card["ocr_recheck"]["status"] = "interrupted"
+                    write(folder, card)
                 return view(card)
             card["ocr_run_mode"] = "openrouter" if ocr_sends_external else "local"
             try:
-                if len(pages) == 1:
-                    mime = card["mime"]
-                    result = _recognition_result(runner((folder / _original_name(1)).read_bytes(), mime, _photo_filename(mime)),
-                                                 strict=require_draft)
+                originals = [((folder / _original_name(page["page"])).read_bytes(), page["mime"]) for page in pages]
+                if len(originals) == 1:
+                    data, mime = originals[0]
+                    recognized = runner(data, mime, _photo_filename(mime))
+                    result = _recognition_result(recognized, strict=require_draft)
                 else:
-                    originals = [((folder / _original_name(page["page"])).read_bytes(), page["mime"]) for page in pages]
                     recognized = group_runner(originals) if group_runner else _local_page_results(originals, runner)
                     result = _group_recognition_result(recognized, len(pages), require_draft=ocr_sends_external)
                 if require_draft and result["ocr_status"] != "draft_ready":
@@ -1096,6 +1106,29 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                 card.update(ocr_text="", ocr_engine=None, ocr_warnings=[], ocr_quality={}, ocr_suggestion=None,
                             ocr_validation=None, ocr_error="openrouter_failed" if ocr_sends_external else "local_failed",
                             ocr_status="failed")
+            if (ocr_sends_external and require_draft and rechecker
+                    and _blocking_issues(card.get("ocr_validation"))):
+                card["ocr_original_suggestion"] = card["ocr_suggestion"]
+                card["ocr_original_validation"] = card["ocr_validation"]
+                card["ocr_recheck"] = {"status": "attempting"}
+                write(folder, card)  # Persist before any external call, including across worker restarts.
+                try:
+                    corrected = rechecker(originals, recognized)
+                    changes = corrected.get("recheck", {}).get("changes")
+                    if corrected is not recognized and changes and corrected.get("reviewed") is False:
+                        candidate = (_recognition_result(corrected, strict=True) if len(pages) == 1 else
+                                     _group_recognition_result(corrected, len(pages), require_draft=True))
+                        if (candidate["ocr_status"] == "draft_ready"
+                                and _blocking_issues(candidate["ocr_validation"]) < _blocking_issues(card["ocr_validation"])):
+                            card.update(candidate)
+                            if card.get("ocr_prefilled_revision") == card["revision"] == 2:
+                                card.update(draft=card["ocr_suggestion"], revision=3, approved_revision=None,
+                                            ocr_prefilled_revision=3)
+                            card["ocr_recheck"] = {"status": "applied", "changes": changes}
+                    if card["ocr_recheck"]["status"] == "attempting":
+                        card["ocr_recheck"]["status"] = "no_improvement"
+                except Exception:
+                    card["ocr_recheck"]["status"] = "failed"
             write(folder, card)
             return view(card)
 

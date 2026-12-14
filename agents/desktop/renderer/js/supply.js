@@ -10,6 +10,27 @@ const suggestionCopy = (draft) => {
   for (const row of copy.items) clearMatch(row);
   return copy;
 };
+const recheckTotals = ['subtotal', 'vat', 'total'];
+const recheckItemFields = ['quantity', 'unit_price', 'vat_rate', ...recheckTotals];
+const auditValue = value => typeof value === 'string' || Number.isFinite(value) ? String(value) : '—';
+
+function recheckAudit(card) {
+  const audit = card?.ocr_recheck;
+  if (audit?.status !== 'applied' || !Array.isArray(audit.changes)) return null;
+  const changes = audit.changes.slice(0, 16).flatMap(change => {
+    const {row, field, page, previous, printed} = change || {};
+    if (!Number.isSafeInteger(page) || page < 1 || typeof printed !== 'string' || !printed.trim()) return [];
+    const total = row === null;
+    if (total ? !recheckTotals.includes(field) : !Number.isSafeInteger(row) || row < 0 || !recheckItemFields.includes(field)) return [];
+    const label = total ? `Итог · ${HEADERS[field]}` : `Позиция ${row + 1} · ${ITEMS[field]}`;
+    return [h('li', {text:`${label}: ${auditValue(previous)} → ${printed} (стр. ${page})`})];
+  });
+  return changes.length ? h('details', {class:'supply-recheck-audit'},
+    h('summary', {text:'ИИ перепроверил по оригиналу'}),
+    text('Это история распознавания, а не подтверждение накладной. Сверьте изменения с оригиналом.'),
+    h('ul', {}, changes)) : null;
+}
+
 const imageTypes = ['image/jpeg', 'image/png'];
 const maxPhoto = 8 * 1024 * 1024;
 const maxGroupedPhotos = 5;
@@ -760,7 +781,7 @@ export class SupplyView {
       h('p', { class: 'supply-issues-count', text: this.issueSummary() }),
       unavailable && text(unavailable),
       this.card.review_status !== 'approved' && this.card.ocr_status === 'draft_ready' && text('Поля заполнены распознаванием. Сверьте значения со всеми страницами оригинала.'),
-      (this.card.ocr_warnings || []).map(text),
+      (this.card.ocr_warnings || []).map(text), recheckAudit(this.card),
       active === 'header' && this.section('header'), this.rowTable(), active === 'items' && this.section('items')));
   }
 
@@ -917,7 +938,7 @@ export class SupplyView {
         return this.processBatch([recovery]);
       }, this.busy || this.batchRunning || this.dirty || !(job ? job.enabled : doc.ocr_enabled)),
       doc.ocr_text && h('pre', { text: doc.ocr_text }),
-      (doc.ocr_warnings || []).map(text),
+      (doc.ocr_warnings || []).map(text), recheckAudit(doc),
       doc.ocr_suggestion && h('details', {}, h('summary', { text: 'Предложенные поля' }),
         h('pre', { text: JSON.stringify(suggestionCopy(doc.ocr_suggestion), null, 2) }),
         btn('Использовать предложенные поля', () => {
