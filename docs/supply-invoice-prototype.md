@@ -2,7 +2,7 @@
 
 ## What changes in SYS AI
 
-The desktop agent has a separate **Supply** workspace. PLC remains the default.
+The desktop agent has a separate **Supply** workspace, selected from the installed department’s signed capabilities.
 Supply replaces Projects with invoice queues and a nomenclature lookup. The
 right pane offers Original, Document card and Canvas. Chat stays in the center;
 the document pane can be expanded deliberately. Contextual question buttons
@@ -24,8 +24,7 @@ generic JSON/CSV downloads and a versioned JSON handoff for a separately configu
 require an explicit confirmed status and an unambiguous existing catalog code.
 Confirming a catalog match does not establish the separate Material type flag.
 
-Recognition is opt-in. OpenRouter reads the existing `vision_model` setting and
-requires per-photo consent. The optional Tesseract adapter is text-only. Neither
+Photo recognition starts automatically after desktop upload. Before the first external recognition, the desktop asks for consent scoped to the installed agent and workspace. Each external recognition request still explicitly carries that permission. OpenRouter reads the existing `vision_model` setting. The optional Tesseract adapter is text-only. Neither
 recognizer makes a draft approved. Real model accuracy has not been measured.
 
 A separately authenticated MCP endpoint offers catalog lookup and draft
@@ -36,7 +35,13 @@ agent is a separate configuration step, not completed by this patch.
 
 Для агента «Снабжение», зарегистрированного на сервере SYSAI с включённым обработчиком накладных, подключение автоматическое: сотруднику не нужно указывать адрес сервиса, токен или переменные окружения. Сервер проверяет доступ агента. Если обработчик недоступен, обратитесь к администратору. Нужна актуальная версия приложения. Состояние подключения видно в разделе «Накладные» в приложении.
 
-«Установить» → открыть агент → «Накладные» → «Загрузить фото» → запустить распознавание, если доступно → проверить данные → подтвердить накладную → скачать файл. Выгрузка для 1С — JSON; для её загрузки нужна отдельная настроенная обработка 1С.
+«Установить» → открыть агент → «Все накладные» → «Загрузить фото» → выбрать одно или несколько фото → дождаться автоматического распознавания → проверить данные → подтвердить накладную → скачать файл. Выгрузка для 1С — JSON; для её загрузки нужна отдельная настроенная обработка 1С.
+
+### Пачка фото и несколько страниц
+
+По умолчанию каждое выбранное фото создаёт отдельную накладную. Очередь показывает загрузку, распознавание и результат каждого документа; ошибка одного не останавливает остальные. Неудачное распознавание можно повторить без повторной загрузки.
+
+Для многостраничной накладной перед выбором файлов включите «Объединить выбранные фото в один документ». Можно объединить от 2 до 5 страниц JPEG/PNG, до 8 МиБ каждая и до 24 МиБ суммарно. Порядок страниц соответствует порядку выбранных файлов; оригиналы доступны по отдельности. Проверка и подтверждение перед выгрузкой обязательны.
 
 ## Optional standalone setup
 
@@ -52,8 +57,7 @@ not a prerequisite for installing the registered department agent. See
 - Export history is current-window only and labeled accordingly.
 - Catalog and invoice originals are external private files, not included here.
 - The standalone service token protects one shared workspace, not a multi-tenant role model.
-- Phone capture, page grouping, duplicate-invoice detection, persistent mapping
-  memory and a full edit audit are future work, not features of this prototype.
+- Phone capture, duplicate-invoice detection, persistent mapping memory and a full edit audit are future work, not features of this prototype.
 
 ## Verification
 

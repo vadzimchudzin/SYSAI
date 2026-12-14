@@ -5,15 +5,18 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {test} = require('node:test');
-const {createClient} = require('../lib/supply-ipc');
+const {runInNewContext} = require('node:vm');
+const {pathToFileURL} = require('node:url');
+const {createClient, registerSupplyHandlers} = require('../lib/supply-ipc');
 const {registeredInvoiceService, serviceBase, registeredApiConfig} = require('../lib/supply-registration');
 
 function fixture(t, server = 'https://sysai.example/custom/prefix/') {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sysai-supply-'));
   t.after(() => fs.rmSync(home, {recursive: true, force: true}));
   const registration = {agent:'registered-supply', server, public_key:'fixture-key'};
+  const account = {agent_id:17, user:'fixture-account'};
   function workspace(mode = 'supply', department_id = 42) {
-    const doc = {agent:registration.agent, department_id, workspace:{mode, capabilities:mode === 'supply' ? ['invoices'] : []}};
+    const doc = {agent:registration.agent, ...account, department_id, workspace:{mode, capabilities:mode === 'supply' ? ['invoices'] : []}};
     const bytes = JSON.stringify({doc});
     fs.writeFileSync(path.join(home, 'access.json'), bytes);
     fs.writeFileSync(path.join(home, 'state.json'), JSON.stringify({access_sha:crypto.createHash('sha256').update(bytes).digest('hex')}));
@@ -23,14 +26,22 @@ function fixture(t, server = 'https://sysai.example/custom/prefix/') {
   fs.writeFileSync(path.join(home, 'agent.json'), JSON.stringify(registration));
   workspace();
   const credentials = {...registration, department_id:42, token:'first-token'};
-  const svc = registeredInvoiceService(home, async (executable, args, options) => {
+  const newService = () => registeredInvoiceService(home, async (executable, args, options) => {
     assert.equal(executable, process.execPath);
     assert.deepEqual(args, ['-I', '-m', 'sysai_agent.supply_credentials', home]);
     assert.equal(options.env.SYSAI_AGENT_TOKEN, undefined);
     assert.equal(JSON.stringify(options.env).includes(credentials.token), false);
     return {stdout:JSON.stringify(credentials)};
   });
-  return {home, svc, workspace, credentials};
+  function update(changes) {
+    const {department_id = credentials.department_id, agent_id = account.agent_id, user = account.user, ...settings} = changes;
+    Object.assign(account, {agent_id, user});
+    Object.assign(registration, settings);
+    Object.assign(credentials, registration, {department_id});
+    fs.writeFileSync(path.join(home, 'agent.json'), JSON.stringify(registration));
+    workspace('supply', department_id);
+  }
+  return {home, svc:newService(), newService, workspace, credentials, update};
 }
 
 const json = () => new Response('{"invoices":[]}', {headers:{'Content-Type':'application/json'}});
@@ -77,7 +88,6 @@ test('malformed registration is refused and a lost mutation response is never re
 
 test('catalog import reads only the main-selected XLSX and cancel sends nothing', async t => {
   const {home, svc} = fixture(t);
-  const {registerSupplyHandlers} = require('../lib/supply-ipc');
   const handlers = new Map();
   const calls = [];
   let selection = null;
@@ -118,10 +128,12 @@ test('readiness is authenticated and returns only available catalog and OCR meta
   const client = createClient(svc, async (url, options) => {
     assert.equal(url,'https://sysai.example/custom/prefix/agents/api/supply/api/status');
     assert.equal(options.headers.Authorization,'Bearer first-token');
-    return new Response(JSON.stringify({...info, internal:'hidden'}), {headers:{'Content-Type':'application/json'}});
+    return new Response(JSON.stringify({...info, consentScope:'spoofed', internal:'hidden'}), {headers:{'Content-Type':'application/json'}});
   });
   assert.deepEqual(client.status(), {configured:true});
-  assert.deepEqual(await client.readiness(), info);
+  const {consentScope, ...metadata} = await client.readiness();
+  assert.match(consentScope, /^[a-f0-9]{64}$/);
+  assert.deepEqual(metadata, info);
   const unavailable = createClient(svc, async () => new Response('{}',{status:503}));
   assert.deepEqual(unavailable.status(), {configured:true});
   await assert.rejects(unavailable.readiness(), /недоступны/);
@@ -145,4 +157,95 @@ test('shared desktop APIs read the linked credential without Hermes and reject a
     return resolve(...args);
   })).token, '');
   assert.deepEqual(await registeredApiConfig(f.home, resolve), {server: '', token: ''});
+});
+
+test('readiness scope survives restarts and token rotation but follows the verified registration', async t => {
+  const f = fixture(t);
+  const reply = () => new Response(JSON.stringify({available:true, catalog_loaded:false, ocr_enabled:true}),
+    {headers:{'Content-Type':'application/json'}});
+  const client = createClient(f.svc, reply);
+  const original = (await client.readiness()).consentScope;
+  f.credentials.token = 'rotated-token';
+  assert.equal((await client.readiness()).consentScope, original);
+  let previous = original;
+  for (const change of [{agent:'replacement-agent'}, {server:'https://other.example/prefix'},
+    {public_key:'replacement-key'}, {department_id:43}, {agent_id:18}, {user:'replacement-account'}]) {
+    assert.equal((await createClient(f.newService(), reply).readiness()).consentScope, previous);
+    f.update(change);
+    const replacement = createClient(f.newService(), reply);
+    const result = await replacement.readiness();
+    assert.match(result.consentScope, /^[a-f0-9]{64}$/);
+    assert.notEqual(result.consentScope, previous);
+    assert.doesNotMatch(JSON.stringify(result), /replacement|other\.example|rotated-token/);
+    await assert.rejects(replacement.recognize('a'.repeat(32), true, previous), /доступ.*изменились/);
+    previous = result.consentScope;
+  }
+  await assert.rejects(client.readiness(), /Перезапустите окно/);
+  f.update({agent_id:null, user:''});
+  assert.equal((await createClient(f.newService(), reply).readiness()).consentScope, undefined);
+});
+
+test('renderer remembers consent through the preload and registration, but prompts again after department change', async t => {
+  const f = fixture(t);
+  const data = source => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
+  const renderer = path.join(__dirname, '../renderer/js');
+  const dom = data(`export const icon = () => null; export const h = (tag, attrs, ...children) => ({tag, attrs, children, scrollTop:0, append(...nodes) {this.children.push(...nodes);}, replaceChildren(...nodes) {this.children = nodes;}});`);
+  const {SupplyView} = await import(data(fs.readFileSync(path.join(renderer, 'supply.js'), 'utf8')
+    .replace('./dom.js', dom).replace('./supply-model.mjs', pathToFileURL(path.join(renderer, 'supply-model.mjs')).href)));
+  const seen = [];
+  const storage = new Map();
+  const id = 'a'.repeat(32);
+  const oldWindow = global.window;
+  t.after(() => { global.window = oldWindow; });
+  let prompts = 0;
+  global.window = {localStorage:{getItem:k => storage.get(k), setItem:(k,v) => storage.set(k,v)},
+    confirm: () => ++prompts === 1, addEventListener() {}, removeEventListener() {}};
+  const photo = byte => ({name:`page-${byte}.png`, type:'image/png', size:9,
+    arrayBuffer:async () => Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, byte).buffer});
+  async function freshView() {
+    const handlers = new Map();
+    const card = {id, revision:1, draft:{items:[]}, ocr_enabled:true, ocr_mode:'openrouter'};
+    registerSupplyHandlers((key, fn) => handlers.set(key, fn), {service:f.newService(), fetcher:async (url, options) => {
+      const route = new URL(url).pathname.split('/agents/api/supply')[1];
+      seen.push([route, options.headers.Authorization]);
+      let result;
+      if (route === '/api/status') result = {available:true, catalog_loaded:false, ocr_enabled:true, ocr_mode:'openrouter'};
+      else if (route.endsWith('/recognize')) {
+        assert.deepEqual(JSON.parse(options.body), {recognize:true, allow_external:true});
+        result = {...card, ocr_status:'draft_ready'};
+      } else if (route === '/api/invoices/pages') {
+        assert.equal(options.body.getAll('pages').length, 2);
+        result = {...card, ocr_status:'ready'};
+      }
+      else result = {invoices:[]};
+      return new Response(JSON.stringify(result), {headers:{'Content-Type':'application/json'}});
+    }});
+    let api;
+    runInNewContext(fs.readFileSync(require.resolve('../preload'), 'utf8'), {require: () => ({
+      contextBridge:{exposeInMainWorld: (_name, bridge) => { api = bridge.supply; }},
+      ipcRenderer:{invoke:async (key, ...args) => ({ok:true, value:await handlers.get(key)(...args)})},
+    })});
+    const view = new SupplyView({api});
+    await view.refresh();
+    assert.equal(view.status, 'connected');
+    view.combine = true;
+    await view.upload([photo(1), photo(2)]);
+    return view;
+  }
+  const first = await freshView();
+  assert.equal(first.batch[0].state, 'done');
+  f.credentials.token = 'rotated-token';
+  const reopened = await freshView();
+  assert.equal(reopened.scope, first.scope);
+  assert.equal(reopened.batch[0].state, 'done');
+  assert.equal(prompts, 1);
+  f.update({department_id:43});
+  const otherDepartment = await freshView();
+  assert.notEqual(otherDepartment.scope, first.scope);
+  assert.equal(otherDepartment.batch[0].state, 'consent');
+  assert.equal(prompts, 2);
+  assert.equal(seen.filter(([route]) => route === '/api/invoices/pages').length, 3);
+  assert.deepEqual(seen.filter(([route]) => route.endsWith('/recognize')).map(([,auth]) => auth),
+    ['Bearer first-token','Bearer rotated-token']);
+  assert.deepEqual([...storage.keys()], [`sysai:supply:openrouter-consent:v1:${first.scope}`]);
 });

@@ -6,7 +6,7 @@ const {pathToFileURL} = require('node:url');
 const path = require('node:path');
 const source = path.join(__dirname, '../renderer/js/supply.js');
 const data = code => `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
-const dom = data(`export const icon = () => null; export const h = (tag, attrs, ...children) => ({tag, attrs, children, scrollTop:0, replaceChildren(...nodes) {this.children = nodes;}});`);
+const dom = data(`export const icon = () => null; export const h = (tag, attrs, ...children) => ({tag, attrs, children, scrollTop:0, append(...nodes) {this.children.push(...nodes);}, replaceChildren(...nodes) {this.children = nodes;}});`);
 const component = import(data(readFileSync(source,'utf8').replace('./dom.js',dom)
   .replace('./supply-model.mjs',pathToFileURL(path.join(path.dirname(source),'supply-model.mjs')).href)));
 const rendered = obj => JSON.stringify(obj);
@@ -55,4 +55,193 @@ test('catalog picker cancellation stays quiet; successful replacement preserves 
   assert.equal(view.draft.supplier,'Unsaved fixture');
   assert.equal(view.dirty,true);
   assert.match(view.message,/Позиций: 17.*Замечаний к файлу: 2/);
+});
+
+const photo = (name, byte, type = 'image/png') => ({name, type, size:1, arrayBuffer:async () => Uint8Array.of(byte).buffer});
+const draftCard = (id, status, mode = 'openrouter') => ({id, revision:status === 'draft_ready' ? 2 : 1,
+  draft:{number:status === 'draft_ready' ? `TEST-${id}` : '', items:[]}, ocr_status:status,
+  review_status:'draft', ocr_enabled:true, ocr_mode:mode});
+const connected = async (api, scope = 'agent-a/workspace-a') => {
+  const {SupplyView} = await component;
+  const view = new SupplyView({api:{status:async () => ({configured:true}), readiness:async () => ({available:true, consentScope:scope}),
+    list:async () => ({invoices:[]}), ...api}});
+  await view.refresh();
+  return view;
+};
+const withWindow = async (fn, confirm) => {
+  const prior = global.window;
+  const storage = new Map();
+  global.window = {confirm, localStorage:{getItem:k => storage.get(k), setItem:(k,v) => storage.set(k,v)},
+    addEventListener() {}, removeEventListener() {}};
+  try { await fn(storage); } finally { global.window = prior; }
+};
+
+test('automatic queue isolates failed and invalid files, retries OCR by document ID without reupload', async () => {
+  let confirms = 0;
+  await withWindow(async () => {
+    const calls = [];
+    let release, entered;
+    const waiting = new Promise(resolve => { entered = resolve; });
+    const first = new Promise(resolve => { release = resolve; });
+    let attempts = 0;
+    const view = await connected({
+      upload:async (mime, bytes, scope) => {
+        calls.push(['upload', bytes[0], scope]);
+        return draftCard(String(bytes[0]),'ready');
+      },
+      recognize:async (id, external, scope) => {
+        calls.push(['ocr',id,external,scope]);
+        if (id === '1' && attempts++ === 0) { entered(); await first; return draftCard(id,'failed'); }
+        return draftCard(id,'draft_ready');
+      },
+    });
+    const running = view.upload([photo('first.png',1),photo('bad.txt',2,'text/plain'),photo('third.png',3)]);
+    assert.match(rendered(view.panel),/Загрузка/);
+    await waiting;
+    assert.match(rendered(view.panel),/Распознавание…/);
+    assert.match(rendered(view.panel),/В очереди/);
+    assert.equal(view.pending('1'),true);
+    assert.doesNotMatch(rendered(view.panel),/Ошибки:|не заполнено/);
+    view.setQueue('review');
+    release();
+    await running;
+    view.setQueue('all');
+    assert.deepEqual(view.batch.map(job => job.state), ['failed','invalid','done']);
+    assert.match(rendered(view.panel),/Повторить распознавание/);
+    assert.match(rendered(view.panel),/TEST-3/);
+    await view.processBatch([view.batch[0]]);
+    assert.equal(confirms,1);
+    assert.deepEqual(calls,[['upload',1,'agent-a/workspace-a'],['ocr','1',true,'agent-a/workspace-a'],
+      ['upload',3,'agent-a/workspace-a'],['ocr','3',true,'agent-a/workspace-a'],['ocr','1',true,'agent-a/workspace-a']]);
+    assert.deepEqual(view.batch.map(job => job.state), ['done','invalid','done']);
+  }, () => { confirms++; return true; });
+});
+
+test('group upload preserves page order and never inherits another agent or workspace’s consent', async () => {
+  const calls = [];
+  let permission = true;
+  let prompts = 0;
+  await withWindow(async () => {
+    const api = {
+      uploadMany:async (pages,scope) => {
+        calls.push(['pages',pages.map(page => page.bytes[0]),scope]);
+        return draftCard('group','ready');
+      },
+      recognize:async (id,external,scope) => {
+        calls.push(['ocr',id,external,scope]);
+        return draftCard(id,'draft_ready');
+      },
+    };
+    const grouped = async scope => {
+      const view = await connected(api, scope);
+      view.combine = true;
+      await view.upload([photo('page2.png',2),photo('page1.png',1)]);
+      assert.equal(view.batch.length,1);
+      assert.deepEqual(view.batch[0].names,['page2.png','page1.png']);
+      return view;
+    };
+    const approved = await grouped('A');
+    assert.equal(approved.batch[0].state,'done');
+    assert.deepEqual(calls.slice(0,2),[['pages',[2,1],'A'],['ocr','group',true,'A']]);
+    permission = false;
+    assert.equal((await grouped('A')).batch[0].state,'done');
+    const denied = await grouped('B');
+    assert.equal(denied.batch[0].state,'consent');
+    assert.equal(calls.filter(call => call[0] === 'ocr').length,2);
+    assert.equal(prompts,2);
+    permission = true;
+    await denied.processBatch([denied.batch[0]]);
+    assert.deepEqual(calls.at(-1), ['ocr','group',true,'B']);
+    assert.equal(calls.filter(call => call[0] === 'pages').length,3);
+  }, () => { prompts++; return permission; });
+});
+
+test('single result opens the filled saved card while a navigation choice is never displaced', async () => {
+  const opened = [];
+  let release;
+  const deferred = new Promise(resolve => { release = resolve; });
+  await withWindow(async () => {
+    const view = await connected({
+      upload:async (mime, bytes) => draftCard(String(bytes[0]),'ready','local'),
+      recognize:async id => { if (id === '2') await deferred; return draftCard(id,'draft_ready','local'); },
+      card:async id => ({...draftCard(id,'draft_ready','local'),
+        draft:{number:`TEST-${id}`,supplier:'[неразборчиво]',items:[]},
+        validation:{issues:[{path:'supplier',code:'unreadable',severity:'warning'}]}}),
+      original:async () => ({mime:'image/png',base64:'AQ=='}),
+    });
+    view.panel.isConnected = true;
+    view.panel.closest = () => null;
+    view.openCanvas = target => { opened.push(target); view.screen(target); };
+    await view.upload([photo('first.png',1)]);
+    assert.deepEqual(opened,['supplyCard']);
+    assert.equal(view.card.id,'1');
+    assert.match(rendered(view.cardPane),/TEST-1/);
+    assert.match(rendered(view.cardPane),/supply-field-hint/);
+    const pending = view.upload([photo('second.png',2)]);
+    view.setQueue('review');
+    release();
+    await pending;
+    assert.deepEqual(opened,['supplyCard']);
+    assert.equal(view.card.id,'1');
+    assert.equal(view.batch.at(-1).state,'done');
+  }, () => assert.fail('local recognition does not require consent'));
+});
+
+test('recognition shows safe budget, permission and outage feedback without leaking arbitrary errors', async () => {
+  const publicErrors = [
+    'Сервис накладных вернул ошибку (429).',
+    'Нет доступа к сервису накладных.',
+    'Сервис или нужная функция недоступны.',
+    'Нет доступа к сервису накладных. raw-provider-diagnostic',
+  ];
+  let uploads = 0;
+  let retry = false;
+  const view = await connected({
+    upload:async () => draftCard(String(++uploads),'ready','local'),
+    recognize:async id => {
+      if (retry) return draftCard(id,'draft_ready','local');
+      if (id === '5') return {...draftCard(id,'failed','local'), ocr_error:'raw-provider-diagnostic'};
+      throw new Error(publicErrors[Number(id) - 1]);
+    },
+  });
+  await view.upload([1,2,3,4,5].map(n => photo(`photo${n}.png`,n)));
+  const panel = rendered(view.panel);
+  assert.match(panel,/исчерпан бюджет распознавания/);
+  assert.match(panel,/Проверьте разрешения агента/);
+  assert.match(panel,/Сервис или нужная функция недоступны/);
+  assert.match(panel,/Не удалось распознать фото/);
+  assert.doesNotMatch(panel,/raw-provider-diagnostic/);
+  assert.equal(view.batch.filter(job => job.state === 'failed').length,5);
+  retry = true;
+  await view.processBatch([view.batch[0]]);
+  assert.equal(view.batch[0].state,'done');
+  assert.equal(uploads,5);
+});
+
+test('IPC scope rejection stops queued files before another request and rechecks readiness on refresh', async () => {
+  let scope = 'agent-a';
+  const called = [];
+  await withWindow(async () => {
+    const view = await connected({
+      readiness:async () => ({available:true,consentScope:scope}),
+      upload:async (mime, bytes, expected) => {
+        called.push(['upload',bytes[0],expected]);
+        return draftCard('registered-document','ready');
+      },
+      recognize:async (id, external, expected) => {
+        called.push(['recognize',id,external,expected]);
+        scope = 'agent-b';
+        if (scope !== expected) throw new Error('Подключение или доступ к снабжению изменились.');
+      },
+    });
+    await view.upload([photo('old-a.png',1),photo('old-b.png',2)]);
+    assert.deepEqual(called,[['upload',1,'agent-a'],['recognize','registered-document',true,'agent-a']]);
+    assert.deepEqual(view.batch.map(job => job.state),['scopeChanged','scopeChanged']);
+    assert.equal(view.status,'failed');
+    assert.match(rendered(view.panel),/Подключение или доступ к снабжению изменились/);
+    await view.refresh();
+    assert.equal(view.scope,'agent-b');
+    assert.equal(view.status,'connected');
+    assert.doesNotMatch(rendered(view.panel),/old-a.png|old-b.png/);
+  }, () => true);
 });

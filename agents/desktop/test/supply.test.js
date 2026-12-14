@@ -85,7 +85,7 @@ test('adapter uses only narrow standalone invoice routes and preserves revision 
 test('preparation exposes no generic request and redacts service error bodies', async () => {
   const handlers = new Map();
   registerSupplyHandlers((key, fn) => handlers.set(key, fn), {service, fetcher: async () => json({detail:'internal secret'},409)});
-  assert.deepEqual([...handlers.keys()], ['status','readiness','list','card','original','upload','recognize','catalog','save','validate','approve','export','importCatalog'].map(x => `supply:${x}`));
+  assert.deepEqual([...handlers.keys()], ['status','readiness','list','card','original','upload','uploadMany','recognize','catalog','save','validate','approve','export','importCatalog'].map(x => `supply:${x}`));
   await assert.rejects(handlers.get('supply:card')(id), error => /Карточка изменилась/.test(error.message) && !/secret/.test(error.message));
   const odd = createClient(service, async () => new Response('<svg/>', {headers:{'Content-Type':'image/svg+xml'}}));
   await assert.rejects(odd.original(id), /Неожиданный формат/);

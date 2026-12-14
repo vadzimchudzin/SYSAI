@@ -1,5 +1,5 @@
 import { h, icon } from './dom.js';
-import { STAGES, CARDS, HEADERS, ITEMS, QUEUES, queueInvoices, approved, candidateList, canChoose, checkedSavedCard, catalogQuery, clearMatch, questionContext, selectedMaterial, validatedMaterial, stageStates } from './supply-model.mjs';
+import { STAGES, CARDS, HEADERS, ITEMS, QUEUES, queueInvoices, approved, candidateList, canChoose, checkedSavedCard, catalogQuery, clearMatch, questionContext, selectedMaterial, validatedMaterial, stageStates, pendingInitialRecognition, uncertainField } from './supply-model.mjs';
 
 const text = (value) => h('p', { text: value });
 const btn = (label, click, disabled = false, kind = '') => h('button', { class: `btn ${kind}`, type: 'button', text: label, onclick: click, disabled });
@@ -12,6 +12,25 @@ const suggestionCopy = (draft) => {
 };
 const imageTypes = ['image/jpeg', 'image/png'];
 const maxPhoto = 8 * 1024 * 1024;
+const maxGroupedPhotos = 5;
+const maxGroupedBytes = 24 * 1024 * 1024;
+const scopeChanged = 'Подключение или доступ к снабжению изменились.';
+const recognitionRetry = 'Фото уже сохранено. Повторите распознавание без загрузки.';
+// IPC discards HTTP error bodies. Keep only known public adapter messages;
+// arbitrary exceptions can include private diagnostics even when short.
+const recognitionErrors = new Map([
+  ['Сервис накладных вернул ошибку (429).', 'Достигнут лимит или исчерпан бюджет распознавания. Повторите позже или обратитесь к администратору.'],
+  ['Нет доступа к сервису накладных.', 'Нет доступа к сервису накладных. Проверьте разрешения агента.'],
+  ['Сервис или нужная функция недоступны.', 'Сервис или нужная функция недоступны. Повторите позже.'],
+  ['Нет связи с сервисом накладных. Обновите список и проверьте результат перед повтором.', 'Нет связи с сервисом накладных. Проверьте подключение.'],
+  ['Карточка или операция не найдена.', 'Карточка или операция не найдена. Обновите список.'],
+  ['Карточка изменилась. Откройте её заново.', 'Карточка изменилась. Откройте её заново.'],
+  ['Проверьте поля карточки и условия операции.', 'Проверьте поля карточки и условия операции.'],
+]);
+const publicRecognitionError = error => typeof error?.message === 'string' && error.message.length <= 240
+  ? recognitionErrors.get(error.message) : undefined;
+const recognitionFailure = code => code === 'openrouter_failed' ? 'OpenRouter не смог обработать фото.' :
+  code === 'local_failed' ? 'Локальное распознавание не удалось.' : 'Не удалось распознать фото.';
 const issueLabels = {missing:'не заполнено',unreadable:'неразборчиво',invalid_text:'ожидается текст',invalid_number:'неверное число',invalid_date:'неверная дата',invalid_currency_format:'ожидается трёхбуквенный код валюты',vat_rate_out_of_range:'ставка вне диапазона 0–100',line_subtotal_mismatch:'не совпадает с количеством × ценой',line_vat_mismatch:'не совпадает с рассчитанным НДС',line_total_mismatch:'не совпадает с суммой и НДС строки',invoice_total_mismatch:'не совпадает с суммой и НДС накладной',line_sum_mismatch:'не совпадает с итогом позиций',unmatched:'код каталога ещё не выбран'};
 function issuePath(path) {
   const match = /^items\[(\d+)\](?:\.(\w+))?$/.exec(path);
@@ -29,11 +48,13 @@ export class SupplyView {
     this.queue = 'all'; this.exported = new Map(); this.rowIndex = 0;
     this.invoices = []; this.selected = 'overview'; this.message = ''; this.status = 'unknown';
     this.busy = false; this.dirty = false;
+    this.batch = []; this.batchRunning = false; this.combine = false; this.scope = null; this.navigation = 0;
     this.warnUnsaved = (event) => { event.preventDefault(); event.returnValue = ''; };
     this.render();
   }
 
   screen(view) {
+    this.navigation++;
     if (view === 'supplyOriginal') {
       if (this.card && !this.photo && !this.busy) this.loadPhoto();
       return this.originalPane;
@@ -45,7 +66,7 @@ export class SupplyView {
     return view === 'supplyCanvas' ? this.canvas : this.panel;
   }
 
-  setQueue(key) { this.queue = Object.hasOwn(QUEUES, key) ? key : 'all'; this.render(); }
+  setQueue(key) { this.navigation++; this.queue = Object.hasOwn(QUEUES, key) ? key : 'all'; this.render(); }
 
   start() { if (this.status === 'unknown' && !this.busy) this.refresh(); }
 
@@ -58,12 +79,20 @@ export class SupplyView {
   }
 
   refresh() {
+    if (this.batchRunning) return;
     return this.run(async () => {
       try {
         const service = await this.api?.status();
+        const ready = service?.configured && this.api.readiness ? await this.api.readiness() : null;
+        const scope = typeof ready?.consentScope === 'string' && ready.consentScope ? ready.consentScope : null;
+        if (scope !== this.scope) {
+          // A card, its originals, and its batch labels belong to the previous registration.
+          if (this.dirty) window.removeEventListener('beforeunload', this.warnUnsaved);
+          this.scope = scope; this.card = null; this.photo = null; this.draft = null; this.validation = null;
+          this.dirty = false; this.invoices = []; this.exported.clear(); this.catalogLoaded = null;
+        }
         if (!service?.configured) { this.status = 'unconfigured'; return; }
         if (this.api.readiness) {
-          const ready = await this.api.readiness();
           if (ready?.available !== true) throw new Error('Обработчик накладных пока не готов.');
           this.catalogLoaded = ready.catalog_loaded;
         }
@@ -99,12 +128,16 @@ export class SupplyView {
   updateSavedStatus(card) {
     this.card = card;
     if (card.review_status !== 'approved' || (this.exported.has(card.id) && this.exported.get(card.id) !== card.revision)) this.exported.delete(card.id);
+    this.rememberInvoice(card);
+    this.validation = card.validation ? { ...card.validation, revision: card.revision } : null;
+    if (!this.dirty) this.syncMaterialChoices();
+  }
+
+  rememberInvoice(card) {
     const i = this.invoices.findIndex(item => item.id === card.id);
     const summary = { id: card.id, number: card.draft?.number, review_status: card.review_status };
     if (i < 0) this.invoices.push(summary);
     else this.invoices[i] = summary;
-    this.validation = card.validation ? { ...card.validation, revision: card.revision } : null;
-    if (!this.dirty) this.syncMaterialChoices();
   }
 
   markDirty() {
@@ -135,9 +168,10 @@ export class SupplyView {
     if (which === 'issues' && this.card && !this.validation && !this.dirty && !this.busy) this.run(() => this.validate());
   }
 
-  async fetchPhoto() {
+  async fetchPhoto(page = this.photoPage || 1) {
+    this.photoPage = page; this.photo = null;
     this.photoState = 'loading'; this.render();
-    try { this.photo = await this.api.original(this.card.id); this.photoState = 'ready'; }
+    try { this.photo = await this.api.original(this.card.id, page === 1 ? undefined : page); this.photoState = 'ready'; }
     catch (error) { this.photoState = 'error'; throw error; }
   }
   loadPhoto() { return this.run(() => this.fetchPhoto()); }
@@ -155,50 +189,182 @@ export class SupplyView {
   mayReplace() { return !this.dirty || window.confirm('Открыть другой документ и отбросить несохранённые изменения?'); }
 
   selectInvoice(id) {
-    if (!id || !this.mayReplace()) { this.render(); return; }
+    this.navigation++;
+    if (!id || this.pending(id) || !this.mayReplace()) { this.render(); return; }
     return this.run(async () => {
-      this.setCard(await this.api.card(id)); this.photo = null;
+      this.setCard(await this.api.card(id)); this.photo = null; this.photoPage = 1;
       // The current section may still be visible when returning to the canvas.
       this.selected = 'overview'; this.editSection = 'header'; this.openCanvas('supplyCard'); await this.fetchPhoto();
     });
   }
 
-  upload(file) {
-    if (!file || !this.mayReplace()) return;
-    return this.run(async () => {
-      if (!imageTypes.includes(file.type) || file.size > maxPhoto || !file.size) throw new Error('Выберите JPEG или PNG до 8 МБ.');
-      this.setCard(await this.api.upload(file.type, new Uint8Array(await file.arrayBuffer())));
-      this.photo = null;
-      this.selected = this.card.ocr_enabled ? 'recognition' : 'overview'; this.editSection = 'header';
-      this.openCanvas(this.card.ocr_enabled ? 'supplyCanvas' : 'supplyCard');
-      if (!this.card.ocr_enabled) await this.fetchPhoto();
-    });
+  pending(id) {
+    return this.batch.some(job => job.id === id && ['queued','recognizing'].includes(job.state));
   }
 
-  render() {
+  async upload(files) {
+    const photos = Array.from(files || []);
+    if (!photos.length || this.batchRunning || this.status !== 'connected') return;
+    const grouped = this.combine && photos.length > 1;
+    const additions = (grouped ? [photos] : photos.map(photo => [photo])).map(pages => ({
+      pages, names: pages.map(page => page.name), scope: this.scope, state: 'queued',
+    }));
+    const navigation = this.navigation;
+    this.batch.push(...additions);
+    await this.processBatch(additions);
+    // Open a single finished document if the user stayed on the upload screen.
+    // Never displace a card they opened while the queue was running.
+    if (additions.length === 1 && additions[0].state === 'done' && this.openCanvas &&
+        this.navigation === navigation && this.panel.isConnected && !this.panel.closest('[hidden]') &&
+        !this.dirty && !this.busy) {
+      await this.selectInvoice(additions[0].id);
+    }
+  }
+
+  externalConsent(scope) {
+    const key = scope ? `sysai:supply:openrouter-consent:v1:${scope}` : null;
+    try { if (key && window.localStorage.getItem(key) === 'yes') return true; } catch { /* storage unavailable */ }
+    if (!window.confirm('Разрешить отправлять фото накладных этого агента в OpenRouter для распознавания? Согласие действует для этого агента и рабочего пространства.')) return false;
+    try { if (key) window.localStorage.setItem(key, 'yes'); } catch { /* consent applies to this queue only */ }
+    return true;
+  }
+
+  async processBatch(jobs) {
+    if (this.batchRunning || this.status !== 'connected') return;
+    this.batchRunning = true;
+    let consent;
+    let registrationChanged = false;
+    const update = (job, state, detail) => { job.state = state; job.detail = detail; this.renderPanel(); };
+    try {
+      for (const job of jobs) {
+        if (registrationChanged || job.scope !== this.scope) {
+          job.pages = null;
+          update(job, 'scopeChanged', 'Подключение изменилось. Проверьте подключение и выберите фото заново.');
+          continue;
+        }
+        if (!job.id) {
+          update(job, 'uploading');
+          try {
+            if (job.pages.some(file => !imageTypes.includes(file.type) || file.size > maxPhoto || !file.size)) throw new Error();
+            if (job.pages.length > 1 && (!this.api.uploadMany || job.pages.length > maxGroupedPhotos ||
+                job.pages.reduce((size, file) => size + file.size, 0) > maxGroupedBytes)) {
+              job.pages = null;
+              update(job, 'invalid', 'Можно объединить до 5 фото общим размером до 24 МБ.');
+              continue;
+            }
+          } catch {
+            job.pages = null;
+            update(job, 'invalid', 'Выберите непустые файлы JPEG или PNG до 8 МБ каждый.');
+            continue;
+          }
+          try {
+            const pages = [];
+            for (const file of job.pages) pages.push({mime:file.type, bytes:new Uint8Array(await file.arrayBuffer())});
+            const uploaded = pages.length === 1 ? await this.api.upload(pages[0].mime, pages[0].bytes, job.scope) : await this.api.uploadMany(pages, job.scope);
+            if (typeof uploaded?.id !== 'string' || !uploaded.id) throw new Error();
+            job.id = uploaded.id; job.mode = uploaded.ocr_mode; job.enabled = uploaded.ocr_enabled;
+            job.pages = null;
+            this.rememberInvoice(uploaded);
+          } catch (error) {
+            if (error?.message === scopeChanged) {
+              registrationChanged = true; job.pages = null;
+              update(job, 'scopeChanged', scopeChanged);
+              continue;
+            }
+            update(job, 'uploadFailed', 'Не удалось подтвердить загрузку. Перед повтором проверьте список документов.');
+            continue;
+          }
+        }
+        if (!job.enabled) { update(job, 'manual', 'Распознавание недоступно. Заполните карточку вручную.'); continue; }
+        if (job.mode === 'openrouter' && !(consent ??= this.externalConsent(job.scope))) {
+          update(job, 'consent', 'Фото сохранено. Для распознавания нужно разрешение на отправку в OpenRouter.');
+          continue;
+        }
+        update(job, 'recognizing');
+        if (this.card?.id === job.id) this.render();
+        try {
+          const result = await this.api.recognize(job.id, job.mode === 'openrouter', job.scope);
+          if (result?.id !== job.id) throw new Error();
+          if (!['draft_ready','text_ready','empty'].includes(result.ocr_status)) {
+            update(job, 'failed', `${recognitionFailure(result.ocr_error)} ${recognitionRetry}`);
+            continue;
+          }
+          this.rememberInvoice(result);
+          if (this.card?.id === job.id && !this.dirty) this.setCard(result);
+          update(job, result.ocr_status === 'draft_ready' ? 'done' : 'manual',
+            result.ocr_status === 'draft_ready' ? undefined : 'Готовых полей нет. Сверьтесь с фото и заполните карточку.');
+        } catch (error) {
+          if (error?.message === scopeChanged) {
+            registrationChanged = true;
+            update(job, 'scopeChanged', scopeChanged);
+          } else {
+            update(job, 'failed', `${publicRecognitionError(error) || recognitionFailure()} ${recognitionRetry}`);
+          }
+        }
+      }
+    } finally {
+      this.batchRunning = false;
+      if (registrationChanged) {
+        this.status = 'failed';
+        this.message = scopeChanged;
+      }
+      this.renderPanel();
+      if (jobs.some(job => job.id && job.id === this.card?.id)) this.render();
+    }
+  }
+
+  batchRows() {
+    const jobs = this.batch.filter(job => job.scope === this.scope);
+    if (!jobs.length) return null;
+    const labels = {scopeChanged:'Подключение изменилось', queued:'В очереди', uploading:'Загрузка…', recognizing:'Распознавание…',
+      done:'Готово к сверке', failed:'Ошибка распознавания', uploadFailed:'Загрузка не подтверждена',
+      invalid:'Фото не принято', manual:'Нужно заполнить вручную', consent:'Ожидает согласия'};
+    return h('section', {class:'supply-batch', 'aria-label':'Пакетная обработка'},
+      h('h3', {text:'Обработка фото'}), h('ul', {}, jobs.map(job => h('li', {},
+        h('strong', {text:job.names.join(' → ')}), h('p', {role:'status', text:labels[job.state]}),
+        job.detail && text(job.detail),
+        ['failed','consent','uploadFailed'].includes(job.state) && btn(job.state === 'uploadFailed' ? 'Повторить загрузку' : 'Повторить распознавание',
+          () => {
+            if (job.state === 'uploadFailed' && !window.confirm('Продолжить загрузку? Сначала убедитесь, что этого документа нет в списке.')) return;
+            this.processBatch([job]);
+          }, this.batchRunning || this.status !== 'connected' || (job.id === this.card?.id && (this.dirty || this.busy))),
+        job.id && ['done','manual','failed','consent'].includes(job.state) && btn('Открыть карточку',
+          () => this.selectInvoice(job.id), this.busy || this.status !== 'connected')))));
+  }
+
+  renderPanel() {
     const unavailable = this.status !== 'connected';
-    const states = stageStates(this.stageCard(), this.draft, this.validation, this.dirty, row => this.materialOf(row));
     const status = this.status === 'unconfigured' ? 'Подключение накладных пока недоступно. Убедитесь, что агент снабжения установлен и связан с SYS AI.' :
       this.status === 'failed' ? 'Не удалось связаться с обработчиком накладных. Проверьте интернет и повторите проверку.' :
         this.status === 'connected' ? 'Сервис накладных подключён. Адрес и токен вводить не нужно.' : this.busy ? 'Проверяем подключение…' : 'Подключение ещё не проверено.';
-    const photoInput = h('input', { hidden: true, type: 'file', accept: imageTypes.join(','), disabled: unavailable || this.busy,
-      onchange: (event) => this.upload(event.target.files[0]) });
+    const photoInput = h('input', { hidden: true, type: 'file', multiple: true, accept: imageTypes.join(','), disabled: unavailable || this.batchRunning,
+      onchange: (event) => this.upload(event.target.files) });
     const filtered = queueInvoices(this.invoices, this.queue, this.exported);
-    const targets = ['original', 'recognition', 'items', 'issues', 'export'];
     this.panel.replaceChildren(h('h2', { text: QUEUES[this.queue] }), h('p', { role: 'status', text: status }),
-      btn(unavailable ? 'Проверить подключение' : 'Обновить список', () => this.refresh(), this.busy),
+      btn(unavailable ? 'Проверить подключение' : 'Обновить список', () => this.refresh(), this.busy || this.batchRunning),
       this.queue === 'catalog' ? this.catalogPane(unavailable) : h('div', { class: 'supply-queue' },
-        this.queue === 'all' && h('div', { class: 'supply-upload' }, btn('Загрузить фото', () => photoInput.click(), unavailable || this.busy, 'primary'),
-          h('small', { text: 'JPEG / PNG до 8 МБ' }), photoInput),
+        this.queue === 'all' && h('div', { class: 'supply-upload' }, btn('Загрузить фото', () => photoInput.click(), unavailable || this.batchRunning, 'primary'),
+          h('label', {}, h('input', {type:'checkbox', checked:this.combine, disabled:unavailable || this.batchRunning,
+            onchange:event => { this.combine = event.target.checked; }}), 'Объединить выбранные фото в один документ'),
+          h('small', { text: 'JPEG / PNG до 8 МБ. По умолчанию одно фото — одна накладная.' }), photoInput),
+        this.queue === 'all' && this.batchRows(),
         this.queue === 'exported' && text('Показаны выгрузки, выполненные в этом окне. История на сервере пока не ведётся.'),
         this.queue === 'all' && !filtered.length && !unavailable && h('div', { class: 'supply-surface supply-onboarding' },
           h('h3', { text: 'Добавьте первую накладную' }),
-          text('Загрузите фото, распознайте данные или заполните карточку вручную. После сверки и подтверждения сохранённой версии можно скачать файл.'),
+          text('Загрузите фото: распознавание начнётся автоматически. После сверки и подтверждения сохранённой версии можно скачать файл.'),
           this.catalogLoaded !== true && text('Если каталог отдела ещё не загружен, добавьте книгу Excel в разделе «Номенклатура».'),
           btn('Открыть номенклатуру', () => { this.setQueue('catalog'); this.back(); }, false, 'outline')),
         filtered.length ? h('ul', {}, filtered.map(i => h('li', {}, btn(i.number ? `Накладная № ${i.number}` : `Накладная · ${String(i.id).slice(0, 8)}`,
-          () => this.selectInvoice(i.id), unavailable || this.busy)))) : text('В этом списке нет накладных.')),
+          () => this.selectInvoice(i.id), unavailable || this.busy || this.pending(i.id))))) : text('В этом списке нет накладных.')),
       this.messageNode());
+    return status;
+  }
+
+  render() {
+    const status = this.renderPanel();
+    const unavailable = this.status !== 'connected';
+    const states = stageStates(this.stageCard(), this.draft, this.validation, this.dirty, row => this.materialOf(row));
+    const targets = ['original', 'recognition', 'items', 'issues', 'export'];
     const statusLine = () => this.card ? h('p', { class: 'supply-revision', text: this.revisionText() }) : text(unavailable ? status : 'Загрузите фото или выберите сохранённую накладную.');
     const head = (label) => [h('header', { class: 'supply-head' }, h('div', {}, h('div', { class: 'supply-kicker', text: 'Снабжение / Накладные' }),
       h('h2', { text: label }), statusLine()), btn('К накладным', () => this.back(), false, 'outline'))];
@@ -215,6 +381,7 @@ export class SupplyView {
   }
 
   nextAction() {
+    if (this.pending(this.card.id)) return text('Идёт распознавание.');
     if (this.selected === 'export' && !this.dirty && approved(this.card)) return null;
     if (!this.dirty && approved(this.card)) return btn('Перейти к выгрузке', () => this.open('export'), this.busy, 'primary');
     if (this.dirty) return btn('Вернуться к черновику', () => this.open(this.editSection || 'header'), this.busy, 'primary');
@@ -226,7 +393,10 @@ export class SupplyView {
   original(compact = false) {
     const placeholder = !this.card ? 'Загрузите фото накладной, чтобы сравнить его с полями документа.' :
       this.photoState === 'loading' ? 'Загружаем оригинал…' : this.photoState === 'error' ? 'Не удалось загрузить оригинал.' : 'Оригинал ещё не открыт.';
+    const pages = this.card?.pages || [];
     return h('div', { class: 'supply-original supply-surface' }, h('div', { class: 'supply-preview-title' }, icon('image', 'sm'), h('h3', { text: 'Фото накладной' })),
+      pages.length > 1 && h('div', { class:'supply-actions', role:'group', 'aria-label':'Страницы оригинала' },
+        pages.map(({page}) => btn(`Страница ${page}`, () => this.run(() => this.fetchPhoto(page)), this.busy || (page === this.photoPage && Boolean(this.photo))))),
       this.photo ? h('div', { class: 'supply-preview' }, h('img', { class: 'supply-photo', alt: 'Оригинал накладной', src: `data:${this.photo.mime};base64,${this.photo.base64}` })) :
         h('div', { class: 'supply-preview supply-preview-empty', role: 'status' }, icon('fileText'), text(placeholder)),
       !this.photo && this.card && this.photoState !== 'loading' && btn(this.photoState === 'error' ? 'Повторить загрузку' : 'Показать оригинал', () => this.loadPhoto(), this.busy, 'outline'),
@@ -234,6 +404,8 @@ export class SupplyView {
   }
 
   issueSummary() {
+    if (this.pending(this.card?.id)) return 'Распознавание…';
+    if (pendingInitialRecognition(this.card)) return 'Распознавание ещё не выполнено';
     const issues = this.validation?.issues;
     if (!issues || this.dirty) return this.dirty ? 'Есть несохранённые правки' : 'Ещё не проверено';
     const errors = issues.filter(issue => issue.severity === 'error').length;
@@ -247,6 +419,8 @@ export class SupplyView {
         ...[['header','Реквизиты'],['items','Позиции'],['issues','Замечания']].map(([key,label]) => h('button', { class: 'supply-segment',
           type:'button', text:label, 'aria-pressed': String(key === active), onclick: () => this.open(key) }))),
       h('p', { class: 'supply-issues-count', text: this.issueSummary() }),
+      this.card.review_status !== 'approved' && this.card.ocr_status === 'draft_ready' && text('Поля заполнены распознаванием. Сверьте значения со всеми страницами оригинала.'),
+      (this.card.ocr_warnings || []).map(text),
       active === 'header' && this.section('header'), this.rowTable(), active === 'items' && this.section('items')));
   }
 
@@ -312,6 +486,7 @@ export class SupplyView {
     if (which === 'recognition') return this.recognition();
     if (which === 'export') return this.exportControls();
     if (which === 'issues') return this.review();
+    if (this.pending(this.card.id)) return text('Идёт распознавание.');
     const form = h('fieldset', { disabled: this.busy, class: 'supply-form' });
     const save = btn('Сохранить черновик', () => this.run(async () => {
       this.setCard(await this.api.save(this.card.id, this.card.revision, this.draft));
@@ -335,7 +510,14 @@ export class SupplyView {
   field(label, source, key, change) {
     const input = h('input', { maxlength: 2000, oninput: (e) => { source[key] = e.target.value; change(); } });
     input.value = source[key] ?? '';
-    return h('label', { class: 'supply-field' }, h('span', { text: label }), input);
+    const index = this.draft.items.indexOf(source);
+    const path = source === this.draft ? key : `items[${index}].${key}`;
+    const showIssues = !this.pending(this.card.id) && !pendingInitialRecognition(this.card);
+    const issue = showIssues && this.validation?.issues?.find(issue => issue.path === path);
+    const hint = issue ? issueLabels[issue.code] || issue.code :
+      uncertainField(this.card, path, source[key]) ? 'Сомнительное значение — сверьте с оригиналом' : null;
+    return h('label', { class: 'supply-field' }, h('span', { text: label }), input,
+      hint && h('small', { class:'supply-field-hint', text:hint }));
   }
 
   item(row, i, changed) {
@@ -380,13 +562,18 @@ export class SupplyView {
 
   recognition() {
     const doc = this.card;
-    const external = doc.ocr_mode === 'openrouter';
+    const job = this.batch.find(entry => entry.scope === this.scope && entry.id === doc.id);
+    const retry = job ? ['failed','consent'].includes(job.state) : ['ready','failed'].includes(doc.ocr_status);
     return h('div', {}, text(stageStates(doc, this.draft, this.validation, this.dirty, row => this.materialOf(row))[1]),
       this.dirty && text('Сохраните изменения перед распознаванием.'),
-      btn(external ? 'Распознать через OpenRouter' : 'Распознать локально', () => {
-        if (external && !window.confirm('Отправить фото этой накладной в OpenRouter на распознавание?')) return;
-        this.run(async () => this.setCard(await this.api.recognize(doc.id, external)));
-      }, this.busy || this.dirty || !doc.ocr_enabled || !['ready','failed'].includes(doc.ocr_status)),
+      job?.detail && text(job.detail),
+      retry && btn('Повторить распознавание', () => {
+        if (job) return this.processBatch([job]);
+        const recovery = {id:doc.id, names:[doc.draft?.number || doc.id], mode:doc.ocr_mode,
+          enabled:doc.ocr_enabled, scope:this.scope, state:'queued'};
+        this.batch.push(recovery);
+        return this.processBatch([recovery]);
+      }, this.busy || this.batchRunning || this.dirty || !doc.ocr_enabled),
       doc.ocr_text && h('pre', { text: doc.ocr_text }),
       (doc.ocr_warnings || []).map(text),
       doc.ocr_suggestion && h('details', {}, h('summary', { text: 'Предложенные поля' }),
@@ -398,7 +585,8 @@ export class SupplyView {
   }
 
   review() {
-    const validation = this.validation;
+    if (this.pending(this.card.id)) return text('Дождитесь завершения распознавания.');
+    const validation = pendingInitialRecognition(this.card) ? null : this.validation;
     const issues = validation?.issues || [];
     return h('div', { class: 'supply-review-controls' }, h('p', { class: 'supply-issues-count', text: this.issueSummary() }), this.question(), this.dirty ? text('Сохраните черновик перед проверкой.') :
       validation ? issues.length ? h('ul', {}, issues.map(i => h('li', { text: `${i.severity === 'error' ? 'Ошибка' : 'Предупреждение'}: ${issuePath(i.path)} — ${issueLabels[i.code] || i.code}` }))) : text('Замечаний к сохранённой версии нет.') : text('Сохранённая версия ещё не проверена.'),

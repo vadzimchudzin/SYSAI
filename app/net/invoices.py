@@ -178,6 +178,8 @@ async def hosted_invoices(scope, receive, send):
     wrapped = {**scope, "sysai.invoice_authorized": _AUTHORIZED}
     if path.endswith("/recognize"):
         wrapped["sysai.invoice_recognizer"] = lambda data, mime, filename: _recognize(request, tenant, data, mime, filename)
+        wrapped["sysai.invoice_pages_recognizer"] = lambda pages: invoice_vision.recognize_pages(
+            pages, chat=_recognition_chat(request, tenant))
     await service(wrapped, receive, send)
 
 
@@ -190,6 +192,10 @@ class LegacyInvoiceMCP:
 
 
 def _recognize(request, tenant, data, mime, filename):
+    return invoice_vision.recognize(data, mime, filename, chat=_recognition_chat(request, tenant))
+
+
+def _recognition_chat(request, tenant):
     # Recheck after acquiring the document lock and before a paid transmission.
     status, current, ctx = _tenant(request)
     if status != 200 or current != tenant:
@@ -207,7 +213,7 @@ def _recognize(request, tenant, data, mime, filename):
                 raise HTTPException(503, "OCR unavailable. Enter fields manually.") from None
             raise
 
-    return invoice_vision.recognize(data, mime, filename, chat=chat)
+    return chat
 
 
 def _configured_workspace(tenant, ctx):
