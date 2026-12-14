@@ -20,9 +20,27 @@ from collections.abc import Mapping
 
 
 SCHEMA_VERSION = 1
-HEADER_FIELDS = ("number", "date", "supplier", "supplier_tax_id", "currency", "subtotal", "vat", "total")
-ITEM_FIELDS = ("name", "country", "code", "unit", "quantity", "unit_price", "subtotal", "vat_rate", "vat", "total",
+_BASE_HEADER_FIELDS = ("number", "date", "supplier", "supplier_tax_id", "currency", "subtotal", "vat", "total")
+_BASE_ITEM_FIELDS = ("name", "country", "code", "unit", "quantity", "unit_price", "subtotal", "vat_rate", "vat", "total",
                "material_id", "material_status")
+# Additive source metadata. Keep it distinct from financial/item quantities.
+_MEASURE_FIELDS = ("gross_mass", "gross_mass_unit", "net_mass", "net_mass_unit", "cargo_places")
+_MEASURE_NUMBERS = {"gross_mass", "net_mass", "cargo_places"}
+HEADER_METADATA_FIELDS = (
+    "document_type", "supplier_address", "supplier_bank_details",
+    "consignee", "consignee_tax_id", "consignee_address", "consignee_bank_details",
+    "payer", "payer_tax_id", "payer_address", "payer_bank_details",
+    "carrier", "carrier_tax_id", "carrier_address", "driver", "vehicle",
+    "vehicle_registration", "trailer_registration", "waybill_number", "waybill_date",
+    "transport_customer", "transport_contract", "shipment_basis",
+    "loading_address", "unloading_address", "accompanying_documents",
+    *_MEASURE_FIELDS, "cargo_places_in_words", "gross_mass_in_words",
+    "dispatch_authorized_by", "dispatched_by", "accepted_by", "received_by",
+    "additional_requisites",
+)
+ITEM_METADATA_FIELDS = (*_MEASURE_FIELDS, "packaging", "additional_requisites")
+HEADER_FIELDS = (*_BASE_HEADER_FIELDS, *HEADER_METADATA_FIELDS)
+ITEM_FIELDS = (*_BASE_ITEM_FIELDS, *ITEM_METADATA_FIELDS)
 _UNKNOWN = re.compile(r"\[(?:неразборчиво|unreadable)\]", re.IGNORECASE)
 _CENT = Decimal("0.01")
 
@@ -128,7 +146,7 @@ def validate_draft(payload: Mapping) -> dict:
         if isinstance(value, str) and _UNKNOWN.search(value):
             issue(path, "unreadable", required)
             # Retain a partially readable text label verbatim for review.
-            return value if key == "name" else None
+            return value if key in {"name", "additional_requisites"} else None
         if not numeric:
             if isinstance(value, str):
                 return value
@@ -142,8 +160,32 @@ def validate_draft(payload: Mapping) -> dict:
             issue(path, "invalid_number")
             return None
 
+    def metadata(obj, keys, prefix=""):
+        result = {}
+        for key in keys:
+            # Absence is normal on older drafts and on forms without these fields.
+            if key not in obj:
+                continue
+            value = obj[key]
+            if value is None or isinstance(value, str) and not value.strip():
+                result[key] = None
+                continue
+            result[key] = field(obj, key, prefix, numeric=key in _MEASURE_NUMBERS)
+            if key in _MEASURE_NUMBERS and result[key] is not None:
+                number = Decimal(result[key])
+                if number < 0 or (key == "cargo_places" and number != number.to_integral_value()):
+                    issue(prefix + key, "invalid_cargo_places" if key == "cargo_places" else "negative_mass")
+                    result[key] = None
+        for key in ("gross_mass", "net_mass"):
+            unit = key + "_unit"
+            if result.get(key) is not None and not result.get(unit):
+                if obj.get(unit) is None or isinstance(obj[unit], str) and not obj[unit].strip():
+                    issue(prefix + unit, "missing_mass_unit", False)
+        return result
+
     header = {key: field(payload, key, required=key in {"number", "date", "supplier", "currency", "total"},
-                         numeric=key in {"subtotal", "vat", "total"}) for key in HEADER_FIELDS}
+                         numeric=key in {"subtotal", "vat", "total"}) for key in _BASE_HEADER_FIELDS}
+    header.update(metadata(payload, HEADER_METADATA_FIELDS))
     if header["date"] is not None:
         try:
             source = header["date"].strip()
@@ -170,7 +212,8 @@ def validate_draft(payload: Mapping) -> dict:
             row = {}
         item = {key: field(row, key, prefix, required=key in {"name", "quantity", "unit_price", "total"},
                            numeric=key in {"quantity", "unit_price", "subtotal", "vat_rate", "vat", "total"})
-                for key in ITEM_FIELDS if key not in {"material_id", "material_status"}}
+                for key in _BASE_ITEM_FIELDS if key not in {"material_id", "material_status"}}
+        item.update(metadata(row, ITEM_METADATA_FIELDS, prefix))
         problem = material_selection_issue(row)
         item["material_id"] = None if problem else row.get("material_id")
         item["material_status"] = None if problem and problem[0] == "material_status" else row.get("material_status")
@@ -273,7 +316,12 @@ def export_csv(draft: ConfirmedDraft) -> str:
     snapshot = json.loads(export_json(draft))
     stream = io.StringIO(newline="")
     writer = csv.writer(stream, quoting=csv.QUOTE_ALL, lineterminator="\r\n")
-    writer.writerow(["schema_version", *HEADER_FIELDS, *(f"item_{key}" for key in ITEM_FIELDS), "issues"])
+    # Preserve the original column positions, including issues. Append only
+    # source columns present in this draft; old drafts retain their CSV layout.
+    extra_header = [key for key in HEADER_METADATA_FIELDS if key in snapshot]
+    extra_items = [key for key in ITEM_METADATA_FIELDS if any(key in row for row in snapshot["items"])]
+    writer.writerow(["schema_version", *_BASE_HEADER_FIELDS, *(f"item_{key}" for key in _BASE_ITEM_FIELDS), "issues",
+                     *extra_header, *(f"item_{key}" for key in extra_items)])
     header_numeric = {"subtotal", "vat", "total"}
     item_numeric = header_numeric | {"quantity", "unit_price", "vat_rate"}
     by_line = [[] for _ in snapshot["items"]]
@@ -286,7 +334,9 @@ def export_csv(draft: ConfirmedDraft) -> str:
             invoice_issues.append(warning)
     for item, line_issues in zip(snapshot["items"], by_line):
         writer.writerow([snapshot["schema_version"],
-                         *(snapshot[k] if k in header_numeric else _csv_text(snapshot[k]) for k in HEADER_FIELDS),
-                         *(item[k] if k in item_numeric else _csv_text(item[k]) for k in ITEM_FIELDS),
-                         json.dumps(invoice_issues + line_issues, ensure_ascii=False, separators=(",", ":"))])
+                         *(snapshot[k] if k in header_numeric else _csv_text(snapshot[k]) for k in _BASE_HEADER_FIELDS),
+                         *(item[k] if k in item_numeric else _csv_text(item[k]) for k in _BASE_ITEM_FIELDS),
+                         json.dumps(invoice_issues + line_issues, ensure_ascii=False, separators=(",", ":")),
+                         *(snapshot.get(k) if k in _MEASURE_NUMBERS else _csv_text(snapshot.get(k)) for k in extra_header),
+                         *(item.get(k) if k in _MEASURE_NUMBERS else _csv_text(item.get(k)) for k in extra_items)])
     return stream.getvalue()

@@ -370,6 +370,8 @@ def test_invoice_chat_tool_follows_canonical_department_without_inline_credentia
     assert formats and set(formats[1].split(", ")) == set(PHOTO_TYPES) == {"JPEG", "PNG"}
     assert "PDF" not in guidance
     assert "Не подтверждай" in guidance
+    assert all(name in guidance for name in ("SYSAI_INVOICE_BATCH_ID", "SYSAI_INVOICE_DOCUMENT_ID",
+                                             "batch_read", "catalog_status", "draft_catalog_match", "draft_edit"))
     assert access.document(agent.id, "https://other.example.test")["rev"] != before["rev"]
 
     # Even an explicitly assigned Supply profile cannot offer invoice chat tools outside the Supply department.

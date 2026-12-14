@@ -74,6 +74,8 @@ MAX_PIXELS = 20_000_000
 MAX_ITEMS = 100
 MCP_DRAFT_PAGE = 25
 DOC_ID = r"[0-9a-f]{32}"
+# In-process ASGI marker only; request headers and JSON cannot opt into this guard.
+CHAT_EDIT_GUARD = object()
 PHOTO_TYPES = {"JPEG": "image/jpeg", "PNG": "image/png"}
 GENERIC = "Generic invoice draft export — not a 1C import file"
 EXCHANGE_1C = "For 1C external processing — requires configuration; not a native import or .epf"
@@ -360,7 +362,46 @@ def _local_page_results(pages, runner):
     return result
 
 
-def _group_recognition_result(result, count, *, require_draft):
+def _incomplete_pages(result, pages, page_indices, page_metadata, prior):
+    draft = result.get("draft")
+    rows = draft.get("items") if isinstance(draft, dict) else None
+    sources = result.get("item_source_pages")
+    if (not isinstance(rows, list) or not isinstance(sources, list) or len(sources) != len(rows)
+            or any(type(i) is not int or not 1 <= i <= len(pages) for i in sources)):
+        return [], prior  # A retry without attribution cannot clear already-observed omissions.
+    by_index = {entry["page_index"]: entry for entry in page_metadata
+                if isinstance(entry, dict) and type(entry.get("page_index")) is int}
+    warnings, deficits = [], {}
+    for i, page in enumerate(pages, 1):
+        extracted = sources.count(i)
+        metadata = by_index.get(page_indices[i - 1], {}) if i <= len(page_indices) else {}
+        start = metadata.get("first_item_number")
+        anchored = (metadata.get("role") in ("appendix", "continuation")
+                    and type(start) is int and 1 <= start <= 10000)
+        ordinals = page.get("printed_item_ordinals")
+        # Count only explicitly observed row starts on this physical page. Never
+        # extrapolate across missing ordinals, numbering restarts, or totals.
+        if (isinstance(ordinals, list) and 0 < len(ordinals) <= MAX_ITEMS
+                and all(type(n) is int and 1 <= n <= 10000 for n in ordinals)
+                and len(set(ordinals)) == len(ordinals)):
+            observed = len(ordinals)
+        else:
+            observed = 0
+        lower_bound = max(observed, int(anchored), prior.get(str(i), 0))
+        if lower_bound <= extracted:
+            continue
+        deficits[str(i)] = lower_bound
+        if lower_bound == 1 and anchored and not observed:
+            warnings.append(f"Страница {i}: распознавание неполное — видна товарная позиция № {start}, "
+                            "но строки не извлечены. Сверьте с оригиналом.")
+        else:
+            warnings.append(f"Страница {i}: распознавание неполное — видно не менее {lower_bound} "
+                            f"товарных строк, извлечено {extracted}. Сверьте с оригиналом.")
+    return warnings, deficits
+
+
+def _group_recognition_result(result, count, *, require_draft, page_indices=(), page_metadata=(),
+                              prior_incomplete=None):
     pages = result.get("pages")
     if (not isinstance(pages, list) or len(pages) != count
             or any(not isinstance(page, dict) or type(page.get("page")) is not int or page["page"] != i
@@ -369,7 +410,16 @@ def _group_recognition_result(result, count, *, require_draft):
             or require_draft and not isinstance(result.get("draft"), dict)):
         raise ValueError("Recognition did not return every invoice page")
     text = "\n\n".join(f"Страница {i} / {count}\n{page['text'].strip()}" for i, page in enumerate(pages, 1))
-    return _recognition_result({**result, "raw_reply": None, "text": text}, strict=True)
+    warnings, deficits = _incomplete_pages(result, pages, page_indices, page_metadata, prior_incomplete or {})
+    if deficits and not warnings:
+        warnings = ["Распознавание остаётся неполным: не удалось проверить товарные строки по страницам."]
+    checked = _recognition_result({**result, "raw_reply": None, "text": text,
+                                   "warnings": [*warnings, *result.get("warnings", [])]}, strict=True)
+    if deficits:
+        checked.update(ocr_error="extraction_incomplete", ocr_incomplete_pages=deficits)
+    elif prior_incomplete:
+        checked["ocr_incomplete_pages"] = {}
+    return checked
 
 
 def _schema(properties):
@@ -1014,9 +1064,13 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                 batch_write(folder, batch, owner)
                 try:
                     materialize_batch_invoice(folder, batch, group, owner)
-                    card = recognize_card(group["invoice_id"], False, runner, group_runner, require_draft=True, rechecker=rechecker, parent_claim=owner)
-                    success = card["ocr_status"] == "draft_ready"
-                    group.update(status="completed" if success else "failed", error=None if success else "extraction_failed")
+                    card = recognize_card(group["invoice_id"], False, runner, group_runner, require_draft=True,
+                                          rechecker=rechecker, parent_claim=owner, page_indices=group["page_indices"],
+                                          page_metadata=group.get("page_metadata") or ())
+                    incomplete = card.get("ocr_error") == "extraction_incomplete"
+                    success = card["ocr_status"] == "draft_ready" and not incomplete
+                    group.update(status="completed" if success else "failed", error=(None if success else
+                                 "extraction_incomplete" if incomplete else "extraction_failed"))
                 except Exception as exc:
                     group.update(status="failed", error=batch_failure(exc, "extraction_failed"))
                 batch_write(folder, batch, owner)
@@ -1125,14 +1179,17 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         group_runner = ocr_pages if hosted_guard is None else request.scope.get("sysai.invoice_pages_recognizer") if ocr else None
         return await run_in_threadpool(recognize_card, doc_id, body.get("preserve_draft", False), runner, group_runner)
 
-    def recognize_card(doc_id, preserve_draft, runner, group_runner, require_draft=False, rechecker=None, parent_claim=None):
+    def recognize_card(doc_id, preserve_draft, runner, group_runner, require_draft=False, rechecker=None,
+                       parent_claim=None, page_indices=(), page_metadata=()):
         folder = directory(doc_id)
         with locked(folder, nonblocking=True) as owner:
             card = read(folder)
             pages = _pages(card)
             if runner is None or (len(pages) > 1 and ocr_sends_external and group_runner is None):
                 raise HTTPException(503, ocr_unavailable_reason or "OCR unavailable. Enter fields manually.")
-            if view(card)["ocr_status"] in (("draft_ready",) if require_draft else ("text_ready", "draft_ready", "empty")):
+            was_incomplete = card.get("ocr_error") == "extraction_incomplete"
+            if (not (require_draft and was_incomplete) and
+                    view(card)["ocr_status"] in (("draft_ready",) if require_draft else ("text_ready", "draft_ready", "empty"))):
                 if require_draft and (card.get("ocr_recheck") or {}).get("status") == "attempting":
                     card["ocr_recheck"]["status"] = "interrupted"
                     write(folder, card, owner, parent_claim)
@@ -1148,22 +1205,33 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                     result = _recognition_result(recognized, strict=require_draft)
                 else:
                     recognized = group_runner(originals) if group_runner else _local_page_results(originals, runner)
-                    result = _group_recognition_result(recognized, len(pages), require_draft=ocr_sends_external)
-                if require_draft and result["ocr_status"] != "draft_ready":
+                    result = _group_recognition_result(recognized, len(pages), require_draft=ocr_sends_external,
+                                                       page_indices=page_indices, page_metadata=page_metadata,
+                                                       prior_incomplete=card.get("ocr_incomplete_pages"))
+                incomplete = result["ocr_error"] == "extraction_incomplete"
+                if require_draft and result["ocr_status"] != "draft_ready" and not incomplete:
                     raise ValueError("Recognition did not return an invoice draft")
+                blank = card["revision"] == 1 and card["draft"] == {"items": []}
+                replace_partial = (was_incomplete and not incomplete and card.get("approved_revision") is None
+                                   and card.get("ocr_prefilled_revision") == card["revision"])
                 card.update(result)
-                if ((ocr_sends_external or require_draft) and not preserve_draft and card["revision"] == 1
-                        and card["draft"] == {"items": []} and card["ocr_suggestion"] is not None):
-                    card.update(draft=card["ocr_suggestion"], revision=2, approved_revision=None, ocr_prefilled_revision=2)
+                if ((ocr_sends_external or require_draft) and not preserve_draft and (blank or replace_partial)
+                        and card["ocr_suggestion"] is not None):
+                    revision = card["revision"] + 1
+                    card.update(draft=card["ocr_suggestion"], revision=revision, approved_revision=None,
+                                ocr_prefilled_revision=revision)
             except Exception as exc:
                 if hosted_guard is not None and isinstance(exc, HTTPException):
                     raise
+                # Keep an earlier useful partial result if its retry cannot be read.
+                if was_incomplete:
+                    return view(card)
                 # Do not expose provider error bodies, credentials, or input image/text.
                 card.update(ocr_text="", ocr_engine=None, ocr_warnings=[], ocr_quality={}, ocr_suggestion=None,
                             ocr_validation=None, ocr_error="openrouter_failed" if ocr_sends_external else "local_failed",
                             ocr_status="failed")
             if (ocr_sends_external and require_draft and rechecker
-                    and _blocking_issues(card.get("ocr_validation"))):
+                    and card.get("ocr_error") != "extraction_incomplete" and _blocking_issues(card.get("ocr_validation"))):
                 card["ocr_original_suggestion"] = card["ocr_suggestion"]
                 card["ocr_original_validation"] = card["ocr_validation"]
                 card["ocr_recheck"] = {"status": "attempting"}
@@ -1179,9 +1247,10 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                         if (candidate["ocr_status"] == "draft_ready"
                                 and _blocking_issues(candidate["ocr_validation"]) < _blocking_issues(card["ocr_validation"])):
                             card.update(candidate)
-                            if card.get("ocr_prefilled_revision") == card["revision"] == 2:
-                                card.update(draft=card["ocr_suggestion"], revision=3, approved_revision=None,
-                                            ocr_prefilled_revision=3)
+                            if card.get("ocr_prefilled_revision") == card["revision"] and card["approved_revision"] is None:
+                                revision = card["revision"] + 1
+                                card.update(draft=card["ocr_suggestion"], revision=revision, approved_revision=None,
+                                            ocr_prefilled_revision=revision)
                             card["ocr_recheck"] = {"status": "applied", "changes": changes}
                     if card["ocr_recheck"]["status"] == "attempting":
                         card["ocr_recheck"]["status"] = "no_improvement"
@@ -1190,7 +1259,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
             write(folder, card, owner, parent_claim)
             return view(card)
 
-    def update(doc_id, body, approving):
+    def update(doc_id, body, approving, *, require_unapproved=False):
         expected = {"revision", "confirmed" if approving else "draft"}
         if not isinstance(body, dict) or set(body) != expected:
             raise HTTPException(422, f"Expected fields: {', '.join(sorted(expected))}")
@@ -1205,6 +1274,10 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                     raise HTTPException(422, "Fix blocking validation issues before approving")
                 card["approved_revision"] = card["revision"]
             else:
+                # Approval does not bump the revision. Recheck while holding
+                # the same document lock as the human approval endpoint.
+                if require_unapproved and card["approved_revision"] is not None:
+                    raise HTTPException(409, "An approved invoice cannot be changed by this chat tool")
                 next_draft = _draft_fields(body["draft"])
                 check_matches_for_save(next_draft)
                 card.update(draft=next_draft, revision=card["revision"] + 1, approved_revision=None)
@@ -1213,7 +1286,8 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
 
     @app.put("/api/invoices/{doc_id}")
     async def save(doc_id: str, request: Request):
-        return await run_in_threadpool(update, doc_id, await _json(request), False)
+        guarded = hosted_guard is not None and request.scope.get("sysai.invoice_chat_edit") is CHAT_EDIT_GUARD
+        return await run_in_threadpool(update, doc_id, await _json(request), False, require_unapproved=guarded)
 
     @app.post("/api/invoices/{doc_id}/approve")
     async def approve(doc_id: str, request: Request):

@@ -33,6 +33,7 @@ contextBridge.exposeInMainWorld('sysai', {
     batchList: (scope, ...after) => call('supply:batchList', scope, ...after),
     batchGet: (id, scope) => call('supply:batchGet', id, scope),
     batchUpload: (files, scope, uploadKey) => call('supply:batchUpload', files, scope, uploadKey),
+    batchUploadPaths: (paths, scope, uploadKey) => call('supply:batchUploadPaths', paths, scope, uploadKey),
     batchRecognize: (id, external, scope) => call('supply:batchRecognize', id, external, scope),
     batchConfirm: (id, groups, scope) => call('supply:batchConfirm', id, groups, scope),
     batchOriginal: (id, index, scope) => call('supply:batchOriginal', id, index, scope),

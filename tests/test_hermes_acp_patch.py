@@ -261,3 +261,155 @@ def test_sync_stages_the_sitecustomize_shim_and_patches_only_matching_gateway_la
     assert cmd.with_name(cmd.name + ".before-sysai").is_file()
     assert "SYSAI ACP MCP PATCH BEGIN" not in unrelated.read_text(encoding="utf-16")
     assert not hermes.stage_acp_patch(home)
+
+
+RELOCATED_MODELS = SCOPE_SOURCE.replace('from tools.mcp_tool_common import _core', '').replace(
+    '_core._mcp_registry_scope()', '_mcp_registry_scope()'
+).replace('_core._servers', '_store.servers').replace('_core._lazy_server_configs', '_store.lazy_configs').replace(
+    '_core._server_tool_scopes', '_store.tool_scopes'
+) + '''
+def _foreign_admission(name, server):
+    scope = _mcp_registry_scope()
+    if scope is None:
+        return None
+    key = next(k for k, live in _store.servers.items() if live is server)
+    if _key_scope(key) == scope or _store.scope_keys.get(key) == scope:
+        return None
+    if True:
+        return key, _store.adopted_identities.get(key, {}).get(scope)
+'''
+
+RELOCATED_POLICY = '''
+def _untrusted(server_name):
+    key = _server_key(server_name)
+    return _store.trust_levels.get(key)
+
+def _trust_gate_check(server_name, tool_name):
+    key = _server_key(server_name)
+    return _store.trust_levels.get(key)
+'''
+
+
+def test_relocated_editor_resolver_preserves_profile_isolation_and_call_admission(monkeypatch):
+    import types
+
+    editor = contextvars.ContextVar('editor', default=None)
+    owner = contextvars.ContextVar('owner', default='profile-a')
+
+    @contextmanager
+    def session_scope(scope):
+        token = editor.set(scope)
+        try:
+            yield
+        finally:
+            editor.reset(token)
+
+    tools = types.ModuleType('tools')
+    tools.__path__ = []
+    mcp = types.ModuleType('tools.mcp')
+    mcp.__path__ = []
+    models = types.ModuleType('tools.mcp.models')
+    registry = types.ModuleType('tools.registry')
+    registry.current_session_tool_scope, registry.session_tool_scope = editor.get, session_scope
+    for module in (tools, mcp, models, registry):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    mcp.models = models
+    # The same tool name on another profile and the legacy unscoped key must not win.
+    a = ('profile-a', 'supply_invoices')
+    b = ('profile-b', 'supply_invoices')
+    foreign = ('profile-b', 'other_server')
+    own = ('editor-session:1', 'window')
+    lazy = ('profile-a', 'lazy')
+    store = SimpleNamespace(servers={key: object() for key in (a, b, foreign, own, 'supply_invoices')},
+                            lazy_configs={lazy: {}}, tool_scopes={}, scope_keys={}, adopted_identities={},
+                            trust_levels={a: 'untrusted', b: 'full', own: 'full'})
+    models.__dict__.update(_store=store, _mcp_registry_scope=lambda: editor.get() or owner.get(),
+                           _key_scope=lambda key: key[0] if isinstance(key, tuple) else None)
+    for name, code, namespace in (
+        ('tools.mcp.models', RELOCATED_MODELS, models.__dict__),
+        ('tools.mcp.policy', RELOCATED_POLICY, {}),
+    ):
+        patched, changed = acp_sitecustomize._patch_source(name, code)
+        assert changed and acp_sitecustomize._patch_source(name, patched) == (patched, False)
+        if name.endswith('policy'):
+            policy = namespace
+            policy.update(_store=store, _server_key=models._server_key, _resolve_server_key=models._resolve_server_key)
+        exec(compile(patched, name, 'exec'), namespace)
+    with session_scope('other-execution:1'):
+        assert models._resolve_server_key('supply_invoices') == ('other-execution:1', 'supply_invoices')
+    with session_scope('editor-session:1'):
+        assert models._resolve_server_key('supply_invoices') == a
+        assert models._foreign_admission('supply_invoices', store.servers[a]) is None
+        assert models._resolve_server_key('other_server') == ('editor-session:1', 'other_server')
+        assert models._foreign_admission('other_server', store.servers[foreign]) == (foreign, None)
+        assert models._resolve_server_key('window') == own
+        assert models._resolve_server_key('lazy') == lazy
+        assert policy['_untrusted']('supply_invoices') == 'untrusted'
+        assert policy['_trust_gate_check']('window', 'open') == 'full'
+        assert models._resolve_server_key('supply_invoices', 'editor-session:2') == ('editor-session:2', 'supply_invoices')
+        token = owner.set('profile-b')
+        try:
+            assert models._resolve_server_key('supply_invoices') == b
+            assert policy['_trust_gate_check']('supply_invoices', 'batch_read') == 'full'
+        finally:
+            owner.reset(token)
+        store.tool_scopes[b] = {'editor-session:1'}
+        store.adopted_identities[b] = {'editor-session:1': 'grant-b'}
+        assert models._resolve_server_key('supply_invoices') == b
+        assert models._foreign_admission('supply_invoices', store.servers[b]) == (b, 'grant-b')
+        assert policy['_untrusted']('supply_invoices') is None  # Never inherit the foreign profile's trust.
+        token = owner.set(None)
+        try:
+            store.tool_scopes.clear()
+            assert models._resolve_server_key('supply_invoices') == 'supply_invoices'
+        finally:
+            owner.reset(token)
+
+
+def test_relocated_lazy_server_connects_in_owning_profile(monkeypatch):
+    import types
+
+    source = '''
+def _ensure_lazy_server_connected(server_name):
+    with _store.lock:
+        key = _resolve_server_key(server_name)
+        return key, get_scope()
+'''
+    scope = contextvars.ContextVar('scope', default=None)
+    owner = 'profile-a'
+
+    @contextmanager
+    def session_scope(value):
+        previous = scope.set(value)
+        try:
+            yield
+        finally:
+            scope.reset(previous)
+
+    registry = types.ModuleType('tools.registry')
+    registry.session_tool_scope = session_scope
+    monkeypatch.setitem(sys.modules, registry.__name__, registry)
+
+    def lookup(active):
+        return (True, owner) if active else (False, None)
+
+    def resolve(name):
+        if name == 'own-lazy':
+            return (owner, name)
+        if name == 'adopted-lazy':
+            return ('profile-b', name)
+        return (scope.get() or owner, name)
+
+    models = SimpleNamespace(_sysai_editor_profile_scope=lookup, _mcp_registry_scope=scope.get,
+                             _server_key=lambda name, profile, current: (profile, name))
+    from contextlib import nullcontext
+    namespace = dict(_models=models, _resolve_server_key=resolve, get_scope=scope.get,
+                     _store=SimpleNamespace(lock=nullcontext()))
+    code, changed = acp_sitecustomize._patch_source('tools.mcp.manager', source)
+    assert changed and acp_sitecustomize._patch_source('tools.mcp.manager', code) == (code, False)
+    exec(compile(code, 'tools.mcp.manager', 'exec'), namespace)
+    connect = namespace['_ensure_lazy_server_connected']
+    with session_scope('editor-session:1'):
+        assert connect('own-lazy') == ((owner, 'own-lazy'), None)
+        assert connect('window') == (('editor-session:1', 'window'), 'editor-session:1')
+        assert connect('adopted-lazy') == (('profile-b', 'adopted-lazy'), 'editor-session:1')

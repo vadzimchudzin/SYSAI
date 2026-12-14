@@ -192,14 +192,14 @@ test('очередь: после «Остановить» она не уходи
 
 test('очередь: сообщение уходит в свой разговор, а не в открытый сейчас', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'app.js'), 'utf8');
-  assert.match(src, /async function send\(\{ text, files \}, target = null, \{ auto = false \} = \{\}\) \{\n  let conv = target \|\| current\(\);/,
+  assert.match(src, /async function send\(\{ text, files \}, target = null, \{ auto = false[^}]* \} = \{\}\) \{\n  let conv = target \|\| current\(\);/,
     'send берёт разговор явно');
   const drain = src.slice(src.indexOf('function drainQueue('), src.indexOf('function queueHooks('));
   assert.match(drain, /send\(\{ text: item\.text\.trim\(\), files: item\.files \}, conv\)/, 'из очереди — в тот же conv');
   assert.ok(!/current\(\)/.test(drain), 'очередь не смотрит на открытый разговор');
   const composer = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'js', 'composer.js'), 'utf8');
   const submit = composer.slice(composer.indexOf('  async submit() {'), composer.indexOf('const ok = await this.hooks.send('));
-  assert.match(submit, /this\.conv\.running\) \{[^]*this\.hooks\.enqueue\(/, 'во время хода Enter ставит в очередь, а не молча выходит');
+  assert.match(submit, /this\.conv\.running[^)]*\) \{[^]*this\.hooks\.enqueue\(/, 'во время хода Enter ставит в очередь, а не молча выходит');
 });
 
 // Падение агента посреди хода выкидывает все объекты разговоров (afterReady → S.convs.clear()): очередь, которая

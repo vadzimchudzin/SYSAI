@@ -1150,3 +1150,9 @@ html[data-theme="light"] .conv > .tools .tool { background: transparent; }
 .supply-batch-membership { min-width: 0; width: 100%; margin: 8px 0; }
 .supply-batch-membership label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .supply-batch-membership select { color: inherit; background: var(--card); max-width: 100%; padding: 4px; }
+
+/* Additional printed invoice fields stay grouped rather than crowding the main form. */
+.supply-extra-fields > summary { cursor: pointer; font-weight: 600; padding-block: 6px; }
+.supply-extra-fields[open] > .supply-fields { padding-block: 4px 8px; }
+.supply-chat-card { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px; background: var(--bg2); }
+.supply-chat-card p { margin: 0; }

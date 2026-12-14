@@ -14,6 +14,34 @@ _HEADER = ('"number":null,"date":null,"supplier":null,"supplier_tax_id":null,"cu
            '"subtotal":null,"vat":null,"total":null')
 _ROW = """{"name":null,"country":null,"code":null,"unit":null,"quantity":null,"unit_price":null,
 "subtotal":null,"vat_rate":null,"vat":null,"total":null}"""
+_SOURCE_METADATA = """
+Кроме денежных сумм прочитай транспортные и прочие реквизиты. В draft допустимы дополнительные ключи:
+- document_type (ТН/ТТН); supplier и его реквизиты относятся к поставщику/грузоотправителю. supplier_address,
+  supplier_bank_details; consignee, consignee_tax_id, consignee_address, consignee_bank_details для грузополучателя;
+  payer, payer_tax_id, payer_address, payer_bank_details для плательщика, только если он указан;
+  carrier, carrier_tax_id, carrier_address для перевозчика. Не подменяй одного участника другим. Если форма
+  отдельно указывает поставщика и грузоотправителя, используй supplier для поставщика, а отдельные
+  реквизиты грузоотправителя сохрани в additional_requisites с исходными подписями.
+- driver, vehicle (марка/модель), vehicle_registration (госномер автомобиля), trailer_registration,
+  waybill_number и waybill_date (путевой лист), transport_customer (заказчик перевозки), transport_contract,
+  shipment_basis (основание отпуска), loading_address, unloading_address, accompanying_documents,
+  dispatch_authorized_by (отпуск разрешил), dispatched_by (отпустил), accepted_by (принял к перевозке),
+  received_by (получил груз). Имена и реквизиты переписывай с оригинала, не восстанавливай подписи.
+- gross_mass (масса брутто), gross_mass_unit, net_mass (масса нетто), net_mass_unit, cargo_places (число грузовых мест),
+  cargo_places_in_words и gross_mass_in_words (напечатанные/написанные значения прописью).
+В каждом элементе items тоже допустимы gross_mass, gross_mass_unit, net_mass, net_mass_unit, cargo_places и packaging
+(вид упаковки), но только для этой товарной строки. Не переноси общие показатели в строки или наоборот.
+Числовые значения массы и грузовых мест возвращай точными строками без единицы в самой строке числа.
+В ключах *_mass_unit перепиши единицу из ячейки/заголовка (например, «т» или «кг»). Не пересчитывай единицы,
+не округляй и не угадывай единицу. Неразличимая единица — null с предупреждением. Ноль — только явно указанный ноль.
+Количество мест не является количеством товаров, строк, позиций или листов. Масса не является количеством по товарной строке.
+Не складывай реквизиты разных страниц. В draft масса и места — только явно указанные итоги всей накладной;
+если для всей накладной их нельзя однозначно определить, оставь null и предупреди.
+Другие читаемые реквизиты без отдельного ключа добавляй в additional_requisites (в draft либо конкретной товарной строке):
+текст до 2000 символов, по одному «исходная подпись: исходное значение» на строку. Если лимита не хватает, сохрани
+остальное в полном тексте и предупреди. Не дублируй уже структурированные значения. Отсутствующие дополнительные ключи
+можно опустить; для видимых, но нечитаемых реквизитов используй null/предупреждение. Не придумывай значения.
+"""
 _RULES = """
 Числа возвращай строками, дату ГГГГ-ММ-ДД. unit_price и subtotal без НДС, total с НДС.
 Распознай все видимые строки, не объединяй разные товары. Страна отдельно, исходное название не меняй.
@@ -26,15 +54,20 @@ _RULES = """
 SYSTEM = (
     'Ты распознаёшь фото накладной ТТН/ТН. Верни только JSON:\n'
     '{"text":"полный прочитанный текст с таблицей по строкам", "draft":{' + _HEADER + ',"items":[' + _ROW + ']},"warnings":[]}'
-    + _RULES
+    + _RULES + _SOURCE_METADATA
 )
 GROUP_SYSTEM = (
     'Ты распознаёшь фото накладной ТТН/ТН. Все изображения — страницы ОДНОЙ накладной. Верни только JSON:\n'
-    '{"draft":{' + _HEADER + '},"pages":[{"page":1,"text":"полный текст страницы","items":[' + _ROW + ']}],"warnings":[]}'
-    + _RULES + """
+    '{"draft":{' + _HEADER + '},"pages":[{"page":1,"text":"полный текст страницы","printed_item_ordinals":null,"items":[' + _ROW + ']}],"warnings":[]}'
+    + _RULES + _SOURCE_METADATA + """
 Фото могут быть повёрнуты; определяй ориентацию по направлению текста и таблицы.
 Верни ровно один элемент pages на каждое изображение в указанном порядке. Не пропускай страницы.
 Для каждой страницы верни её товарные строки в исходном порядке; если их нет, верни пустой массив items.
+До заполнения items отдельно просмотри на фото колонку порядковых номеров. В printed_item_ordinals укажи только
+явно напечатанные и уверенно читаемые номера начинающихся на этой странице товарных строк (например [18,19,20]),
+включая строки, у которых другие поля не читаются. Не выводи номера из массива items, итогов, артикула, соседних
+страниц или предполагаемой последовательности. Не включай сводные строки, заголовки, продолжения строк или итоги.
+Если колонка отсутствует, номера неразличимы или их назначение неоднозначно, верни null. Не достраивай диапазоны.
 Строку товара, продолжающуюся на следующей странице, распознай целиком в items страницы, где она началась.
 Сначала найди все приложения и сопоставь их с указателями в основной накладной. Если в основной таблице есть сводная строка,
 например «Товары согласно приложению», «по перечню» или общий итог позиций из приложения, не включай её в items:
@@ -127,6 +160,16 @@ def _group_items(pages, warnings):
     return items, sources
 
 
+def _page_transcript(page):
+    result = {"page": page["page"], "text": page["text"]}
+    ordinals = page.get("printed_item_ordinals")
+    if (isinstance(ordinals, list) and 0 < len(ordinals) <= 100
+            and all(type(n) is int and 1 <= n <= 10000 for n in ordinals)
+            and len(set(ordinals)) == len(ordinals)):
+        result["printed_item_ordinals"] = ordinals
+    return result
+
+
 def _extract(system, parts, *, chat, model=None, page_count=0):
     if model is None:
         model = settings_store.get("vision_model")
@@ -165,7 +208,7 @@ def _extract(system, parts, *, chat, model=None, page_count=0):
     if page_count:
         # Separate from accounting fields: one source page per draft row, in draft order.
         proposal["items"], item_source_pages = _group_items(pages, warnings)
-        pages = [{"page": page["page"], "text": page["text"]} for page in pages]
+        pages = [_page_transcript(page) for page in pages]
     if isinstance(proposal.get("items"), list):
         for item in proposal["items"]:
             if isinstance(item, dict):

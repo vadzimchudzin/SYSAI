@@ -27,6 +27,11 @@ def export_exchange(draft: ConfirmedDraft, *, document_id: str, revision: int) -
 
     The caller must authorize the workspace document and bind approval to the
     exact saved revision. Do not pass OCR suggestions or mutable draft data.
+    The embedded draft includes optional source transport/party metadata when
+    supplied. Preserve the printed mass units; mapping these fields (including
+    any conversion required by the target) is the receiver's responsibility.
+    Absent or null measurements are unknown, never zero.
+
     Every line must have an explicitly confirmed catalog selection. This is
     not a statement about the corresponding 1C record's type.
 
