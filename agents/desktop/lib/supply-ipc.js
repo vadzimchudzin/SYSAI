@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('node:fs/promises');
+const {constants} = require('node:fs');
 const path = require('node:path');
 // Narrow routes on the registered server; the credential stays in main.
 const LIMIT = 12 * 1024 * 1024;
@@ -69,22 +70,32 @@ function revision(value) {
   if (Number.isSafeInteger(value) && value > 0) return value;
   throw new Error('Неверная версия карточки.');
 }
-function groupedPhotos(files, {minimum = 2, maximum = MAX_PAGES, maxBytes = MAX_PAGE_BYTES} = {}) {
+const BATCH_PHOTO_LIMITS = {minimum: 1, maximum: MAX_BATCH_PAGES, maxBytes: MAX_BATCH_BYTES};
+function photoCount(files, minimum, maximum) {
   if (!Array.isArray(files) || files.length < minimum || files.length > maximum) {
     throw new Error(`Выберите от ${minimum} до ${maximum} страниц накладной.`);
   }
+}
+function checkTotalPhotoBytes(total, maxBytes) {
+  if (total > maxBytes) throw new Error(`Общий размер страниц не должен превышать ${maxBytes / 1024 ** 2} МБ.`);
+}
+function validatePhoto(mime, bytes) {
+  if (!PHOTO_TYPES.includes(mime) || !(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > MAX_PHOTO) {
+    throw new Error('Каждая страница должна быть фотографией JPEG или PNG до 8 МБ.');
+  }
+  // Check the declared type before sending bytes. The service still validates the full image.
+  const header = mime === 'image/jpeg' ? JPEG_HEADER : PNG_HEADER;
+  if (!header.every((byte, i) => bytes[i] === byte)) throw new Error('Формат страницы не соответствует JPEG или PNG.');
+}
+function groupedPhotos(files, {minimum = 2, maximum = MAX_PAGES, maxBytes = MAX_PAGE_BYTES} = {}) {
+  photoCount(files, minimum, maximum);
   let total = 0;
   const pages = [];
   for (const file of files) {
     const {mime, bytes} = file || {};
-    if (!PHOTO_TYPES.includes(mime) || !(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > MAX_PHOTO) {
-      throw new Error('Каждая страница должна быть фотографией JPEG или PNG до 8 МБ.');
-    }
-    // Check the declared type before sending bytes. The service still validates the full image.
-    const header = mime === 'image/jpeg' ? JPEG_HEADER : PNG_HEADER;
-    if (!header.every((byte, i) => bytes[i] === byte)) throw new Error('Формат страницы не соответствует JPEG или PNG.');
+    validatePhoto(mime, bytes);
     total += bytes.byteLength;
-    if (total > maxBytes) throw new Error(`Общий размер страниц не должен превышать ${maxBytes / 1024 ** 2} МБ.`);
+    checkTotalPhotoBytes(total, maxBytes);
     const extension = mime === 'image/jpeg' ? 'jpg' : 'png';
     pages.push({mime, bytes, name: `page-${pages.length + 1}.${extension}`});
   }
@@ -93,6 +104,50 @@ function groupedPhotos(files, {minimum = 2, maximum = MAX_PAGES, maxBytes = MAX_
     body.append('pages', new Blob([bytes], {type: mime}), name);
   }
   return body;
+}
+function photoPathType(file) {
+  const invalid = () => new Error('Выберите локальные фотографии JPEG или PNG.');
+  if (typeof file !== 'string' || file.includes('\0') || !path.isAbsolute(file) ||
+      (process.platform === 'win32' && (!/^[a-z]:[\\/]/i.test(file) || file.slice(2).includes(':'))) ||
+      (process.platform !== 'win32' && file.startsWith('//'))) throw invalid();
+  switch (path.extname(file).toLowerCase()) {
+    case '.jpg': case '.jpeg': return 'image/jpeg';
+    case '.png': return 'image/png';
+    default: throw invalid();
+  }
+}
+async function readPhoto(file, previousBytes, cfg) {
+  const invalid = () => new Error('Не удалось прочитать фотографию JPEG или PNG до 8 МБ.');
+  let handle;
+  try {
+    // Do not open directories, links or special files. Nonblocking open also avoids
+    // waiting on a FIFO if a regular file is replaced between these checks.
+    if (!(await fs.lstat(file)).isFile()) throw invalid();
+    if (!cfg.current()) return {};
+    handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
+    const stat = await handle.stat();
+    if (!stat.isFile() || !stat.size || stat.size > MAX_PHOTO) throw invalid();
+    const total = previousBytes + stat.size;
+    if (total > MAX_BATCH_BYTES || !cfg.current()) return {total};
+    const bytes = Buffer.allocUnsafe(stat.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const {bytesRead} = await handle.read(bytes, offset, bytes.length - offset);
+      if (!bytesRead) throw invalid();
+      offset += bytesRead;
+    }
+    if ((await handle.stat()).size !== stat.size) throw invalid();
+    return {bytes, total};
+  } catch {
+    throw invalid(); // Never return OS error details or local paths.
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+function validateUploadKey(uploadKey) {
+  if (typeof uploadKey !== 'string' || uploadKey.length < 1 || uploadKey.length > 128 || /[^A-Za-z0-9._:-]/.test(uploadKey)) {
+    throw new Error('Неверный ключ повторной загрузки пакета.');
+  }
 }
 async function readLimited(response) {
   const reader = response.body?.getReader();
@@ -111,8 +166,8 @@ async function readLimited(response) {
   return Buffer.concat(chunks, count);
 }
 function createClient(service, fetcher = globalThis.fetch) {
-  async function request(path, method = 'GET', body, type = 'application/json', binary = false, timeout = 30000, {scope, metadata, uploadKey} = {}) {
-    const cfg = await service.resolve();
+  async function request(path, method = 'GET', body, type = 'application/json', binary = false, timeout = 30000, {scope, metadata, uploadKey, resolved} = {}) {
+    const cfg = resolved ?? await service.resolve();
     if (scope != null && (scope !== cfg.consentScope || !cfg.current())) throw new Error('Подключение или доступ к снабжению изменились.');
     const headers = { Authorization: `Bearer ${cfg.token}` };
     if (uploadKey !== undefined) headers['Idempotency-Key'] = uploadKey;
@@ -158,6 +213,8 @@ function createClient(service, fetcher = globalThis.fetch) {
     if (typeof scope !== 'string' || !scope) throw new Error(SCOPE_CHANGED);
     return request(path, method, body, type, binary, timeout, {scope, uploadKey});
   }
+  const uploadBatch = (files, scope, uploadKey, resolved) => request(BATCH_PATH, 'POST',
+    groupedPhotos(files, BATCH_PHOTO_LIMITS), null, false, 60000, {scope, uploadKey, resolved});
   return {
     batchList: (scope, after) => {
       if (after === undefined) return batchRequest(BATCH_PATH, scope);
@@ -166,12 +223,33 @@ function createClient(service, fetcher = globalThis.fetch) {
     },
     batchGet: (id, scope) => batchRequest(batchPath(id), scope),
     batchUpload: (files, scope, uploadKey) => {
-      if (typeof uploadKey !== 'string' || uploadKey.length < 1 || uploadKey.length > 128 || /[^A-Za-z0-9._:-]/.test(uploadKey)) {
-        throw new Error('Неверный ключ повторной загрузки пакета.');
+      validateUploadKey(uploadKey);
+      if (typeof scope !== 'string' || !scope) throw new Error(SCOPE_CHANGED);
+      return uploadBatch(files, scope, uploadKey);
+    },
+    batchUploadPaths: async (paths, scope, uploadKey) => {
+      validateUploadKey(uploadKey);
+      if (typeof scope !== 'string' || !scope) throw new Error(SCOPE_CHANGED);
+      photoCount(paths, BATCH_PHOTO_LIMITS.minimum, BATCH_PHOTO_LIMITS.maximum);
+      const selected = Array.from(paths, file => ({file, mime: photoPathType(file)}));
+      const cfg = await service.resolve();
+      const checkAccess = () => {
+        if (scope !== cfg.consentScope || !cfg.current()) throw new Error(SCOPE_CHANGED);
+      };
+      const files = [];
+      let total = 0;
+      for (const {file, mime} of selected) {
+        checkAccess();
+        const photo = await readPhoto(file, total, cfg);
+        checkAccess();
+        checkTotalPhotoBytes(photo.total, MAX_BATCH_BYTES);
+        total = photo.total;
+        const {bytes} = photo;
+        validatePhoto(mime, bytes);
+        files.push({mime, bytes});
       }
-      return batchRequest(BATCH_PATH, scope, 'POST', groupedPhotos(files, {
-        minimum:1, maximum:MAX_BATCH_PAGES, maxBytes:MAX_BATCH_BYTES,
-      }), null, false, 60000, uploadKey);
+      // Keep the verified registration pinned from disk access to upload.
+      return uploadBatch(files, scope, uploadKey, cfg);
     },
     batchRecognize: (id, external, scope) => {
       if (external !== true) throw new Error('Нужно согласие на внешнее распознавание.');

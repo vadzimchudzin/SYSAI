@@ -472,3 +472,180 @@ def test_managed_supply_seed_recognition_readiness_respects_explicit_model_polic
         assert not metadata["ocr_enabled"]
         assert metadata["ocr_unavailable_reason"] == "Agent access does not allow Vision"
         assert access.rules_for(agent_id)["models"]["budget_day_usd"] == 1
+
+
+def test_supply_chat_batch_card_edits_and_read_only_catalog(tmp_path, net_on, monkeypatch):
+    """Use real MCP, tenant storage and consent admission, with entirely local OCR doubles."""
+    from time import monotonic, sleep
+    from app.main import app
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "openrouter_key", lambda: "synthetic-unused")
+    calls = []
+
+    def classify(_request, _tenant, documents):
+        calls.append("classify")
+        assert len(documents) == 1
+        return {"groups": [{"page_indices": [0], "requires_review": False}],
+                "duplicates": [], "uncertain": [], "requires_review": False}
+
+    def recognize(*_args):
+        calls.append("recognize")
+        return {"text": "synthetic", "draft": {"number": "CHAT-7", "date": "2026-01-01",
+                "supplier": "Synthetic", "currency": "BYN", "total": "10", "items": [
+                    {"name": "Фитинг", "unit": "шт", "quantity": "1", "unit_price": "10", "total": "10"}]}}
+
+    def no_provider(*_args, **_kwargs):
+        raise AssertionError("Tests must not call an external provider")
+
+    monkeypatch.setattr(invoices, "_classify_batch", classify)
+    monkeypatch.setattr(invoices, "_recognize", recognize)
+    monkeypatch.setattr(gateway, "private_invoice_vision", no_provider)
+    _, _, auth = _agent("qa-chat-invoice", _department("Chat Supply", "supply"))
+    foreign_department = _department("Chat Foreign Supply", "supply")
+    _, _, other = _agent("qa-chat-other", foreign_department)
+    settings_store.set_many({"vision_model": "synthetic/local-double"})
+
+    with TestClient(app) as client:
+        def result(name, headers=auth, **args):
+            return _call(client, headers, name, **args).raise_for_status().json()["result"]
+
+        def value(name, headers=auth, **args):
+            answer = result(name, headers, **args)
+            assert not answer.get("isError"), answer
+            return json.loads(answer["content"][0]["text"])
+
+        listed = client.post(BASE + "/mcp", headers=auth,
+                             json={"jsonrpc": "2.0", "id": "list", "method": "tools/list"})
+        names = {tool["name"] for tool in listed.json()["result"]["tools"]}
+        assert {"batch_read", "catalog_status", "draft_catalog_match", "draft_edit", "draft_read", "draft_validate"} <= names
+        assert not names.intersection({"batch_recognize", "draft_approve", "draft_catalog_select"})
+        forbidden_origin = {**auth, "Origin": "https://other.example.test"}
+        assert _call(client, forbidden_origin, "catalog_status").status_code == 403
+        assert _call(client, {}, "catalog_status").status_code == 401
+        assert value("catalog_status") == {"catalog_loaded": False, "status": "missing"}
+        batch_path = BASE + "/api/invoices/batches"
+        batch_id = client.post(batch_path, headers=auth, files={"pages": ("synthetic.png", _photo(), "image/png")}
+                               ).raise_for_status().json()["batch_id"]
+        assert value("batch_read", batch_id=batch_id)["status"] == "uploaded"
+        assert result("batch_read", other, batch_id=batch_id)["isError"]
+        assert _call(client, auth, "batch_read", batch_id="../../api/catalog").json()["error"]["code"] == -32602
+        recognize_path = f"{batch_path}/{batch_id}/recognize"
+        assert client.post(recognize_path, headers=auth, json={"recognize": True}).status_code == 422
+        assert not calls
+        client.post(recognize_path, headers=auth, json={"recognize": True, "allow_external": True}).raise_for_status()
+        deadline = monotonic() + 4
+        while True:
+            batch = value("batch_read", batch_id=batch_id)
+            if batch["status"] != "running" or monotonic() >= deadline:
+                break
+            sleep(.02)
+        assert batch["status"] == "completed", batch
+        assert calls == ["classify", "recognize"]
+        document_id = batch["groups"][0]["document_id"]
+        assert document_id == batch["groups"][0]["invoice_id"]
+        card = value("draft_read", document_id=document_id)
+        ref = {"document_id": document_id, "revision": card["revision"]}
+        assert card["draft"]["number"] == "CHAT-7"
+        assert result("draft_catalog_match", line_number=1, **ref)["isError"]
+
+        catalog_url = BASE + "/api/catalog"
+        import_headers = {**auth, "Content-Type": invoices.XLSX}
+        client.put(catalog_url, headers=import_headers, content=_catalog("FIT-A")).raise_for_status()
+        assert value("catalog_status")["status"] == "ready"
+        assert value("catalog_status", other)["status"] == "missing"
+        # Simulate a corrupt pre-existing workbook, not an accepted upload.
+        with SessionLocal() as session:
+            department = session.get(Department, foreign_department)
+            tenant = invoices.invoice_tenant(department.id, department.created_at)
+        if invoices.use_database(invoices.db.engine):
+            storage = invoices.DatabaseInvoiceStorage(invoices.db.engine, tenant)
+            storage.write(storage.catalog, b"corrupt")
+        else:
+            foreign_catalog = tmp_path / "supply-invoices" / tenant / "catalog.xlsx"
+            foreign_catalog.parent.mkdir(parents=True, exist_ok=True)
+            foreign_catalog.write_bytes(b"corrupt")
+        assert value("catalog_status", other) == {"catalog_loaded": False, "status": "unusable"}
+        assert value("catalog_status")["status"] == "ready"
+        one = value("draft_catalog_match", line_number=1, **ref)
+        assert one["status"] == "unique_exact" and one["selection_required"]
+        assert [item["code"] for item in one["candidates"]] == ["FIT-A"]
+        workbook = Workbook()
+        workbook.active.append(["Код", "Наименование", "Базовая ед. изм."])
+        workbook.active.append(["FIT-A", "Фитинг", "шт"])
+        workbook.active.append(["FIT-B", "Фитинг", "шт"])
+        serialized = BytesIO()
+        workbook.save(serialized)
+        client.put(catalog_url, headers=import_headers, content=serialized.getvalue()).raise_for_status()
+        ambiguous = value("draft_catalog_match", line_number=1, **ref)
+        assert ambiguous["status"] == "needs_choice" and ambiguous["selection_required"]
+        assert {item["code"] for item in ambiguous["candidates"]} == {"FIT-A", "FIT-B"}
+        assert value("draft_read", document_id=document_id) == card
+        payload = {"header": {"supplier": "Corrected Synthetic"},
+                   "lines": [{"line_number": 1, "fields": {"gross_mass": "12.5", "gross_mass_unit": "кг"}}]}
+        assert result("draft_edit", other, **ref, **payload)["isError"]
+        assert _call(client, auth, "draft_edit", **ref, lines=[{"line_number": 1, "fields": {
+            "material_id": "FIT-A", "material_status": "confirmed"}}]).json()["error"]["code"] == -32602
+        saved = value("draft_edit", **ref, **payload)
+        assert saved["revision"] == card["revision"] + 1
+        assert saved["draft"]["supplier"] == "Corrected Synthetic"
+        assert saved["draft"]["number"] == "CHAT-7"
+        assert saved["draft"]["items"][0]["gross_mass"] == "12.5"
+        assert not saved["draft"]["items"][0].get("material_id")
+        assert saved["approved_revision"] is None
+        assert value("draft_read", document_id=document_id) == saved
+        assert result("draft_edit", **ref, **payload)["isError"]
+        assert result("draft_catalog_match", line_number=1, **ref)["isError"]
+        path = f"{BASE}/api/invoices/{document_id}"
+        client.post(path + "/approve", headers=auth,
+                    json={"revision": saved["revision"], "confirmed": True}).raise_for_status()
+        assert result("draft_edit", document_id=document_id, revision=saved["revision"], **payload)["isError"]
+
+
+def test_chat_edit_rejects_approval_between_read_and_write(tmp_path, net_on, monkeypatch):
+    from starlette.concurrency import run_in_threadpool
+    from app.main import app
+    from app.net import invoice_chat
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    _, _, auth = _agent("qa-chat-approval-race", _department("Chat Approval Race", "supply"))
+    with TestClient(app) as client:
+        listing = BASE + "/api/invoices"
+        created = client.post(listing, headers={**auth, "Content-Type": "image/png"},
+                              content=_photo()).raise_for_status().json()
+        document_id = created["id"]
+        path = f"{listing}/{document_id}"
+        draft = {"number": "RACE-1", "date": "2026-01-01", "supplier": "Original Synthetic",
+                 "currency": "BYN", "total": "10", "items": [
+                     {"name": "Фитинг", "unit": "шт", "quantity": "1", "unit_price": "10", "total": "10"}]}
+        saved = client.put(path, headers=auth, json={"revision": created["revision"], "draft": draft}
+                           ).raise_for_status().json()
+        revision = saved["revision"]
+        assert saved["approved_revision"] is None
+        original_get = invoice_chat._get
+        approvals = []
+
+        async def approve_after_chat_read(inner, invoice_path, **kwargs):
+            snapshot = await original_get(inner, invoice_path, **kwargs)
+            assert invoice_path == f"/api/invoices/{document_id}"
+            assert snapshot["approved_revision"] is None
+            approved = await run_in_threadpool(client.post, path + "/approve", headers=auth,
+                                               json={"revision": revision, "confirmed": True})
+            approvals.append(approved.raise_for_status().json())
+            return snapshot
+
+        with monkeypatch.context() as patch:
+            patch.setattr(invoice_chat, "_get", approve_after_chat_read)
+            result = _call(client, auth, "draft_edit", document_id=document_id, revision=revision,
+                           header={"supplier": "Chat Must Not Overwrite"}).raise_for_status().json()["result"]
+        assert len(approvals) == 1 and approvals[0]["approved_revision"] == revision
+        assert result["isError"]
+        assert "approved invoice" in result["content"][0]["text"]
+        assert client.get(path, headers=auth).raise_for_status().json() == approvals[0]
+
+        # Preserve the existing intentional human edit behavior.
+        draft["supplier"] = "Human Revision"
+        human_edit = client.put(path, headers=auth, json={"revision": revision, "draft": draft}
+                                ).raise_for_status().json()
+        assert human_edit["revision"] == revision + 1 and human_edit["approved_revision"] is None
+        assert human_edit["draft"]["supplier"] == "Human Revision"

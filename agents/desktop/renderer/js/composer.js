@@ -1,3 +1,4 @@
+import { NEW_INVOICE } from './supply-chat.mjs';
 // The message box under the conversation: text (Enter sends, Shift+Enter — a new line), files (the paperclip,
 // dragging, pasting a picture), «правки без вопросов» (the window allows the agent's edits inside the project
 // folders itself — lib/autoapprove.js), the pickers of the session (model, thinking), «/» commands, send and stop;
@@ -63,6 +64,19 @@ export class Composer {
     this.list = h('div', { class: 'attach-list', hidden: true });
     this.input = h('textarea', { rows: '1', placeholder: 'Напишите агенту…', spellcheck: 'true', 'aria-label': 'Сообщение агенту' });
     this.attachBtn = h('button', { class: 'icon-btn', title: 'Прикрепить файлы' }, icon('paperclip'));
+    this.invoiceBtn = h('button', {class:'picker', type:'button', hidden:true, text:'Новая накладная',
+      title:'Прикрепить фото и подготовить запрос на распознавание'});
+    this.invoiceBtn.addEventListener('click', async () => {
+      const conv = this.conv;
+      if (!this.files.length) {
+        const paths = await api.dialog.files({title:'Выберите фото накладной'}).catch(() => []);
+        if (!paths?.length || conv !== this.conv || !this.hooks.supply?.()) return;
+        this.attachMany(paths);
+      }
+      const previous = this.input.value.trim();
+      if (!previous.includes(NEW_INVOICE)) this.fill(previous ? `${NEW_INVOICE}\n${previous}` : NEW_INVOICE);
+      else this.focus();
+    });
     this.autoText = h('span');
     this.autoBtn = h('button', { class: 'picker auto-toggle' }, icon('shield', 'sm'), this.autoText);
     this.pickers = h('div', { class: 'pickers' });
@@ -91,7 +105,7 @@ export class Composer {
     this.queueBtn.addEventListener('click', () => this.submit());
     this.slash = null;
     this.box = h('div', { class: 'composer' }, this.list, this.input,
-      h('div', { class: 'bar' }, this.attachBtn, this.autoBtn, this.pickers, h('span', { class: 'grow' }), this.sendBtn,
+      h('div', { class: 'bar' }, this.attachBtn, this.invoiceBtn, this.autoBtn, this.pickers, h('span', { class: 'grow' }), this.sendBtn,
         this.queueBtn));
     this.hint = h('div', { class: 'hint' }, h('span', { text: 'Enter — отправить · Shift+Enter — новая строка' }),
       h('span', { class: 'more', text: ' · агент работает в пределах доступов SYSAI' }), this.planPill);
@@ -262,10 +276,11 @@ export class Composer {
 
   async submit() {
     const typed = this.input.value.trim();
-    if ((!typed && !this.files.length && !this.chips.length) || !this.hooks.ready()) return;
+    const invoice = this.hooks.invoice?.(typed, this.files);
+    if ((!typed && !this.files.length && !this.chips.length) || (!invoice && !this.hooks.ready())) return;
     const chips = this.chips;
     const text = wrap(chips, typed);
-    if (this.conv && this.conv.running) { // агент работает: сообщение ждёт конца хода, ход не прерывается
+    if (!invoice && this.conv && this.conv.running) { // агент работает: сообщение ждёт конца хода, ход не прерывается
       if (!this.hooks.enqueue || !this.hooks.enqueue({ text, files: [...this.files] })) return;
       this.input.value = '';
       delete this.kept[this._key(this.conv)];
@@ -291,7 +306,7 @@ export class Composer {
     this._closeSlash();
     this.update();
     const ok = await this.hooks.send({ text, files });
-    if (ok === false && !this.input.value) { // not sent: the text comes back
+    if (ok === false && key === this._key(this.conv) && !this.input.value && !this.files.length && !this.chips.length) { // not sent: the text comes back
       this.input.value = sent.text;
       this.files = sent.files;
       this.chips = sent.chips;
@@ -379,15 +394,19 @@ export class Composer {
   update() {
     const conv = this.conv;
     const running = Boolean(conv && conv.running);
-    const ready = this.hooks.ready();
+    const invoice = this.hooks.invoice?.(this.input.value.trim(), this.files);
+    const supply = this.hooks.supply?.();
+    const ready = invoice || this.hooks.ready();
+    this.invoiceBtn.hidden = !supply;
     this.sendBtn.classList.toggle('stop', running);
     this.sendBtn.replaceChildren(icon(running ? 'stop' : 'up'));
     this.sendBtn.title = running ? 'Остановить (Esc)' : 'Отправить (Enter)';
     const typed = Boolean(this.input.value.trim() || this.files.length || this.chips.length);
     this.sendBtn.disabled = running ? false : !ready || !typed;
     this.queueBtn.hidden = !(running && typed);
-    this.input.placeholder = !ready ? (this.hooks.idle ? this.hooks.idle() : 'Агент запускается…') : running ? 'Агент работает — напишите, сообщение встанет в очередь' : 'Напишите агенту…';
-    if (this.hintText) this.hintText.textContent = running ? 'Enter — в очередь, уйдёт после этого хода · Esc — остановить'
+    this.queueBtn.title = invoice ? 'Обработать фото накладной (Enter)' : 'В очередь: уйдёт после этого хода (Enter)';
+    this.input.placeholder = !ready ? (this.hooks.idle ? this.hooks.idle() : 'Агент запускается…') : running && !invoice ? 'Агент работает — напишите, сообщение встанет в очередь' : supply ? 'Прикрепите фото и попросите создать накладную…' : 'Напишите агенту…';
+    if (this.hintText) this.hintText.textContent = running && !invoice ? 'Enter — в очередь, уйдёт после этого хода · Esc — остановить'
       : 'Enter — отправить · Shift+Enter — новая строка';
     this.drawQueue();
     this._drawAuto();

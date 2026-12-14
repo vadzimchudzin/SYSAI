@@ -2,7 +2,7 @@
 
 Loaded by the Hermes Gateway process through its generated launcher and by a
 cold-start ACP child. It chains any existing sitecustomize, then patches only
-the MCP resolver and trust-key lookup in memory when explicitly enabled.
+MCP resolution, caller admission and trust-key lookup in memory when enabled.
 
 No Hermes Python source files are modified. Unsupported layouts fall back to
 the original modules and are recorded in the SYSAI log.
@@ -19,7 +19,7 @@ from pathlib import Path
 
 _SCOPE_MARKER = "SYSAI ACP session/profile MCP compatibility"
 _TRUST_MARKER = "SYSAI ACP session/profile MCP trust compatibility"
-_TARGETS = {"tools.mcp_tool_scope", "tools.mcp_tool_handlers"}
+_TARGETS = {"tools.mcp_tool_scope", "tools.mcp_tool_handlers", "tools.mcp.models", "tools.mcp.policy", "tools.mcp.manager"}
 _LOG_LOCK = threading.Lock()
 _INSTALLED = False
 
@@ -104,11 +104,118 @@ def _patch_handlers_source(source: str) -> tuple[str, bool]:
     return source, changed
 
 
+
+def _patch_relocated_models(source: str) -> tuple[str, bool]:
+    # Newer Hermes separates the registry and policy into tools.mcp.*. Drop only
+    # the editor overlay to recover the owning scope; never search other profiles.
+    if _SCOPE_MARKER in source:
+        return source, False
+    start, end = _function_span(source, "_resolve_server_key")
+    body = source[start:end]
+    anchor = "            return key\n    return own\n"
+    if body.count(anchor) != 1:
+        raise ValueError("relocated Hermes MCP resolver does not match a supported source layout")
+    helper = (
+        f"def _sysai_editor_profile_scope(scope):  # {_SCOPE_MARKER}\n"
+        "    from tools.registry import current_session_tool_scope, session_tool_scope\n"
+        "    if not isinstance(scope, str) or not scope.startswith('editor-session:') or scope != current_session_tool_scope():\n"
+        "        return False, None\n"
+        "    with session_tool_scope(None):\n"
+        "        return True, _mcp_registry_scope()\n\n\n"
+    )
+    body = body.replace(anchor, (
+        "            return key\n"
+        "    is_editor, profile_scope = _sysai_editor_profile_scope(scope)\n"
+        "    if is_editor:\n"
+        "        profile_key = _server_key(name, profile_scope, current=False)\n"
+        "        if profile_key in _store.servers or profile_key in _store.lazy_configs:\n"
+        "            return profile_key\n"
+        "    return own\n"
+    ), 1)
+    source = source[:start] + helper + body + source[end:]
+    # A call into the owning profile is not cross-profile adoption. Keep every
+    # existing adoption check for a server registered by any other profile.
+    start, end = _function_span(source, "_foreign_admission")
+    body = source[start:end]
+    anchor = "        return key, _store.adopted_identities.get(key, {}).get(scope)\n"
+    if body.count(anchor) != 1:
+        raise ValueError("relocated Hermes MCP admission does not match a supported source layout")
+    body = body.replace(anchor, (
+        "        is_editor, profile_scope = _sysai_editor_profile_scope(scope)\n"
+        "        if is_editor and key == _server_key(name, profile_scope, current=False):\n"
+        "            return None\n"
+        + anchor
+    ), 1)
+    return source[:start] + body + source[end:], True
+
+
+def _patch_relocated_policy(source: str) -> tuple[str, bool]:
+    if _TRUST_MARKER in source:
+        return source, False
+    anchor = "def _untrusted("
+    if source.count(anchor) != 1:
+        raise ValueError("relocated Hermes trust gate does not match a supported source layout")
+    source = source.replace(anchor, (
+        f"def _sysai_editor_trust_key(name):  # {_TRUST_MARKER}\n"
+        "    from tools.mcp import models\n"
+        "    scope = models._mcp_registry_scope()\n"
+        "    key = _server_key(name, scope, current=False)\n"
+        "    profile_lookup = getattr(models, '_sysai_editor_profile_scope', None)\n"
+        "    if key in _store.trust_levels or profile_lookup is None:\n"
+        "        return key\n"
+        "    is_editor, profile_scope = profile_lookup(scope)\n"
+        "    if is_editor:\n"
+        "        profile_key = _server_key(name, profile_scope, current=False)\n"
+        "        if _resolve_server_key(name) == profile_key:\n"
+        "            return profile_key\n"
+        "    return key\n\n\n"
+        + anchor
+    ), 1)
+    for name in ("_untrusted", "_trust_gate_check"):
+        start, end = _function_span(source, name)
+        body = source[start:end]
+        key_line = "    key = _server_key(server_name)\n"
+        if body.count(key_line) != 1:
+            raise ValueError(f"relocated Hermes trust function {name} does not match a supported source layout")
+        source = source[:start] + body.replace(key_line, "    key = _sysai_editor_trust_key(server_name)\n", 1) + source[end:]
+    return source, True
+
+
+def _patch_relocated_manager(source: str) -> tuple[str, bool]:
+    if _SCOPE_MARKER in source:
+        return source, False
+    start, end = _function_span(source, "_ensure_lazy_server_connected")
+    body = source[start:end]
+    anchor = "    with _store.lock:\n        key = _resolve_server_key(server_name)\n"
+    if body.count(anchor) != 1:
+        raise ValueError("relocated Hermes lazy connector does not match a supported source layout")
+    # Discovery uses the active scope to register the live connection. A lazy
+    # profile server must be started there, not in the calling editor overlay.
+    body = body.replace(anchor, (
+        f"    # {_SCOPE_MARKER}\n"
+        "    lookup = getattr(_models, '_sysai_editor_profile_scope', None)\n"
+        "    if lookup is not None:\n"
+        "        is_editor, profile_scope = lookup(_models._mcp_registry_scope())\n"
+        "        if is_editor and _resolve_server_key(server_name) == _models._server_key(server_name, profile_scope, current=False):\n"
+        "            from tools.registry import session_tool_scope\n"
+        "            with session_tool_scope(None):\n"
+        "                return _ensure_lazy_server_connected(server_name)\n"
+        + anchor
+    ), 1)
+    return source[:start] + body + source[end:], True
+
+
 def _patch_source(fullname: str, source: str) -> tuple[str, bool]:
     if fullname == "tools.mcp_tool_scope":
         return _patch_scope_source(source)
     if fullname == "tools.mcp_tool_handlers":
         return _patch_handlers_source(source)
+    if fullname == "tools.mcp.models":
+        return _patch_relocated_models(source)
+    if fullname == "tools.mcp.policy":
+        return _patch_relocated_policy(source)
+    if fullname == "tools.mcp.manager":
+        return _patch_relocated_manager(source)
     raise ValueError(f"unexpected module for Hermes ACP patch: {fullname}")
 
 

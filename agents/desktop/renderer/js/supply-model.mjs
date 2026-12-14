@@ -5,6 +5,26 @@ export const STAGES = Object.freeze([
 export const CARDS = Object.freeze({original: 'Оригинал', header: 'Реквизиты', items: 'Позиции', issues: 'Замечания'});
 export const HEADERS = Object.freeze({number: 'Номер', date: 'Дата', supplier: 'Поставщик', supplier_tax_id: 'УНП / ИНН', currency: 'Валюта', subtotal: 'Без НДС', vat: 'НДС', total: 'С НДС'});
 export const ITEMS = Object.freeze({name: 'Наименование', country: 'Страна', code: 'Код из документа', unit: 'Ед. изм.', quantity: 'Количество', unit_price: 'Цена без НДС', subtotal: 'Без НДС', vat_rate: 'Ставка НДС, %', vat: 'НДС', total: 'С НДС'});
+export const HEADER_GROUPS = Object.freeze({
+  'Участники и адреса': Object.freeze({document_type:'Вид документа', supplier_address:'Адрес поставщика', supplier_bank_details:'Банковские реквизиты поставщика',
+    consignee:'Грузополучатель', consignee_tax_id:'УНП / ИНН получателя', consignee_address:'Адрес получателя', consignee_bank_details:'Банковские реквизиты получателя',
+    payer:'Плательщик', payer_tax_id:'УНП / ИНН плательщика', payer_address:'Адрес плательщика', payer_bank_details:'Банковские реквизиты плательщика'}),
+  'Перевозка': Object.freeze({carrier:'Перевозчик', carrier_tax_id:'УНП / ИНН перевозчика', carrier_address:'Адрес перевозчика', driver:'Водитель',
+    vehicle:'Автомобиль', vehicle_registration:'Регистрационный номер автомобиля', trailer_registration:'Регистрационный номер прицепа',
+    waybill_number:'Номер путевого листа', waybill_date:'Дата путевого листа', transport_customer:'Заказчик перевозки',
+    transport_contract:'Договор перевозки', shipment_basis:'Основание отпуска', loading_address:'Адрес погрузки', unloading_address:'Адрес разгрузки'}),
+  'Масса и грузовые места': Object.freeze({gross_mass:'Масса брутто', gross_mass_unit:'Ед. массы брутто', net_mass:'Масса нетто', net_mass_unit:'Ед. массы нетто',
+    cargo_places:'Количество грузовых мест', cargo_places_in_words:'Количество грузовых мест прописью', gross_mass_in_words:'Масса брутто прописью'}),
+  'Документы, подписи и прочие реквизиты': Object.freeze({accompanying_documents:'Сопроводительные документы', dispatch_authorized_by:'Отпуск разрешил',
+    dispatched_by:'Груз сдал', accepted_by:'Груз принял', received_by:'Груз получил', additional_requisites:'Дополнительные реквизиты'}),
+});
+export const ITEM_GROUPS = Object.freeze({
+  'Масса, грузовые места и упаковка': Object.freeze({gross_mass:'Масса брутто', gross_mass_unit:'Ед. массы брутто', net_mass:'Масса нетто', net_mass_unit:'Ед. массы нетто',
+    cargo_places:'Количество грузовых мест', packaging:'Упаковка', additional_requisites:'Дополнительные реквизиты'}),
+});
+export const HEADER_LABELS = Object.freeze({...HEADERS, ...Object.assign({}, ...Object.values(HEADER_GROUPS))});
+export const ITEM_LABELS = Object.freeze({...ITEMS, ...Object.assign({}, ...Object.values(ITEM_GROUPS))});
+
 export const RECOGNITION = Object.freeze({unavailable:'Распознавание не настроено', ready:'Готово к распознаванию', draft_ready:'Есть предложенные поля', text_ready:'Распознан текст без готовых полей', empty:'Читаемые данные не найдены', failed:'Распознавание не удалось'});
 // A freshly uploaded card has backend validation for its empty draft, but that
 // validation is not useful until the first automatic recognition attempt settles.
@@ -40,7 +60,7 @@ export function questionContext(id, card, row) {
   // Explicitly do not copy OCR, image bytes, invoice fields or catalog data into chat.
   const ref = typeof id === 'string' && /^[a-f0-9]{32}$/.test(id) ? `, ID ${id}` : '';
   const position = Number.isSafeInteger(row) && row >= 0 ? `, позиция ${row + 1}` : '';
-  return `Режим: Снабжение. Накладная${ref}; раздел: ${topic}${position}. Содержимое документа не приложено. Не предполагай доступ к сервису накладных и не выполняй операции без указания пользователя.`;
+  return `Режим: Снабжение. Накладная${ref}; раздел: ${topic}${position}. Поля и исходные фото не вложены в сообщение. Если подключён авторизованный инструмент снабжения, прочитай сохранённую карточку через draft_read по document_id. Для номенклатуры используй catalog_status и draft_catalog_match по текущей версии и номеру строки. draft_edit — только для прямо указанных пользователем правок черновика. Не подтверждай сверку, не выбирай неоднозначный код и не выгружай документ по этому контексту. Если доступа нет, сообщи об этом.${ref ? `\nSYSAI_INVOICE_DOCUMENT_ID=${id}` : ''}`;
 }
 
 export const QUEUES = Object.freeze({ all:'Все накладные', review:'Требуют проверки', ready:'Готовы к выгрузке', exported:'Выгружено в этом сеансе', catalog:'Номенклатура' });

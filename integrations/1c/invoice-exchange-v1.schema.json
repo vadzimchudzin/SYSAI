@@ -189,6 +189,120 @@
           "items": {
             "$ref": "#/$defs/issue"
           }
+        },
+        "document_type": {
+          "$ref": "#/$defs/source_text"
+        },
+        "supplier_address": {
+          "$ref": "#/$defs/source_text"
+        },
+        "supplier_bank_details": {
+          "$ref": "#/$defs/source_text"
+        },
+        "consignee": {
+          "$ref": "#/$defs/source_text"
+        },
+        "consignee_tax_id": {
+          "$ref": "#/$defs/source_text"
+        },
+        "consignee_address": {
+          "$ref": "#/$defs/source_text"
+        },
+        "consignee_bank_details": {
+          "$ref": "#/$defs/source_text"
+        },
+        "payer": {
+          "$ref": "#/$defs/source_text"
+        },
+        "payer_tax_id": {
+          "$ref": "#/$defs/source_text"
+        },
+        "payer_address": {
+          "$ref": "#/$defs/source_text"
+        },
+        "payer_bank_details": {
+          "$ref": "#/$defs/source_text"
+        },
+        "carrier": {
+          "$ref": "#/$defs/source_text"
+        },
+        "carrier_tax_id": {
+          "$ref": "#/$defs/source_text"
+        },
+        "carrier_address": {
+          "$ref": "#/$defs/source_text"
+        },
+        "driver": {
+          "$ref": "#/$defs/source_text"
+        },
+        "vehicle": {
+          "$ref": "#/$defs/source_text"
+        },
+        "vehicle_registration": {
+          "$ref": "#/$defs/source_text"
+        },
+        "trailer_registration": {
+          "$ref": "#/$defs/source_text"
+        },
+        "waybill_number": {
+          "$ref": "#/$defs/source_text"
+        },
+        "waybill_date": {
+          "$ref": "#/$defs/source_text"
+        },
+        "transport_customer": {
+          "$ref": "#/$defs/source_text"
+        },
+        "transport_contract": {
+          "$ref": "#/$defs/source_text"
+        },
+        "shipment_basis": {
+          "$ref": "#/$defs/source_text"
+        },
+        "loading_address": {
+          "$ref": "#/$defs/source_text"
+        },
+        "unloading_address": {
+          "$ref": "#/$defs/source_text"
+        },
+        "accompanying_documents": {
+          "$ref": "#/$defs/source_text"
+        },
+        "gross_mass": {
+          "$ref": "#/$defs/source_mass"
+        },
+        "gross_mass_unit": {
+          "$ref": "#/$defs/source_text"
+        },
+        "net_mass": {
+          "$ref": "#/$defs/source_mass"
+        },
+        "net_mass_unit": {
+          "$ref": "#/$defs/source_text"
+        },
+        "cargo_places": {
+          "$ref": "#/$defs/source_places"
+        },
+        "cargo_places_in_words": {
+          "$ref": "#/$defs/source_text"
+        },
+        "gross_mass_in_words": {
+          "$ref": "#/$defs/source_text"
+        },
+        "dispatch_authorized_by": {
+          "$ref": "#/$defs/source_text"
+        },
+        "dispatched_by": {
+          "$ref": "#/$defs/source_text"
+        },
+        "accepted_by": {
+          "$ref": "#/$defs/source_text"
+        },
+        "received_by": {
+          "$ref": "#/$defs/source_text"
+        },
+        "additional_requisites": {
+          "$ref": "#/$defs/source_text"
         }
       }
     },
@@ -298,6 +412,27 @@
         },
         "material_status": {
           "const": "confirmed"
+        },
+        "gross_mass": {
+          "$ref": "#/$defs/source_mass"
+        },
+        "gross_mass_unit": {
+          "$ref": "#/$defs/source_text"
+        },
+        "net_mass": {
+          "$ref": "#/$defs/source_mass"
+        },
+        "net_mass_unit": {
+          "$ref": "#/$defs/source_text"
+        },
+        "cargo_places": {
+          "$ref": "#/$defs/source_places"
+        },
+        "packaging": {
+          "$ref": "#/$defs/source_text"
+        },
+        "additional_requisites": {
+          "$ref": "#/$defs/source_text"
         }
       }
     },
@@ -320,6 +455,38 @@
           "const": "warning"
         }
       }
+    },
+    "source_text": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/text"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "source_mass": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]{0,23})(?:\\.[0-9]{1,12})?$(?![\\s\\S])"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "source_places": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]{0,23})(?:\\.0{1,12})?$(?![\\s\\S])"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   }
 }

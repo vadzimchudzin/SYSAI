@@ -17,7 +17,7 @@ from ..db import SessionLocal, User
 from ..invoice_catalog import load_catalog
 from ..invoice_service import _body, _create_workspace, _media_type, _write
 from ..invoice_storage import DatabaseInvoiceStorage, invoice_tenant, use_database
-from . import access, agents, departments, enabled, gateway
+from . import access, agents, departments, enabled, gateway, invoice_chat
 
 PREFIX = "/agents/api/supply"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -143,6 +143,12 @@ def _workspace(data_dir, tenant, ocr_unavailable_reason, engine=None):
             raise HTTPException(415, "Upload a raw XLSX catalog")
         return await run_in_threadpool(_replace_catalog, catalog, await _body(request, MAX_CATALOG), storage)
 
+    async def catalog_exists():
+        if storage:
+            return await run_in_threadpool(storage.exists, storage.catalog)
+        return bool(catalog and await run_in_threadpool(catalog.is_file))
+
+    invoice_chat.install(service, authorized=_AUTHORIZED, catalog_exists=catalog_exists)
     return service
 
 

@@ -220,6 +220,13 @@ export class Conversation {
     return b;
   }
 
+  addSupplyBatch(id = '') {
+    const card = h('div', {class:'bubble supply-chat-card'});
+    const block = {type:'supply_batch', el:h('div', {class:'msg agent'}, card), card};
+    block.rec = this._rec({t:'supply_batch', id});
+    return this._push(block);
+  }
+
   _drawUser(b) {
     // what the window adds to the prompt for the agent (paths of attachments) is not shown twice
     if (b.rec) { b.rec.text = b.text; b.rec.files = b.files.map((f) => ({ name: f.name, path: f.path || '' })); }
@@ -646,6 +653,7 @@ export class Conversation {
       for (const m of Array.isArray(messages) ? messages : []) {
         if (!m || typeof m !== 'object') continue;
         if (m.t === 'user') this.addUser(String(m.text || ''), Array.isArray(m.files) ? m.files : []);
+        else if (m.t === 'supply_batch') this.addSupplyBatch(m.id);
         else if (m.t === 'agent' && m.text) this.apply({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: String(m.text) } });
         else if (m.t === 'tool' && m.title) {
           this.toolCall({ toolCallId: m.id || m.title, title: m.title, kind: m.kind || '' });
