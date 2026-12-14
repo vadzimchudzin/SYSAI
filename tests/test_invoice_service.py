@@ -186,6 +186,19 @@ def test_manual_review_confirmation_revision_and_both_generic_exports(tmp_path, 
         assert stat.S_IMODE(item.stat().st_mode) == permissions
 
 
+def test_mcp_draft_list_pages_do_not_modify_saved_cards(tmp_path, photo, monkeypatch):
+    monkeypatch.setattr(service, "MCP_DRAFT_PAGE", 2)
+    c = client(tmp_path)
+    ids = sorted(upload(c, photo)[1]["id"] for _ in range(3))
+    first = text_result(call(c, "draft_list", {}))
+    assert [row["id"] for row in first["invoices"]] == ids[:2]
+    assert first["next_after_document_id"] == ids[1]
+    next_page = text_result(call(c, "draft_list", {"after_document_id": first["next_after_document_id"]}))
+    assert [row["id"] for row in next_page["invoices"]] == ids[2:]
+    assert next_page["next_after_document_id"] is None
+    assert all(c.get("/api/invoices/" + doc_id).json()["revision"] == 1 for doc_id in ids)
+
+
 def test_mcp_contract_and_real_catalog_candidates(tmp_path, photo):
     workbook = Workbook()
     workbook.active.append(["Код", "Артикул", "Наименование", "Базовая ед. изм."])
@@ -205,8 +218,12 @@ def test_mcp_contract_and_real_catalog_candidates(tmp_path, photo):
     assert c.post('/mcp', json={'jsonrpc': '2.0', 'method': 'notifications/initialized'}).status_code == 202
     listing = c.post('/mcp', json={'jsonrpc': '2.0', 'method': 'tools/list', 'id': 1}).json()['result']['tools']
     assert {t['name']: t['inputSchema']['required'] for t in listing} == {
-        'catalog_lookup': ['query'], 'draft_read': ['document_id'], 'draft_validate': ['document_id'],
+        'catalog_lookup': ['query'], 'draft_list': [], 'draft_read': ['document_id'], 'draft_validate': ['document_id'],
         'draft_export': ['document_id', 'revision', 'format']}
+    assert text_result(call(c, 'draft_list', {})) == {
+        'invoices': c.get('/api/invoices').json()['invoices'], 'next_after_document_id': None}
+    assert call(c, 'draft_list', {'after_document_id': '../drafts'})['error']['code'] == -32602
+    assert call(c, 'draft_list', {'department_id': 1})['error']['code'] == -32602
     assert call(c, 'draft_read', {})['error']['code'] == -32602
     assert call(c, 'draft_read', {'document_id': '../drafts'})['error']['code'] == -32602
     assert call(c, 'draft_read', {'document_id': 'f'*32})['result']['isError'] is True

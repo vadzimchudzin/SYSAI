@@ -1,6 +1,5 @@
 """Connection, one synchronization and the pulse; the loop of «sysai-agent run»."""
 import datetime as dt
-import hashlib
 import logging
 import logging.handlers
 import os
@@ -102,10 +101,11 @@ def connect(server: str, code: str, home: Path | None = None, transport=None, pr
            "profile": profile or (old.get("profile") if same else "") or answer["agent"],
            "hermes_home": hermes_home or (old.get("hermes_home") if same else "") or "",
            "host": platform.node(), "connected_at": now()}
+    if not same or old.get("server") != server or old.get("public_key") != key["key"]:
+        # Retire the old snapshot before a same-slug credential can be replaced by another issuer's token.
+        fsutil.write_json(home / "state.json", {})
     where = secret.save(home, cfg["agent"], answer["token"])
     fsutil.write_json(home / "agent.json", cfg)
-    if not same:
-        fsutil.write_json(home / "state.json", {})
     log.info("Подключено: агент %s, сервер %s (токен: %s)", cfg["agent"], server,
              "хранилище Windows" if where == "keyring" else "файл в папке SYSAI")
     return {**cfg, "token_store": where}
@@ -200,8 +200,8 @@ def sync_once(home: Path | None = None, transport=None, restart: bool = True) ->
     if moved:
         client = Client(moved, token, transport)
         report["server"] = moved
-    fsutil.write_json(home / "access.json", signed)  # the MCP servers and the hook check the calls by it
-    state["access_sha"] = hashlib.sha256((home / "access.json").read_bytes()).hexdigest()  # verified: the hook trusts it
+    # The desktop and hooks can use verified rules even if later Hub or Hermes setup fails.
+    state["access_sha"] = signing.cache_verified(home, signed)
     state["offer"] = update.offer(doc)
     state["desktop_offer"] = desktop.offer(doc)  # the window «Агент SYSAI»: installed by the loop, in the background
     state["person"] = str(doc.get("person") or "")

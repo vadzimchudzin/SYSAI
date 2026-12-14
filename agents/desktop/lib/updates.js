@@ -1,7 +1,7 @@
 // «Обновление» в окне агента: что предлагает SYSAI и что стоит на этом компьютере.
 //
 // The renderer cannot reach the network (CSP connect-src 'none'), so the check runs in the main process: agent.json
-// gives the address, the Hermes profile's .env gives the agent's token, the signed document gives the offer
+// gives the address, the synchronizer secret store gives the agent's token, the signed document gives the offer
 // (`synchronizer` — version, build, sha256, «обновлять сами»), and state.json tells what this computer runs and
 // whether the last cycle failed. The install itself is not done here: the window only wakes the synchronizer, which
 // owns the checked-install path (update.py), so there is one installer on the computer, not two.

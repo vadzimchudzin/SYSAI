@@ -698,7 +698,7 @@ test('storage: what SYSAI says is what the window shows', async () => {
   });
   await assert.rejects(storage.list({ server: 'https://s', token: 't' }, '', '', { fetchImpl: impl }),
     (err) => err.status === 403 && /не открыто/.test(err.message));
-  await assert.rejects(storage.list({ server: 'https://s', token: '' }), /Нет токена/);
+  await assert.rejects(storage.list({ server: 'https://s', token: '' }), /Нет сохранённых данных подключения/);
   await assert.rejects(storage.list({ server: '', token: 't' }), /не подключён/);
   const down = async () => { throw new TypeError('fetch failed'); };
   await assert.rejects(storage.list({ server: 'https://s', token: 't' }, '', '', { fetchImpl: down }), /нет связи/);

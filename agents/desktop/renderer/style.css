@@ -1126,3 +1126,5 @@ html[data-theme="light"] .conv > .tools .tool { background: transparent; }
   .supply-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .supply-segment { font-size: 11px; }
 }
+.supply-onboarding { display: grid; gap: 8px; }
+.supply-onboarding > button { justify-self: start; }

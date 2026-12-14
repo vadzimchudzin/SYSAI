@@ -5516,6 +5516,10 @@ async def telegram_webhook(request: Request):
 # ----------------------------------------------------------------------------- the agent network (app/net)
 from .net.routes import router as net_router, when as net_when  # noqa: E402  after the helpers it uses
 
+from .net.invoices import PREFIX as supply_prefix, LegacyInvoiceMCP, hosted_invoices  # noqa: E402
+
+app.mount(supply_prefix, hosted_invoices, name="supply-invoice-api")
+app.add_route("/api/invoices/catalog/mcp", LegacyInvoiceMCP(), methods=["POST"], include_in_schema=False)
 app.include_router(net_router)
 tpl.env.globals["net_when"] = net_when
 

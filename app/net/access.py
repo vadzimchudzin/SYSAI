@@ -12,6 +12,7 @@ import hashlib
 import json
 import ntpath
 import re
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 from cryptography.hazmat.primitives import serialization
@@ -49,7 +50,7 @@ LEVEL_RU = {"none": "нет", "read": "чтение", "write": "чтение и 
 INTERNET = ("off", "list", "all")
 INTERNET_RU = {"off": "выключен", "list": "только список сайтов", "all": "весь"}
 MCP_SERVERS = ("sysai", "plc-kit", "machine-expert", "pic-index", "doc-kit", "cad")
-SYSAI_TOOLS = ("whoami", "departments", "people", "hub_search", "hub_get", "hub_take", "hub_drop", "hub_propose",
+SYSAI_TOOLS = ("whoami", "hub_search", "hub_get", "hub_take", "hub_drop", "hub_propose",
                "files_list", "files_find", "files_read", "files_write", "notify_me", "log_event", "a2a_ask_help",
                "a2a_assign", "a2a_status", "a2a_report", "a2a_note", "a2a_leave", "a2a_close")
 # Sections of the shared storage (files.py): «Общее» and one per department; «свой отдел» is the agent's department.
@@ -145,9 +146,18 @@ _VIEWER = copy.deepcopy(EMPTY)
 _VIEWER["mcp"] = {"sysai": ["whoami", "departments", "hub_search", "hub_get", "notify_me", "log_event"]}
 _VIEWER["data"].update(tags="read")
 _VIEWER["folders"] = {"read": [WHOLE_PC], "write": [], "deny": []}
-_SUPPLY = copy.deepcopy(EMPTY)
-_SUPPLY["data"]["projects"] = "none"
-_SUPPLY["edits"]["auto"] = "off"
+_SUPPLY_V1 = copy.deepcopy(EMPTY)
+_SUPPLY_V1["data"]["projects"] = "none"
+_SUPPLY_V1["edits"]["auto"] = "off"
+_SUPPLY = copy.deepcopy(_ENGINEER)
+_SUPPLY.update(
+    programs=["Excel", "Acrobat Reader"],
+    mcp={"sysai": ["whoami", "hub_search", "hub_get", "hub_take", "hub_drop",
+                    "hub_propose", "files_list", "files_find", "files_read", "files_write", "notify_me", "log_event"]},
+    data=copy.deepcopy(_SUPPLY_V1["data"]), schedule=[],
+    files={"read": [FILES_COMMON, FILES_OWN], "write": [FILES_COMMON, FILES_OWN]},
+    edits={"auto": "off"},
+)
 
 # The profiles of the department the shipped tools are made for: a tool added to hub/seed is theirs without anyone
 # writing its name into «Доступы».
@@ -187,7 +197,7 @@ _BUILTIN = (
     ("opo-lead", "Руководитель ОПО", "Все проекты отдела, проверка тегов и кода, больший бюджет.", _LEAD),
     ("to", "ТО", "Технический отдел: база чертежей и ответы на вопросы ОПО.", _TO),
     ("viewer", "Наблюдатель", "Только смотреть: без команд на ПК, интернета и записи.", _VIEWER),
-    ("supply", "Снабжение", "Накладные без проектов и инструментов ПЛК.", _SUPPLY),
+    ("supply", "Снабжение", "Накладные, интернет и рабочие инструменты без проектов ПЛК.", _SUPPLY),
 )
 BUILTIN = tuple((code, name, description, builtin_rules(code, rules)) for code, name, description, rules in _BUILTIN)
 
@@ -467,9 +477,17 @@ def ensure_builtin(session=None) -> None:
             p = rows.get(code)
             if p is None:
                 fresh = normalize(rules)
-                s.add(NetAccessProfile(code=code, name=name, description=description, rules=fresh, builtin=True,
+                s.add(NetAccessProfile(code=code, name=name, description=description, rules=fresh, builtin=True, version=2 if code == "supply" else 1,
                                        updated_by="SYSAI", given={"mcp": sorted(fresh["mcp"]), "main": fresh["models"].get("main", "")}))
             elif p.builtin and isinstance(p.rules, dict):
+                if code == "supply":
+                    # Upgrade only the untouched managed seed. A saved admin profile or personal override wins.
+                    if p.updated_by == "SYSAI" and p.version == 1 and normalize(p.rules) == normalize(_SUPPLY_V1):
+                        fresh = normalize(rules)
+                        p.rules, p.description, p.version, p.updated_at = fresh, description, 2, now()
+                        p.given = {"mcp": sorted(fresh["mcp"]), "main": fresh["models"]["main"]}
+                        journal.log("access.profile", "profile:supply", {"версия": 2}, actor="SYSAI", session=s)
+                    continue
                 _give_new_defaults(s, p, normalize(rules))
                 first = FIRST_DEFAULTS.get(code) or {}
                 stale = [k for k, v in first.items() if p.rules.get(k) == v]
@@ -556,14 +574,14 @@ def delete_profile(profile_id: int, by: str = "") -> None:
 KEEP = object()
 
 
-def set_agent_access(agent_id: int, profile_id=KEEP, overrides=None, by: str = "") -> None:
+def set_agent_access(agent_id: int, profile_id=KEEP, overrides=None, by: str = "", *, session=None) -> None:
     """The profile (KEEP leaves it as it is, None takes it away) and the personal exceptions of one agent."""
     if overrides is not None and not isinstance(overrides, dict):
         raise AccessError("Личные исключения — объект JSON по разделам, например {\"models\": {\"budget_day_usd\": 5}}")
     unknown = [k for k in (overrides or {}) if k not in SECTIONS]
     if unknown:
         raise AccessError("Неизвестные разделы: " + ", ".join(unknown) + ". Разделы: " + ", ".join(SECTIONS))
-    with SessionLocal() as s:
+    with (SessionLocal() if session is None else nullcontext(session)) as s:
         agent = s.get(NetAgent, agent_id)
         if agent is None:
             raise AccessError("Нет такого агента")
@@ -581,7 +599,8 @@ def set_agent_access(agent_id: int, profile_id=KEEP, overrides=None, by: str = "
         row.updated_at, row.updated_by = now(), by
         journal.log("access.agent", agent.name, journal.changes(before, {"профиль": row.profile_id, "исключения": row.overrides}),
                     actor=by, agent_id=agent.id, session=s)
-        s.commit()
+        if session is None:
+            s.commit()
 
 
 def set_agent_swarm(agent_id: int, on: bool, cells, at, by: str = "") -> dict:
@@ -726,7 +745,27 @@ def hook_tools(rules: dict) -> list:
     return tools
 
 
-def render_hermes(agent: str, rules: dict, server: str, tools=None, cache=()) -> dict:
+SUPPLY_INVOICE_MCP = "supply_invoices"
+_SUPPLY_INVOICE_GUIDANCE = """
+## Накладные отдела снабжения
+Пользуйся инструментами supply_invoices, чтобы найти и проверить черновики и позиции каталога своего отдела.
+Для распознавания предложи загрузить фото (JPEG, PNG) в рабочей области «Накладные»: инструменты чата не принимают
+вложения. Не выдумывай файл, base64 или реквизиты. После распознавания покажи черновик и спорные строки.
+Не подтверждай, не проводи и не
+отправляй финансовый документ автоматически; подтверждение выполняет уполномоченный пользователь в рабочей области.
+"""
+
+
+def _supply_invoice_mcp(workspace, server):
+    if (workspace["mode"] != "supply" or "invoices" not in workspace["capabilities"]
+            or not server.startswith(("https://", "http://"))):
+        return None
+    return {"url": f"{server}/agents/api/supply/mcp", "timeout": 200,
+            "headers": {"Authorization": "Bearer ${SYSAI_AGENT_TOKEN}",
+                        "User-Agent": "sysai-agent/0.4 (+https://github.com/vadzimchudzin/SYSAI)"}}
+
+
+def render_hermes(agent: str, rules: dict, server: str, tools=None, cache=(), *, invoice_mcp=None) -> dict:
     """The Hermes configuration made of the rules. Native keys where Hermes has them (the forbidden commands —
     approvals.deny); folders, the internet and the rest of the commands are checked by the synchronizer's hook before
     each of Hermes's own tools (hooks.pre_tool_call → `sysai-agent hook`), the hub MCP servers by its wrapper. The
@@ -757,7 +796,7 @@ def render_hermes(agent: str, rules: dict, server: str, tools=None, cache=()) ->
         spec = tool.get("spec") or {}
         hub_tools.append({"name": tool["name"], "kind": tool["kind"], "version": tool["version"],
                           "platform": spec.get("platform", "any")})
-        if tool["kind"] == "mcp" and tool["name"] in rules["mcp"]:
+        if tool["kind"] == "mcp" and tool["name"] != SUPPLY_INVOICE_MCP and tool["name"] in rules["mcp"]:
             if spec.get("url"):
                 mcp[tool["name"]] = {"url": spec["url"]}
             else:
@@ -766,6 +805,8 @@ def render_hermes(agent: str, rules: dict, server: str, tools=None, cache=()) ->
                                              "SYSAI_TOOL_DIR": "${SYSAI_HOME}/tools/" + tool["name"]}}
             if spec.get("timeout"):  # a long job (compilation, a program driven by the mouse) is not cut at 300 s
                 mcp[tool["name"]]["timeout"] = int(spec["timeout"])
+    if invoice_mcp:
+        mcp[SUPPLY_INVOICE_MCP] = invoice_mcp
     from . import memory
     shared = memory.configured()
     cfg = {
@@ -855,15 +896,22 @@ def document(agent_id: int, server: str = "", session=None) -> dict:
         base = normalize(profile.rules) if profile else normalize(EMPTY)
         rules = cap_by_person(merge(base, row.overrides if row else {}), user.role if user else "user",
                               dept.name if dept else "")
-        if user and user.role != "superuser" and workspace["mode"] != "plc":
+        if workspace["mode"] == "supply" or (user and user.role != "superuser" and workspace["mode"] != "plc"):
             # OPO profiles are not transferable even if a stale profile survives a move or administrator edit.
             if profile_info["code"] in SEED_TOOL_PROFILES:
-                rules = cap_by_person(normalize(_VIEWER), user.role, dept.name if dept else "")
+                rules = cap_by_person(normalize(_SUPPLY if workspace["mode"] == "supply" else _VIEWER),
+                                      user.role if user else "user", dept.name if dept else "")
             rules["plc"]["hosts"] = []
-            for tool in set(seed_tools()) | {"cad"}:
+            from . import hub_bundles
+            for tool in set(seed_tools()) | set(hub_bundles.BUNDLES) | {"cad"}:
                 rules["mcp"].pop(tool, None)
             if workspace["mode"] == "supply":
                 rules["data"].update(projects="none", to_base="none", tags="none", questions=False)
+                rules["files"] = cap_by_person(rules, "user", dept.name if dept else "")["files"]
+                rules["skills"]["departments"] = [dept.name] if dept and "*" in rules["skills"]["departments"] else [
+                    value for value in rules["skills"]["departments"] if dept and value in (dept.name, str(dept.id))]
+                blocked_programs = set(hub_bundles.BUNDLES) | {"ecostruxure machine expert", "autocad", "oda file converter"}
+                rules["programs"] = [p for p in rules["programs"] if p.lower() not in blocked_programs and p != "*"]
                 rules["edits"]["auto"] = "off"
         ctx = SimpleNamespace(agent_id=agent.id, department_id=dept.id if dept else None, name=agent.name,
                               role=user.role if user else "user")
@@ -879,6 +927,9 @@ def document(agent_id: int, server: str = "", session=None) -> dict:
         window = desktop.offer(offer["auto_update"])
         person = (user.display_name or user.username) if user else ""
         server = (agents_server() or server or config.PUBLIC_URL or "").rstrip("/")
+        invoice_mcp = _supply_invoice_mcp(workspace, server) if agent.harness == "hermes" else None
+        if invoice_mcp:
+            character += "\n" + _SUPPLY_INVOICE_GUIDANCE
         rev = hashlib.sha256(_canonical({"agent": agent.name, "harness": agent.harness, "rules": rules,
                                          "tools": [(t["name"], t["version"]) for t in tools], "cache": cache,
                                          "soul": soul.digest(character),
@@ -886,13 +937,15 @@ def document(agent_id: int, server: str = "", session=None) -> dict:
                                          "desktop": [window["sha256"], window["electron"]["sha256"]],
                                          "person": person, "server": agents_server(),
                                          "department_id": ctx.department_id, "department": dept.name if dept else "",
-                                         "workspace": workspace, "profile": profile_info})).hexdigest()[:12]
+                                         "workspace": workspace, "profile": profile_info,
+                                         **({"invoice_mcp": invoice_mcp} if invoice_mcp else {})})).hexdigest()[:12]
         doc = {"agent": agent.name, "agent_id": agent.id, "user": user.username if user else "", "person": person,
                "role": user.role if user else "",
                "department": dept.name if dept else "", "department_id": ctx.department_id, "workspace": workspace,
                "harness": agent.harness, "rev": rev, "server": server, "profile": profile_info,
                "rules": rules,
-               "harness_config": render_hermes(agent.name, rules, server, tools, cache) if agent.harness == "hermes" else None,
+               "harness_config": render_hermes(agent.name, rules, server, tools, cache, invoice_mcp=invoice_mcp)
+               if agent.harness == "hermes" else None,
                "soul": character, "synchronizer": offer, "desktop": window, "issued_at": now().isoformat(timespec="seconds")}
         return {"rev": rev, "rules": rules, "profile": doc["profile"], "doc": doc,
                 "overrides": row.overrides if row else {}, "applied_rev": row.applied_rev if row else "",

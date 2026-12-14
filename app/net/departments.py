@@ -1,5 +1,11 @@
 """Resolve agent access from approved account membership, not submitted agent attributes."""
+import re
+import unicodedata
+
 from ..db import Department, SessionLocal, User, now
+
+_SUPPLY_ACRONYMS = {"омтс", "отмс", "omts", "otms"}
+_DASHES = str.maketrans({char: "-" for char in "‐‑‒–—―−"})
 
 CAPABILITIES = {"plc": ("projects", "plc"), "supply": ("invoices",), "general": ()}
 
@@ -20,7 +26,7 @@ def membership(session, user):
 def assigned(user_id):
     with SessionLocal() as session:
         department = membership(session, session.get(User, user_id))
-        return {"id": department.id, "name": department.name} if department else None
+        return {"id": department.id, "name": department.name, "workspace": workspace(department)} if department else None
 
 
 def permits(session, user, agent):
@@ -47,10 +53,14 @@ def default_profile(mode):
 
 
 def workspace_for_name(name):
-    name = " ".join((name or "").casefold().split())
+    name = " ".join(unicodedata.normalize("NFKC", name or "").casefold().translate(_DASHES).split())
+    name = re.sub(r"\s*-\s*", "-", name)
+    label = re.fullmatch(r"(.+?)\s*\(\s*([^)]+?)\s*\)", name)
+    if label and label[2] in _SUPPLY_ACRONYMS:
+        name = label[1]
     if name in {"опо", "opo", "отдел программного обеспечения"}:
         return _workspace("plc")
-    if name in {"снабжение", "отдел снабжения", "отдел материально-технического снабжения", "закупки", "отдел закупок", "supply", "procurement"}:
+    if name in _SUPPLY_ACRONYMS | {"отдел мтс", "снабжение", "отдел снабжения", "отдел материально-технического снабжения", "закупки", "отдел закупок", "supply", "procurement"}:
         return _workspace("supply")
     return _workspace("general")
 
@@ -72,3 +82,15 @@ def retire_department_access(session, department_id, *, deleted=False):
         q.update({NetAgent.department_id: None})
         session.query(User).filter(User.department_id == department_id).update({User.department_id: None})
     return ids
+
+
+def apply_workspace_profile(session, department_id, profile_code):
+    """A superuser choosing Supply for a department makes that its canonical workspace."""
+    if profile_code != "supply":
+        return []
+    from .models import NetAgent
+    department = active(session, department_id)
+    if department is None or department.agent_workspace == "supply":
+        return []
+    department.agent_workspace = "supply"
+    return [aid for aid, in session.query(NetAgent.id).filter_by(department_id=department.id)]

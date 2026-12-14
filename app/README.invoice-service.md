@@ -1,6 +1,15 @@
-# Local supplier invoice workspace
+# Supplier invoice workspace
 
-This is a separate FastAPI application. It is not mounted on SYSAI’s main app.
+## Штатная установка через SYSAI
+
+Агент «Снабжение» использует обработчик накладных на сервере, на котором зарегистрирован агент, если на этом сервере обработчик включён. Адрес и токен вводить не нужно. Отдельный запуск FastAPI для сотрудника не требуется. Нужна актуальная версия приложения. Состояние подключения видно в разделе «Накладные» в приложении.
+
+«Установить» → открыть агент → «Накладные» → «Загрузить фото» → запустить распознавание, если доступно → проверить данные → подтвердить накладную → скачать файл. Для загрузки выгрузки JSON в 1С нужна отдельная настроенная обработка 1С.
+
+## Optional standalone service
+
+The instructions below are for the separate FastAPI application, not for
+onboarding an employee on a registered SYSAI server.
 It stores originals and review cards in a private directory, reads an optional
 catalog workbook, and produces generic CSV/JSON and a separate versioned JSON
 package for configured 1C external processing. It does not update the catalog

@@ -1,8 +1,8 @@
 {% extends "base.html" %}{% block title %}Подразделения — SYSAI{% endblock %}
 {% macro initials(name) %}{% set parts = (name or '').replace('-', ' ').split() %}{% if not parts %}С{% elif parts|length == 1 %}{{ parts[0][:2]|upper }}{% else %}{{ (parts[0][:1] ~ parts[1][:1])|upper }}{% endif %}{% endmacro %}
 {% macro plural(n, one, few, many) %}{{ one if n % 10 == 1 and n % 100 != 11 else (few if n % 10 in [2,3,4] and n % 100 not in [12,13,14] else many) }}{% endmacro %}
-{% macro workspace_select(mode) %}
-  <label class="f">Рабочая область агента <select name="agent_workspace">
+{% macro workspace_select(mode, department_id=none) %}
+  <label class="f"{% if department_id %} id="department-workspace-{{ department_id }}"{% endif %}>Рабочая область агента <select name="agent_workspace">
     <option value="auto"{% if not mode %} selected{% endif %}>По умолчанию (для известных отделов — по названию)</option>
     <option value="general"{% if mode == 'general' %} selected{% endif %}>Общая (без проектов и накладных)</option>
     <option value="plc"{% if mode == 'plc' %} selected{% endif %}>ПЛК: проекты и инженерные инструменты</option>
@@ -16,7 +16,7 @@
   <label class="f">Название подразделения<input name="name" required maxlength="100" value="{{ d.name if d else '' }}" placeholder="Например, Технический отдел"></label>
   <label class="f">Зона ответственности<textarea name="description" rows="2" maxlength="1000" placeholder="Основные задачи подразделения">{{ d.description if d else '' }}</textarea></label>
   <label class="f">Регламенты: порядок работы, кто что согласует и подписывает<textarea name="regulations" rows="3" maxlength="10000" placeholder="Например: счета согласует руководитель отдела, оплату — директор">{{ d.regulations if d else '' }}</textarea></label>
-  {{ workspace_select(d.agent_workspace if d else none) }}
+  {{ workspace_select(d.agent_workspace, d.id) if d else workspace_select(none) }}
   <input type="hidden" name="silence_form" value="1">
   <details class="more"{% if d and (d.silence_contact_id or d.silence_hours is not none or d.silence_reminders is not none) %} open{% endif %}><summary>Если сотрудник отдела не отвечает ассистенту</summary>
     <label class="f">Кому сообщать

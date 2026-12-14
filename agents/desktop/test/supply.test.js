@@ -4,7 +4,8 @@ const {test} = require('node:test');
 const {createClient, registerSupplyHandlers} = require('../lib/supply-ipc');
 const model = import('../renderer/js/supply-model.mjs');
 const id = 'a'.repeat(32);
-const env = {SYSAI_DESKTOP_INVOICE_URL: 'https://invoice.example', SYSAI_DESKTOP_INVOICE_TOKEN: 'fixture-token'};
+const base = 'https://invoice.example';
+const service = {configured: () => true, resolve: async () => ({base, token: 'fixture-token', current: () => true})};
 const json = (value, status = 200) => new Response(JSON.stringify(value), {status, headers: {'Content-Type': 'application/json'}});
 
 test('Supply uses its own document stages and cards', async () => {
@@ -38,21 +39,16 @@ test('up to four catalog options and no automatic selection; question context ha
 });
 
 test('unconfigured IPC does not contact a host; origin and token stay out of status', async () => {
-  const fail = () => { throw new Error('Unexpected network call'); };
-  const client = createClient({}, fail);
+  const fail = () => { assert.fail('Unexpected network call'); };
+  const client = createClient({configured: () => false, resolve: async () => { throw new Error('Снабжение недоступно.'); }}, fail);
   assert.deepEqual(client.status(), {configured:false});
-  await assert.rejects(client.list(), /не подключён/);
-  for (const url of ['http://invoice.example','https://u:p@invoice.example','https://invoice.example/path','https://invoice.example/?next=other','https://invoice.example/#hash']) {
-    assert.throws(() => createClient({...env, SYSAI_DESKTOP_INVOICE_URL:url}, fail).status());
-  }
-  assert.throws(() => createClient({...env, SYSAI_DESKTOP_INVOICE_TOKEN:''}, fail).status(), /токен/);
-  assert.deepEqual(createClient({SYSAI_DESKTOP_INVOICE_URL:'http://127.0.0.1:8082'}, fail).status(), {configured:true});
-  assert.deepEqual(createClient(env, fail).status(), {configured:true});
+  await assert.rejects(client.list(), /недоступно/);
+  assert.deepEqual(createClient(service, fail).status(), {configured:true});
 });
 
 test('adapter uses only narrow standalone invoice routes and preserves revision and consent', async () => {
   const calls = [];
-  const client = createClient(env, async (url, options) => { calls.push({url:new URL(url),...options}); return json({}); });
+  const client = createClient(service, async (url, options) => { calls.push({url:new URL(url),...options}); return json({}); });
   const draft = {number:'FIXTURE-1', items:[]};
   await client.list();
   await client.upload('image/png', new Uint8Array([1,2,3]));
@@ -88,12 +84,12 @@ test('adapter uses only narrow standalone invoice routes and preserves revision 
 
 test('preparation exposes no generic request and redacts service error bodies', async () => {
   const handlers = new Map();
-  registerSupplyHandlers((key, fn) => handlers.set(key, fn), {env, fetcher: async () => json({detail:'internal secret'},409)});
-  assert.deepEqual([...handlers.keys()], ['status','list','card','original','upload','recognize','catalog','save','validate','approve','export'].map(x => `supply:${x}`));
+  registerSupplyHandlers((key, fn) => handlers.set(key, fn), {service, fetcher: async () => json({detail:'internal secret'},409)});
+  assert.deepEqual([...handlers.keys()], ['status','readiness','list','card','original','upload','recognize','catalog','save','validate','approve','export','importCatalog'].map(x => `supply:${x}`));
   await assert.rejects(handlers.get('supply:card')(id), error => /Карточка изменилась/.test(error.message) && !/secret/.test(error.message));
-  const odd = createClient(env, async () => new Response('<svg/>', {headers:{'Content-Type':'image/svg+xml'}}));
+  const odd = createClient(service, async () => new Response('<svg/>', {headers:{'Content-Type':'image/svg+xml'}}));
   await assert.rejects(odd.original(id), /Неожиданный формат/);
-  const jpeg = createClient(env, async () => new Response(Uint8Array.from([1,2,3]), {headers:{'Content-Type':'image/jpeg'}}));
+  const jpeg = createClient(service, async () => new Response(Uint8Array.from([1,2,3]), {headers:{'Content-Type':'image/jpeg'}}));
   assert.deepEqual(await jpeg.original(id), {mime:'image/jpeg',base64:'AQID'});
 });
 
@@ -133,7 +129,7 @@ test('saved desktop selection requires matching raw and current validated confir
 test('1C processing package is an allowlisted JSON download scoped to a saved revision', async () => {
   const calls = [];
   const bundle = {format:'sysai.invoice.exchange'};
-  const client = createClient(env, async (url, options) => {
+  const client = createClient(service, async (url, options) => {
     calls.push({url:new URL(url),method:options.method});
     return json(bundle);
   });
@@ -145,9 +141,9 @@ test('1C processing package is an allowlisted JSON download scoped to a saved re
   assert.equal(calls[0].url.search,'?revision=7&format=exchange1c');
   assert.throws(() => client.export(id,0,'exchange1c'));
   assert.throws(() => client.export(id,7,'1c'));
-  const stale = createClient(env, async () => json({detail:'Not approved'},409));
+  const stale = createClient(service, async () => json({detail:'Not approved'},409));
   await assert.rejects(stale.export(id,6,'exchange1c'), /Карточка изменилась/);
-  const wrong = createClient(env, async () => new Response('fixture',{headers:{'Content-Type':'text/csv'}}));
+  const wrong = createClient(service, async () => new Response('fixture',{headers:{'Content-Type':'text/csv'}}));
   await assert.rejects(wrong.export(id,7,'exchange1c'), /Неожиданный формат/);
 });
 

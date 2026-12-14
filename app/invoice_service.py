@@ -1,4 +1,4 @@
-"""Standalone supplier-invoice prototype. Never mount this on app.main.
+"""Supplier-invoice workspace. The standalone browser app is not mounted in the cabinet.
 
 Run locally with an absolute, dedicated storage directory outside the checkout:
     INVOICE_STORAGE=/tmp/sysai-invoices INVOICE_LOCAL_DEV=1 \
@@ -49,6 +49,7 @@ MAX_PHOTO = 8 * 1024 * 1024
 MAX_JSON = 512 * 1024
 MAX_PIXELS = 20_000_000
 MAX_ITEMS = 100
+MCP_DRAFT_PAGE = 25
 DOC_ID = r"[0-9a-f]{32}"
 PHOTO_TYPES = {"JPEG": "image/jpeg", "PNG": "image/png"}
 GENERIC = "Generic invoice draft export — not a 1C import file"
@@ -219,6 +220,8 @@ _DOC = {"type": "string", "pattern": f"^{DOC_ID}$"}
 TOOLS = [
     {"name": "catalog_lookup", "description": "Find up to four read-only catalog candidates; not an automatic match.",
      "inputSchema": _schema({"query": {"type": "string", "minLength": 1, "maxLength": 300}})},
+    {"name": "draft_list", "description": "Find saved Supply invoice cards by ID, number and review status. Use next_after_document_id as after_document_id for another page. Upload, recognition, editing and approval require the Supply UI.",
+     "inputSchema": {"type": "object", "properties": {"after_document_id": _DOC}, "required": [], "additionalProperties": False}},
     {"name": "draft_read", "description": "Read a saved invoice review card by document ID.",
      "inputSchema": _schema({"document_id": _DOC})},
     {"name": "draft_validate", "description": "Validate the current saved invoice without modifying or approving it.",
@@ -238,13 +241,20 @@ def create_app(*, storage_dir: str | Path, catalog_path: str | Path | None,
     repo = Path(__file__).resolve().parents[1]
     if root == repo or repo in root.parents or root in repo.parents:
         raise ValueError("Use a dedicated invoice storage directory outside the repository")
+    return _create_workspace(storage_dir=root, catalog_path=catalog_path, token=token, local_dev=local_dev,
+                             ocr=ocr, ocr_sends_external=ocr_sends_external)
+
+
+def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False, ocr=None,
+                      ocr_sends_external=False, hosted_guard=None):
+    root = Path(storage_dir).resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if root.stat().st_mode & 0o077 or root.stat().st_uid != os.getuid():
         raise ValueError("Invoice storage must be owned by this process and private (mode 0700)")
     catalog = Path(catalog_path).resolve() if catalog_path is not None else None
     read_catalog, read_catalog_codes = _catalog_reader(catalog)
     app = FastAPI(title="Invoice Workspace", docs_url=None, redoc_url=None, openapi_url=None)
-    page = (Path(__file__).parent / "templates" / "invoice_workspace.html").read_text(encoding="utf-8")
+    page = (Path(__file__).parent / "templates" / "invoice_workspace.html").read_text(encoding="utf-8") if hosted_guard is None else None
 
     @app.middleware("http")
     async def protect(request, call_next):
@@ -252,7 +262,7 @@ def create_app(*, storage_dir: str | Path, catalog_path: str | Path | None,
         expected = f"{request.url.scheme}://{request.url.netloc}"
         if (origin is not None and origin != expected) or request.headers.get("sec-fetch-site") == "cross-site":
             response = JSONResponse({"detail": "Cross-site invoice access denied"}, status_code=403)
-        elif not _authenticated(request, token, local_dev):
+        elif not (hosted_guard(request) if hosted_guard is not None else _authenticated(request, token, local_dev)):
             challenge = 'Basic realm="Invoice workspace"' if request.url.path == "/" else 'Bearer realm="Invoice workspace"'
             response = JSONResponse({"detail": "Invoice authentication required"}, status_code=401,
                                     headers={"WWW-Authenticate": challenge})
@@ -277,10 +287,13 @@ def create_app(*, storage_dir: str | Path, catalog_path: str | Path | None,
         _write(folder / "card.json", json.dumps(card, ensure_ascii=False, allow_nan=False).encode("utf-8"))
 
     @contextmanager
-    def locked(folder):
+    def locked(folder, *, nonblocking=False):
         fd = os.open(folder / ".lock", os.O_CREAT | os.O_RDWR, 0o600)
         with os.fdopen(fd, "rb") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
+            except BlockingIOError:
+                raise HTTPException(409, "Invoice is busy. Try again after the current operation finishes.") from None
             yield
 
     def review_status(card, validation):
@@ -386,22 +399,47 @@ def create_app(*, storage_dir: str | Path, catalog_path: str | Path | None,
                 "description": GENERIC, "content": (draftlib.export_json(draft) if fmt == "json"
                                                      else draftlib.export_csv(draft))}
 
-    @app.get("/")
     def workspace():
         nonce = secrets.token_urlsafe(24)
         return HTMLResponse(page.replace("__INVOICE_NONCE__", nonce), headers={"Content-Security-Policy":
             f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
             "img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"})
 
-    @app.get("/api/invoices")
-    def list_invoices():
-        result = []
+    if page is not None:
+        app.add_api_route("/", workspace, methods=["GET"])
+    else:
+        @app.get("/api/status")
+        def hosted_status():
+            try:
+                catalog_loaded = bool(read_catalog_codes())
+            except HTTPException:
+                catalog_loaded = False
+            return {"available": True, "catalog_loaded": catalog_loaded, "ocr_enabled": ocr is not None,
+                    "ocr_mode": "openrouter" if ocr else None}
+
+    def invoice_folders():
         for folder in sorted(root.iterdir()):
             if re.fullmatch(DOC_ID, folder.name) and (folder / "card.json").is_file():
-                card = read(folder)
-                result.append({"id": card["id"], "review_status": review_status(card, validate_current(card["draft"])),
-                               "number": card["draft"].get("number")})
-        return {"invoices": result}
+                yield folder
+
+    def invoice_summary(folder):
+        card = read(folder)
+        return {"id": card["id"], "review_status": review_status(card, validate_current(card["draft"])),
+                "number": card["draft"].get("number")}
+
+    @app.get("/api/invoices")
+    def list_invoices():
+        return {"invoices": [invoice_summary(folder) for folder in invoice_folders()]}
+
+    def list_mcp_drafts(after):
+        result = []
+        for folder in invoice_folders():
+            if folder.name <= after:
+                continue
+            if len(result) == MCP_DRAFT_PAGE:
+                return {"invoices": result, "next_after_document_id": result[-1]["id"]}
+            result.append(invoice_summary(folder))
+        return {"invoices": result, "next_after_document_id": None}
 
     def store_photo(data, mime):
         _check_photo(data, mime)
@@ -444,25 +482,28 @@ def create_app(*, storage_dir: str | Path, catalog_path: str | Path | None,
             raise HTTPException(422, "Explicit recognition request required")
         if ocr_sends_external and body.get("allow_external") is not True:
             raise HTTPException(422, "Explicit permission to send this photo to OpenRouter is required")
-        return await run_in_threadpool(recognize_card, doc_id, body.get("preserve_draft", False))
+        runner = ocr if hosted_guard is None else request.scope.get("sysai.invoice_recognizer") if ocr else None
+        return await run_in_threadpool(recognize_card, doc_id, body.get("preserve_draft", False), runner)
 
-    def recognize_card(doc_id, preserve_draft):
+    def recognize_card(doc_id, preserve_draft, runner):
         folder = directory(doc_id)
-        with locked(folder):
+        with locked(folder, nonblocking=True):
             card = read(folder)
-            if ocr is None:
+            if runner is None:
                 raise HTTPException(503, "OCR unavailable. Enter fields manually.")
             if view(card)["ocr_status"] in ("text_ready", "draft_ready", "empty"):
                 return view(card)
             card["ocr_run_mode"] = "openrouter" if ocr_sends_external else "local"
             try:
                 filename = "original.jpeg" if card["mime"] == "image/jpeg" else "original.png"
-                result = ocr((folder / "original").read_bytes(), card["mime"], filename)
+                result = runner((folder / "original").read_bytes(), card["mime"], filename)
                 card.update(**_recognition_result(result))
                 if (ocr_sends_external and not preserve_draft and card["revision"] == 1
                         and card["draft"] == {"items": []} and card["ocr_suggestion"] is not None):
                     card.update(draft=card["ocr_suggestion"], revision=2, approved_revision=None, ocr_prefilled_revision=2)
-            except Exception:
+            except Exception as exc:
+                if hosted_guard is not None and isinstance(exc, HTTPException):
+                    raise
                 # Do not expose provider error bodies, credentials, or input image/text.
                 card.update(ocr_text="", ocr_engine=None, ocr_warnings=[], ocr_quality={}, ocr_suggestion=None,
                             ocr_validation=None, ocr_error="openrouter_failed" if ocr_sends_external else "local_failed",
@@ -551,19 +592,24 @@ def create_app(*, storage_dir: str | Path, catalog_path: str | Path | None,
             return reply("result", {"tools": TOOLS})
         if method != "tools/call":
             return error(-32601, "Method not found")
-        name, args = params.get("name"), params.get("arguments")
+        name, args = params.get("name"), params.get("arguments", {})
         tool = next((t for t in TOOLS if t["name"] == name), None)
-        if tool is None or not isinstance(args, dict) or set(args) != set(tool["inputSchema"]["required"]):
-            return error(-32602, "Unknown tool or missing/extra arguments")
-        if name != "catalog_lookup" and (not isinstance(args["document_id"], str)
-                                          or not re.fullmatch(DOC_ID, args["document_id"])):
-            return error(-32602, "Invalid document_id")
+        if tool is None or not isinstance(args, dict):
+            return error(-32602, "Unknown tool or invalid arguments")
+        schema = tool["inputSchema"]
+        if set(args) - set(schema["properties"]) or set(schema["required"]) - set(args):
+            return error(-32602, "Missing or extra arguments")
+        for key in ("document_id", "after_document_id"):
+            if key in args and (not isinstance(args[key], str) or not re.fullmatch(DOC_ID, args[key])):
+                return error(-32602, f"Invalid {key}")
         if name == "draft_export" and (type(args["revision"]) is not int or args["revision"] < 1
                                         or args["format"] not in EXPORT_FORMATS):
             return error(-32602, "Invalid revision or export format")
         try:
             if name == "catalog_lookup":
                 result = {"candidates": lookup(args["query"])}
+            elif name == "draft_list":
+                result = list_mcp_drafts(args.get("after_document_id", ""))
             else:
                 card = read(directory(args["document_id"]))
                 if name == "draft_read":

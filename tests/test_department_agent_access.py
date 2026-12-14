@@ -242,3 +242,148 @@ def test_transfer_can_install_when_both_department_names_have_the_same_slug_pref
     with SessionLocal() as db:
         second = db.query(NetAgent).filter_by(user_id=uid, department_id=new_id).one()
         assert second.name != first.name
+
+
+def test_admin_selects_supply_profile_for_department_and_employee_installs_with_internet(client, net_on):
+    from app.main import app
+    from app.net.models import NetAccessProfile
+
+    with SessionLocal() as db:
+        dept = Department(name="QA Purchasing")  # no known alias or separately configured workspace
+        db.add(dept)
+        db.commit()
+        dept_id = dept.id
+    manager = _employee("qa-purchasing-manager", dept_id)
+    operator = _employee("qa-purchasing-operator", dept_id)
+    configured = agents.create(manager, "qa-purchasing-manager")
+    old = access.document(configured.id)["doc"]
+    assert old["workspace"]["mode"] == "general"
+    with SessionLocal() as db:
+        supply_profile = db.query(NetAccessProfile.id).filter_by(code="supply").scalar()
+    saved = client.post(f"/agents/{configured.id}/access", data={"department_id": dept_id, "profile_id": supply_profile},
+                        follow_redirects=False)
+    assert saved.status_code == 303 and "msg=" in saved.headers["location"]
+    with SessionLocal() as db:
+        assert db.get(Department, dept_id).agent_workspace == "supply"
+    assert access.document(configured.id)["doc"]["rev"] != old["rev"]
+    with TestClient(app) as browser:
+        _sign_in(browser, "qa-purchasing-operator")
+        page = browser.get("/agents")
+        assert page.status_code == 200
+        card = page.context["department_agent"]
+        assert card["id"] == dept_id
+        install = browser.post("/agents/install")
+        code = re.search(r'/setup.exe\?code=([A-Z2-9-]+)', install.text)[1]
+        result = browser.post("/agents/api/connect", json={"code": code})
+        signed = browser.get("/agents/api/config", headers={"Authorization": f"Bearer {result.json()['token']}"}).json()
+    assert access.verify(signed, access.public_key()["key"])
+    doc = signed["doc"]
+    assert doc["profile"]["code"] == "supply"
+    assert doc["department_id"] == dept_id
+    assert card["workspace"] == doc["workspace"] == {"mode": "supply", "capabilities": ["invoices"]}
+    assert doc["rules"]["internet"]["mode"] == "all"
+    assert doc["rules"]["chat"]["owner"] and doc["rules"]["commands"]["run"]
+    assert doc["rules"]["folders"]["write"] == ["*"]
+    assert "files_write" in doc["rules"]["mcp"]["sysai"]
+    assert "plc-kit" not in doc["rules"]["mcp"] and doc["rules"]["plc"]["hosts"] == []
+    assert doc["rules"]["files"]["write"] == ["Общее", "свой отдел"]
+    assert doc["rules"]["data"]["projects"] == "none"
+    with SessionLocal() as db:
+        assert db.get(NetAgent, doc["agent_id"]).user_id == operator
+
+
+def test_managed_supply_profile_upgrades_once_and_keeps_personal_and_admin_customizations(client, net_on):
+    from app.net.models import NetAccessProfile
+
+    _, _, dept_id = _seed()
+    agent = agents.create(_employee("qa-supply-migration", dept_id), "qa-supply-migration")
+    access.set_agent_access(agent.id, overrides={"internet": {"mode": "list", "sites": ["example.test"]}})
+    with SessionLocal() as db:
+        saved = db.query(NetAccessProfile).filter_by(code="supply").one()
+        saved.rules, saved.version, saved.updated_by = access.normalize(access._SUPPLY_V1), 1, "SYSAI"
+        db.commit()
+    access.ensure_builtin()
+    access.ensure_builtin()
+    doc = access.document(agent.id)["doc"]
+    assert doc["profile"]["version"] == 2 and doc["rules"]["commands"]["run"]
+    assert doc["rules"]["internet"] == {"mode": "list", "sites": ["example.test"]}
+    with SessionLocal() as db:
+        saved = db.query(NetAccessProfile).filter_by(code="supply").one()
+        assert saved.rules["internet"]["mode"] == "all"
+        saved.rules, saved.version, saved.updated_by = access.normalize(access._SUPPLY_V1), 1, "qa-admin"
+        db.commit()
+    access.ensure_builtin()
+    with SessionLocal() as db:
+        saved = db.query(NetAccessProfile).filter_by(code="supply").one()
+        assert saved.version == 1 and saved.rules["internet"]["mode"] == "off"
+
+
+def test_supply_profile_on_admin_create_sets_workspace_but_employee_cannot_set_it(client, net_on):
+    from app.main import app
+    from app.net import departments
+
+    with SessionLocal() as db:
+        new_department = Department(name="QA Materials")
+        db.add(new_department)
+        db.commit()
+        dept_id = new_department.id
+    owner = _employee("qa-materials", dept_id)
+    with TestClient(app) as browser:
+        _sign_in(browser, "qa-materials")
+        response = browser.post("/agents/create", data={"department_id": dept_id, "profile": "supply"},
+                                follow_redirects=False)
+        ordinary_id = int(response.headers["location"].split("?")[0].rsplit("/", 1)[1])
+        assert access.document(ordinary_id)["doc"]["workspace"]["mode"] == "general"
+    response = client.post("/agents/create", data={"user_id": owner, "name": "qa-managed-materials",
+                           "department_id": dept_id, "profile": "supply"}, follow_redirects=False)
+    assert response.status_code == 303 and "msg=" in response.headers["location"]
+    assert access.document(ordinary_id)["doc"]["workspace"]["mode"] == "supply"
+    assert access.document(ordinary_id)["rules"]["internet"]["mode"] == "all"
+    for name in ("ОМТС", "ОТМС", "omts", "Отдел материально-технического снабжения (ОМТС)",
+                 "  ОТДЕЛ  МАТЕРИАЛЬНО ‑ ТЕХНИЧЕСКОГО  СНАБЖЕНИЯ ( ОТМС )  "):
+        assert departments.workspace_for_name(name)["mode"] == "supply"
+    assert departments.workspace_for_name("Другой отдел (ОМТС)")["mode"] == "general"
+
+
+def test_invoice_chat_tool_follows_canonical_department_without_inline_credentials(client, net_on, monkeypatch):
+    from app.invoice_service import PHOTO_TYPES
+    from app.net import departments
+
+    monkeypatch.setattr(access, "agents_server", lambda: "")
+    origin = "https://example.test/deployment"
+    with SessionLocal() as db:
+        supply = Department(name="QA Canonical Supply", agent_workspace="supply")
+        plc = Department(name="QA Canonical PLC", agent_workspace="plc")
+        general = Department(name="QA Canonical General", agent_workspace="general")
+        db.add_all([supply, plc, general])
+        db.commit()
+        supply_id, plc_id, general_id = supply.id, plc.id, general.id
+    uid = _employee("qa-invoice-chat", supply_id)
+    agent = agents.create(uid, self_service=True)
+    before = access.document(agent.id, origin + "/")["doc"]
+    mcp = before["harness_config"]["mcp_servers"][access.SUPPLY_INVOICE_MCP]
+    assert mcp == {"url": origin + "/agents/api/supply/mcp", "timeout": 200,
+                   "headers": {"Authorization": "Bearer ${SYSAI_AGENT_TOKEN}",
+                               "User-Agent": "sysai-agent/0.4 (+https://github.com/vadzimchudzin/SYSAI)"}}
+    guidance = before["soul"].split("## Накладные отдела снабжения", 1)[1]
+    formats = re.search(r"загрузить фото \(([^)]*)\)", guidance)
+    assert formats and set(formats[1].split(", ")) == set(PHOTO_TYPES) == {"JPEG", "PNG"}
+    assert "PDF" not in guidance
+    assert "Не подтверждай" in guidance
+    assert access.document(agent.id, "https://other.example.test")["rev"] != before["rev"]
+
+    # Even an explicitly assigned Supply profile cannot offer invoice chat tools outside the Supply department.
+    profile_id = next(p["id"] for p in access.profiles() if p["code"] == "supply")
+    for department_id, mode in ((plc_id, "plc"), (general_id, "general")):
+        moved = client.post(f"/admin/users/{uid}/department", data={"department_id": department_id}, follow_redirects=False)
+        assert moved.status_code == 303
+        stale = access.document(agent.id, origin)["doc"]
+        assert stale["rev"] != before["rev"]
+        assert access.SUPPLY_INVOICE_MCP not in stale["harness_config"]["mcp_servers"]
+        current = agents.create(uid, self_service=True)
+        access.set_agent_access(current.id, profile_id, by="test-admin")
+        doc = access.document(current.id, origin)["doc"]
+        assert doc["workspace"]["mode"] == mode
+        assert access.SUPPLY_INVOICE_MCP not in doc["harness_config"]["mcp_servers"]
+        assert "Не подтверждай" not in doc["soul"]
+    assert access._supply_invoice_mcp(departments.workspace_for_name("ОМТС"), "") is None

@@ -1,4 +1,5 @@
 {% extends "base.html" %}{% from "_icons.html" import icon %}{% block title %}{{ 'Агенты' if boss else 'Агент отдела' }} — SYSAI{% endblock %}
+{% from "net/_workspace.html" import workspace_summary, invoice_onboarding %}
 {% block head %}<link rel="stylesheet" href="{{ asset('net.css') }}">{% endblock %}
 {% block body %}
 {% if not boss %}
@@ -12,7 +13,8 @@
   <div class="inst-head">
     <span class="inst-tile">{{ icon('download') }}</span>
     <div class="inst-txt"><h2 id="department-agent-title">{{ department_agent.name }}</h2>
-      <p>Установите агента на Windows, чтобы работать с инструментами своего отдела.</p></div>
+      <p>{{ workspace_summary(department_agent.workspace) }}</p>
+      <p>Установите агента на компьютер с Windows.</p></div>
     <form method="post" action="/agents/install">
       <button class="btn primary">Установить</button>
     </form>
@@ -22,6 +24,7 @@
     <li><b>Скачайте и запустите установщик</b><span>код подключения уже вложен в файл</span></li>
     <li><b>Откройте агент SYSAI</b><span>ярлык появится на рабочем столе</span></li>
   </ol>
+  {{ invoice_onboarding(department_agent.workspace) }}
 </section>
 {% else %}
 <section class="card"><h2>Агент отдела недоступен</h2>
@@ -60,7 +63,7 @@
     <p class="small muted">Сейчас агенты получают <code>{{ agents_server_now }}</code>. После переезда на другой хостинг впишите новый адрес: каждый компьютер проверит, что там тот же SYSAI (та же подпись), и перейдёт на него при следующем пульсе. Пусто — адрес, по которому открыт SYSAI.</p>
     <div class="row"><input name="server" value="{{ agents_server }}" placeholder="https://sysai.example.ru" style="flex:1"><button class="btn primary">Сохранить</button></div>
   </form></section>
-<section class="card"><h2>Все агенты ({{ agents|length }})</h2>
+<section class="card" id="all-agents"><h2>Все агенты ({{ agents|length }})</h2>
   {% if not agents %}<p class="muted">Агентов пока нет. Создайте агента и подключите компьютер одноразовым кодом.</p>{% else %}
   <form method="post" action="/agents/update" id="agents-update">
   <div class="ag-toolbar">
@@ -84,7 +87,7 @@
       <td><span class="pill {{ a.status_ru[1] }}">{{ a.status_ru[0] }}</span>{% if a.last_error %}<div class="small net-err" title="{{ a.last_error }}">есть ошибка</div>{% endif %}</td>
       <td>{{ a.host or '—' }}</td>
       <td class="small">{% if sv or dv %}<div {% if sv and sv != sync_version %}class="net-err" title="SYSAI отдаёт {{ sync_version }}"{% endif %}>синхр. {{ sv or '—' }}</div><div {% if dv and dv != desktop_version %}class="net-err" title="SYSAI отдаёт {{ desktop_version }}"{% endif %}>окно {{ dv or '—' }}</div>{% if old %}<span class="pill amber" title="последняя версия — {{ sync_version }}">обновляется</span>{% endif %}{% else %}<span class="muted">не сообщает</span>{% endif %}</td>
-      <td>{{ a.profile }}<div class="small {{ 'net-ok' if a.applied_rev == a.rev else 'muted' }}">{% if a.applied_rev == a.rev %}применены{% elif a.applied_rev %}ждут применения{% else %}ещё не применялись{% endif %}</div></td>
+      <td><a href="/agents/{{ a.id }}#access" onclick="event.stopPropagation()">{{ a.profile }}</a><div class="small {{ 'net-ok' if a.applied_rev == a.rev else 'muted' }}">{% if a.applied_rev == a.rev %}применены{% elif a.applied_rev %}ждут применения{% else %}ещё не применялись{% endif %}</div></td>
       <td class="small" title="{{ 'живой канал открыт: изменения и «Обновить» доходят сразу' if a.live else 'живого канала нет: изменения — с пульсом, до 5 минут' }}" data-live="{{ 1 if a.live else 0 }}">{% if a.live %}<span class="pill green">сейчас</span> {% endif %}{{ net_when(a.last_seen_at) }}</td>
       <td class="small">${{ '%.2f'|format(spend.get(a.id, 0)) }}</td>
     </tr>
@@ -104,6 +107,7 @@
 </section>
 {% if can_create %}
 <section class="card"><h2>Новый агент</h2>
+  <p class="small muted">Выберите отдел и профиль «Снабжение», чтобы настроить рабочую область с накладными для сотрудников этого отдела. Отдельно настраивать рабочую область не нужно.</p>
   <form method="post" action="/agents/create" class="net-form">
     <label class="f">Человек (аккаунт SYSAI) <select name="user_id" required>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if me and u.username == me.username }}>{{ u.name }} ({{ u.username }})</option>{% endfor %}</select></label>
     <label class="f">Отдел <select name="department_id"><option value="">—</option>{% for d in departments %}<option value="{{ d.id }}">{{ d.name }}</option>{% endfor %}</select></label>

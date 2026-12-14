@@ -20,7 +20,7 @@ class StorageError extends Error {
 function need(cfg) {
   if (!cfg.server) throw new StorageError('Компьютер не подключён к SYSAI: нет адреса сервера (sysai-agent status)');
   if (!cfg.token) {
-    throw new StorageError('Нет токена агента в профиле Hermes: синхронизатор его ещё не записал (sysai-agent sync)');
+    throw new StorageError('Нет сохранённых данных подключения агента. Проверьте регистрацию компьютера.');
   }
 }
 
@@ -31,7 +31,7 @@ async function call(cfg, method, route, { body, headers = {}, fetchImpl = global
   let res;
   try {
     res = await fetchImpl(cfg.server + route, {
-      method, body, signal: ctrl.signal, headers: { Authorization: `Bearer ${cfg.token}`, ...headers },
+      method, body, redirect: 'error', signal: ctrl.signal, headers: { Authorization: `Bearer ${cfg.token}`, ...headers },
       ...(body && typeof body.pipe === 'function' ? { duplex: 'half' } : {}),
     });
   } catch (err) {

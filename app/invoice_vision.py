@@ -24,7 +24,7 @@ SYSTEM = """Ты распознаёшь фото накладной ТТН/ТН.
 """
 
 
-def recognize(data: bytes, mime: str, filename: str = "photo.jpg") -> dict:
+def recognize(data: bytes, mime: str, filename: str = "photo.jpg", *, chat=None) -> dict:
     if not data or len(data) > 20 * 1024 * 1024:
         raise ValueError("Документ пустой или превышает 20 МБ")
     if not mime.startswith("image/") and mime != "application/pdf":
@@ -37,7 +37,7 @@ def recognize(data: bytes, mime: str, filename: str = "photo.jpg") -> dict:
         part = {"type": "file", "file": {"filename": "invoice.pdf", "file_data": f"data:{mime};base64,{encoded}"}}
     else:
         part = {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}}
-    raw = llm.chat(model, [{"role": "system", "content": SYSTEM},
+    raw = (chat or llm.chat)(model, [{"role": "system", "content": SYSTEM},
                            {"role": "user", "content": [{"type": "text", "text": "Распознай накладную."}, part]}],
                    temperature=0.0, max_tokens=16000, timeout=180)
     value = raw.strip()

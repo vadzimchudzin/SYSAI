@@ -29,12 +29,14 @@ contextBridge.exposeInMainWorld('sysai', {
         throw err;
       }
     },
+    readiness: () => call('supply:readiness'),
     list: () => call('supply:list'),
     card: (id) => call('supply:card', id),
     original: (id) => call('supply:original', id),
     upload: (mime, bytes) => call('supply:upload', mime, bytes),
     recognize: (id, external) => call('supply:recognize', id, external),
     catalog: (query) => call('supply:catalog', query),
+    importCatalog: () => call('supply:importCatalog'),
     save: (id, revision, draft) => call('supply:save', id, revision, draft),
     validate: (id) => call('supply:validate', id),
     approve: (id, revision, confirmed) => call('supply:approve', id, revision, confirmed),
