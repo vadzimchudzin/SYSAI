@@ -1,9 +1,43 @@
-{% extends "base.html" %}{% from "_icons.html" import icon %}{% block title %}{{ 'Агенты' if boss else 'Мой агент' }} — SYSAI{% endblock %}
+{% extends "base.html" %}{% from "_icons.html" import icon %}{% block title %}{{ 'Агенты' if boss else 'Агент отдела' }} — SYSAI{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ asset('net.css') }}">{% endblock %}
 {% block body %}
-<div class="page-h"><div><h1>{{ 'Агенты' if boss else 'Мой агент' }}</h1>
+{% if not boss %}
+<div class="page-h"><div><h1>Агент отдела</h1>
+  <p>Для установки доступен только агент отдела, подтверждённого администратором.</p></div>
+  {% if agents %}<div class="actions"><a class="btn" href="/agents/spend">Расходы</a></div>{% endif %}</div>
+{% if msg %}<div class="card note" role="status">{{ msg }}</div>{% endif %}
+{% if error %}<div class="card note warn" role="alert">{{ error }}</div>{% endif %}
+{% if department_agent %}
+<section class="card inst" aria-labelledby="department-agent-title">
+  <div class="inst-head">
+    <span class="inst-tile">{{ icon('download') }}</span>
+    <div class="inst-txt"><h2 id="department-agent-title">{{ department_agent.name }}</h2>
+      <p>Установите агента на Windows, чтобы работать с инструментами своего отдела.</p></div>
+    <form method="post" action="/agents/install">
+      <button class="btn primary">Установить</button>
+    </form>
+  </div>
+  <ol class="inst-steps">
+    <li><b>Нажмите «Установить»</b><span>откроется подключение для агента вашего отдела</span></li>
+    <li><b>Скачайте и запустите установщик</b><span>код подключения уже вложен в файл</span></li>
+    <li><b>Откройте агент SYSAI</b><span>ярлык появится на рабочем столе</span></li>
+  </ol>
+</section>
+{% else %}
+<section class="card"><h2>Агент отдела недоступен</h2>
+  <p class="muted">Обратитесь к администратору, чтобы проверить назначение отдела и доступность агента.</p></section>
+{% endif %}
+{% if agents %}
+<section class="card"><h2>Мои подключения</h2>
+  <ul>{% for a in agents %}
+    <li><a href="/agents/{{ a.id }}">{{ a.name }}</a> <span class="pill {{ a.status_ru[1] }}">{{ a.status_ru[0] }}</span>{% if a.host %} · {{ a.host }}{% endif %}</li>
+  {% endfor %}</ul>
+</section>
+{% endif %}
+{% else %}
+<div class="page-h"><div><h1>Агенты</h1>
   <p>У каждого сотрудника свой агент на его ПК: своя память, свои доступы. Доступы — только здесь, в настройках SYSAI: агент ничего не спрашивает в Telegram, что не разрешено — запрещено.</p></div>
-  <div class="actions"><a class="btn primary" href="/agents/download/SYSAI-Setup.exe">Скачать установщик (.exe)</a><a class="btn" href="/agents/spend">Расходы</a>{% if boss %}<a class="btn" href="/agents/access">Доступы</a><a class="btn" href="/hub">SYSAI_Hub</a>{% endif %}</div></div>
+  <div class="actions"><a class="btn primary" href="/agents/download/SYSAI-Setup.exe">Скачать установщик (.exe)</a><a class="btn" href="/agents/spend">Расходы</a><a class="btn" href="/agents/access">Доступы</a><a class="btn" href="/hub">SYSAI_Hub</a></div></div>
 {% if msg %}<div class="card note" role="status">{{ msg }}</div>{% endif %}
 {% if error %}<div class="card note warn" role="alert">{{ error }}</div>{% endif %}
 <section class="card inst">
@@ -21,12 +55,12 @@
   </ol>
   <p class="inst-foot">{{ icon('shield') }} Коду подключения — 10 минут и он одноразовый. Нужен доступ к серверу и интернет для зависимостей.</p>
 </section>
-{% if boss %}<section class="card"><h2>Адрес SYSAI для агентов</h2>
+<section class="card"><h2>Адрес SYSAI для агентов</h2>
   <form method="post" action="/agents/server" class="net-form">
     <p class="small muted">Сейчас агенты получают <code>{{ agents_server_now }}</code>. После переезда на другой хостинг впишите новый адрес: каждый компьютер проверит, что там тот же SYSAI (та же подпись), и перейдёт на него при следующем пульсе. Пусто — адрес, по которому открыт SYSAI.</p>
     <div class="row"><input name="server" value="{{ agents_server }}" placeholder="https://sysai.example.ru" style="flex:1"><button class="btn primary">Сохранить</button></div>
   </form></section>
-{% endif %}<section class="card"><h2>{{ 'Все агенты' if boss else 'Мои агенты' }} ({{ agents|length }})</h2>
+<section class="card"><h2>Все агенты ({{ agents|length }})</h2>
   {% if not agents %}<p class="muted">Агентов пока нет. Создайте агента и подключите компьютер одноразовым кодом.</p>{% else %}
   <form method="post" action="/agents/update" id="agents-update">
   <div class="ag-toolbar">
@@ -71,20 +105,15 @@
 {% if can_create %}
 <section class="card"><h2>Новый агент</h2>
   <form method="post" action="/agents/create" class="net-form">
-    {% if boss %}
     <label class="f">Человек (аккаунт SYSAI) <select name="user_id" required>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if me and u.username == me.username }}>{{ u.name }} ({{ u.username }})</option>{% endfor %}</select></label>
-    {% endif %}
     <label class="f">Отдел <select name="department_id"><option value="">—</option>{% for d in departments %}<option value="{{ d.id }}">{{ d.name }}</option>{% endfor %}</select></label>
     <label class="f">Имя агента <input name="name" placeholder="opo-ivanov" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="64"><small class="muted">пусто — из отдела и логина</small></label>
     <label class="f">Обвязка <select name="harness">{% for k, v in harnesses.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label>
-    {% if boss %}
     <label class="f">Сотрудник (Telegram для сообщений агента) <select name="employee_id"><option value="">—</option>{% for e in employees %}<option value="{{ e.id }}">{{ e.name }}{{ '' if e.telegram else ' (без Telegram)' }}</option>{% endfor %}</select></label>
     <label class="f">Профиль доступа <select name="profile"><option value="">по отделу (opo- → «Инженер ОПО»)</option>{% for p in profiles %}<option value="{{ p.code }}">{{ p.name }}</option>{% endfor %}</select></label>
-    {% else %}
-    <p class="small muted wide">Агент начнёт с профиля «Наблюдатель». Доступы для работы назначает суперпользователь в настройках SYSAI.</p>
-    {% endif %}
     <div class="wide"><button class="btn primary">Создать агента</button></div>
   </form>
 </section>
+{% endif %}
 {% endif %}
 {% endblock %}

@@ -79,3 +79,14 @@ def net_agent(client, net_on):
     _, token = agents.exchange(code, host="PC-OPO-1", harness="hermes", versions={"hermes": "0.9"})
     return {"id": agent.id, "name": agent.name, "token": token, "headers": {"Authorization": f"Bearer {token}"},
             "user_id": admin_id, "department_id": dept_id}
+
+
+@pytest.fixture
+def signup_department_id():
+    """An active synthetic department for legitimate employee registrations."""
+    from app.db import Department, SessionLocal
+    with SessionLocal() as s:
+        row = Department(name="QA Registration")
+        s.add(row)
+        s.commit()
+        return row.id

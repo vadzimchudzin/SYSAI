@@ -8,7 +8,7 @@ import secrets
 from dataclasses import dataclass, field
 
 from ..db import Department, Employee, SessionLocal, User, now
-from . import journal
+from . import departments, journal
 from .models import (NetAccessProfile, NetAgent, NetAgentAccess, NetAgentToken, NetDebug, NetEvent, NetHubPick,
                      NetSkillUsage, NetSkillVersion, NetSpend)
 
@@ -72,19 +72,37 @@ class AgentCtx:
 
 
 def create(user_id: int, name: str = "", department_id=None, employee_id=None, harness: str = "hermes",
-           profile_code: str = "", by: str = "") -> NetAgent:
+           profile_code: str = "", by: str = "", *, self_service: bool = False) -> NetAgent:
     from . import access
     harness = harness if harness in HARNESSES else "other"
     with SessionLocal() as s:
         user = s.get(User, user_id)
         if user is None or user.status != "approved":
             raise AgentError("Агента можно создать только для действующего аккаунта SYSAI")
-        dept = s.get(Department, department_id) if department_id else None
+        member = departments.membership(s, user)
+        if self_service:
+            if member is None:
+                raise AgentError("Администратор должен подтвердить ваш отдел")
+            if department_id is not None and department_id != member.id:
+                raise AgentError("Можно установить только агента своего отдела")
+            department_id, employee_id, profile_code = member.id, None, ""
+        elif user.role != "superuser":
+            if member is None:
+                raise AgentError("Сначала назначьте отдел аккаунту сотрудника")
+            if department_id is not None and department_id != member.id:
+                raise AgentError("Агент должен принадлежать отделу своего владельца")
+            department_id = member.id
+        dept = departments.active(s, department_id)
         if department_id and dept is None:
-            raise AgentError("Нет такого отдела")
+            raise AgentError("Нет такого действующего отдела")
         if employee_id and s.get(Employee, employee_id) is None:
             raise AgentError("Нет такого сотрудника")
-        name = (name or "").strip().lower() or suggest_name(slug(dept.name)[:12] if dept else "agent", user.username)
+        explicit_name = (name or "").strip().lower()
+        name = explicit_name or suggest_name(slug(dept.name)[:12] if dept else "agent", user.username)
+        if not explicit_name and s.query(NetAgent.id).filter_by(name=name).first():
+            # Different usernames or department names can share a slug, including after a transfer.
+            suffix = f"-d{dept.id if dept else 0}-u{user.id}"
+            name = name[:64 - len(suffix)].rstrip("-") + suffix
         if not NAME_RE.fullmatch(name) or len(name) > 64:
             raise AgentError("Имя агента: латиница в нижнем регистре, цифры и дефисы, например opo-ivanov")
         if s.query(NetAgent).filter(NetAgent.name == name).first():
@@ -94,9 +112,13 @@ def create(user_id: int, name: str = "", department_id=None, employee_id=None, h
         s.add(agent)
         s.flush()
         access.ensure_builtin(s)
-        code = profile_code or access.default_profile_code(name)
+        mode = departments.workspace(dept)["mode"]
+        code = profile_code or departments.default_profile(mode)
+        if user.role == "superuser" and dept is None and not profile_code:
+            code = access.default_profile_code(name)  # historical unscoped administrative agents only
         profile = s.query(NetAccessProfile).filter(NetAccessProfile.code == code).first()
-        s.add(NetAgentAccess(agent_id=agent.id, profile_id=profile.id if profile else None, overrides={}, updated_by=by))
+        s.add(NetAgentAccess(agent_id=agent.id, profile_id=profile.id if profile else None,
+                             workspace_default=bool(dept and not profile_code), overrides={}, updated_by=by))
         journal.log("agent.create", name, {"человек": user.username, "отдел": dept.name if dept else "",
                                            "обвязка": harness, "профиль": profile.name if profile else ""},
                     actor=by, agent_id=agent.id, session=s)
@@ -110,8 +132,8 @@ def issue_code(agent_id: int, by: str = "") -> str:
     code = f"{code[:4]}-{code[4:]}"
     with SessionLocal() as s:
         agent = s.get(NetAgent, agent_id)
-        if agent is None:
-            raise AgentError("Нет такого агента")
+        if agent is None or not departments.permits(s, s.get(User, agent.user_id), agent):
+            raise AgentError("Нет доступного агента")
         if agent.status == "disabled":
             raise AgentError("Агент отключён: сначала включите его")
         stamp = now()
@@ -124,6 +146,20 @@ def issue_code(agent_id: int, by: str = "") -> str:
                     actor=by, agent_id=agent.id, session=s)
         s.commit()
     return code
+
+
+def permits_setup_code(code: str, actor_id: int, agent_id: int | None = None) -> bool:
+    with SessionLocal() as s:
+        row = s.query(NetAgentToken).filter_by(token_hash=token_hash(normalize_code(code)), kind="connect").first()
+        if row is None or row.revoked_at is not None or row.expires_at is None or _aware(row.expires_at) < now():
+            return False
+        if agent_id is not None and row.agent_id != agent_id:
+            return False
+        actor = s.get(User, actor_id)
+        agent = s.get(NetAgent, row.agent_id)
+        owner = s.get(User, agent.user_id) if agent else None
+        return bool(actor and actor.status == "approved" and departments.permits(s, owner, agent)
+                    and agent.status != "disabled" and (actor.role == "superuser" or actor.id == owner.id))
 
 
 def exchange(code: str, host: str = "", harness: str = "", versions=None, ip: str = "") -> tuple[NetAgent, str]:
@@ -142,7 +178,7 @@ def exchange(code: str, host: str = "", harness: str = "", versions=None, ip: st
             raise AgentError("Код просрочен (действует 10 минут): получите новый на странице «Агенты»")
         agent = s.get(NetAgent, row.agent_id)
         user = s.get(User, agent.user_id) if agent else None
-        if agent is None or agent.status == "disabled" or user is None or user.status != "approved":
+        if not departments.permits(s, user, agent) or agent.status == "disabled":
             raise AgentError("Агент отключён или его аккаунт не действует")
         row.revoked_at = stamp
         row.last_used_at = stamp
@@ -190,7 +226,7 @@ def authenticate(raw: str, ip: str = "") -> AgentCtx | None:
         if agent is None or agent.status != "active":
             return None
         user = s.get(User, agent.user_id)
-        if user is None or user.status != "approved":  # the person lost access: so did the agent
+        if not departments.permits(s, user, agent):  # losing membership also invalidates access
             return None
         last = _aware(row.last_used_at)
         if last is None or stamp - last > SEEN_WRITE_EVERY:
@@ -349,12 +385,19 @@ def request_update(agent_ids=None, by: str = "") -> int:
 
 
 def listing(user: dict | None = None) -> list:
-    """Agents with their person, department and access state; a plain user sees only his own."""
+    """Agents with their state; employees see only their own agents in their approved department."""
     from . import access, live
     with SessionLocal() as s:
         q = s.query(NetAgent)
-        if user is not None and user.get("role") != "superuser":
-            q = q.filter(NetAgent.user_id == user["id"])
+        if user is not None:
+            account = s.get(User, user["id"])
+            if not account or account.status != "approved":
+                return []
+            if account.role != "superuser":
+                department = departments.membership(s, account)
+                if department is None:
+                    return []
+                q = q.filter(NetAgent.user_id == account.id, NetAgent.department_id == department.id)
         agents = q.order_by(NetAgent.name).all()
         users = {u.id: u for u in s.query(User).filter(User.id.in_([a.user_id for a in agents] or [0]))}
         depts = {d.id: d.name for d in s.query(Department).all()}

@@ -59,15 +59,15 @@ def test_the_sign_up_form_has_an_unticked_consent_box(visitor):
     assert 'href="/privacy"' in html and "США" in html
 
 
-def test_a_request_without_consent_is_refused(visitor):
-    r = visitor.post("/register", data=form(consent=None))
+def test_a_request_without_consent_is_refused(visitor, signup_department_id):
+    r = visitor.post("/register", data=form(consent=None, department_id=signup_department_id))
     assert r.status_code == 400 and "согласия" in r.text
     with SessionLocal() as s:
         assert s.query(User).filter_by(username="ivan").first() is None
 
 
-def test_consent_is_stored_with_the_text_version(visitor):
-    assert visitor.post("/register", data=form()).status_code == 200
+def test_consent_is_stored_with_the_text_version(visitor, signup_department_id):
+    assert visitor.post("/register", data=form(department_id=signup_department_id)).status_code == 200
     with SessionLocal() as s:
         user = s.query(User).filter_by(username="ivan").one()
         assert user.consent_at is not None and user.consent_version == accounts.CONSENT_VERSION

@@ -5117,9 +5117,15 @@ async def organization_create_employee(request: Request):
 def department_save(request: Request, id: int = Form(0), name: str = Form(...),
                     description: str = Form(""), active: str = Form(""), regulations: str = Form(None),
                     return_view: str = Form("list"), silence_form: str = Form(""),
+                    agent_workspace: str | None = Form(None),
                     silence_contact_id: str = Form(""), silence_hours: str = Form(""),
                     silence_reminders: str = Form("")):
     guard_admin(request)
+    from .net import departments as dept_access, live
+    if agent_workspace and agent_workspace != "auto" and agent_workspace not in dept_access.CAPABILITIES:
+        raise HTTPException(400, "Неизвестное рабочее пространство агента")
+    archived_agents = []
+    updated_agents = []
     clean_name = name.strip()[:100]
     if not clean_name:
         raise HTTPException(400, "Укажите название подразделения")
@@ -5132,7 +5138,12 @@ def department_save(request: Request, id: int = Form(0), name: str = Form(...),
         department = s.get(Department, id) if id else Department()
         if department is None:
             raise HTTPException(404, "Подразделение не найдено")
+        was_active = department.active
+        previous_name = department.name
+        previous_workspace = dept_access.workspace(department)
         department.name = clean_name
+        if agent_workspace is not None:
+            department.agent_workspace = None if agent_workspace == "auto" else agent_workspace
         department.description = description.strip()[:1000]
         if regulations is not None:
             department.regulations = regulations.strip()[:10000]
@@ -5145,7 +5156,16 @@ def department_save(request: Request, id: int = Form(0), name: str = Form(...),
                 if contact is None or not contact.active or not contact.telegram_chat_id:
                     raise HTTPException(400, "Сообщать о молчании можно только активному сотруднику с Telegram")
         s.add(department)
+        if id and was_active and not department.active:
+            archived_agents = dept_access.retire_department_access(s, id)
+        elif id and department.active and (previous_name != clean_name or previous_workspace != dept_access.workspace(department)):
+            from .net.models import NetAgent
+            updated_agents = [aid for (aid,) in s.query(NetAgent.id).filter_by(department_id=id)]
         s.commit()
+    for agent_id in archived_agents:
+        live.drop(agent_id)
+    if updated_agents:
+        live.poke(updated_agents, "access")
     safe_view = "map" if return_view == "map" else "list"
     if id:
         target = f"/departments?view={safe_view}#department-{department.id}"
@@ -5310,15 +5330,20 @@ def department_remove_member(request: Request, department_id: int, employee_id: 
 @app.post("/departments/{department_id}/delete")
 def department_delete(request: Request, department_id: int, view: str = Form("list")):
     guard_admin(request)
+    from .net import departments as dept_access, live
+    affected = []
     with SessionLocal() as s:
         department = s.get(Department, department_id)
         if department:
+            affected = dept_access.retire_department_access(s, department_id, deleted=True)
             s.query(OrgRelation).filter(
                 ((OrgRelation.source_type == "department") & (OrgRelation.source_id == department_id))
                 | ((OrgRelation.target_type == "department") & (OrgRelation.target_id == department_id))
             ).delete(synchronize_session=False)
             s.delete(department)
             s.commit()
+    for agent_id in affected:
+        live.drop(agent_id)
     agent.invalidate_roster()
     safe_view = "map" if view == "map" else "list"
     return RedirectResponse(f"/departments?view={safe_view}#departments-list", 303)
@@ -5389,7 +5414,7 @@ def employee_delete(request: Request, eid: int):
 # ----------------------------------------------------------------------------- sign-up requests and users
 def _register_page(request: Request, status_code: int = 200, **ctx):
     base = {"request": request, "open": accounts.registration_open(), "sent": False, "error": "", "username": "",
-            "display_name": ""}
+            "display_name": "", "department_id": None, "departments": accounts.departments()}
     return tpl.TemplateResponse(request, "register.html", {**base, **ctx}, status_code=status_code)
 
 
@@ -5412,16 +5437,19 @@ def register_form(request: Request):
 
 @app.post("/register", response_class=HTMLResponse)
 def register_submit(request: Request, username: str = Form(""), display_name: str = Form(""),
-                    password: str = Form(""), password2: str = Form(""), consent: str = Form("")):
+                    password: str = Form(""), password2: str = Form(""), consent: str = Form(""),
+                    department_id: str = Form("")):
     ip = request.client.host if request.client else "unknown"
     try:
         if not accounts.allow_registration(ip):
             raise accounts.AccountError("Слишком много попыток с вашего адреса. Попробуйте позже.")
         if password != password2:
             raise accounts.AccountError("Пароли не совпадают.")
-        accounts.register(username, password, display_name, consent=bool(consent))
+        accounts.register(username, password, display_name, consent=bool(consent), department_id=department_id)
     except accounts.AccountError as e:
-        return _register_page(request, 400, error=str(e), username=username.strip(), display_name=display_name.strip())
+        return _register_page(request, 400, error=str(e), username=username.strip(), display_name=display_name.strip(),
+                              department_id=int(department_id) if department_id.isascii() and department_id.isdecimal()
+                              and len(department_id) <= 10 else None)
     return _register_page(request, sent=True)
 
 
@@ -5433,7 +5461,7 @@ def _users_redirect(message: str):
 def users_view(request: Request, msg: str = ""):
     guard_admin(request)
     return page(request, "users.html", users=accounts.list_users(), registration_open=accounts.registration_open(),
-                msg=msg)
+                msg=msg, departments=accounts.departments())
 
 
 @app.post("/admin/users/create")
@@ -5452,6 +5480,15 @@ def users_registration(request: Request, open: str = Form("")):
     guard_admin(request)
     settings_store.set_many({"registration_open": open == "1"})
     return _users_redirect("Приём заявок открыт." if open == "1" else "Приём заявок закрыт.")
+
+
+@app.post("/admin/users/{uid}/department")
+def users_department(request: Request, uid: int, department_id: str = Form("")):
+    guard_admin(request)
+    try:
+        return _users_redirect(accounts.set_department(uid, department_id))
+    except accounts.AccountError as e:
+        return _users_redirect(str(e))
 
 
 @app.post("/admin/users/{uid}/{action}")

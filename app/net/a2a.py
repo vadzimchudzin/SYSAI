@@ -17,6 +17,7 @@ from sqlalchemy import func, update
 
 from .. import settings_store
 from ..db import Department, Employee, SessionLocal, User, now
+from . import departments
 from . import journal as net_journal
 from .models import (NetA2AEvent, NetA2AMember, NetA2AMission, NetA2APersona, NetA2ATask, NetAgent, NetEvent,
                      NetMemory, NetSpend)
@@ -471,6 +472,8 @@ def ask_help(ctx, title: str, goal: str = "", skills=None, count: int = 2, anywh
         scored, refused = [], []
         text = f"{title} {goal}"
         for agent in q.order_by(NetAgent.id).all():
+            if not departments.permits(s, s.get(User, agent.user_id), agent):
+                continue
             row = persona(s, agent)
             name = _display(s, agent, row)
             free, why = _free(s, agent, row, stamp)
@@ -1358,12 +1361,16 @@ def _item_out(f, stamp) -> dict:
 
 
 def visible_agents(s, user: dict) -> tuple:
-    """The agents a person sees on the page: a superuser — every one, a person — the departments of his agents."""
-    boss = user.get("role") == "superuser"
-    agents = s.query(NetAgent).filter(NetAgent.status != "disabled").order_by(NetAgent.name).all()
-    # an agent without a department opens no department: the other department-less agents stay hidden
-    mine_depts = {a.department_id for a in agents if a.user_id == user.get("id") and a.department_id is not None}
-    return [a for a in agents if boss or a.department_id in mine_depts or a.user_id == user.get("id")], mine_depts
+    """The team board is limited to the signed-in person's approved department."""
+    account = s.get(User, user.get("id"))
+    agents = s.query(NetAgent).filter(NetAgent.status != "disabled").order_by(NetAgent.name)
+    if account and account.status == "approved" and account.role == "superuser":
+        return agents.all(), set()
+    department = departments.membership(s, account)
+    if department is None:
+        return [], set()
+    return [a for a in agents.filter(NetAgent.department_id == department.id)
+            if departments.permits(s, s.get(User, a.user_id), a)], {department.id}
 
 
 def _open_args(user: dict, agents) -> set | None:

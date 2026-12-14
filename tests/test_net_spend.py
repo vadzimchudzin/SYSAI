@@ -22,18 +22,18 @@ def _row(agent_id, days_ago=0, **kw):
     return NetSpend(**{**base, **kw})
 
 
-def _ivan_with_agent():
-    accounts.register("ivan", "correct-horse")
+def _ivan_with_agent(department_id):
+    accounts.register("ivan", "correct-horse", department_id=department_id)
     with SessionLocal() as s:
         ivan = s.query(User).filter_by(username="ivan").one()
         ivan.status = "approved"
         s.commit()
         ivan_id = ivan.id
-    return agents.create(ivan_id, "opo-ivan", None, None, "hermes", "viewer", by="test")
+    return agents.create(ivan_id, "opo-ivan", department_id, None, "hermes", "viewer", by="test")
 
 
 def test_the_report_sums_by_everything(client, net_agent):
-    ivan_agent = _ivan_with_agent()
+    ivan_agent = _ivan_with_agent(net_agent["department_id"])
     with SessionLocal() as s:
         s.add_all([_row(net_agent["id"]), _row(net_agent["id"], 2, tier="strong", model="anthropic/claude-sonnet-4.5",
                                                cost=0.2, role="workers", project="", skill=""),
@@ -59,7 +59,7 @@ def test_the_report_sums_by_everything(client, net_agent):
 
 
 def test_the_page_and_the_csv(client, net_agent):
-    ivan_agent = _ivan_with_agent()
+    ivan_agent = _ivan_with_agent(net_agent["department_id"])
     with SessionLocal() as s:
         s.add_all([_row(net_agent["id"], cost=0.123456), _row(ivan_agent.id, cost=0.5, project="25-001")])
         s.commit()

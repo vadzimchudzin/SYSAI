@@ -7,7 +7,8 @@ import { Preview } from './preview.js';
 import { Explorer, StorageView } from './explorer.js';
 import { ProjectsView } from './projects.js';
 import { SupplyView } from './supply.js';
-import { modeOf, QUEUES } from './supply-model.mjs';
+import { QUEUES } from './supply-model.mjs';
+import { normalizeWorkspace, defaultTab, tabAllowed } from './workspace.mjs';
 import { compileCards, compiledAnswer, traceSeen } from './decisions.mjs';
 import { SignalCheckView } from './signalcheck.js';
 import { CanvasView, isProject } from './canvas.js';
@@ -252,6 +253,7 @@ async function deleteConv(id) {
 
 // The project a folder belongs to: «SYSAI Проекты/<проект>/…» → {name, path}; null — not a project.
 function projectOf(cwd) {
+  if (S.info?.workspace !== 'plc') return null;
   const root = String((S.auto && S.auto.root) || '');
   const dir = String(cwd || '');
   if (!root || dir.length <= root.length + 1 || dir.slice(0, root.length).toLowerCase() !== root.toLowerCase() || !/[\\/]/.test(dir[root.length])) return null;
@@ -1101,7 +1103,7 @@ async function loadSessions(more = false) {
 // Какой разговор — чат какого проекта: список выделяет их цветом. Один запрос на список проектов, не на каждый.
 let chatsAsked = 0;
 function loadProjectChats() {
-  if (!api.projects || Date.now() - chatsAsked < 5000) return;
+  if (S.info.workspace !== 'plc' || !api.projects || Date.now() - chatsAsked < 5000) return;
   chatsAsked = Date.now();
   api.projects.list().then((got) => {
     for (const p of (got && got.projects) || []) {
@@ -1203,7 +1205,7 @@ async function openPath(p, line) {
     pane.explorer.go(info.path);
     return;
   }
-  if (isProject(info.path)) { // проект EasyBuilder — на холст
+  if (S.info.workspace === 'plc' && isProject(info.path)) { // проект EasyBuilder — на холст
     pane.showPlcCanvas();
     pane.canvas.open(info.path);
     return;
@@ -1217,7 +1219,8 @@ class Pane {
     this.el = $('pane');
     this.head = $('pane-head');
     this.body = $('pane-body');
-    this.tab = 'preview';
+    this.workspace = normalizeWorkspace(S.info.workspace);
+    this.tab = defaultTab(this.workspace);
     this.opened = false;
     this.max = false;
     this.preview = new Preview({
@@ -1228,11 +1231,11 @@ class Pane {
     this.storage = new StorageView({
       open: (p, item) => { this.show('preview'); this.preview.show({ path: p, stored: item }); },
       attach: (p) => composer.attach(p),
-      project: () => (this.projects && this.projects.name) || '', // «В материалы проекта» of a row of the storage
+      project: () => this.workspace === 'plc' ? this.projects?.name || '' : '', // «В материалы проекта» of a row of the storage
       attached: (name) => { if (this.projects.name === name && this.projects.info) this.projects.open(name, true); },
     });
-    this.department = modeOf(localStorage.getItem('sysai.department'));
-    this.canvas = new CanvasView({ focus: () => this.showPlcCanvas(), mention: (t) => composer.fill(t) });
+    this.canvas = null;
+    this.initPlcCanvas();
     this.supply = new SupplyView({ api: api.supply, openCanvas: (section) => this.show(section),
       ask: (context) => composer.chip('Вопрос по накладной', context) });
     this.supply.back = () => this.show('supplyQueue');
@@ -1270,11 +1273,6 @@ class Pane {
       this.tabs[key] = h('button', { class: 'tab', title: label, 'aria-label': label, onclick: () => this.show(key) }, icon(ico, 'sm'), h('span', { text: shortLabel }));
     }
     this.maxBtn = h('button', { class: 'icon-btn sm', title: 'Развернуть', onclick: () => this.setMax(!this.max) }, icon('max', 'sm'));
-    this.modeBtn = h('button', { class: 'tab supply-mode', type: 'button', title: 'Переключить режим отдела',
-      onclick: () => {
-        this.setDepartment(this.department === 'plc' ? 'supply' : 'plc');
-        this.show(this.department === 'supply' ? 'supplyQueue' : 'projects');
-      } });
     for (const [key, label, ico] of [['supplyOriginal','Оригинал','eye'], ['supplyCard','Карточка документа','fileText'], ['supplyCanvas','Холст','canvas']]) {
       this.tabs[key] = h('button', { class: 'tab supply-tab', title: label, 'aria-label': label, onclick: () => this.show(key) },
         icon(ico, 'sm'), h('span', { text: label }));
@@ -1282,37 +1280,46 @@ class Pane {
     this.settings = h('section', { class: 'pane-section supply-flow' }, h('h2', { text: 'Настройки агента' }),
       h('h3', { text: 'Рой агентов' }), h('p', { text: 'Запуск роя и число сот доступны согласно настройкам профиля.' }),
       h('div', { class: 'agent-swarm-settings' }, composer.swarmCtl, composer.combBtn));
-    this.drawDepartment();
-    this.head.append(...Object.values(this.tabs), h('span', { class: 'grow' }), this.modeBtn, this.maxBtn,
+    this.drawWorkspace();
+    this.head.append(...Object.values(this.tabs), h('span', { class: 'grow' }), this.maxBtn,
       h('button', { class: 'icon-btn sm', title: 'Закрыть панель (Ctrl+B)', onclick: () => this.close() }, icon('x', 'sm')));
     this.body.addEventListener('click', linkClicks);
     const w = Number(localStorage.getItem('sysai.pane.w') || 0);
     if (w) document.documentElement.style.setProperty('--pane-w', `${w}px`);
   }
 
-  drawDepartment() {
-    const supply = this.department === 'supply';
-    this.modeBtn.textContent = supply ? 'Снабжение' : 'ПЛК';
-    this.modeBtn.setAttribute('aria-label', supply ? 'Режим Снабжение. Переключить на ПЛК' : 'Режим ПЛК. Переключить на Снабжение');
-    this.modeBtn.setAttribute('aria-pressed', String(supply));
-    for (const [key, tab] of Object.entries(this.tabs)) tab.hidden = key.startsWith('supply') !== supply;
-    $('nav-projects').hidden = supply;
-    if (this.supplySidebar) this.supplySidebar.hidden = !supply;
+  drawWorkspace() {
+    for (const [key, tab] of Object.entries(this.tabs)) tab.hidden = !tabAllowed(this.workspace, key);
+    $('nav-projects').hidden = this.workspace !== 'plc';
+    if (this.supplySidebar) this.supplySidebar.hidden = this.workspace !== 'supply';
   }
 
-  setDepartment(mode) {
-    this.department = modeOf(mode);
-    localStorage.setItem('sysai.department', this.department);
-    this.drawDepartment();
+  initPlcCanvas() {
+    if (this.workspace !== 'plc' || this.canvas) return;
+    this.canvas = new CanvasView({ focus: () => this.showPlcCanvas(), mention: (t) => composer.fill(t) });
+    if (this.sections) this.sections.canvas = this.canvas;
+  }
+
+  updateWorkspace(value) {
+    const workspace = normalizeWorkspace(value);
+    if (workspace === this.workspace) return;
+    this.workspace = workspace;
+    const canvas = this.canvas;
+    this.initPlcCanvas();
+    if (workspace === 'plc' && canvas) api.canvas.state().then((state) => canvas.update(state)).catch(() => {});
+    this.drawWorkspace();
+    if (!tabAllowed(this.workspace, this.tab)) {
+      this.tab = defaultTab(this.workspace);
+      if (this.opened) this.show();
+    }
   }
 
   showPlcCanvas() {
-    if (this.department !== 'plc') this.setDepartment('plc');
-    this.show('canvas');
+    if (this.workspace === 'plc') this.show('canvas');
   }
 
   show(tab = this.tab) {
-    if (this.department === 'supply' && ['projects','canvas'].includes(tab)) tab = 'supplyQueue';
+    if (!tabAllowed(this.workspace, tab)) return;
     this.tab = tab;
     for (const [k, b] of Object.entries(this.tabs)) b.classList.toggle('on', k === tab);
     const supply = tab.startsWith('supply');
@@ -1541,7 +1548,7 @@ function drawSidebar() {
     Object.entries(QUEUES).map(([key, label]) => h('button', { class: 'nav-item', type: 'button', text: label, dataset: { supplyQueue: key },
       onclick: () => { pane.supply.setQueue(key); pane.show('supplyQueue'); } })));
   $('nav-projects').after(pane.supplySidebar);
-  pane.drawDepartment();
+  pane.drawWorkspace();
   $('search-field').prepend(icon('search', 'sm'));
   $('search').addEventListener('input', debounce(drawSessions, 120));
   const more = h('button', { class: 'icon-btn', title: 'Ещё', id: 'side-more' }, icon('dots'),
@@ -1603,7 +1610,7 @@ function drawSessions() {
     return;
   }
   // by time (today, yesterday…) or by project: the conversations of a project together, the newest project first
-  const byProject = localStorage.getItem('sysai.sessions.by') === 'project';
+  const byProject = S.info.workspace === 'plc' && localStorage.getItem('sysai.sessions.by') === 'project';
   const nameOf = (s) => (projectOfSession(s.sessionId) || {}).name || '';
   if (byProject) {
     const newest = new Map();
@@ -1902,14 +1909,35 @@ function liveWhy() {
   return line ? ` · ${line}` : '';
 }
 
+let workspaceRefresh = 0;
+async function refreshWorkspace() {
+  const seq = ++workspaceRefresh;
+  const workspace = normalizeWorkspace(await api.workspace().catch(() => null));
+  if (seq !== workspaceRefresh || workspace === S.info.workspace) return;
+  S.info.workspace = workspace;
+  S.auto = { on: false, count: 0 };
+  pane.updateWorkspace(workspace);
+  composer.autoBtn.hidden = workspace !== 'plc';
+  composer.update();
+  drawSessions();
+  drawThread();
+  drawTop();
+  if (workspace === 'plc') {
+    loadProjectChats();
+    const state = await api.auto.get().catch(() => null);
+    if (state && seq === workspaceRefresh && S.info.workspace === 'plc') { S.auto = state; composer.update(); }
+  }
+}
+
 async function main() {
   S.info = await api.info().catch(() => ({}));
   document.title = S.info.agent ? `Агент SYSAI — ${S.info.agent}` : 'Агент SYSAI';
-  S.auto = await api.auto.get().catch(() => ({ on: false, count: 0 }));
+  S.info.workspace = normalizeWorkspace(S.info.workspace);
+  S.auto = S.info.workspace === 'plc' ? await api.auto.get().catch(() => ({ on: false, count: 0 })) : { on: false, count: 0 };
   swarmPanel = new SwarmPanel({ api,
     // рой проверяет то, что человек как раз пишет; проект — папка текущего разговора
     question: () => (composer && composer.input ? composer.input.value : ''),
-    project: () => { const c = current(); return c && c.cwd ? c.cwd : ''; } });
+    project: () => { const c = current(); return S.info.workspace === 'plc' && c?.cwd ? c.cwd : ''; } });
   swarmPanel.onState = (state) => {
     if (composer) composer.updateSwarm({ on: swarmPanel.allowed.on, busy: swarmBusy(state) });
     onSwarmState(state);
@@ -1932,13 +1960,13 @@ async function main() {
   api.acp.onNotification(onNotification);
   api.acp.onRequest(onRequest);
   api.acp.onRequestGone(onRequestGone);
-  api.auto.onState((state) => { S.auto = state; composer.update(); });
+  api.auto.onState((state) => { if (S.info.workspace === 'plc') { S.auto = state; composer.update(); } });
   // Соты: значок появляется, только если профиль это разрешает (подписанный документ доступов, а не окно)
   swarmPanel.init().then(() => refreshSwarm()).catch(() => composer.updateSwarm({ on: false }));
   // Синхронизатор принёс новый документ доступов (администратор включил соты): переспрашиваем разрешение сейчас,
   // а не только при запуске окна — иначе значок сот не появлялся до перезапуска.
-  if (api.updates.onAccess) api.updates.onAccess(() => refreshSwarm());
-  api.auto.onToggle(() => setAuto(!S.auto.on));
+  if (api.updates.onAccess) api.updates.onAccess(() => { refreshSwarm(); refreshWorkspace(); });
+  api.auto.onToggle(() => { if (S.info.workspace === 'plc') setAuto(!S.auto.on); });
   api.win.onShow(({ path, line }) => openPath(path, line));
   api.win.onNotice(({ text, kind }) => {
     if (kind === 'update') {
@@ -1953,8 +1981,10 @@ async function main() {
   });
   loadStored();
   const reopen = localStorage.getItem('sysai.pane.open');
-  if (reopen === 'files' || reopen === 'storage' || reopen === 'canvas' ||
-      (pane.department === 'supply' && ['supplyQueue','supplyOriginal','supplyCanvas','supplyCard'].includes(reopen))) pane.show(reopen);
+  if (['files', 'storage', 'canvas', 'supplyQueue', 'supplyOriginal', 'supplyCanvas', 'supplyCard'].includes(reopen) &&
+      tabAllowed(pane.workspace, reopen)) pane.show(reopen);
+  else if (pane.workspace === 'supply') pane.show('supplyQueue');
+  composer.autoBtn.hidden = pane.workspace !== 'plc';
   // «Ничего не прилетало» больше не должно быть молчаливым: спрашиваем SYSAI при запуске и раз в полчаса.
   checkUpdates(false);
   setInterval(() => checkUpdates(false), 30 * 60 * 1000);

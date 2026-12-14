@@ -1036,8 +1036,6 @@ html[data-theme="light"] .conv > .tools .tool { background: transparent; }
 .pj-mechanism-select { max-width: 100%; min-width: 0; }
 
 /* Supply department, kept separate from the PLC projects and canvas. */
-.supply-mode { flex: 0 0 auto; white-space: nowrap; }
-.supply-mode[aria-pressed="true"] { color: var(--clay2); }
 .supply-flow { box-sizing: border-box; flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; min-width: 0; max-width: 100%; padding: 12px; display: grid; gap: 10px; align-content: start; }
 .supply-flow h2, .supply-flow h3, .supply-flow p { margin: 0; overflow-wrap: anywhere; }
 .supply-flow > button { justify-self: start; }
@@ -1056,7 +1054,7 @@ html[data-theme="light"] .conv > .tools .tool { background: transparent; }
 .supply-candidates summary { cursor: pointer; overflow-wrap: anywhere; }
 .supply-message:empty { display: none; }
 @container (max-width: 475px) {
-  .pane-head .tab:not(.supply-mode) span { display: none; }
+  .pane-head .tab span { display: none; }
 }
 .supply-sidebar { display: grid; margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); }
 .supply-sidebar button { width: 100%; }

@@ -19,6 +19,7 @@ function on(channel) {
 
 contextBridge.exposeInMainWorld('sysai', {
   info: () => call('app:info'),
+  workspace: () => call('app:workspace'),
   supply: {
     status: async () => {
       try { return await call('supply:status'); }

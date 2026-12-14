@@ -156,7 +156,9 @@ def test_the_agent_of_an_employee_never_opens_more_than_the_employee(client, net
     _open_storage(client, net_agent, read=["*"], write=["*", "ПТО", "Общее", "свой отдел"])
     assert access.rules_for(net_agent["id"])["files"]["write"] == ["*", "ПТО", "Общее", "свой отдел"]  # the boss: as is
     with SessionLocal() as s:
-        s.get(User, net_agent["user_id"]).role = "user"
+        owner = s.get(User, net_agent["user_id"])
+        owner.department_id = net_agent["department_id"]
+        owner.role = "user"
         s.commit()
     rules = access.rules_for(net_agent["id"])
     assert rules["files"] == {"read": [], "write": ["Общее", "свой отдел"]}

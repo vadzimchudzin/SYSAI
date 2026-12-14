@@ -7,11 +7,8 @@ const id = 'a'.repeat(32);
 const env = {SYSAI_DESKTOP_INVOICE_URL: 'https://invoice.example', SYSAI_DESKTOP_INVOICE_TOKEN: 'fixture-token'};
 const json = (value, status = 200) => new Response(JSON.stringify(value), {status, headers: {'Content-Type': 'application/json'}});
 
-test('PLC remains default and supply uses its own document stages and cards', async () => {
-  const {STAGES, CARDS, modeOf, stageStates} = await model;
-  assert.equal(modeOf(null), 'plc');
-  assert.equal(modeOf('unknown'), 'plc');
-  assert.equal(modeOf('supply'), 'supply');
+test('Supply uses its own document stages and cards', async () => {
+  const {STAGES, CARDS, stageStates} = await model;
   assert.deepEqual(STAGES.map(x => x[0]), ['document','recognition','catalog','review','export']);
   assert.deepEqual(Object.keys(CARDS), ['original','header','items','issues']);
   assert.equal(stageStates(null)[4], 'Недоступен');

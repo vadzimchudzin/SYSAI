@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "agents" / "sync"))
 
 from sysai_agent import core, desktop as D, hermes, update  # noqa: E402
 
-from app.net import installer  # noqa: E402
+from app.net import agents, installer  # noqa: E402
 
 
 # --------------------------------------------------------------------------------------------- the one-click .exe
@@ -44,12 +44,13 @@ def test_the_exe_downloads_from_the_agents_page(client, net_agent):
     r = client.get("/agents/download/SYSAI-Setup.exe")
     assert r.status_code == 200 and r.content[:2] == b"MZ"
     assert "SYSAI-Setup.exe" in r.headers["content-disposition"]
-    r = client.get(f"/agents/{net_agent['id']}/setup.exe?code=7K2M-9QXA")
+    issued_code = agents.issue_code(net_agent["id"])
+    r = client.get(f"/agents/{net_agent['id']}/setup.exe", params={"code": issued_code})
     assert r.status_code == 200 and r.content[:2] == b"MZ"
     assert net_agent["name"] in r.headers["content-disposition"]
     at = r.content.find(installer.MARKER)
     code = r.content[at + len(installer.MARKER) + installer.FIELD:at + len(installer.MARKER) + installer.BLOCK]
-    assert code.rstrip(b"\0") == b"7K2M-9QXA"
+    assert code.rstrip(b"\0") == issued_code.encode("ascii")
 
 
 def test_a_new_build_of_the_same_version_reaches_the_computers():

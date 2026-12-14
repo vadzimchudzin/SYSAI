@@ -61,9 +61,9 @@ def test_a_flood_on_one_login_name_from_many_addresses_is_stopped_later():
     assert accounts.login_blocked("10.1.9.9", "SYSAI")      # a new address, same name (case does not matter)
 
 
-def test_other_account_states_are_not_counted(visitor):
+def test_other_account_states_are_not_counted(visitor, signup_department_id):
     visitor.post("/register", data={"username": "ivan", "display_name": "Иван", "password": "correct-horse",
-                                    "password2": "correct-horse", "consent": "1"})
+                                    "password2": "correct-horse", "consent": "1", "department_id": signup_department_id})
     for _ in range(accounts.LOGIN_LIMIT + 3):
         assert attempt(visitor, "ivan", "correct-horse").headers["location"] == "/login?error=pending"
     assert accounts._failures == {}
@@ -84,8 +84,8 @@ def test_the_default_admin_password_closes_the_superuser_login(visitor, monkeypa
     assert "ADMIN_PASSWORD" in visitor.get("/login?error=insecure").text
 
 
-def test_the_default_password_does_not_close_other_accounts(monkeypatch):
-    accounts.register("ivan", "correct-horse")
+def test_the_default_password_does_not_close_other_accounts(monkeypatch, signup_department_id):
+    accounts.register("ivan", "correct-horse", department_id=signup_department_id)
     with accounts.SessionLocal() as s:
         user = s.query(accounts.User).filter_by(username="ivan").one()
         user.status = "approved"

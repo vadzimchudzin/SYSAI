@@ -17,7 +17,7 @@ import zoneinfo
 from sqlalchemy.exc import IntegrityError
 
 from . import config, settings_store
-from .db import SessionLocal, User, now
+from .db import Department, SessionLocal, User, now
 
 USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{2,31}$")
 MIN_PASSWORD = 8
@@ -104,10 +104,27 @@ def allow_registration(ip: str) -> bool:
 
 
 # ----------------------------------------------------------------------------- sign-up and sign-in
-CONSENT_VERSION = "2026-10-12"  # bump when the consent text on /register changes
+CONSENT_VERSION = "2026-12-14"  # bump when the consent text on /register changes
 
 
-def register(username: str, password: str, display_name: str = "", consent: bool = True) -> None:
+def departments() -> list[dict]:
+    with SessionLocal() as s:
+        return [{"id": d.id, "name": d.name} for d in s.query(Department).filter_by(active=True).order_by(Department.name)]
+
+
+def _active_department(session, value):
+    try:
+        key = int(value)
+    except (TypeError, ValueError, OverflowError):
+        key = 0
+    dept = session.get(Department, key) if 0 < key <= 2147483647 else None
+    if dept is None or not dept.active:
+        raise AccountError("Выберите действующий отдел.")
+    return dept
+
+
+def register(username: str, password: str, display_name: str = "", consent: bool = True,
+             *, department_id=None) -> None:
     """Leave a sign-up request. It stays "pending" until a superuser approves it."""
     if not registration_open():
         raise AccountError("Приём заявок закрыт. Обратитесь к администратору.")
@@ -116,12 +133,13 @@ def register(username: str, password: str, display_name: str = "", consent: bool
     name = _valid_username(username)
     _valid_password(password)
     with SessionLocal() as s:
+        department = _active_department(s, department_id)
         if s.query(User).filter_by(status="pending").count() >= MAX_PENDING:
             raise AccountError("Слишком много необработанных заявок. Попробуйте позже.")
         if s.query(User).filter_by(username=name).first():
             raise AccountError("Этот логин уже занят.")
         s.add(User(username=name, display_name=(display_name or "").strip()[:120], password_hash=hash_password(password),
-                   role="user", status="pending", consent_at=now(), consent_version=CONSENT_VERSION))
+                   role="user", status="pending", department_id=department.id, consent_at=now(), consent_version=CONSENT_VERSION))
         try:
             s.commit()
         except IntegrityError:
@@ -252,6 +270,8 @@ def apply(user_id: int, action: str, by: str) -> str:
         if action == "approve":
             if user.status == "approved":
                 raise AccountError("Пользователь уже подтверждён.")
+            if user.status == "pending" or user.department_id is not None:
+                _active_department(s, user.department_id)
             user.status, done = "approved", "доступ открыт"
         elif action == "reject":
             if user.status != "pending":
@@ -313,10 +333,38 @@ def _local(moment: dt.datetime | None) -> str:
     return moment.astimezone(zone).strftime("%d.%m.%Y %H:%M")
 
 
+def set_department(user_id: int, department_id) -> str:
+    """Administrator-reviewed membership. Existing agent credentials cannot follow a transfer."""
+    from .net import departments as dept_access, live
+    from .net.models import NetAgent
+    affected = []
+    with SessionLocal() as s:
+        user = s.get(User, user_id)
+        if user is None:
+            raise AccountError("Пользователь не найден.")
+        department = _active_department(s, department_id)
+        if user.department_id != department.id:
+            previous = user.department_id
+            user.department_id = department.id
+            for agent in s.query(NetAgent).filter_by(user_id=user.id):
+                # A first assignment keeps an agent already assigned to the reviewed department.
+                if previous is None and agent.department_id == department.id:
+                    continue
+                affected.append(agent.id)
+            dept_access.revoke_tokens(s, affected)
+            s.commit()
+        message = f"{user.username}: отдел — {department.name}"
+    for agent_id in affected:
+        live.drop(agent_id)
+    return message
+
+
 def list_users() -> list[dict]:
     with SessionLocal() as s:
         rows = s.query(User).all()
+        names = dict(s.query(Department.id, Department.name).all())
     rows.sort(key=lambda u: (u.status != "pending", u.role != "superuser", u.username))
     return [{"id": u.id, "username": u.username, "display_name": u.display_name or "", "role": u.role,
              "status": u.status, "created": _local(u.created_at), "last_login": _local(u.last_login_at),
+             "department_id": u.department_id, "department_name": names.get(u.department_id, ""),
              "decided_by": u.decided_by or ""} for u in rows]

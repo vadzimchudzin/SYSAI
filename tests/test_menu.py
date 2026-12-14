@@ -45,10 +45,10 @@ def test_the_secretary_is_pinned_at_the_bottom(client):
     assert "ai" not in _opened(client.get("/mail").text)  # the open mail does not unfold «ИИ-сотрудник»
 
 
-def test_the_network_group_and_what_an_employee_sees(client, net_on):
+def test_the_network_group_and_what_an_employee_sees(client, net_on, signup_department_id):
     html = client.get("/files").text
     assert "net" in _opened(html) and 'href="/hub"' in html and 'href="/agents/access"' in html
-    accounts.register("ivan", "correct-horse")
+    accounts.register("ivan", "correct-horse", department_id=signup_department_id)
     with SessionLocal() as s:
         s.query(User).filter_by(username="ivan").one().status = "approved"
         s.commit()

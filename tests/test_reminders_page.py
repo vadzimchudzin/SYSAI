@@ -132,8 +132,8 @@ def test_the_unknown_alert_gives_a_message_not_an_error(client):
     assert client.post("/reminders/99/delete", follow_redirects=False).status_code == 303
 
 
-def test_only_superusers_may_use_the_page():
-    accounts.register("ivan", "correct-horse")
+def test_only_superusers_may_use_the_page(signup_department_id):
+    accounts.register("ivan", "correct-horse", department_id=signup_department_id)
     with SessionLocal() as s:
         s.query(User).filter_by(username="ivan").one().status = "approved"
         s.commit()

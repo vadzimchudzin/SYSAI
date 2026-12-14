@@ -6,7 +6,6 @@ export const CARDS = Object.freeze({original: 'Оригинал', header: 'Ре�
 export const HEADERS = Object.freeze({number: 'Номер', date: 'Дата', supplier: 'Поставщик', supplier_tax_id: 'УНП / ИНН', currency: 'Валюта', subtotal: 'Без НДС', vat: 'НДС', total: 'С НДС'});
 export const ITEMS = Object.freeze({name: 'Наименование', country: 'Страна', code: 'Код из документа', unit: 'Ед. изм.', quantity: 'Количество', unit_price: 'Цена без НДС', subtotal: 'Без НДС', vat_rate: 'Ставка НДС, %', vat: 'НДС', total: 'С НДС'});
 export const RECOGNITION = Object.freeze({unavailable:'Распознавание не настроено', ready:'Готово к распознаванию', draft_ready:'Есть предложенные поля', text_ready:'Распознан текст без готовых полей', empty:'Читаемые данные не найдены', failed:'Распознавание не удалось'});
-export const modeOf = (value) => value === 'supply' ? 'supply' : 'plc';
 export const approved = (doc) => Boolean(doc && doc.review_status === 'approved' && Number.isInteger(doc.revision) && doc.approved_revision === doc.revision);
 export const selectedMaterial = (row) => row?.material_status === 'confirmed' && typeof row.material_id === 'string' ? row.material_id.trim() : '';
 export const validatedMaterial = (row, item) => {

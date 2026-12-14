@@ -143,7 +143,7 @@ def test_a_disabled_owner_cuts_the_agents_socket(client, net_agent):
     from app import accounts
     from app.db import SessionLocal, User
     from app.main import app
-    accounts.register("olga", "correct-horse")
+    accounts.register("olga", "correct-horse", department_id=net_agent["department_id"])
     with SessionLocal() as s:
         s.query(User).filter_by(username="olga").one().status = "approved"
         s.commit()

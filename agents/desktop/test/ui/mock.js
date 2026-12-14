@@ -75,9 +75,12 @@
   }
 
   let gen = 0;
+  let workspace = new URLSearchParams(location.search).get('workspace') || 'plc';
   window.sysai = {
-    info: async () => ({ version: '0.10.1', electron: '33.2.0', agent: 'opo-ivanov', person: 'Иванов Пётр Сергеевич', connected: true,
+    info: async () => ({ version: '0.10.1', electron: '33.2.0', agent: workspace === 'plc' ? 'opo-ivanov' : 'fixture-agent', workspace, person: 'Иванов Пётр Сергеевич', connected: true,
       server: 'https://hostless.cloud/apps/sysai', home: 'C:\\Users\\ivanov\\SYSAI', profile: 'sysai' }),
+    workspace: async () => workspace,
+    supply: { status: async () => ({configured: true}), list: async () => ({invoices: []}) },
     ready: () => {},
     acp: {
       state: async () => (scene === 'boot' ? { state: 'error', message: 'Hermes завершился с кодом 1', stderr: 'ModuleNotFoundError: No module named acp' }
@@ -169,6 +172,7 @@
       };
     })(),
     updates: {
+      onAccess: on('swarm:changed'),
       check: async () => (new URLSearchParams(location.search).get('upd') === 'bad'
         ? { ok: false, status: 401, local: { version: '0.4.11' }, log: ['2026-11-20 09:12:04 WARNING SYSAI не принял токен агента'],
           error: 'SYSAI не принял токен агента: агента отключили или подключили на другом компьютере. Получите новый код на странице агента и запустите установщик снова' }
@@ -353,6 +357,6 @@
 
   // Тестовый хук: уронить и поднять агента (acp:state не‑ready, затем новый ready с новой generation) —
   // проверять сценарий «очередь переживает перезапуск агента» в браузере. Только для стенда.
-  window.__sysaiTest = { drop: () => emit('acp:state', { state: 'stopped' }),
+  window.__sysaiTest = { workspace: (next) => { workspace = next; emit('swarm:changed', {}); }, drop: () => emit('acp:state', { state: 'stopped' }),
     revive: () => emit('acp:state', { state: 'ready', generation: ++gen, agentInfo: { version: '0.23.1' } }) };
 })();

@@ -788,7 +788,8 @@ def review_queue() -> list:
         return [{"name": k.name, "kind": k.kind or "skill", "kind_ru": KIND_RU.get(k.kind or "skill"), "title": k.title or k.name,
                  "icon": KIND_ICON.get(k.kind or "skill", "box"), "version": v.version, "changelog": v.changelog, "why": v.why,
                  "author": agents.get(v.author_agent_id) or users.get(v.author_user_id, ""), "by_agent": bool(v.author_agent_id),
-                 "errors": len((v.checks or {}).get("errors") or []), "created_at": v.created_at} for v, k in rows]
+                 "errors": len((v.checks or {}).get("errors") or []), "created_at": v.created_at,
+                 "department_id": k.department_id} for v, k in rows]
 
 
 def card(name: str) -> dict | None:
@@ -848,9 +849,15 @@ def _allowed(skill: NetSkill, rules: dict) -> bool:
     return True
 
 
-def _visible(skill: NetSkill, ctx, rules: dict, depts: dict) -> bool:
+def _visible(skill: NetSkill, ctx, rules: dict, depts: dict, *, plc_workspace: bool) -> bool:
     if skill.status == "retired" or not skill.current_version:
         return False
+    if ctx.role != "superuser":
+        from . import hub_bundles
+        if skill.department_id is not None and skill.department_id != ctx.department_id:
+            return False
+        if skill.name in hub_bundles.BUNDLES and not plc_workspace:
+            return False
     audience = skill.audience or {"all": True}
     if not audience.get("all") and ctx.department_id not in (audience.get("departments") or []):
         return False
@@ -863,14 +870,15 @@ def _visible(skill: NetSkill, ctx, rules: dict, depts: dict) -> bool:
 
 def catalog(ctx, rules=None) -> list:
     """Everything published the agent may take: «всегда с собой» and «по запросу», with what it already took."""
-    from . import access
+    from . import access, departments
     rules = rules if rules is not None else access.rules_for(ctx.agent_id)
     with SessionLocal() as s:
         depts = _dept_names(s)
+        plc = departments.workspace(departments.active(s, ctx.department_id))["mode"] == "plc"
         picked = {p.name for p in s.query(NetHubPick).filter(NetHubPick.agent_id == ctx.agent_id)}
         out = []
         for k in s.query(NetSkill).order_by(NetSkill.name).all():
-            if not _visible(k, ctx, rules, depts):
+            if not _visible(k, ctx, rules, depts, plc_workspace=plc):
                 continue
             v = s.query(NetSkillVersion).filter(NetSkillVersion.skill_id == k.id, NetSkillVersion.version == k.current_version).first()
             if v is None:
@@ -907,11 +915,12 @@ def manifest(ctx) -> dict:
 
 def agent_blob(ctx, name: str, version: str):
     """The archive of a published version the agent may have («всегда с собой» or «по запросу»), or None."""
-    from . import access
+    from . import access, departments
     rules = access.rules_for(ctx.agent_id)
     with SessionLocal() as s:
         skill = s.query(NetSkill).filter(NetSkill.name == name).first()
-        if skill is None or not _visible(skill, ctx, rules, _dept_names(s)):
+        plc = departments.workspace(departments.active(s, ctx.department_id))["mode"] == "plc"
+        if skill is None or not _visible(skill, ctx, rules, _dept_names(s), plc_workspace=plc):
             return None
         row = s.query(NetSkillVersion).filter(NetSkillVersion.skill_id == skill.id, NetSkillVersion.version == version,
                                               NetSkillVersion.status == "published").first()
