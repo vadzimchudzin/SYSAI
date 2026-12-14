@@ -1223,6 +1223,7 @@ def init_db():
     wait_for_db()
     log.info("Database ready: %s%s", engine.dialect.name, f" @ {engine.url.host}" if engine.url.host else "")
     from .net import models as _net_models  # noqa: F401  the net_* tables of the agent network (app/net)
+    from . import invoice_storage as _invoice_storage  # noqa: F401  hosted invoice storage tables
     Base.metadata.create_all(engine)
     # the agent network: SYSAI_Hub got tools next to skills (a database of an early build of the branch)
     _add_column_if_missing("net_skills", "kind", "kind VARCHAR(10) DEFAULT 'skill'")

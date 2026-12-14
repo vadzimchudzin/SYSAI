@@ -1,24 +1,22 @@
 """Department-scoped invoice API for installed SYSAI agents (no browser workspace)."""
-from datetime import timezone
-import hashlib
 from functools import lru_cache
 from io import BytesIO
-import os
 from pathlib import Path
 import re
-import tempfile
 from zipfile import ZipFile
 
 from defusedxml.ElementTree import iterparse
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 from starlette.routing import get_route_path
 
-from .. import config, invoice_vision
+from .. import config, db, invoice_vision
 from ..db import SessionLocal, User
 from ..invoice_catalog import load_catalog
-from ..invoice_service import _body, _create_workspace, _media_type
+from ..invoice_service import _body, _create_workspace, _media_type, _write
+from ..invoice_storage import DatabaseInvoiceStorage, invoice_tenant, use_database
 from . import access, agents, departments, enabled, gateway
 
 PREFIX = "/agents/api/supply"
@@ -48,14 +46,10 @@ def _tenant(request):
         if (department is None or department.id != ctx.department_id or
                 "invoices" not in departments.workspace(department)["capabilities"]):
             return 403, None, None
-        # SQLite can reuse a deleted department's integer PK. Keep storage
-        # distinct for a different department created later with that same PK.
-        if department.created_at is None:
+        tenant = invoice_tenant(department.id, department.created_at)
+        if tenant is None:
             return 403, None, None
-        created = department.created_at
-        created = created.replace(tzinfo=timezone.utc) if created.tzinfo is None else created.astimezone(timezone.utc)
-        identity = f"{department.id}:{created.isoformat()}"
-        return 200, str(department.id) + "-" + hashlib.sha256(identity.encode()).hexdigest(), ctx
+        return 200, tenant, ctx
 
 
 def _bounded_xlsx(data):
@@ -113,34 +107,31 @@ def _bounded_xlsx(data):
                                 raise ValueError("Catalog dimensions exceed limits")
 
 
-def _replace_catalog(path, data):
-    name = None
+def _replace_catalog(path, data, storage=None):
     try:
         _bounded_xlsx(data)
-        fd, name = tempfile.mkstemp(suffix=".xlsx", dir=path.parent)
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        catalog = load_catalog(name)
+        catalog = load_catalog(BytesIO(data))
         if not any(catalog.code_status.get(row.code) != "conflicting_code" for row in catalog.records):
             raise ValueError("No usable catalog records")
-        os.replace(name, path)
-    except OSError:
-        raise HTTPException(503, "Catalog storage unavailable") from None
     except Exception:
         raise HTTPException(422, "Expected a readable XLSX with usable catalog rows and supported dimensions") from None
-    finally:
-        if name is not None:
-            Path(name).unlink(missing_ok=True)
+    if storage:
+        storage.write(storage.catalog, data, operation="write_catalog")
+    else:
+        try:
+            _write(path, data)
+        except OSError:
+            raise HTTPException(503, "Catalog storage unavailable") from None
     return {"records": len(catalog.records), "issues": len(catalog.issues)}
 
 
 @lru_cache(maxsize=8)
-def _workspace(data_dir, tenant, ocr_unavailable_reason):
+def _workspace(data_dir, tenant, ocr_unavailable_reason, engine=None):
     ocr_enabled = ocr_unavailable_reason is None
-    path = Path(data_dir) / "supply-invoices" / tenant
-    service = _create_workspace(storage_dir=path, catalog_path=path / "catalog.xlsx",
+    path = Path(data_dir) / "supply-invoices" / tenant if data_dir is not None else None
+    catalog = path / "catalog.xlsx" if path is not None else None
+    storage = DatabaseInvoiceStorage(engine, tenant) if engine is not None else None
+    service = _create_workspace(storage_dir=path, catalog_path=catalog, storage=storage,
                                 ocr=invoice_vision.recognize if ocr_enabled else None,
                                 ocr_sends_external=ocr_enabled,
                                 ocr_unavailable_reason=ocr_unavailable_reason,
@@ -150,7 +141,7 @@ def _workspace(data_dir, tenant, ocr_unavailable_reason):
     async def upload_catalog(request: Request):
         if _media_type(request) != XLSX:
             raise HTTPException(415, "Upload a raw XLSX catalog")
-        return await run_in_threadpool(_replace_catalog, path / "catalog.xlsx", await _body(request, MAX_CATALOG))
+        return await run_in_threadpool(_replace_catalog, catalog, await _body(request, MAX_CATALOG), storage)
 
     return service
 
@@ -166,11 +157,20 @@ async def hosted_invoices(scope, receive, send):
         await JSONResponse({"detail": "Not found"}, 404, headers=_UNCACHED)(scope, receive, send)
         return
     request = Request(scope)
-    status, tenant, ctx = await run_in_threadpool(_tenant, request)
+    try:
+        status, tenant, ctx = await run_in_threadpool(_tenant, request)
+    except SQLAlchemyError:
+        await JSONResponse({"detail": "Invoice storage unavailable"}, 503, headers=_UNCACHED)(scope, receive, send)
+        return
     if status != 200:
         headers = {**_UNCACHED, **({"WWW-Authenticate": "Bearer"} if status == 401 else {})}
         detail = {401: "Valid SYSAI agent bearer required", 403: "Supply department access required", 404: "Not found"}
         await JSONResponse({"detail": detail[status]}, status, headers=headers)(scope, receive, send)
+        return
+    app = scope.get("app")
+    if tenant in getattr(getattr(app, "state", None), "invoice_legacy_blocked", ()):
+        await JSONResponse({"detail": "Saved invoices require a storage migration. Contact the server administrator."},
+                           503, headers=_UNCACHED)(scope, receive, send)
         return
     try:
         service = await run_in_threadpool(_configured_workspace, tenant, ctx)
@@ -236,6 +236,9 @@ def _configured_workspace(tenant, ctx):
         reason = "Select an image-capable invoice recognition model in SYSAI settings"
     elif not str(config.openrouter_key() or "").strip():
         reason = gateway.INVOICE_VISION_NO_KEY
+    engine = db.engine
+    if use_database(engine):
+        return _workspace(None, tenant, reason, engine)
     data_dir = config.DATA_DIR.resolve()
     root = data_dir / "supply-invoices"
     tenant_path = root / tenant
