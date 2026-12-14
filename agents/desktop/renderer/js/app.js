@@ -8,6 +8,7 @@ import { Explorer, StorageView } from './explorer.js';
 import { ProjectsView } from './projects.js';
 import { SupplyView } from './supply.js';
 import { QUEUES } from './supply-model.mjs';
+import { chatStarters } from './chat-starters.mjs';
 import { normalizeWorkspace, defaultTab, tabAllowed } from './workspace.mjs';
 import { compileCards, compiledAnswer, traceSeen } from './decisions.mjs';
 import { SignalCheckView } from './signalcheck.js';
@@ -99,13 +100,6 @@ function ownerRun(delta) {
   if (api.a2a) api.a2a.owner(ownerRuns > 0).catch(() => {});
 }
 let pane;
-
-const SUGGEST = [
-  ['spark', 'Что ты умеешь', 'Инструменты, доступы и с чем я работаю', 'Что ты умеешь и какие инструменты тебе доступны?'],
-  ['cube', 'Проект ПЛК с нуля', 'ТЗ и схемы → программа, теги, экраны', 'Сделай проект ПЛК с нуля — прикреплю ТЗ и схемы'],
-  ['canvas', 'Экраны EasyBuilder', 'Открыть проект на холсте и проверить', 'Открой проект EasyBuilder на холсте и проверь экраны'],
-  ['search', 'Разбор готового проекта', 'Программа и экраны прошлых лет', 'Разбери готовый проект прошлых лет: программу и экраны'],
-]
 
 // ---------------------------------------------------------------------------------------------- conversations
 function current() {
@@ -1704,7 +1698,7 @@ function emptyState() {
     h('h1', {}, 'Агент ', h('span', { class: 's', text: 'SYS' }), h('span', { class: 'a', text: 'AI' })),
     h('p', { class: 'hero-lead', text: `${name ? `${name}, чем` : 'Чем'} помочь? Работаю на этом компьютере: файлы, программы, Хранилище SYSAI.` }),
     who ? h('div', { class: 'hero-who' }, h('span', { class: 'dot ready' }), h('span', { text: who })) : null,
-    h('div', { class: 'suggest' }, SUGGEST.map(([ico, title, sub, prompt]) =>
+    h('div', { class: 'suggest' }, chatStarters(S.info.workspace).map(([ico, title, sub, prompt]) =>
       h('button', { class: 'sug', onclick: () => composer.chip(title, prompt) },
         h('span', { class: 'sug-ico' }, icon(ico, 'sm')),
         h('span', { class: 'sug-txt' }, h('b', { text: title }), h('small', { text: sub }))))));
