@@ -36,9 +36,11 @@ def save(home: Path, agent: str, token: str) -> str:
 
 
 def load(home: Path, agent: str) -> str:
-    env = os.environ.get("SYSAI_AGENT_TOKEN", "").strip()
-    if env:
-        return env
+    return os.environ.get("SYSAI_AGENT_TOKEN", "").strip() or load_registered(home, agent)
+
+
+def load_registered(home: Path, agent: str) -> str:
+    """The linked credential only, with no ambient environment override."""
     kr = _keyring()
     if kr is not None:
         try:

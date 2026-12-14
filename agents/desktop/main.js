@@ -28,6 +28,7 @@ const plcGates = require('./lib/plc-gates');
 const { registerPlcProjectHandlers } = require('./lib/plc-project-ipc');
 const { registerPlcIntakeHandlers } = require('./lib/plc-intake');
 const { registerSupplyHandlers } = require('./lib/supply-ipc');
+const { registeredInvoiceService, registeredApiConfig } = require('./lib/supply-registration');
 const { Projects, prompts: projectPrompts, STAGES: projectStages, UNIT_STAGES: projectUnitStages } = require('./lib/projects');
 const shortcuts = require('./lib/shortcuts');
 const { Bridge } = require('./lib/bridge');
@@ -42,10 +43,8 @@ const { A2A } = require('./lib/a2a');
 const { Awake } = require('./lib/awake');
 const pkg = require('./package.json');
 
-// Keep invoice credentials out of inherited agent/synchronizer subprocess environments.
-const invoiceEnv = {};
+// Obsolete prototype variables must not reach spawned helpers.
 for (const name of ['SYSAI_DESKTOP_INVOICE_URL', 'SYSAI_DESKTOP_INVOICE_TOKEN']) {
-  if (process.env[name] !== undefined) invoiceEnv[name] = process.env[name];
   delete process.env[name];
 }
 const VERSION = pkg.version;
@@ -1040,8 +1039,8 @@ function answerHelper(client, id, method, params) {
 }
 
 function startA2A() {
-  const request = (action, body) => {
-    const cfg = config.load(HOME);
+  const request = async (action, body) => {
+    const cfg = await registeredApiConfig(HOME);
     if (!cfg.server || !cfg.token) return Promise.reject(new Error('компьютер не связан с SYSAI'));
     return netPost(`${cfg.server}/agents/api/a2a/${action}`, { Authorization: `Bearer ${cfg.token}` }, body);
   };
@@ -1090,7 +1089,22 @@ function handle(channel, fn) {
 }
 
 function ipc() {
-  registerSupplyHandlers(handle, { env: invoiceEnv });
+  registerSupplyHandlers(handle, {
+    service: registeredInvoiceService(HOME),
+    pickCatalog: async () => {
+      const res = await dialog.showOpenDialog(win, {
+        title: 'Выберите XLSX для замены каталога отдела', properties: ['openFile'],
+        filters: [{ name: 'Каталог Excel', extensions: ['xlsx'] }],
+      });
+      if (res.canceled || !res.filePaths[0]) return null;
+      const confirm = await dialog.showMessageBox(win, {
+        type: 'warning', message: 'Заменить каталог отдела?',
+        detail: 'Новый каталог будет использоваться всеми агентами снабжения этого отдела.',
+        buttons: ['Отмена', 'Заменить'], defaultId: 0, cancelId: 0,
+      });
+      return confirm.response === 1 ? res.filePaths[0] : null;
+    },
+  });
   // окно говорит, идёт ли ход агента: пока идёт — ПК не засыпает
   handle('app:busy', (on) => (awake ? awake.set('turn', Boolean(on)) : false));
   handle('a2a:state', () => (a2a ? a2a.snapshot() : null));
@@ -1120,7 +1134,7 @@ function ipc() {
     try {
       child = spawn(run.exe, run.args, {
         cwd: run.cwd, detached: true, stdio: 'ignore',
-        env: { ...process.env, ...invoiceEnv, SYSAI_RELAUNCH_READY: ready },
+        env: { ...process.env, SYSAI_RELAUNCH_READY: ready },
       });
       child.unref();
     } catch (err) {
@@ -1274,7 +1288,7 @@ function ipc() {
   // checked) and copied into materials/ of the project, recorded as taken from the storage
   handle('projects:attach', async (name, item, role) => {
     if (!item || typeof item.path !== 'string') throw new Error('нет файла');
-    const cfg = config.load(HOME);
+    const cfg = await registeredApiConfig(HOME);
     const cache = path.join(DESK, 'cache', 'storage');
     const files = await storageFiles(cfg, item, (folder) => storage.list(cfg, folder, ''));
     const fetched = [];
@@ -1300,13 +1314,13 @@ function ipc() {
     clipboard.writeText(String(text));
     return true;
   });
-  handle('storage:list', (folder, q) => storage.list(config.load(HOME), String(folder || ''), String(q || '')));
-  handle('storage:fetch', (item) => {
+  handle('storage:list', async (folder, q) => storage.list(await registeredApiConfig(HOME), String(folder || ''), String(q || '')));
+  handle('storage:fetch', async (item) => {
     if (!item || typeof item.path !== 'string') throw new Error('нет файла');
-    return storage.fetchFile(config.load(HOME), item, path.join(DESK, 'cache', 'storage'));
+    return storage.fetchFile(await registeredApiConfig(HOME), item, path.join(DESK, 'cache', 'storage'));
   });
   handle('storage:upload', async (paths, folder) => {
-    const cfg = config.load(HOME);
+    const cfg = await registeredApiConfig(HOME);
     const out = [];
     for (const p of Array.isArray(paths) ? paths : []) {
       try {
@@ -1323,8 +1337,8 @@ function ipc() {
   });
   // «Проверить обновление»: the page has no network (CSP), so the request to SYSAI is made here. The window only
   // reads the offer and wakes the synchronizer — installing stays in one place, update.py.
-  handle('update:check', () => {
-    const cfg = config.load(HOME);
+  handle('update:check', async () => {
+    const cfg = await registeredApiConfig(HOME);
     // the window counts too: a newer window on offer with the synchronizer current is still «есть обновление»
     return updates.check({ home: HOME, server: cfg.server, token: cfg.token, request: netJson, window: VERSION });
   });

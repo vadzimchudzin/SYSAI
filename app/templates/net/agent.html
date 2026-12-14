@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% from "net/_trace.html" import run_head %}{% block title %}{{ a.name }} — агенты — SYSAI{% endblock %}
-{% from "net/_workspace.html" import workspace_summary %}
+{% from "net/_workspace.html" import workspace_summary, invoice_onboarding %}
 {% block head %}<link rel="stylesheet" href="{{ asset('net.css') }}">{% endblock %}
 {% block body %}
 <div class="page-h"><div><h1>{{ a.name }}</h1>
@@ -11,6 +11,7 @@
 {% if code %}
 <section class="card" id="connect-code"><h2>Подключение компьютера</h2>
   <p>{{ workspace_summary(doc.doc.workspace) }}</p>
+  {{ invoice_onboarding(doc.doc.workspace) }}
   <p>Код действует {{ ttl }} минут и только один раз. Установщик меняет его на токен агента; в SYSAI хранится только хэш токена, на ПК — защищённое хранилище Windows.</p>
   {% if not boss %}
   <p>Скачайте установщик и запустите его на компьютере с Windows. Код подключения уже вложен в файл.</p>
@@ -92,6 +93,7 @@
     <a class="btn sm" href="/departments?view=list&amp;edit={{ doc.doc.department_id }}#department-workspace-{{ doc.doc.department_id }}">Изменить рабочую область отдела</a>
     {% endif %}
   </div>
+  {% if not code %}{{ invoice_onboarding(doc.doc.workspace) }}{% endif %}
   <p class="small muted">Профиль «{{ doc.profile.name }}» v{{ doc.profile.version }} · ревизия <code>{{ a.rev }}</code>{% if a.applied_rev %} · на ПК <code>{{ a.applied_rev }}</code>{% endif %}. Агент никогда не получает больше прав, чем у его человека.</p>
   <div class="net-rules">
     <div><b>{{ sections.commands }}</b>{% if rules.commands.run %}выполняются без вопросов; запрещено: {{ rules.commands.deny|length }} шаблонов{% else %}выключены{% endif %}</div>

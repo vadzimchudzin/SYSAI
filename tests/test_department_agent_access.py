@@ -343,3 +343,47 @@ def test_supply_profile_on_admin_create_sets_workspace_but_employee_cannot_set_i
                  "  ОТДЕЛ  МАТЕРИАЛЬНО ‑ ТЕХНИЧЕСКОГО  СНАБЖЕНИЯ ( ОТМС )  "):
         assert departments.workspace_for_name(name)["mode"] == "supply"
     assert departments.workspace_for_name("Другой отдел (ОМТС)")["mode"] == "general"
+
+
+def test_invoice_chat_tool_follows_canonical_department_without_inline_credentials(client, net_on, monkeypatch):
+    from app.invoice_service import PHOTO_TYPES
+    from app.net import departments
+
+    monkeypatch.setattr(access, "agents_server", lambda: "")
+    origin = "https://example.test/deployment"
+    with SessionLocal() as db:
+        supply = Department(name="QA Canonical Supply", agent_workspace="supply")
+        plc = Department(name="QA Canonical PLC", agent_workspace="plc")
+        general = Department(name="QA Canonical General", agent_workspace="general")
+        db.add_all([supply, plc, general])
+        db.commit()
+        supply_id, plc_id, general_id = supply.id, plc.id, general.id
+    uid = _employee("qa-invoice-chat", supply_id)
+    agent = agents.create(uid, self_service=True)
+    before = access.document(agent.id, origin + "/")["doc"]
+    mcp = before["harness_config"]["mcp_servers"][access.SUPPLY_INVOICE_MCP]
+    assert mcp == {"url": origin + "/agents/api/supply/mcp", "timeout": 200,
+                   "headers": {"Authorization": "Bearer ${SYSAI_AGENT_TOKEN}",
+                               "User-Agent": "sysai-agent/0.4 (+https://github.com/vadzimchudzin/SYSAI)"}}
+    guidance = before["soul"].split("## Накладные отдела снабжения", 1)[1]
+    formats = re.search(r"загрузить фото \(([^)]*)\)", guidance)
+    assert formats and set(formats[1].split(", ")) == set(PHOTO_TYPES) == {"JPEG", "PNG"}
+    assert "PDF" not in guidance
+    assert "Не подтверждай" in guidance
+    assert access.document(agent.id, "https://other.example.test")["rev"] != before["rev"]
+
+    # Even an explicitly assigned Supply profile cannot offer invoice chat tools outside the Supply department.
+    profile_id = next(p["id"] for p in access.profiles() if p["code"] == "supply")
+    for department_id, mode in ((plc_id, "plc"), (general_id, "general")):
+        moved = client.post(f"/admin/users/{uid}/department", data={"department_id": department_id}, follow_redirects=False)
+        assert moved.status_code == 303
+        stale = access.document(agent.id, origin)["doc"]
+        assert stale["rev"] != before["rev"]
+        assert access.SUPPLY_INVOICE_MCP not in stale["harness_config"]["mcp_servers"]
+        current = agents.create(uid, self_service=True)
+        access.set_agent_access(current.id, profile_id, by="test-admin")
+        doc = access.document(current.id, origin)["doc"]
+        assert doc["workspace"]["mode"] == mode
+        assert access.SUPPLY_INVOICE_MCP not in doc["harness_config"]["mcp_servers"]
+        assert "Не подтверждай" not in doc["soul"]
+    assert access._supply_invoice_mcp(departments.workspace_for_name("ОМТС"), "") is None

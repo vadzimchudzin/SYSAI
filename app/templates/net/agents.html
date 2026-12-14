@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% from "_icons.html" import icon %}{% block title %}{{ 'Агенты' if boss else 'Агент отдела' }} — SYSAI{% endblock %}
-{% from "net/_workspace.html" import workspace_summary %}
+{% from "net/_workspace.html" import workspace_summary, invoice_onboarding %}
 {% block head %}<link rel="stylesheet" href="{{ asset('net.css') }}">{% endblock %}
 {% block body %}
 {% if not boss %}
@@ -24,6 +24,7 @@
     <li><b>Скачайте и запустите установщик</b><span>код подключения уже вложен в файл</span></li>
     <li><b>Откройте агент SYSAI</b><span>ярлык появится на рабочем столе</span></li>
   </ol>
+  {{ invoice_onboarding(department_agent.workspace) }}
 </section>
 {% else %}
 <section class="card"><h2>Агент отдела недоступен</h2>

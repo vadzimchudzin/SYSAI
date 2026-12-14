@@ -101,10 +101,11 @@ def connect(server: str, code: str, home: Path | None = None, transport=None, pr
            "profile": profile or (old.get("profile") if same else "") or answer["agent"],
            "hermes_home": hermes_home or (old.get("hermes_home") if same else "") or "",
            "host": platform.node(), "connected_at": now()}
+    if not same or old.get("server") != server or old.get("public_key") != key["key"]:
+        # Retire the old snapshot before a same-slug credential can be replaced by another issuer's token.
+        fsutil.write_json(home / "state.json", {})
     where = secret.save(home, cfg["agent"], answer["token"])
     fsutil.write_json(home / "agent.json", cfg)
-    if not same or old.get("server") != server or old.get("public_key") != key["key"]:
-        fsutil.write_json(home / "state.json", {})
     log.info("Подключено: агент %s, сервер %s (токен: %s)", cfg["agent"], server,
              "хранилище Windows" if where == "keyring" else "файл в папке SYSAI")
     return {**cfg, "token_store": where}

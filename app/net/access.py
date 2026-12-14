@@ -745,7 +745,27 @@ def hook_tools(rules: dict) -> list:
     return tools
 
 
-def render_hermes(agent: str, rules: dict, server: str, tools=None, cache=()) -> dict:
+SUPPLY_INVOICE_MCP = "supply_invoices"
+_SUPPLY_INVOICE_GUIDANCE = """
+## Накладные отдела снабжения
+Пользуйся инструментами supply_invoices, чтобы найти и проверить черновики и позиции каталога своего отдела.
+Для распознавания предложи загрузить фото (JPEG, PNG) в рабочей области «Накладные»: инструменты чата не принимают
+вложения. Не выдумывай файл, base64 или реквизиты. После распознавания покажи черновик и спорные строки.
+Не подтверждай, не проводи и не
+отправляй финансовый документ автоматически; подтверждение выполняет уполномоченный пользователь в рабочей области.
+"""
+
+
+def _supply_invoice_mcp(workspace, server):
+    if (workspace["mode"] != "supply" or "invoices" not in workspace["capabilities"]
+            or not server.startswith(("https://", "http://"))):
+        return None
+    return {"url": f"{server}/agents/api/supply/mcp", "timeout": 200,
+            "headers": {"Authorization": "Bearer ${SYSAI_AGENT_TOKEN}",
+                        "User-Agent": "sysai-agent/0.4 (+https://github.com/vadzimchudzin/SYSAI)"}}
+
+
+def render_hermes(agent: str, rules: dict, server: str, tools=None, cache=(), *, invoice_mcp=None) -> dict:
     """The Hermes configuration made of the rules. Native keys where Hermes has them (the forbidden commands —
     approvals.deny); folders, the internet and the rest of the commands are checked by the synchronizer's hook before
     each of Hermes's own tools (hooks.pre_tool_call → `sysai-agent hook`), the hub MCP servers by its wrapper. The
@@ -776,7 +796,7 @@ def render_hermes(agent: str, rules: dict, server: str, tools=None, cache=()) ->
         spec = tool.get("spec") or {}
         hub_tools.append({"name": tool["name"], "kind": tool["kind"], "version": tool["version"],
                           "platform": spec.get("platform", "any")})
-        if tool["kind"] == "mcp" and tool["name"] in rules["mcp"]:
+        if tool["kind"] == "mcp" and tool["name"] != SUPPLY_INVOICE_MCP and tool["name"] in rules["mcp"]:
             if spec.get("url"):
                 mcp[tool["name"]] = {"url": spec["url"]}
             else:
@@ -785,6 +805,8 @@ def render_hermes(agent: str, rules: dict, server: str, tools=None, cache=()) ->
                                              "SYSAI_TOOL_DIR": "${SYSAI_HOME}/tools/" + tool["name"]}}
             if spec.get("timeout"):  # a long job (compilation, a program driven by the mouse) is not cut at 300 s
                 mcp[tool["name"]]["timeout"] = int(spec["timeout"])
+    if invoice_mcp:
+        mcp[SUPPLY_INVOICE_MCP] = invoice_mcp
     from . import memory
     shared = memory.configured()
     cfg = {
@@ -905,6 +927,9 @@ def document(agent_id: int, server: str = "", session=None) -> dict:
         window = desktop.offer(offer["auto_update"])
         person = (user.display_name or user.username) if user else ""
         server = (agents_server() or server or config.PUBLIC_URL or "").rstrip("/")
+        invoice_mcp = _supply_invoice_mcp(workspace, server) if agent.harness == "hermes" else None
+        if invoice_mcp:
+            character += "\n" + _SUPPLY_INVOICE_GUIDANCE
         rev = hashlib.sha256(_canonical({"agent": agent.name, "harness": agent.harness, "rules": rules,
                                          "tools": [(t["name"], t["version"]) for t in tools], "cache": cache,
                                          "soul": soul.digest(character),
@@ -912,13 +937,15 @@ def document(agent_id: int, server: str = "", session=None) -> dict:
                                          "desktop": [window["sha256"], window["electron"]["sha256"]],
                                          "person": person, "server": agents_server(),
                                          "department_id": ctx.department_id, "department": dept.name if dept else "",
-                                         "workspace": workspace, "profile": profile_info})).hexdigest()[:12]
+                                         "workspace": workspace, "profile": profile_info,
+                                         **({"invoice_mcp": invoice_mcp} if invoice_mcp else {})})).hexdigest()[:12]
         doc = {"agent": agent.name, "agent_id": agent.id, "user": user.username if user else "", "person": person,
                "role": user.role if user else "",
                "department": dept.name if dept else "", "department_id": ctx.department_id, "workspace": workspace,
                "harness": agent.harness, "rev": rev, "server": server, "profile": profile_info,
                "rules": rules,
-               "harness_config": render_hermes(agent.name, rules, server, tools, cache) if agent.harness == "hermes" else None,
+               "harness_config": render_hermes(agent.name, rules, server, tools, cache, invoice_mcp=invoice_mcp)
+               if agent.harness == "hermes" else None,
                "soul": character, "synchronizer": offer, "desktop": window, "issued_at": now().isoformat(timespec="seconds")}
         return {"rev": rev, "rules": rules, "profile": doc["profile"], "doc": doc,
                 "overrides": row.overrides if row else {}, "applied_rev": row.applied_rev if row else "",

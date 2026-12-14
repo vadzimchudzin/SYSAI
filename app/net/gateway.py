@@ -567,6 +567,44 @@ def record_refused_token(agent_id: int, user_id, why: str) -> None:
         log.exception("could not record a refused token of agent %s", agent_id)
 
 
+def private_invoice_vision(ctx: AgentCtx, model: str, messages: list, *, max_tokens: int, timeout: float) -> str:
+    """Use the cabinet-selected model, with agent Vision access and spend accounting.
+
+    This server-only entry point never adds a backup model or debug payload:
+    neither a private invoice nor an upstream error echo belongs in agent trace.
+    """
+    plan = Plan(tier="vision", model=model, out={}, role="vision", skill="invoice-recognition")
+    started = time.monotonic()
+    usage = None
+    try:
+        rules = access.rules_for(ctx.agent_id)
+        if "vision" not in rules["models"]["tiers"]:
+            raise GatewayError(403, "model_not_allowed", "Agent access does not allow Vision")
+        _check_budgets(ctx, rules, "")
+        body = {"model": model, "messages": messages, "temperature": 0,
+                "max_tokens": max_tokens, "usage": {"include": True}, "user": ctx.name}
+        try:
+            response = httpx.post(f"{config.OPENROUTER_BASE_URL}/chat/completions", json=body, headers=_headers(),
+                                  timeout=httpx.Timeout(timeout, connect=10.0))
+            if response.status_code != 200:
+                raise ValueError("Unexpected provider status")
+            data = response.json()
+        except (httpx.HTTPError, ValueError):
+            raise GatewayError(502, "upstream_error", "Invoice recognition provider failed") from None
+        usage = data.get("usage") if isinstance(data, dict) else None
+        try:
+            text = data["choices"][0]["message"]["content"]
+            if data.get("error") or not isinstance(text, str):
+                raise ValueError("Invalid provider content")
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            raise GatewayError(502, "upstream_error", "Invoice recognition provider returned no text") from None
+    except GatewayError as exc:
+        record(ctx, plan, usage, ms=_ms(started), error=exc)
+        raise
+    record(ctx, plan, usage, served=str(data.get("model") or ""), ms=_ms(started))
+    return text
+
+
 def complete(ctx: AgentCtx, body, project: str = "", skill: str = "", task: str = "") -> dict:
     plan = draft(body, project, skill, task)
     started = time.monotonic()

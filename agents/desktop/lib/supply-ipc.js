@@ -1,20 +1,36 @@
 'use strict';
-// Opt-in adapter. Only the desktop main process receives the configured URL and token.
+const fs = require('node:fs/promises');
+const path = require('node:path');
+// Narrow routes on the registered server; the credential stays in main.
 const LIMIT = 12 * 1024 * 1024;
 const MAX_PHOTO = 8 * 1024 * 1024;
-function serviceConfig(env) {
-  const source = env.SYSAI_DESKTOP_INVOICE_URL?.trim();
-  if (!source) return null;
-  let url;
-  try { url = new URL(source); } catch { throw new Error('Некорректный адрес сервиса накладных.'); }
-  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  if (url.username || url.password || url.search || url.hash || url.pathname !== '/' ||
-      (url.protocol !== 'https:' && !(loopback && url.protocol === 'http:'))) {
-    throw new Error('Сервис накладных: нужен HTTPS-адрес без пути или локальный HTTP.');
+const MAX_CATALOG = 8 * 1024 * 1024;
+const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+async function readCatalog(file) {
+  const invalid = () => new Error('Выберите файл каталога XLSX до 8 МБ.');
+  if (typeof file !== 'string' || path.extname(file).toLowerCase() !== '.xlsx') throw invalid();
+  let handle;
+  try {
+    if (!(await fs.stat(file)).isFile()) throw invalid();
+    handle = await fs.open(file, 'r');
+    const stat = await handle.stat();
+    if (!stat.isFile() || !stat.size || stat.size > MAX_CATALOG) throw invalid();
+    // Read no more than the upload limit even if the file grows while open.
+    const bytes = Buffer.allocUnsafe(stat.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset);
+      if (!bytesRead) throw invalid();
+      offset += bytesRead;
+    }
+    if ((await handle.stat()).size !== stat.size) throw invalid();
+    return bytes;
+  } catch {
+    throw invalid(); // Do not send absolute paths or filesystem errors to the renderer.
+  } finally {
+    await handle?.close().catch(() => {});
   }
-  const token = env.SYSAI_DESKTOP_INVOICE_TOKEN || '';
-  if ((!loopback && !token) || /[^\x21-\x7e]/.test(token)) throw new Error('Настройте токен сервиса накладных.');
-  return {origin: url.origin, token};
 }
 function docPath(id) {
   if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)) throw new Error('Неверный идентификатор накладной.');
@@ -40,28 +56,36 @@ async function readLimited(response) {
   } finally { reader.releaseLock(); }
   return Buffer.concat(chunks, count);
 }
-function createClient(env = {}, fetcher = globalThis.fetch) {
+function createClient(service, fetcher = globalThis.fetch) {
   async function request(path, method = 'GET', body, type = 'application/json', binary = false, timeout = 30000) {
-    const cfg = serviceConfig(env);
-    if (!cfg) throw new Error('Сервис накладных не подключён.');
-    const headers = {};
-    if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`;
+    const cfg = await service.resolve();
+    const headers = { Authorization: `Bearer ${cfg.token}` };
     if (body !== undefined) headers['Content-Type'] = type;
     const data = body !== undefined && type === 'application/json' ? JSON.stringify(body) : body;
     if (typeof data === 'string' && Buffer.byteLength(data) > 524288) throw new Error('Черновик слишком большой.');
+    const verifyResult = 'Обновите список и проверьте результат перед повтором.';
     let response;
     try {
-      response = await fetcher(`${cfg.origin}${path}`, {method, headers, body: data,
+      response = await fetcher(`${cfg.base}${path}`, {method, headers, body: data,
         redirect: 'error', signal: AbortSignal.timeout(timeout)});
-    } catch { throw new Error('Нет связи с сервисом накладных.'); }
+    } catch {
+      throw new Error(method === 'GET' ? 'Нет связи с сервисом накладных. Повторите попытку.'
+        : `Нет связи с сервисом накладных. ${verifyResult}`);
+    }
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
       const errors = {401:'Нет доступа к сервису накладных.', 403:'Нет доступа к сервису накладных.', 404:'Карточка или операция не найдена.', 409:'Карточка изменилась. Откройте её заново.', 413:'Файл или черновик слишком большой.', 415:'Нужна фотография JPEG или PNG.', 422:'Проверьте поля карточки и условия операции.', 503:'Сервис или нужная функция недоступны.'};
+      if (method === 'PUT' && path === '/api/catalog' && [415, 422].includes(response.status)) {
+        throw new Error('Сервис не принял каталог. Проверьте формат XLSX и строки с кодами номенклатуры.');
+      }
       throw new Error(errors[response.status] || `Сервис накладных вернул ошибку (${response.status}).`);
     }
     let buffer;
     try { buffer = await readLimited(response); }
-    catch { throw new Error('Ответ сервиса накладных неполный или слишком большой.'); }
+    catch {
+      throw new Error(`Ответ сервиса накладных неполный или слишком большой.${method === 'GET' ? '' : ` ${verifyResult}`}`);
+    }
+    if (!cfg.current()) throw new Error('Подключение или доступ к снабжению изменились.');
     const mime = response.headers.get('content-type')?.split(';')[0];
     if (binary) {
       if (!binary.includes(mime)) throw new Error('Неожиданный формат файла.');
@@ -72,7 +96,15 @@ function createClient(env = {}, fetcher = globalThis.fetch) {
     catch { throw new Error('Сервис накладных вернул некорректные данные.'); }
   }
   return {
-    status: () => ({configured: Boolean(serviceConfig(env))}),
+    status: () => ({configured: service.configured()}),
+    readiness: async () => {
+      const result = await request('/api/status');
+      if (![result?.available, result?.catalog_loaded, result?.ocr_enabled].every(value => typeof value === 'boolean')) {
+        throw new Error('Сервис накладных не подтвердил готовность. Повторите подключение.');
+      }
+      return {available: result.available, catalog_loaded: result.catalog_loaded, ocr_enabled: result.ocr_enabled,
+        ocr_mode: result.ocr_mode === 'openrouter' ? 'openrouter' : null};
+    },
     list: () => request('/api/invoices'),
     card: (id) => request(docPath(id)),
     original: (id) => request(`${docPath(id)}/original`, 'GET', undefined, undefined, ['image/jpeg', 'image/png']),
@@ -84,6 +116,10 @@ function createClient(env = {}, fetcher = globalThis.fetch) {
     catalog: (query) => {
       if (typeof query !== 'string' || !query.trim() || [...query.trim()].length > 300) throw new Error('Введите от 1 до 300 символов для поиска.');
       return request(`/api/catalog?${new URLSearchParams({query})}`);
+    },
+    replaceCatalog: (bytes) => {
+      if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > MAX_CATALOG) throw new Error('Выберите файл каталога XLSX до 8 МБ.');
+      return request('/api/catalog', 'PUT', bytes, XLSX);
     },
     save: (id, rev, draft) => request(docPath(id), 'PUT', {revision: revision(rev), draft}),
     validate: (id) => request(`${docPath(id)}/validate`),
@@ -97,10 +133,19 @@ function createClient(env = {}, fetcher = globalThis.fetch) {
     },
   };
 }
-// Pass a private, main-only configuration object via options.env. Do not pass the
-// bearer token by ambient process.env when the desktop also spawns agent children.
 function registerSupplyHandlers(handle, options) {
-  const client = createClient(options?.env, options?.fetcher);
+  const {replaceCatalog, ...client} = createClient(options.service, options.fetcher);
   for (const [action, fn] of Object.entries(client)) handle(`supply:${action}`, fn);
+  handle('supply:importCatalog', async () => {
+    // Bind the replacement confirmation to this registration, even if it is the first operation.
+    await options.service.resolve();
+    const selected = await options.pickCatalog();
+    if (!selected) return null;
+    const result = await replaceCatalog(await readCatalog(selected));
+    if (![result?.records, result?.issues].every(n => Number.isSafeInteger(n) && n >= 0)) {
+      throw new Error('Сервис не подтвердил замену каталога. Проверьте каталог перед повтором.');
+    }
+    return {records: result.records, issues: result.issues};
+  });
 }
 module.exports = {createClient, registerSupplyHandlers};

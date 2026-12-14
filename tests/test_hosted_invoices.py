@@ -1,0 +1,279 @@
+"""Hosted Supply invoice contract with real local agent registration and synthetic data."""
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+import base64
+import json
+from threading import Event
+
+import httpx
+
+from fastapi.testclient import TestClient
+from openpyxl import Workbook
+from PIL import Image
+
+from app import accounts, config, settings_store
+from app.db import Department, SessionLocal, User
+from app.net import access, agents, gateway, invoices
+from app.net.models import NetAgent, NetSpend
+
+
+BASE = invoices.PREFIX
+
+
+def _department(name, workspace):
+    with SessionLocal() as session:
+        department = Department(name=name, agent_workspace=workspace)
+        session.add(department)
+        session.commit()
+        return department.id
+
+
+def _agent(name, department):
+    accounts.create_user(name, "synthetic-password", "user", "test")
+    with SessionLocal() as session:
+        user_id = session.query(User.id).filter_by(username=name).scalar()
+    accounts.set_department(user_id, department)
+    agent = agents.create(user_id, name, department, profile_code="supply")
+    _, token = agents.exchange(agents.issue_code(agent.id))
+    return user_id, agent.id, {"Authorization": f"Bearer {token}"}
+
+
+def _photo():
+    out = BytesIO()
+    Image.new("RGB", (20, 12), "white").save(out, format="PNG")
+    return out.getvalue()
+
+
+def _catalog(code, *, oversized=False):
+    out = BytesIO()
+    workbook = Workbook()
+    workbook.active.append(["Код", "Наименование", "Базовая ед. изм."])
+    workbook.active.append([code, "Фитинг", "шт"])
+    if oversized:
+        workbook.active.cell(invoices.MAX_ROWS + 1, 1, "overflow")
+    workbook.save(out)
+    return out.getvalue()
+
+
+def _call(c, headers, name, **arguments):
+    return c.post(BASE + "/mcp", headers=headers, json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                                       "params": {"name": name, "arguments": arguments}})
+
+
+def test_hosted_tenant_scope_persistence_and_catalog(tmp_path, net_on, monkeypatch):
+    from app.main import app
+    # Exercise the accepted hosted path separately from the standalone repo guard.
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    supply = _department("Supply A", "supply")
+    foreign = _department("Supply B", "supply")
+    plc = _department("PLC", "plc")
+    _, _, auth = _agent("qa-supply-a", supply)
+    _, _, peer = _agent("qa-supply-peer", supply)
+    _, _, other = _agent("qa-supply-b", foreign)
+    _, _, denied = _agent("qa-plc", plc)
+    with TestClient(app) as c:
+        listing = BASE + "/api/invoices"
+        assert c.get(listing).status_code == 401
+        status = BASE + "/api/status"
+        assert c.get(status).status_code == 401
+        assert c.get(status, headers=denied).status_code == 403
+        metadata = c.get(status, headers=auth).raise_for_status().json()
+        assert metadata["available"] and not metadata["catalog_loaded"]
+        assert set(metadata) == {"available", "catalog_loaded", "ocr_enabled", "ocr_mode"}
+        assert c.get(listing, headers=denied).status_code == 403
+        assert c.post(BASE + "/mcp", headers=denied, json={}).status_code == 403
+        assert c.get(BASE + "/", headers=auth).status_code == 404
+        assert c.get(BASE + "/docs", headers=auth).status_code == 404
+        assert c.get(listing, headers={**auth, "Origin": "https://other.test"}).status_code == 403
+        assert c.get(BASE + "/api/catalog?query=FIT", headers=auth).status_code == 503
+        upload_headers = {**auth, "Content-Type": invoices.XLSX}
+        catalog = BASE + "/api/catalog"
+        assert c.put(catalog, headers=upload_headers, content=_catalog("FIT")).json() == {"records": 1, "issues": 0}
+        assert c.put(catalog, headers=upload_headers, content=_catalog("INVALID", oversized=True)).status_code == 422
+        assert c.put(catalog, headers=upload_headers, content=b"not a workbook").status_code == 422
+        assert c.put(catalog, headers=upload_headers, content=b"0" * (invoices.MAX_CATALOG + 1)).status_code == 413
+        assert c.get(catalog + "?query=FIT", headers=peer).json()["candidates"][0]["code"] == "FIT"
+        assert c.get(catalog + "?query=FIT", headers=other).status_code == 503
+        assert c.get(status, headers=peer).json()["catalog_loaded"] is True
+        assert c.get(status, headers=other).json()["catalog_loaded"] is False
+        assert c.put(catalog, headers={**other, "Content-Type": invoices.XLSX}, content=_catalog("OTHER")).status_code == 200
+        assert c.get(catalog + "?query=FIT", headers=auth).json()["candidates"][0]["code"] == "FIT"
+        photo = _photo()
+        uploaded = c.post(listing, headers={**auth, "Content-Type": "image/png"}, content=photo)
+        assert uploaded.status_code == 201, uploaded.text
+        doc_id = uploaded.json()["id"]
+        path = listing + "/" + doc_id
+        draft = {"number": "SYNTH-1", "supplier": "Test", "date": "2026-01-01", "currency": "BYN", "total": "10",
+                 "items": [{"name": "Фитинг", "quantity": "1", "unit_price": "10", "total": "10",
+                            "material_id": "FIT", "material_status": "confirmed"}]}
+        assert c.get(listing, headers=other).json() == {"invoices": []}
+        assert c.get(listing, headers=peer).json()["invoices"][0]["id"] == doc_id
+        for suffix in ("", "/original", "/validate", "/export?revision=2&format=exchange1c"):
+            assert c.get(path + suffix, headers=other).status_code == 404
+        assert c.put(path, headers=other, json={"revision": 1, "draft": draft}).status_code == 404
+        assert c.post(path + "/approve", headers=other, json={"revision": 1, "confirmed": True}).status_code == 404
+        assert _call(c, other, "draft_read", document_id=doc_id).json()["result"]["isError"]
+        for headers, visible in ((other, []), (peer, [doc_id])):
+            content = _call(c, headers, "draft_list").json()["result"]["content"][0]["text"]
+            assert [item["id"] for item in json.loads(content)["invoices"]] == visible
+        assert _call(c, peer, "draft_approve", document_id=doc_id).json()["error"]["code"] == -32602
+        assert c.put(path, headers=peer, json={"revision": 1, "draft": draft}).raise_for_status().json()["revision"] == 2
+        assert c.post(path + "/approve", headers=auth, json={"revision": 2, "confirmed": True}).json()["exchange1c_ready"]
+    invoices._workspace.cache_clear()  # simulate fresh workers without discarding files
+    with TestClient(app) as c:
+        assert c.get(path + "/original", headers=peer).content == photo
+        assert c.get(path, headers=auth).json()["revision"] == 2
+        export = c.get(path + "/export?revision=2&format=exchange1c", headers=peer)
+        assert export.status_code == 200, export.text
+        assert export.json()["source_document_id"] == doc_id
+        assert c.get(path, headers=other).status_code == 404
+
+
+def test_hosted_agent_revocation_current_workspace_transfer_and_network_switch(tmp_path, net_on, monkeypatch):
+    from app.main import app
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    original = _department("Original Supp", "supply")
+    destination = _department("New Supp", "supply")
+    user_id, agent_id, auth = _agent("qa-moved-agent", original)
+    listing = BASE + "/api/invoices"
+    with TestClient(app) as c:
+        uploaded = c.post(listing, headers={**auth, "Content-Type": "image/png"}, content=_photo()).raise_for_status()
+        path = listing + "/" + uploaded.json()["id"]
+        with SessionLocal() as session:
+            department = session.get(Department, original)
+            department.agent_workspace = "general"
+            session.commit()
+        assert c.get(listing, headers=auth).status_code == 403
+        with SessionLocal() as session:
+            session.get(Department, original).agent_workspace = "supply"
+            session.get(User, user_id).department_id = destination
+            session.commit()
+        assert c.get(path, headers=auth).status_code == 401
+        with SessionLocal() as session:
+            session.get(NetAgent, agent_id).department_id = destination
+            session.commit()
+        _, token = agents.exchange(agents.issue_code(agent_id))
+        active = {"Authorization": f"Bearer {token}"}
+        assert c.get(listing, headers=auth).status_code == 401
+        assert c.get(listing, headers=active).json() == {"invoices": []}
+        assert c.get(path, headers=active).status_code == 404
+        settings_store.set_many({"agents_on": False})
+        assert c.get(listing, headers=active).status_code == 404
+        settings_store.set_many({"agents_on": True})
+        agents.revoke(agent_id)
+        assert c.get(listing, headers=active).status_code == 401
+
+
+def test_admin_owned_agent_without_membership_and_mcp_alias(tmp_path, net_on, monkeypatch):
+    from app.main import app
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    supply = _department("Admin assigned Supply", "supply")
+    foreign = _department("Admin foreign Supply", "supply")
+    _, _, peer = _agent("qa-admin-supply-peer", supply)
+    accounts.create_user("qa-supply-admin", "synthetic-password", "superuser", "test")
+    with SessionLocal() as session:
+        admin = session.query(User).filter_by(username="qa-supply-admin").one()
+        assert admin.department_id is None
+        admin_id = admin.id
+    a = agents.create(admin_id, "qa-admin-supply", supply, profile_code="supply")
+    b = agents.create(admin_id, "qa-admin-supply-foreign", foreign, profile_code="supply")
+    headers = [{"Authorization": f"Bearer {agents.exchange(agents.issue_code(x.id))[1]}"} for x in (a, b)]
+    with TestClient(app) as c:
+        listing = BASE + "/api/invoices"
+        card = c.post(listing, headers={**peer, "Content-Type": "image/png"}, content=_photo()).raise_for_status().json()
+        path = listing + "/" + card["id"]
+        assert c.get(path, headers=headers[0]).status_code == 200
+        assert c.get(path, headers=headers[1]).status_code == 404
+        payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "draft_list"}}
+        for endpoint in (BASE + "/mcp", "/api/invoices/catalog/mcp"):
+            assert c.post(endpoint, json=payload).status_code == 401
+            response = c.post(endpoint, headers=headers[0], json=payload).raise_for_status().json()
+            assert json.loads(response["result"]["content"][0]["text"])["invoices"][0]["id"] == card["id"]
+            response = c.post(endpoint, headers=headers[1], json=payload).raise_for_status().json()
+            assert json.loads(response["result"]["content"][0]["text"])["invoices"] == []
+        agents.revoke(a.id)
+        for endpoint in (BASE + "/mcp", "/api/invoices/catalog/mcp"):
+            assert c.post(endpoint, headers=headers[0], json=payload).status_code == 401
+
+
+def test_hosted_ocr_cabinet_vision_consent_and_spend(tmp_path, net_on, monkeypatch):
+    from app.main import app
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    _, agent_id, auth = _agent("qa-ocr-agent", _department("OCR Supp", "supply"))
+    calls = []
+
+    def provider(url, *, json, headers, timeout):
+        calls.append(json)
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"text":"synthetic unreviewed text","draft":{"items":[]}}'}}],
+                                         "usage": {"cost": 1.01, "prompt_tokens": 10}})
+
+    monkeypatch.setattr(gateway.httpx, "post", provider)
+    settings_store.set_many({"vision_model": ""})
+    with TestClient(app) as c:
+        listing = BASE + "/api/invoices"
+        photo = _photo()
+        uploaded = c.post(listing, headers={**auth, "Content-Type": "image/png"}, content=photo).raise_for_status().json()
+        assert not uploaded["ocr_enabled"] and not calls
+        path = listing + "/" + uploaded["id"]
+        settings_store.set_many({"vision_model": "synthetic/test-vision", "agents_models": {"vision": "other/model"}})
+        assert c.get(path, headers=auth).json()["ocr_enabled"]
+        assert c.get(BASE + "/api/status", headers=auth).json()["ocr_mode"] == "openrouter"
+        assert c.post(path + "/recognize", headers=auth, json={"recognize": True}).status_code == 422
+        assert not calls
+        consent = {"recognize": True, "allow_external": True}
+        card = c.post(path + "/recognize", headers=auth, json=consent).raise_for_status().json()
+        assert card["ocr_text"] == "synthetic unreviewed text" and card["ocr_mode"] == "openrouter"
+        assert card["approved_revision"] is None and len(calls) == 1
+        assert calls[0]["model"] == "synthetic/test-vision" and calls[0]["usage"] == {"include": True}
+        image = calls[0]["messages"][1]["content"][1]["image_url"]["url"]
+        assert base64.b64decode(image.split(",", 1)[1]) == photo
+        with SessionLocal() as session:
+            cost = session.query(NetSpend).filter_by(agent_id=agent_id, skill="invoice-recognition").one()
+            assert cost.cost == 1.01 and cost.tier == "vision" and cost.ok
+        another = c.post(listing, headers={**auth, "Content-Type": "image/png"}, content=photo).raise_for_status().json()
+        another_path = listing + "/" + another["id"] + "/recognize"
+        access.set_agent_access(agent_id, overrides={"models": {"budget_day_usd": 1.0}})
+        assert c.post(another_path, headers=auth, json=consent).status_code == 429
+        assert len(calls) == 1
+        access.set_agent_access(agent_id, overrides={"models": {"tiers": ["cheap"]}})
+        assert not c.get(BASE + "/api/status", headers=auth).json()["ocr_enabled"]
+        assert c.post(another_path, headers=auth, json=consent).status_code == 503
+        assert len(calls) == 1
+
+
+def test_hosted_ocr_inflight_duplicate_failure_is_sanitized_and_persisted(tmp_path, net_on, monkeypatch):
+    from app.main import app
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    _, agent_id, auth = _agent("qa-inflight", _department("Concurrent Supp", "supply"))
+    settings_store.set_many({"vision_model": "synthetic/test-vision"})
+    entered, release = Event(), Event()
+    calls = []
+
+    def provider(url, **kwargs):
+        calls.append(url)
+        entered.set()
+        assert release.wait(10)
+        return httpx.Response(502, text="SYNTHETIC PRIVATE PROVIDER ECHO")
+
+    monkeypatch.setattr(gateway.httpx, "post", provider)
+    with TestClient(app) as c, ThreadPoolExecutor(max_workers=1) as executor:
+        listing = BASE + "/api/invoices"
+        uploaded = c.post(listing, headers={**auth, "Content-Type": "image/png"}, content=_photo()).raise_for_status().json()
+        path = listing + "/" + uploaded["id"]
+        body = {"recognize": True, "allow_external": True}
+        underway = executor.submit(c.post, path + "/recognize", headers=auth, json=body)
+        try:
+            assert entered.wait(10)
+            assert c.post(path + "/recognize", headers=auth, json=body).status_code == 409
+        finally:
+            release.set()
+        response = underway.result(timeout=10).raise_for_status()
+        assert response.json()["ocr_status"] == "failed" and response.json()["ocr_error"] == "openrouter_failed"
+        assert "SYNTHETIC PRIVATE PROVIDER ECHO" not in response.text
+        assert len(calls) == 1
+    invoices._workspace.cache_clear()
+    with TestClient(app) as c:
+        assert c.get(path, headers=auth).json()["ocr_status"] == "failed"
+    with SessionLocal() as session:
+        cost = session.query(NetSpend).filter_by(agent_id=agent_id, skill="invoice-recognition").one()
+        assert not cost.ok and "SYNTHETIC PRIVATE PROVIDER ECHO" not in cost.error

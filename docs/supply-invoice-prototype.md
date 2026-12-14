@@ -14,9 +14,9 @@ permitted profiles. This does not remove Swarm functionality.
 
 ## Standalone backend
 
-`app.invoice_service` is an optional, separately launched FastAPI service. It is
-**not mounted in the main cabinet**, does not create a department automatically,
-and does not change existing organization, PLC or Siyai data.
+The optional standalone deployment runs `app.invoice_service` as a separate
+FastAPI application. It does not create departments or change existing
+organization, PLC or Siyai data. The hosted SYSAI integration is described below.
 
 It provides private JPEG/PNG originals, revision-bound draft editing, catalog
 lookup (up to four candidates), arithmetic checks, explicit approval, and
@@ -32,16 +32,17 @@ A separately authenticated MCP endpoint offers catalog lookup and draft
 read/validation/export tools. Connecting that MCP endpoint to a live department
 agent is a separate configuration step, not completed by this patch.
 
-## Setup
+## Штатная установка через SYSAI
 
-See [service setup](../app/README.invoice-service.md). Install optional Python
-dependencies with `pip install -r requirements-invoice.txt`.
+Для агента «Снабжение», зарегистрированного на сервере SYSAI с включённым обработчиком накладных, подключение автоматическое: сотруднику не нужно указывать адрес сервиса, токен или переменные окружения. Сервер проверяет доступ агента. Если обработчик недоступен, обратитесь к администратору. Нужна актуальная версия приложения. Состояние подключения видно в разделе «Накладные» в приложении.
 
-Set `SYSAI_DESKTOP_INVOICE_URL` to the service origin before starting desktop.
-Set `SYSAI_DESKTOP_INVOICE_TOKEN` to the corresponding service token for
-authenticated access. Credentials stay in the desktop main process, not in the
-renderer or inherited agent subprocess environments. Unconfigured desktop
-shows an explicit disconnected state.
+«Установить» → открыть агент → «Накладные» → «Загрузить фото» → запустить распознавание, если доступно → проверить данные → подтвердить накладную → скачать файл. Выгрузка для 1С — JSON; для её загрузки нужна отдельная настроенная обработка 1С.
+
+## Optional standalone setup
+
+The standalone prototype is for local development or an isolated deployment,
+not a prerequisite for installing the registered department agent. See
+[standalone service setup](../app/README.invoice-service.md).
 
 ## Boundaries
 
@@ -50,7 +51,7 @@ shows an explicit disconnected state.
 - JPEG/PNG only. PDF and HEIC ingestion are not implemented in the service.
 - Export history is current-window only and labeled accordingly.
 - Catalog and invoice originals are external private files, not included here.
-- The service token protects one shared workspace, not a multi-tenant role model.
+- The standalone service token protects one shared workspace, not a multi-tenant role model.
 - Phone capture, page grouping, duplicate-invoice detection, persistent mapping
   memory and a full edit audit are future work, not features of this prototype.
 
