@@ -375,7 +375,7 @@ def create_app(*, storage_dir: str | Path, catalog_path: str | Path | None,
 
 
 def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False, ocr=None,
-                      ocr_sends_external=False, hosted_guard=None, ocr_pages=None):
+                      ocr_sends_external=False, hosted_guard=None, ocr_pages=None, ocr_unavailable_reason=None):
     root = Path(storage_dir).resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if root.stat().st_mode & 0o077 or root.stat().st_uid != os.getuid():
@@ -448,6 +448,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         validation = validate_current(card["draft"])
         return {**card, "pages": _pages(card), "ocr_status": status, "ocr_enabled": ocr is not None,
                 "ocr_mode": active_mode if ocr else None, "validation": validation,
+                **({"ocr_unavailable_reason": ocr_unavailable_reason} if ocr_unavailable_reason else {}),
                 "catalog_configured": catalog is not None, **readiness(card, validation)}
 
     def require_revision(card, revision):
@@ -544,7 +545,8 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
             except HTTPException:
                 catalog_loaded = False
             return {"available": True, "catalog_loaded": catalog_loaded, "ocr_enabled": ocr is not None,
-                    "ocr_mode": "openrouter" if ocr else None}
+                    "ocr_mode": "openrouter" if ocr else None,
+                    **({"ocr_unavailable_reason": ocr_unavailable_reason} if ocr_unavailable_reason else {})}
 
     def invoice_folders():
         for folder in sorted(root.iterdir()):
@@ -645,7 +647,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
             card = read(folder)
             pages = _pages(card)
             if runner is None or (len(pages) > 1 and ocr_sends_external and group_runner is None):
-                raise HTTPException(503, "OCR unavailable. Enter fields manually.")
+                raise HTTPException(503, ocr_unavailable_reason or "OCR unavailable. Enter fields manually.")
             if view(card)["ocr_status"] in ("text_ready", "draft_ready", "empty"):
                 return view(card)
             card["ocr_run_mode"] = "openrouter" if ocr_sends_external else "local"

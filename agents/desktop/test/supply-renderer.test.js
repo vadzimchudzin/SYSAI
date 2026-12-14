@@ -245,3 +245,94 @@ test('IPC scope rejection stops queued files before another request and rechecks
     assert.doesNotMatch(rendered(view.panel),/old-a.png|old-b.png/);
   }, () => true);
 });
+
+test('OCR blockers are actionable in readiness, upload jobs and reopened cards without sending photos for OCR', async () => {
+  const blockers = [
+    ['Agent access does not allow Vision', /Попросите администратора разрешить этому агенту распознавание изображений/],
+    ['Select an image-capable invoice recognition model in SYSAI settings', /выберите для распознавания накладных модель с поддержкой изображений/],
+    ['Configure an OpenRouter API key in SYSAI settings to enable invoice recognition', /Добавьте ключ API OpenRouter в настройках SYSAI/],
+    ['private provider diagnostic', /Проверьте настройки распознавания накладных в SYSAI/],
+    [undefined, /Проверьте настройки распознавания накладных в SYSAI/],
+  ];
+  let confirms = 0;
+  let recognitions = 0;
+  await withWindow(async () => {
+    for (const [reason, instruction] of blockers) {
+      const disabled = {ocr_enabled:false, ocr_mode:null, ocr_unavailable_reason:reason};
+      const card = {...draftCard('1', 'unavailable'), ...disabled};
+      let readiness = disabled;
+      const view = await connected({
+        readiness:async () => ({available:true, consentScope:'agent-a/workspace-a', ...readiness}),
+        upload:async () => card,
+        card:async () => card,
+        original:async () => null,
+        recognize:async () => {recognitions++;},
+      });
+      view.openCanvas = () => {};
+      assert.match(rendered(view.panel), instruction);
+      assert.doesNotMatch(rendered(view.panel), /распознавание начнётся автоматически/);
+      readiness = {ocr_enabled:true};
+      await view.refresh();
+      assert.doesNotMatch(rendered(view.panel), instruction);
+      assert.match(rendered(view.panel), /распознавание начнётся автоматически/);
+      await view.upload([photo('invoice.png',1)]);
+      assert.equal(view.batch[0].state,'unavailable');
+      assert.match(rendered(view.batchRows()), instruction);
+      assert.match(rendered(view.batchRows()), /Открыть карточку/);
+      assert.doesNotMatch(rendered(view.batchRows()), /Готово к сверке|Нужно заполнить вручную/);
+      await view.selectInvoice('1');
+      assert.match(rendered(view.cardPane), instruction);
+      assert.match(rendered(view.recognition()), instruction);
+      assert.doesNotMatch(rendered(view.cardPane), /Поля заполнены распознаванием|private provider diagnostic/);
+      assert.doesNotMatch(rendered(view.batchRows()), /private provider diagnostic/);
+    }
+  }, () => {confirms++; return true;});
+  assert.equal(confirms,0);
+  assert.equal(recognitions,0);
+});
+
+test('saved unavailable photos recover on card reopen or refresh using the current mode and consent', async () => {
+  for (const via of ['reopen', 'refresh']) {
+    let prompts = 0;
+    await withWindow(async () => {
+      let enabled = false;
+      const id = `saved-${via}`;
+      const uploads = [];
+      const recognition = [];
+      const card = () => ({...draftCard(id, enabled ? 'ready' : 'unavailable'), ocr_enabled:enabled,
+        ocr_mode:enabled ? 'openrouter' : null, ocr_unavailable_reason:enabled ? undefined : 'Agent access does not allow Vision'});
+      const view = await connected({
+        readiness:async () => ({available:true, consentScope:'agent-a/workspace-a', ocr_enabled:enabled}),
+        upload:async (...args) => {uploads.push(args); return card();},
+        card:async savedId => {assert.equal(savedId,id); return card();},
+        original:async () => null,
+        recognize:async (...args) => {recognition.push(args); return draftCard(id,'draft_ready');},
+      });
+      view.openCanvas = () => {};
+      await view.upload([photo('invoice.png',1)]);
+      const [job] = view.batch;
+      assert.equal(job.state,'unavailable');
+      assert.equal(job.pages,null);
+      assert.equal(prompts,0);
+      if (via === 'refresh') await view.selectInvoice(id);
+      enabled = true;
+      if (via === 'refresh') await view.refresh();
+      else await view.selectInvoice(id);
+      assert.equal(job.state,'retryReady');
+      assert.equal(job.enabled,true);
+      assert.equal(job.mode,'openrouter');
+      const button = () => view.recognition().children.find(node => node?.attrs?.text === 'Повторить распознавание');
+      assert.equal(button().attrs.disabled,false);
+      await button().attrs.onclick();
+      assert.equal(job.state,'consent');
+      assert.deepEqual(recognition,[]);
+      await button().attrs.onclick();
+      assert.equal(job.state,'done');
+      assert.equal(view.batch.length,1);
+      assert.equal(uploads.length,1);
+      assert.deepEqual(recognition,[[id,true,'agent-a/workspace-a']]);
+      assert.match(rendered(view.cardPane), /Поля заполнены распознаванием/);
+    }, () => ++prompts === 2);
+    assert.equal(prompts,2);
+  }
+});

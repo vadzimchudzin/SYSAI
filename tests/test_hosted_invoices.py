@@ -14,7 +14,7 @@ from PIL import Image
 from app import accounts, config, settings_store
 from app.db import Department, SessionLocal, User
 from app.net import access, agents, gateway, invoices
-from app.net.models import NetAgent, NetSpend
+from app.net.models import NetAccessProfile, NetAgent, NetSpend
 
 
 BASE = invoices.PREFIX
@@ -208,23 +208,41 @@ def test_hosted_ocr_cabinet_vision_consent_and_spend(tmp_path, net_on, monkeypat
                                          "usage": {"cost": 1.01, "prompt_tokens": 10}})
 
     monkeypatch.setattr(gateway.httpx, "post", provider)
-    settings_store.set_many({"vision_model": ""})
+    settings_store.set_many({"vision_model": "", "agents_models": {"vision": " "}})
+    assert gateway.model_for("vision") == gateway.VISION_DEFAULT
+    monkeypatch.setattr(gateway, "VISION_DEFAULT", "")
     with TestClient(app) as c:
         listing = BASE + "/api/invoices"
         photo = _photo()
         uploaded = c.post(listing, headers={**auth, "Content-Type": "image/png"}, content=photo).raise_for_status().json()
         assert not uploaded["ocr_enabled"] and not calls
         path = listing + "/" + uploaded["id"]
-        settings_store.set_many({"vision_model": "synthetic/test-vision", "agents_models": {"vision": "other/model"}})
+        assert "image-capable" in uploaded["ocr_unavailable_reason"]
+        consent = {"recognize": True, "allow_external": True}
+        missing_model = c.post(path + "/recognize", headers=auth, json=consent)
+        assert missing_model.status_code == 503
+        assert missing_model.json()["detail"] == uploaded["ocr_unavailable_reason"]
+        settings_store.set_many({"agents_models": {"vision": "other/model"}})
+        assert c.get(BASE + "/api/status", headers=auth).json()["ocr_enabled"]
+        settings_store.set_many({"vision_model": "synthetic/test-vision"})
+        with monkeypatch.context() as no_key:
+            no_key.setattr(config, "openrouter_key", lambda: " ")
+            metadata = c.get(BASE + "/api/status", headers=auth).raise_for_status().json()
+            assert not metadata["ocr_enabled"]
+            assert metadata["ocr_unavailable_reason"] == gateway.INVOICE_VISION_NO_KEY
+            missing_key = c.post(path + "/recognize", headers=auth, json=consent)
+            assert missing_key.status_code == 503
+            assert missing_key.json()["detail"] == gateway.INVOICE_VISION_NO_KEY
+            assert not calls
         assert c.get(path, headers=auth).json()["ocr_enabled"]
         assert c.get(BASE + "/api/status", headers=auth).json()["ocr_mode"] == "openrouter"
         assert c.post(path + "/recognize", headers=auth, json={"recognize": True}).status_code == 422
         assert not calls
-        consent = {"recognize": True, "allow_external": True}
         card = c.post(path + "/recognize", headers=auth, json=consent).raise_for_status().json()
         assert card["ocr_text"] == "synthetic unreviewed text" and card["ocr_mode"] == "openrouter"
         assert card["approved_revision"] is None and len(calls) == 1
-        assert calls[0]["model"] == "synthetic/test-vision" and calls[0]["usage"] == {"include": True}
+        assert card["ocr_engine"] == "openrouter:other/model"
+        assert calls[0]["model"] == "other/model" and calls[0]["usage"] == {"include": True}
         image = calls[0]["messages"][1]["content"][1]["image_url"]["url"]
         assert base64.b64decode(image.split(",", 1)[1]) == photo
         with SessionLocal() as session:
@@ -237,7 +255,9 @@ def test_hosted_ocr_cabinet_vision_consent_and_spend(tmp_path, net_on, monkeypat
         assert len(calls) == 1
         access.set_agent_access(agent_id, overrides={"models": {"tiers": ["cheap"]}})
         assert not c.get(BASE + "/api/status", headers=auth).json()["ocr_enabled"]
-        assert c.post(another_path, headers=auth, json=consent).status_code == 503
+        no_access = c.post(another_path, headers=auth, json=consent)
+        assert no_access.status_code == 503
+        assert no_access.json()["detail"] == "Agent access does not allow Vision"
         assert len(calls) == 1
 
 
@@ -277,3 +297,71 @@ def test_hosted_ocr_inflight_duplicate_failure_is_sanitized_and_persisted(tmp_pa
     with SessionLocal() as session:
         cost = session.query(NetSpend).filter_by(agent_id=agent_id, skill="invoice-recognition").one()
         assert not cost.ok and "SYNTHETIC PRIVATE PROVIDER ECHO" not in cost.error
+
+
+def test_managed_supply_seed_recognition_readiness_respects_explicit_model_policy(tmp_path, net_on, monkeypatch):
+    from app.main import app
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "openrouter_key", lambda: "synthetic-key")
+    settings_store.set_many({"vision_model": "synthetic/test-vision"})
+    _, agent_id, auth = _agent("qa-seeded-supply", _department("Seeded Supply", "supply"))
+    status = BASE + "/api/status"
+    with TestClient(app) as c:
+        assert c.get(status, headers=auth).raise_for_status().json()["ocr_enabled"]
+        with SessionLocal() as db:
+            profile = db.query(NetAccessProfile).filter_by(code="supply").one()
+            profile_id, name, description = profile.id, profile.name, profile.description
+            profile.rules = access.normalize(access._SUPPLY_V1)
+            profile.version, profile.updated_by = 1, "SYSAI"
+            db.commit()
+        assert not c.get(status, headers=auth).raise_for_status().json()["ocr_enabled"]
+        access.ensure_builtin()
+        assert c.get(status, headers=auth).raise_for_status().json()["ocr_enabled"]
+
+        with SessionLocal() as db:
+            profile = db.get(NetAccessProfile, profile_id)
+            legacy_v2 = access.normalize(profile.rules)
+            legacy_v2["models"] = access.normalize(access._SUPPLY_V1)["models"]
+            profile.rules = legacy_v2
+            db.commit()
+        assert not c.get(status, headers=auth).raise_for_status().json()["ocr_enabled"]
+        access.ensure_builtin()
+        access.ensure_builtin()
+        assert c.get(status, headers=auth).raise_for_status().json()["ocr_enabled"]
+        with SessionLocal() as db:
+            profile = db.get(NetAccessProfile, profile_id)
+            assert profile.version == 3
+            legacy_v2["models"]["tiers"].append("vision")
+            assert profile.rules == legacy_v2
+
+        # An administrator-saved copy of the same cheap-only profile is not managed.
+        legacy_v2["models"]["tiers"].remove("vision")
+        with SessionLocal() as db:
+            profile = db.get(NetAccessProfile, profile_id)
+            profile.rules, profile.version, profile.updated_by = legacy_v2, 2, "qa-admin"
+            db.commit()
+        access.ensure_builtin()
+        assert not c.get(status, headers=auth).raise_for_status().json()["ocr_enabled"]
+        with SessionLocal() as db:
+            profile = db.get(NetAccessProfile, profile_id)
+            assert profile.version == 2 and profile.rules == legacy_v2
+            profile.updated_by = "SYSAI"
+            db.commit()
+        access.ensure_builtin()
+
+        access.set_agent_access(agent_id, overrides={"models": {"tiers": ["cheap"], "budget_day_usd": 1}})
+        access.ensure_builtin()
+        assert not c.get(status, headers=auth).raise_for_status().json()["ocr_enabled"]
+        assert access.rules_for(agent_id)["models"]["budget_day_usd"] == 1
+        access.set_agent_access(agent_id, overrides={})
+
+        with SessionLocal() as db:
+            rules = access.normalize(db.get(NetAccessProfile, profile_id).rules)
+        rules["models"].update(tiers=["cheap"], budget_day_usd=1)
+        access.save_profile(profile_id, name, description, rules, by="qa-admin")
+        access.ensure_builtin()
+        metadata = c.get(status, headers=auth).raise_for_status().json()
+        assert not metadata["ocr_enabled"]
+        assert metadata["ocr_unavailable_reason"] == "Agent access does not allow Vision"
+        assert access.rules_for(agent_id)["models"]["budget_day_usd"] == 1

@@ -126,7 +126,7 @@ def model_for(tier: str) -> str:
     models = settings_store.get("agents_models") or {}
     name = str((models.get(tier) if isinstance(models, dict) else "") or DEFAULT_MODELS.get(tier) or "").strip()
     if tier == "vision" and not name:
-        name = str(settings_store.get("vision_model") or VISION_DEFAULT)
+        name = str(settings_store.get("vision_model") or "").strip() or VISION_DEFAULT
     return name
 
 
@@ -427,8 +427,8 @@ def prepare(ctx: AgentCtx, body, plan: Plan) -> Plan:
     return plan
 
 
-def _headers() -> dict:
-    return {"Authorization": f"Bearer {config.openrouter_key()}", "X-Title": "SYSAI agents",
+def _headers(key: str | None = None) -> dict:
+    return {"Authorization": f"Bearer {config.openrouter_key() if key is None else key}", "X-Title": "SYSAI agents",
             "HTTP-Referer": config.PUBLIC_URL or "https://github.com/VadimChudin/SYSAI"}
 
 
@@ -567,6 +567,9 @@ def record_refused_token(agent_id: int, user_id, why: str) -> None:
         log.exception("could not record a refused token of agent %s", agent_id)
 
 
+INVOICE_VISION_NO_KEY = "Configure an OpenRouter API key in SYSAI settings to enable invoice recognition"
+
+
 def private_invoice_vision(ctx: AgentCtx, model: str, messages: list, *, max_tokens: int, timeout: float) -> str:
     """Use the cabinet-selected model, with agent Vision access and spend accounting.
 
@@ -580,11 +583,14 @@ def private_invoice_vision(ctx: AgentCtx, model: str, messages: list, *, max_tok
         rules = access.rules_for(ctx.agent_id)
         if "vision" not in rules["models"]["tiers"]:
             raise GatewayError(403, "model_not_allowed", "Agent access does not allow Vision")
+        key = str(config.openrouter_key() or "").strip()
+        if not key:
+            raise GatewayError(503, "no_key", INVOICE_VISION_NO_KEY)
         _check_budgets(ctx, rules, "")
         body = {"model": model, "messages": messages, "temperature": 0,
                 "max_tokens": max_tokens, "usage": {"include": True}, "user": ctx.name}
         try:
-            response = httpx.post(f"{config.OPENROUTER_BASE_URL}/chat/completions", json=body, headers=_headers(),
+            response = httpx.post(f"{config.OPENROUTER_BASE_URL}/chat/completions", json=body, headers=_headers(key),
                                   timeout=httpx.Timeout(timeout, connect=10.0))
             if response.status_code != 200:
                 raise ValueError("Unexpected provider status")

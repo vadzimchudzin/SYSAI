@@ -136,6 +136,8 @@ function createClient(service, fetcher = globalThis.fetch) {
       }
       return {available: result.available, catalog_loaded: result.catalog_loaded, ocr_enabled: result.ocr_enabled,
         ocr_mode: result.ocr_mode === 'openrouter' ? 'openrouter' : null,
+        ...(!result.ocr_enabled && typeof result.ocr_unavailable_reason === 'string'
+          ? {ocr_unavailable_reason: result.ocr_unavailable_reason.slice(0, 240)} : {}),
         ...(cfg.consentScope ? {consentScope: cfg.consentScope} : {})};
     }}),
     list: () => request('/api/invoices'),
