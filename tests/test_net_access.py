@@ -97,7 +97,9 @@ def test_personal_exceptions_and_never_more_than_the_person(client, net_agent):
     unknown = client.post(f"/agents/{net_agent['id']}/access", data={"overrides": '{"root": true}'}, follow_redirects=False)
     assert "error=" in unknown.headers["location"]
     with SessionLocal() as s:
-        s.get(User, net_agent["user_id"]).role = "user"
+        user = s.get(User, net_agent["user_id"])
+        user.department_id = net_agent["department_id"]
+        user.role = "user"
         s.commit()
     assert access.rules_for(net_agent["id"])["data"]["projects"] == "department"
 
@@ -522,11 +524,11 @@ def test_a_swarm_save_does_not_overwrite_a_save_of_the_same_agent_in_between(cli
         assert row.overrides == {"models": {"budget_day_usd": 3.5}, "swarm": {"on": True, "cells": 10, "at": 4}}
 
 
-def test_only_an_admin_opens_the_honeycomb(client, net_on):
+def test_only_an_admin_opens_the_honeycomb(client, net_on, signup_department_id):
     from fastapi.testclient import TestClient
     from app import accounts
     from app.main import app
-    accounts.register("petr", "correct-horse")
+    accounts.register("petr", "correct-horse", department_id=signup_department_id)
     with SessionLocal() as s:
         s.query(User).filter_by(username="petr").one().status = "approved"
         s.commit()

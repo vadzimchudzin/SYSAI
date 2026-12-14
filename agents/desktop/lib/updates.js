@@ -191,13 +191,13 @@ function accessKey(state) {
 
 // Watches state.json every `every` ms; `changed(key)` once per new value of `key` (by default `offerKey`: the builds
 // SYSAI offers). Not for the value there at the start: the window checks that itself on opening. Returns stop().
-// `key` and `timer` are swappable for the tests.
-function watch({ home, changed, key = offerKey, every = 3000, timer = { set: setInterval, clear: clearInterval } }) {
+// `includeEmpty` reports cleared state as well as new values. `key` and `timer` are swappable for tests.
+function watch({ home, changed, key = offerKey, includeEmpty = false, every = 3000, timer = { set: setInterval, clear: clearInterval } }) {
   const read = () => key(readJson(path.join(home, 'state.json'), {}));
   let seen = read();
   const id = timer.set(() => {
     const now = read();
-    if (now && now !== seen) {
+    if ((now || includeEmpty) && now !== seen) {
       seen = now;
       changed(now);
     }

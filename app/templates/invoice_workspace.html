@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Снабжение · Проверка накладных</title>
+<style nonce="__INVOICE_NONCE__">
+:root { color-scheme: light; font: 16px system-ui, sans-serif; color: #13243c; background: #eef3f8; }
+* { box-sizing: border-box; } body { margin: 0; } [hidden] { display: none !important; }
+header { background: #142c4a; color: white; padding: 1.3rem max(1rem, calc((100vw - 1260px) / 2)); }
+header p, h1, h2, h3 { margin: 0 0 .55rem; } h1 { font-size: 1.65rem; }
+main { max-width: 1292px; padding: 1rem; margin: auto; }
+.panel, .line { background: white; border: 1px solid #cfdbea; border-radius: .75rem; padding: 1rem; }
+.line { margin: .65rem 0; background: #f7faff; }
+.columns { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 1rem; align-items: start; }
+.row, .toolbar { display: flex; flex-wrap: wrap; gap: .65rem; align-items: center; }
+.toolbar { margin: .7rem 0; } .toolbar label { flex: 1 1 250px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: .65rem; }
+input, select, button { font: inherit; border-radius: .35rem; border: 1px solid #90a7bf; }
+label { display: block; font-size: .91rem; } input, select { width: 100%; min-width: 0; padding: .45rem; margin-top: .2rem; background: white; }
+button { cursor: pointer; padding: .55rem .75rem; background: #eaf2ff; color: #13243c; }
+button.primary { background: #15509a; color: white; border-color: #15509a; }
+button:disabled, fieldset:disabled button { opacity: .55; cursor: not-allowed; }
+fieldset { padding: 0; border: 0; min-width: 0; margin: 0; }
+img { display: block; border: 1px solid #cfdbea; width: 100%; max-height: 65vh; object-fit: contain; background: #f3f6fa; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; background: #f3f6fa; padding: .7rem; }
+#message { padding: .6rem .75rem; border-left: 4px solid #276aa6; background: #f8fbff; }
+#message.error { color: #822a25; border-color: #b43c32; } small, .muted { color: #44566d; }
+.output { border-left: 3px solid #cfdbea; padding: .5rem .6rem; margin: .3rem 0; overflow-wrap: anywhere; }
+.output button { margin-top: .3rem; } .row > .grow { flex: 1 1 10rem; } .tag { font-weight: 650; }
+@media(max-width: 800px) { .columns { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header><p>СНАБЖЕНИЕ / ЛОКАЛЬНАЯ РАБОЧАЯ ОБЛАСТЬ</p><h1>Проверка накладных</h1></header>
+<main>
+<p id="message" role="status" aria-live="polite">Загрузите фото или откройте сохранённую карточку.</p>
+<fieldset id="workspace">
+<section class="panel toolbar" aria-label="Документы">
+<label>Фото накладной (JPEG или PNG, до 8 МиБ)<input id="photo" type="file" accept="image/jpeg,image/png"></label>
+<button type="button" class="primary" id="upload">Загрузить фото</button>
+<label>Сохранённые карточки<select id="saved"><option value="">Выберите карточку</option></select></label>
+<button type="button" id="open">Открыть</button>
+</section>
+<div class="columns" id="card" hidden>
+<section class="panel">
+<h2>Оригинал и распознавание</h2>
+<img id="original" alt="Оригинальное фото накладной">
+<div class="toolbar"><button type="button" id="recognize">Распознать</button><span id="ocrStatus"></span></div>
+<p id="ocrPrivacy" class="muted" hidden></p>
+<p class="muted">Распознавание может ошибаться. Сверьте цифры, строки и поля с оригиналом до подтверждения.</p>
+<p id="ocrQuality" class="muted" hidden></p><ul id="ocrWarnings" hidden></ul>
+<div id="ocrSuggestion" hidden><h3>Поля, предложенные моделью</h3>
+<p class="muted">Не проверено. Сверьте поля с фото. Если черновик уже редактировался, перенос в редактор не сохраняет и не подтверждает данные.</p>
+<p id="ocrValidation" class="muted"></p>
+<pre id="ocrFields"></pre>
+<button type="button" id="applySuggestion">Перенести в редактор</button></div>
+<details id="ocrRaw" hidden><summary>Текст или исходный ответ распознавания</summary><pre id="ocrText"></pre></details>
+</section>
+<section class="panel">
+<h2>Карточка проверки</h2>
+<p id="reviewStatus" class="tag"></p>
+<div class="grid" id="headerFields"></div>
+<div class="toolbar"><h3>Позиции</h3><button type="button" id="add">Добавить позицию</button></div>
+<div id="items"></div>
+<div class="toolbar">
+<button type="button" class="primary" id="save">Сохранить черновик</button>
+<button type="button" id="validate">Проверить сохранённое</button>
+<button type="button" id="approve">Подтвердить проверку</button>
+</div>
+<ul id="issues" hidden></ul>
+<h3>Обычный экспорт</h3>
+<p class="muted">JSON и CSV для дальнейшей обработки. Не предназначены для загрузки в 1С.</p>
+<div class="row"><button type="button" id="json">Скачать JSON</button><button type="button" id="csv">Скачать CSV</button></div>
+<h3>Для обработки 1С · требуется настройка</h3>
+<p class="muted">Отдельный пакет JSON для внешней обработки. Готового файла обработки (.epf) нет. Нужны сборка и настройка под вашу конфигурацию 1С. Скачивание пакета ничего не записывает в 1С.</p>
+<button type="button" id="exchange1c" aria-describedby="exchange1cStatus">Скачать пакет для обработки 1С (.json)</button>
+<p id="exchange1cStatus" class="muted">Нужен подтверждённый черновик с выбранным действующим кодом каталога для каждой позиции.</p>
+</section>
+</div>
+</fieldset>
+</main>
+<script nonce="__INVOICE_NONCE__">
+'use strict';
+const $ = id => document.getElementById(id);
+const headers = {number:'Номер',date:'Дата (ГГГГ-ММ-ДД или ДД.ММ.ГГГГ)',supplier:'Поставщик',supplier_tax_id:'УНП / ИНН',currency:'Валюта (например BYN)',subtotal:'Сумма без НДС',vat:'НДС',total:'Сумма с НДС'};
+const lines = {name:'Наименование с накладной',country:'Страна',code:'Код с накладной',unit:'Ед. изм.',quantity:'Количество',unit_price:'Цена без НДС',subtotal:'Сумма без НДС',vat_rate:'Ставка НДС, %',vat:'НДС',total:'Сумма с НДС'};
+const ocrLabels = {unavailable:'OCR недоступно. Заполните вручную.',ready:'Готово к распознаванию.',draft_ready:'Модель предложила поля. Сверьте с фото.',text_ready:'Есть ответ без готовых полей. Сверьте с фото.',empty:'Читаемые данные не найдены.',failed:'Не удалось распознать. Можно повторить или заполнить вручную.'};
+const issueLabels = {missing:'не заполнено',unreadable:'неразборчиво',invalid_text:'ожидается текст',invalid_number:'неверное числовое значение',invalid_date:'неверная дата',invalid_currency_format:'ожидается трёхбуквенный код валюты',vat_rate_out_of_range:'ставка вне диапазона 0–100',line_subtotal_mismatch:'не совпадает с количеством × ценой',line_vat_mismatch:'не совпадает с рассчитанным НДС',line_total_mismatch:'не совпадает с суммой и НДС строки',invoice_total_mismatch:'не совпадает с суммой и НДС накладной',line_sum_mismatch:'не совпадает с итогом позиций',invalid_material_status:'неверный статус выбора кода',unconfirmed_material_id:'код не подтверждён: выберите его вручную или очистите',confirmed_material_missing_id:'нет подтверждённого кода',invalid_material_id:'неверный код каталога',catalog_code_unknown_or_conflicting:'код отсутствует или неоднозначен в каталоге',catalog_unavailable:'каталог недоступен: восстановите каталог или снимите выбор'};
+let active = null, draft = null, dirty = false, busy = false;
+let verifiedMatches = new WeakSet();
+function syncMatches(validation) {
+  verifiedMatches = new WeakSet();
+  draft.items.forEach((item, index) => {
+    const checked = validation?.items?.[index];
+    if (item.material_status === 'confirmed' && item.material_id && checked?.material_id === item.material_id) {
+      verifiedMatches.add(item);
+    }
+  });
+}
+function el(tag, text, parent) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (parent) parent.append(node);
+  return node;
+}
+function button(text, parent, callback) {
+  const node = el('button', text, parent); node.type = 'button'; node.addEventListener('click', callback); return node;
+}
+function message(text, error = false) { $('message').textContent = text; $('message').classList.toggle('error', error); }
+async function api(path, options = {}) {
+  const response = await fetch(path, {credentials:'same-origin', ...options});
+  if (!response.ok) {
+    const result = await response.json().catch(() => null);
+    throw Object.assign(new Error(typeof result?.detail === 'string' ? result.detail : `Запрос не выполнен (HTTP ${response.status}).`), {status:response.status});
+  }
+  return response;
+}
+const json = async (path, method = 'GET', data) => (await api(path, {method, ...(data === undefined ? {} : {headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)})})).json();
+function endpoint(suffix = '') { return `/api/invoices/${active.id}${suffix}`; }
+async function action(callback) {
+  if (busy) return;
+  busy = true; $('workspace').disabled = true;
+  try { await callback(); } catch (err) { message(err.message, true); }
+  finally { busy = false; $('workspace').disabled = false; }
+}
+function ocrStatusText() {
+  if (active.ocr_status === 'failed' && active.ocr_error === 'openrouter_failed') return 'OpenRouter не вернул пригодный результат. Повторите или заполните вручную.';
+  return ocrLabels[active.ocr_status];
+}
+function refreshButtons() {
+  if (!active) return;
+  const external = active.ocr_mode === 'openrouter';
+  $('recognize').textContent = external ? 'Распознать через OpenRouter' : 'Распознать локально';
+  $('recognize').disabled = !active.ocr_enabled || ['text_ready','draft_ready','empty'].includes(active.ocr_status);
+  $('ocrStatus').textContent = ocrStatusText();
+  $('ocrPrivacy').hidden = !external;
+  $('ocrPrivacy').textContent = external ? 'Фото отправляется в OpenRouter только после вашего согласия.' : '';
+  $('reviewStatus').textContent = dirty ? 'Есть несохранённые изменения' :
+    active.validation_stale ? 'Статус сохранённой версии нужно обновить' :
+      `Версия ${active.revision} · ${active.review_status === 'approved' ? 'проверена' : 'требует проверки'}`;
+  $('approve').disabled = dirty || active.validation_stale || active.review_status === 'approved';
+  $('validate').disabled = dirty;
+  $('json').disabled = $('csv').disabled = dirty || active.validation_stale || active.review_status !== 'approved';
+  $('exchange1c').disabled = dirty || active.validation_stale || !active.exchange1c_ready;
+  $('exchange1cStatus').hidden = !$('exchange1c').disabled;
+}
+function changed() { dirty = true; renderIssues([]); refreshButtons(); }
+function input(parent, label, obj, key, onChange = changed) {
+  const field = el('input', null, el('label', label, parent));
+  field.maxLength = 2000; field.value = obj[key] ?? '';
+  field.addEventListener('input', () => { obj[key] = field.value; onChange(); });
+  return field;
+}
+function renderLines() {
+  const container = $('items'); container.replaceChildren();
+  if (!draft.items.length) el('p', 'Нет позиций. Добавьте хотя бы одну строку.', container);
+  draft.items.forEach((item, index) => {
+    const card = el('section', null, container); card.className = 'line';
+    const top = el('div', null, card); top.className = 'row';
+    el('h3', `Позиция ${index + 1}`, top).className = 'grow';
+    button('Удалить позицию', top, () => { draft.items.splice(index, 1); changed(); renderLines(); });
+    const grid = el('div', null, card); grid.className = 'grid';
+    Object.entries(lines).forEach(([key, label]) => input(grid, label, item, key, () => {
+      if (['name', 'code'].includes(key)) {
+        clearMatch(); candidates.replaceChildren();
+        if (!customQuery) query.value = item.code || item.name || '';
+      }
+      changed();
+    }));
+    const lookup = el('div', null, card); lookup.className = 'toolbar';
+    const query = el('input', null, el('label', 'Поиск по коду, артикулу или названию каталога', lookup));
+    query.maxLength = 300; query.value = item.code || item.name || '';
+    let customQuery = false;
+    query.addEventListener('input', () => { customQuery = true; candidates.replaceChildren(); });
+    const match = el('p', null, card);
+    const candidates = el('div', null, card);
+    const clear = button('Снять выбор', card, () => { clearMatch(); changed(); });
+    function showMatch() {
+      const supplied = item.material_id != null || (item.material_status != null && item.material_status !== 'needs_confirmation');
+      match.textContent = verifiedMatches.has(item) ? `Выбранный код каталога: ${item.material_id}` : supplied ? 'Сохранённый код не подтверждён каталогом. Выберите код заново или снимите выбор.' : 'Совпадение не выбрано.';
+      clear.hidden = !supplied;
+    }
+    function clearMatch() { delete item.material_id; delete item.material_status; verifiedMatches.delete(item); showMatch(); }
+    showMatch();
+    button('Найти до 4 вариантов', lookup, () => action(async () => {
+      candidates.replaceChildren();
+      message('Поиск по локальному каталогу…');
+      const result = await json(`/api/catalog?${new URLSearchParams({query:query.value})}`);
+      message(result.candidates.length ? 'Сверьте варианты и выберите код вручную.' : 'Подходящие варианты не найдены. Можно оставить строку без совпадения.');
+      for (const candidate of result.candidates) {
+        const entry = el('div', null, candidates); entry.className = 'output';
+        el('strong', `${candidate.code} · ${candidate.name}`, entry);
+        const details = [candidate.article && `Артикул ${candidate.article}`, candidate.unit && `Ед. ${candidate.unit}`, candidate.full_name].filter(Boolean);
+        if (details.length) el('div', details.join(' · '), entry);
+        if (candidate.code_status === 'conflicting_code') el('p', 'Конфликт кода в каталоге. Выбор недоступен.', entry);
+        else button('Выбрать этот код', entry, () => {
+          item.material_id = candidate.code; item.material_status = 'confirmed'; verifiedMatches.add(item);
+          showMatch(); changed(); candidates.replaceChildren();
+        });
+      }
+    })).disabled = !active.catalog_configured;
+    if (!active.catalog_configured) el('small', 'Каталог не настроен. Карточку можно заполнить без совпадения.', card);
+  });
+}
+function issuePath(path) {
+  const match = /^items\[(\d+)\](?:\.(\w+))?$/.exec(path);
+  if (match) return `Позиция ${Number(match[1]) + 1}${match[2] ? ` · ${lines[match[2]] || (match[2].startsWith('material_') ? 'Код каталога' : match[2])}` : ''}`;
+  return headers[path] || (path === 'items' ? 'Позиции' : path);
+}
+function renderIssues(issues) {
+  $('issues').replaceChildren(); $('issues').hidden = !issues.length;
+  for (const issue of issues) {
+    const tag = issue.severity === 'error' ? 'Ошибка' : 'Предупреждение';
+    el('li', `${tag}: ${issuePath(issue.path)} — ${issueLabels[issue.code] || issue.code}`, $('issues'));
+  }
+}
+function showOCR() {
+  const suggestion = active.ocr_suggestion;
+  $('ocrSuggestion').hidden = !suggestion;
+  $('ocrFields').textContent = suggestion ? JSON.stringify(suggestion, null, 2) : '';
+  const issues = active.ocr_validation?.issues || [];
+  const modelErrors = issues.filter(issue => issue.severity === 'error').length;
+  $('ocrValidation').textContent = suggestion ? `Проверка предложенных полей: ошибок ${modelErrors}, предупреждений ${issues.length - modelErrors}.` : '';
+  $('applySuggestion').hidden = active.ocr_prefilled_revision === active.revision && !dirty;
+  $('ocrText').textContent = active.ocr_text; $('ocrRaw').hidden = !active.ocr_text;
+  const {word_count, low_confidence_words, rotation_degrees} = active.ocr_quality || {};
+  const notes = [active.ocr_engine];
+  if (word_count && Number.isInteger(low_confidence_words)) notes.push(`Слов с низкой уверенностью: ${low_confidence_words} из ${word_count}`);
+  if (rotation_degrees) notes.push(`Поворот для OCR: ${rotation_degrees}°`);
+  $('ocrQuality').textContent = notes.filter(Boolean).join(' · '); $('ocrQuality').hidden = !$('ocrQuality').textContent;
+  $('ocrWarnings').replaceChildren(); $('ocrWarnings').hidden = !active.ocr_warnings?.length;
+  for (const warning of active.ocr_warnings || []) el('li', warning, $('ocrWarnings'));
+  refreshButtons();
+}
+function display(card) {
+  const previous = active?.id; active = card; draft = structuredClone(card.draft); dirty = false;
+  if (previous !== card.id) $('original').src = endpoint('/original');
+  $('card').hidden = false;
+  $('headerFields').replaceChildren();
+  Object.entries(headers).forEach(([key, label]) => input($('headerFields'), label, draft, key));
+  syncMatches(card.validation); renderLines(); showOCR();
+  renderIssues(card.validation?.issues || (card.ocr_prefilled_revision === card.revision ? card.ocr_validation?.issues : []) || []);
+}
+async function refreshList() {
+  const data = await json('/api/invoices');
+  const list = $('saved'); list.replaceChildren(new Option('Выберите карточку', ''));
+  for (const item of data.invoices) list.add(new Option(`${item.number || 'Без номера'} · ${item.id.slice(0,8)}${item.review_status === 'approved' ? ' · проверено' : ''}`, item.id));
+  list.value = active?.id || '';
+}
+function canLeave() { return !dirty || window.confirm('Есть несохранённые изменения. Открыть другую карточку без сохранения?'); }
+$('upload').addEventListener('click', () => action(async () => {
+  const file = $('photo').files[0];
+  if (!file) { message('Выберите фото JPEG или PNG.', true); return; }
+  if (file.size > 8 * 1024 * 1024) { message('Размер фото превышает 8 МиБ.', true); return; }
+  if (!canLeave()) return;
+  const selectedType = file.type || (/\.png$/i.test(file.name) ? 'image/png' : /\.jpe?g$/i.test(file.name) ? 'image/jpeg' : '');
+  const response = await api('/api/invoices', {method:'POST', headers:{'Content-Type':selectedType}, body:file});
+  display(await response.json()); $('photo').value = ''; await refreshList();
+  message('Фото сохранено. Запустите распознавание или заполните поля вручную.');
+}));
+$('open').addEventListener('click', () => action(async () => {
+  const id = $('saved').value;
+  if (!id || !canLeave()) return;
+  display(await json(`/api/invoices/${id}`)); message('Сохранённая карточка открыта.');
+}));
+$('recognize').addEventListener('click', () => action(async () => {
+  const external = active.ocr_mode === 'openrouter';
+  if (external && !window.confirm('Отправить оригинал этой накладной в OpenRouter для распознавания? Если передавать фото нельзя, отмените и заполните поля вручную.')) return;
+  message(external ? 'Распознавание через OpenRouter…' : 'Локальное распознавание…');
+  const result = await json(endpoint('/recognize'), 'POST', {recognize:true, preserve_draft:dirty, ...(external ? {allow_external:true} : {})});
+  const initialized = !dirty && result.ocr_prefilled_revision === result.revision && result.revision !== active.revision;
+  if (!dirty) display(result);
+  else {
+    for (const key of ['ocr_text','ocr_status','ocr_warnings','ocr_engine','ocr_quality','ocr_suggestion','ocr_validation','ocr_error']) active[key] = result[key];
+    showOCR();
+  }
+  $('ocrRaw').open = Boolean(result.ocr_text && !result.ocr_suggestion);
+  if (initialized) await refreshList();
+  message(initialized ? 'Черновик модели сохранён без подтверждения. Сверьте его с фото.' : ocrStatusText(), active.ocr_status === 'failed');
+}));
+$('applySuggestion').addEventListener('click', () => {
+  if (!active.ocr_suggestion) return;
+  if ((dirty || draft.items.length || Object.keys(headers).some(key => draft[key])) &&
+      !window.confirm('Заменить значения в редакторе предложениями модели? Сохранённая версия не изменится до ручного сохранения.')) return;
+  draft = structuredClone(active.ocr_suggestion);
+  $('headerFields').replaceChildren();
+  Object.entries(headers).forEach(([key, label]) => input($('headerFields'), label, draft, key));
+  renderLines(); changed(); message('Поля перенесены в редактор. Сверьте их с фото и сохраните вручную.');
+});
+$('add').addEventListener('click', () => {
+  if (draft.items.length >= 100) { message('Достигнут предел: 100 позиций.', true); return; }
+  draft.items.push({}); changed(); renderLines();
+});
+$('save').addEventListener('click', () => action(async () => {
+  if (!dirty) { message('Нет изменений для сохранения.'); return; }
+  display(await json(endpoint(), 'PUT', {revision:active.revision,draft}));
+  await refreshList(); message('Черновик сохранён. Проверьте поля перед подтверждением.');
+}));
+function applyValidation(result) {
+  if (result.revision !== active.revision) {
+    active.validation_stale = true;
+    refreshButtons();
+    message('Карточка изменилась. Откройте её заново.', true);
+    return false;
+  }
+  active.validation_stale = false;
+  active.review_status = result.review_status;
+  active.exchange1c_ready = result.exchange1c_ready;
+  if (!dirty) {
+    syncMatches(result); renderLines(); renderIssues(result.issues);
+    const option = Array.from($('saved').options).find(item => item.value === active.id);
+    if (option) option.textContent = `${active.draft.number || 'Без номера'} · ${active.id.slice(0,8)}${active.review_status === 'approved' ? ' · проверено' : ''}`;
+  }
+  refreshButtons();
+  return true;
+}
+$('validate').addEventListener('click', () => action(async () => {
+  const result = await json(endpoint('/validate'));
+  if (!applyValidation(result)) return;
+  const count = result.issues.filter(issue => issue.severity === 'error').length;
+  message(count ? `Есть ошибки проверки: ${count}.` : 'Ошибок, блокирующих подтверждение, нет.', !!count);
+}));
+$('approve').addEventListener('click', () => action(async () => {
+  const check = await json(endpoint('/validate'));
+  if (!applyValidation(check)) return;
+  if (check.issues.some(issue => issue.severity === 'error')) { message('Исправьте ошибки перед подтверждением.', true); return; }
+  if (!window.confirm('Подтверждаете, что сверили сохранённую карточку с оригиналом?')) return;
+  display(await json(endpoint('/approve'), 'POST', {revision:active.revision,confirmed:true}));
+  await refreshList(); message(active.exchange1c_ready ? 'Эта версия подтверждена. Доступны обычный экспорт и пакет для обработки 1С.' : 'Эта версия подтверждена. Доступен обычный экспорт.');
+}));
+for (const format of ['json','csv','exchange1c']) $(format).addEventListener('click', () => action(async () => {
+  let response;
+  try {
+    response = await api(endpoint(`/export?revision=${active.revision}&format=${format}`));
+  } catch (err) {
+    if (err.status === 409 || err.status === 422) {
+      try {
+        if (!applyValidation(await json(endpoint('/validate')))) return;
+      } catch {
+        active.validation_stale = true;
+        refreshButtons();
+      }
+    }
+    throw err;
+  }
+  const url = URL.createObjectURL(await response.blob());
+  const link = el('a', null, document.body); link.href = url;
+  const filename = /^attachment; filename="([a-z0-9.-]+)"$/.exec(response.headers.get('Content-Disposition') || '')?.[1];
+  link.download = filename || (format === 'exchange1c' ? `invoice-${active.id}-r${active.revision}-exchange1c.json` : `invoice-${active.id}-generic.${format}`);
+  link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  message(format === 'exchange1c' ? 'Пакет подготовлен. Для работы с ним нужна настроенная внешняя обработка 1С.' : 'Файл подготовлен. Это обычный экспорт, не импорт в 1С.');
+}));
+window.addEventListener('beforeunload', event => { if (dirty) { event.preventDefault(); event.returnValue = ''; } });
+action(refreshList);
+</script>
+</body>
+</html>

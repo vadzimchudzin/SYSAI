@@ -1,0 +1,4 @@
+# Optional standalone supply-invoice workspace; not mounted on the main app.
+-r requirements.txt
+Pillow==12.3.0
+openpyxl==3.1.5

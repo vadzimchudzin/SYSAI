@@ -1,4 +1,15 @@
 {% extends "base.html" %}{% block title %}Пользователи — SYSAI{% endblock %}
+{% macro assign_department(user, departments) %}
+  {% if departments %}
+  <form method="post" action="/admin/users/{{ user.id }}/department" class="row" style="margin-top:8px">
+    <label class="f">Отдел для {{ user.username }} <select name="department_id" required>
+      <option value="">Выберите отдел</option>
+      {% for d in departments %}<option value="{{ d.id }}"{% if d.id == user.department_id %} selected{% endif %}>{{ d.name }}</option>{% endfor %}
+    </select></label>
+    <button class="btn sm">Сохранить отдел</button>
+  </form>
+  {% endif %}
+{% endmacro %}
 {% block body %}
 {% set pending = users|selectattr('status', 'equalto', 'pending')|list %}
 {% set others = users|rejectattr('status', 'equalto', 'pending')|list %}
@@ -9,11 +20,16 @@
   {% for u in pending %}
   <div class="emp"><div class="row between">
     <div><b>{{ u.username }}</b> <span class="muted">{{ u.display_name }}</span>
+      <div class="small"><b>Запрошенный отдел:</b> {{ u.department_name or 'не указан' }}</div>
       <div class="small muted">подана {{ u.created }}</div></div>
     <div class="actions">
       <form method="post" action="/admin/users/{{ u.id }}/approve"><button class="btn sm primary">Одобрить</button></form>
       <form method="post" action="/admin/users/{{ u.id }}/reject"><button class="btn sm danger">Отклонить</button></form>
-    </div></div></div>
+    </div></div>
+    {% if u.department_id not in departments|map(attribute='id')|list %}
+      {{ assign_department(u, departments) }}
+    {% endif %}
+  </div>
   {% endfor %}
   <form method="post" action="/admin/users/registration" class="row between" style="margin-top:14px">
     <input type="hidden" name="open" value="{{ '' if registration_open else '1' }}">
@@ -42,6 +58,7 @@
         {% elif u.status == 'rejected' %}<span class="pill red">заявка отклонена</span>
         {% else %}<span class="pill red">отключён</span>{% endif %}
       </div>
+      <div class="small muted">Отдел: {{ u.department_name or 'не указан' }}</div>
       <div class="small muted">вход: {{ u.last_login }}</div></div>
     <div class="actions">
       {% if u.status == 'approved' %}
@@ -52,7 +69,9 @@
         <form method="post" action="/admin/users/{{ u.id }}/approve"><button class="btn sm primary">Включить</button></form>
       {% endif %}
       {% if not self %}<form method="post" action="/admin/users/{{ u.id }}/delete" onsubmit="return confirm('Удалить аккаунт {{ u.username }}?')"><button class="btn sm danger">×</button></form>{% endif %}
-    </div></div></div>
+    </div></div>
+    {{ assign_department(u, departments) }}
+  </div>
   {% endfor %}
 </section>
 </div>

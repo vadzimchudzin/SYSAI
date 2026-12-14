@@ -17,6 +17,7 @@ const { AcpClient } = require('./lib/acp');
 const { withAcpMcpPatch } = require('./lib/hermes-env');
 const { Canvas, PERSON } = require('./lib/canvas');
 const config = require('./lib/config');
+const { installedWorkspace, requireWorkspace, checkOperation } = require('./lib/department');
 const chats = require('./lib/chats');
 const files = require('./lib/files');
 const storage = require('./lib/storage');
@@ -26,6 +27,7 @@ const controllerActions = require('./lib/controller-actions');
 const plcGates = require('./lib/plc-gates');
 const { registerPlcProjectHandlers } = require('./lib/plc-project-ipc');
 const { registerPlcIntakeHandlers } = require('./lib/plc-intake');
+const { registerSupplyHandlers } = require('./lib/supply-ipc');
 const { Projects, prompts: projectPrompts, STAGES: projectStages, UNIT_STAGES: projectUnitStages } = require('./lib/projects');
 const shortcuts = require('./lib/shortcuts');
 const { Bridge } = require('./lib/bridge');
@@ -40,6 +42,12 @@ const { A2A } = require('./lib/a2a');
 const { Awake } = require('./lib/awake');
 const pkg = require('./package.json');
 
+// Keep invoice credentials out of inherited agent/synchronizer subprocess environments.
+const invoiceEnv = {};
+for (const name of ['SYSAI_DESKTOP_INVOICE_URL', 'SYSAI_DESKTOP_INVOICE_TOKEN']) {
+  if (process.env[name] !== undefined) invoiceEnv[name] = process.env[name];
+  delete process.env[name];
+}
 const VERSION = pkg.version;
 const WIN = process.platform === 'win32';
 const HOME = config.sysaiHome(__dirname);
@@ -472,7 +480,7 @@ function projectsRoot() {
 function startAuto() {
   auto = new AutoApprove({
     file: path.join(DESK, 'autoapprove.json'), root: projectsRoot(), audit: path.join(DESK, 'audit'), log,
-    loadRules: () => rules.load(HOME), pathAllowed: rules.pathAllowed,
+    loadRules: () => installedWorkspace(HOME) === 'plc' ? rules.load(HOME) : { error: 'Функции ПЛК недоступны этому агенту' }, pathAllowed: rules.pathAllowed,
     guarded: (p) => rules.guardedPath(p, HOME, config.load(HOME).profileDir),
   });
   auto.clean();
@@ -750,6 +758,7 @@ async function startBridge() {
         return { shown: true, path: p };
       },
       canvas_open: async (body) => {
+        requireWorkspace(installedWorkspace(HOME), 'plc');
         const { p, dir } = agentTarget(body, 'show');
         if (dir) throw new Error('на холсте открывается файл проекта .cmtp/.emtp, а не папка');
         const out = await canvas.open(p, body.window);
@@ -758,20 +767,24 @@ async function startBridge() {
         return out;
       },
       canvas_look: async () => {
+        requireWorkspace(installedWorkspace(HOME), 'plc');
         if (canvas.file) agentRead(canvas.file);
         return canvas.look();
       },
       canvas_window: async (body) => {
+        requireWorkspace(installedWorkspace(HOME), 'plc');
         agentRead(canvas.file);
         const out = await canvas.show(body.window);
         showCanvas();
         return out;
       },
       canvas_cursor: async (body) => {
+        requireWorkspace(installedWorkspace(HOME), 'plc');
         agentRead(canvas.file);
         return { cursor: canvas.cursor(body.who, body) };
       },
       canvas_edit: async (body) => {
+        requireWorkspace(installedWorkspace(HOME), 'plc');
         agentWrite(canvas.file);
         if (canvas.who(body.who) === PERSON) throw new Error('правки от имени человека агент не делает — назовитесь «Агент» или своим именем');
         const out = await canvas.edit(body.who, body.edits);
@@ -783,6 +796,7 @@ async function startBridge() {
         const got = swarmTool.decide({ allow: swarmAllowed(), prefs: swarmPrefs(), busy: Boolean(swarm), args: body });
         // папка проекта — cwd сот и место отчёта (.sysai/swarm): те же правила записи, что у правки на холсте
         if (got.ok && got.project) {
+          requireWorkspace(installedWorkspace(HOME), 'plc');
           const p = rules.fullPath(got.project);
           const why = swarmTool.projectRefusal({ rules, got: rules.load(HOME), p, home: HOME, profileDir: config.load(HOME).profileDir,
             stat: fs.statSync });
@@ -1066,6 +1080,7 @@ function handle(channel, fn) {
   ipcMain.handle(channel, async (event, ...args) => {
     if (!win || event.sender !== win.webContents) return { ok: false, error: 'запрос не из окна' };
     try {
+      checkOperation(HOME, channel, args);
       return { ok: true, value: await fn(...args) };
     } catch (err) {
       if (!/^(fs:info|fs:list|fs:text)$/.test(channel)) log(`${channel}:`, err.message || String(err));
@@ -1075,18 +1090,20 @@ function handle(channel, fn) {
 }
 
 function ipc() {
+  registerSupplyHandlers(handle, { env: invoiceEnv });
   // окно говорит, идёт ли ход агента: пока идёт — ПК не засыпает
   handle('app:busy', (on) => (awake ? awake.set('turn', Boolean(on)) : false));
   handle('a2a:state', () => (a2a ? a2a.snapshot() : null));
   // хозяин написал своему агенту: если агент помогает команде — сразу назад (сессия помощника стоп, дела — другим)
   handle('a2a:recall', (why) => (a2a ? a2a.recall(String(why || 'хозяин написал агенту')) : false));
   handle('a2a:owner', (busy) => { if (a2a) { a2a.ownerActive(); if (busy != null) a2a.setOwnerBusy(Boolean(busy)); } return true; });
+  handle('app:workspace', () => installedWorkspace(HOME));
   handle('app:info', () => {
     const cfg = config.load(HOME);
     const got = relaunch.installed(HOME);
     return { installed: got ? { version: got.version, app: got.app } : null,
       running: app.getAppPath(), version: VERSION, electron: process.versions.electron, chrome: process.versions.chrome, platform: process.platform,
-      home: HOME, agent: cfg.agent, profile: cfg.profile, server: cfg.server, person: cfg.person, connected: cfg.connected,
+      home: HOME, workspace: installedWorkspace(HOME), agent: cfg.agent, profile: cfg.profile, server: cfg.server, person: cfg.person, connected: cfg.connected,
       hermes: hermesPath(cfg), homedir: os.homedir(), relaunch_last: relaunchLast };
   });
   // Перезапуск — в установленную сборку, а не в ту программу, из которой окно сейчас работает: после обновления
@@ -1103,7 +1120,7 @@ function ipc() {
     try {
       child = spawn(run.exe, run.args, {
         cwd: run.cwd, detached: true, stdio: 'ignore',
-        env: { ...process.env, SYSAI_RELAUNCH_READY: ready },
+        env: { ...process.env, ...invoiceEnv, SYSAI_RELAUNCH_READY: ready },
       });
       child.unref();
     } catch (err) {
@@ -1371,7 +1388,7 @@ function ipc() {
   });
   handle('apps:open', async (id, file) => { const r = await openInApp(String(id || ''), file); watchCompile(r); return r; });
   ipcMain.on('canvas:pointer', (event, p) => {
-    if (win && event.sender === win.webContents && p && typeof p === 'object') canvas.pointer(p);
+    if (win && event.sender === win.webContents && p && typeof p === 'object' && installedWorkspace(HOME) === 'plc') canvas.pointer(p);
   });
   ipcMain.on('ui:ready', (event) => {
     if (!win || event.sender !== win.webContents) return;
@@ -1396,7 +1413,7 @@ function ipc() {
   updates.watch({ home: HOME, changed: () => sendOrQueue('update:offered', {}) });
   // Новый документ доступов (администратор включил соты или поменял профиль): окно переспрашивает разрешение на рой
   // сразу. Раньше оно спрашивало один раз при запуске — включённые соты не появлялись без перезапуска окна.
-  updates.watch({ home: HOME, key: updates.accessKey, changed: () => sendOrQueue('swarm:changed', {}) });
+  updates.watch({ home: HOME, key: updates.accessKey, includeEmpty: true, changed: () => sendOrQueue('swarm:changed', {}) });
   // Синхронизатор должен идти всегда: пока окно открыто, оно само поднимает остановившийся цикл (сторож-задача Windows
   // делает то же, но окно замечает раньше и работает и там, где задачу поставить не дали).
   setTimeout(() => updates.revive(HOME, startLoop), 20000);

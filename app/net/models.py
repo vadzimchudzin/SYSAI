@@ -1,6 +1,6 @@
 """Tables of the agent network (net_*). Existing SYSAI tables are not changed: links to them are plain foreign keys
 that cascade or are cleared when the account, the person or the department goes away."""
-from sqlalchemy import JSON, Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint, false
 from sqlalchemy.orm import deferred
 
 from ..db import Base, now
@@ -66,6 +66,7 @@ class NetAgentAccess(Base):
     id = Column(Integer, primary_key=True)
     agent_id = Column(Integer, ForeignKey("net_agents.id", ondelete="CASCADE"), nullable=False, unique=True)
     profile_id = Column(Integer, ForeignKey("net_access_profiles.id", ondelete="SET NULL"), nullable=True)
+    workspace_default = Column(Boolean, nullable=False, default=False, server_default=false())
     overrides = Column(JSON, nullable=True)
     applied_rev = Column(String(16), default="")
     applied_at = Column(DateTime(timezone=True), nullable=True)

@@ -7,9 +7,9 @@ import pytest
 from app.db import Department, SessionLocal, User, now
 
 
-def _user(username: str, display: str) -> int:
+def _user(username: str, display: str, department_id: int) -> int:
     with SessionLocal() as s:
-        u = User(username=username, display_name=display, password_hash="x", role="user", status="approved")
+        u = User(username=username, display_name=display, password_hash="x", role="user", status="approved", department_id=department_id)
         s.add(u)
         s.commit()
         return u.id
@@ -30,7 +30,7 @@ def team(client, net_on):
     for key, display, dept in (("vadim", "Вадим Чудин", opo_id), ("irina", "Ирина Ковалёва", opo_id),
                                ("algerd", "Альгерд Лис", opo_id), ("dmitry", "Дмитрий Орлов", opo_id),
                                ("sergey", "Сергей Белый", smr_id)):
-        uid = _user(key, display)
+        uid = _user(key, display, dept)
         agent = agents.create(uid, f"opo-{key}", dept, None, "hermes", "", by="test")
         code = agents.issue_code(agent.id)
         _, token = agents.exchange(code, host=f"PC-{key}", harness="hermes", versions={})
@@ -585,7 +585,7 @@ def test_approval_rechecks_the_window_and_hermes(team):
     assert a2a.poll(team["sergey"]["ctx"], {"ready": True, "owner_idle": 3600})["member"] is None
 
 
-def test_owner_of_a_department_less_agent_sees_only_his_own(team):
+def test_owner_of_a_department_less_agent_cannot_see_it_or_other_unassigned_agents(team):
     from app.net import a2a
     from app.net.models import NetAgent
     with SessionLocal() as s:
@@ -595,7 +595,7 @@ def test_owner_of_a_department_less_agent_sees_only_his_own(team):
     a2a.ask_help(team["sergey"]["ctx"], "Чужая миссия без отдела", count=1)
     board = a2a.board({"id": team["vadim"]["user_id"], "role": "user", "username": "vadim"})
     names = {p["agent"] for g in board["groups"].values() for p in g}
-    assert names == {"opo-vadim"}
+    assert names == {"opo-irina", "opo-algerd", "opo-dmitry"}
     assert not any(m["title"] == "Чужая миссия без отдела" for m in board["missions"])
 
 

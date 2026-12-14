@@ -122,16 +122,18 @@ def test_heartbeat_reports_what_the_computer_applied(client, net_agent):
     assert "применены" in client.get("/agents").text
 
 
-def test_a_plain_user_sees_only_his_own_agent_and_gets_the_viewer_profile(client, net_on):
+def test_a_plain_user_sees_only_his_own_agent_and_gets_the_viewer_profile(client, net_on, signup_department_id):
     accounts.create_user("ivanov", "correct-horse", "user", "test")
     from fastapi.testclient import TestClient
     from app.main import app
     with SessionLocal() as s:
         admin = s.query(User).filter(User.role == "superuser").first().id
+        ivan = s.query(User.id).filter_by(username="ivanov").scalar()
+    accounts.set_department(ivan, signup_department_id)
     agents.create(admin, "opo-admin")
     with TestClient(app) as other:
         other.post("/login", data={"username": "ivanov", "password": "correct-horse"})
-        assert "Мой агент" in other.get("/agents").text
+        assert "Агент отдела" in other.get("/agents").text
         r = other.post("/agents/create", data={"name": "opo-ivanov", "profile": "opo-lead", "user_id": admin},
                        follow_redirects=False)
         assert r.status_code == 303

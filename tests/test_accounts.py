@@ -3,11 +3,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import accounts, config, db
-from app.db import SessionLocal, User
+from app.db import Department, SessionLocal, User
 
 
 @pytest.fixture(autouse=True)
-def fast_login_failures(monkeypatch):
+def fast_login_failures(monkeypatch, signup_department_id):
     monkeypatch.setattr("app.main.time.sleep", lambda seconds: None)
     accounts._attempts.clear()
 
@@ -20,8 +20,13 @@ def visitor():
         yield c
 
 
+def _signup_department_id():
+    with SessionLocal() as s:
+        return s.query(Department.id).filter_by(name="QA Registration").scalar()
+
+
 def sign_up(c, username="ivan", password="correct-horse", **extra):
-    data = {"username": username, "display_name": "Иван", "password": password, "password2": password, "consent": "1", **extra}
+    data = {"username": username, "display_name": "Иван", "password": password, "password2": password, "consent": "1", "department_id": _signup_department_id(), **extra}
     return c.post("/register", data=data)
 
 
@@ -103,7 +108,7 @@ def test_wrong_password_and_unknown_login_look_the_same(client, visitor):
     ({"password2": "different-one"}, "Пароли не совпадают"),
 ])
 def test_sign_up_validation(client, visitor, fields, message):
-    data = {"username": "ivan", "display_name": "", "password": "correct-horse", "password2": "correct-horse", "consent": "1", **fields}
+    data = {"username": "ivan", "display_name": "", "password": "correct-horse", "password2": "correct-horse", "consent": "1", "department_id": _signup_department_id(), **fields}
     r = visitor.post("/register", data=data)
     assert r.status_code == 400 and message in r.text
     assert user_row("ivan") is None

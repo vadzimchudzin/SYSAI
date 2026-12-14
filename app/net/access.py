@@ -42,8 +42,8 @@ TIER_RU = {"cheap": "дешёвая", "mid": "средняя", "strong": "сил
 # sysai/auto: the routing policy of Jev Router (ОПО-5.8) among the models of the agent's other tiers
 COST_TIERS = ("low", "medium", "high")
 COST_RU = {"low": "экономнее", "medium": "поровну цена и сила", "high": "сильнее, когда это окупается"}
-SCOPES = ("own", "department", "all")
-SCOPE_RU = {"own": "свои", "department": "отдела", "all": "все"}
+SCOPES = ("none", "own", "department", "all")
+SCOPE_RU = {"none": "нет", "own": "свои", "department": "отдела", "all": "все"}
 LEVELS = ("none", "read", "write")
 LEVEL_RU = {"none": "нет", "read": "чтение", "write": "чтение и запись"}
 INTERNET = ("off", "list", "all")
@@ -145,6 +145,9 @@ _VIEWER = copy.deepcopy(EMPTY)
 _VIEWER["mcp"] = {"sysai": ["whoami", "departments", "hub_search", "hub_get", "notify_me", "log_event"]}
 _VIEWER["data"].update(tags="read")
 _VIEWER["folders"] = {"read": [WHOLE_PC], "write": [], "deny": []}
+_SUPPLY = copy.deepcopy(EMPTY)
+_SUPPLY["data"]["projects"] = "none"
+_SUPPLY["edits"]["auto"] = "off"
 
 # The profiles of the department the shipped tools are made for: a tool added to hub/seed is theirs without anyone
 # writing its name into «Доступы».
@@ -184,6 +187,7 @@ _BUILTIN = (
     ("opo-lead", "Руководитель ОПО", "Все проекты отдела, проверка тегов и кода, больший бюджет.", _LEAD),
     ("to", "ТО", "Технический отдел: база чертежей и ответы на вопросы ОПО.", _TO),
     ("viewer", "Наблюдатель", "Только смотреть: без команд на ПК, интернета и записи.", _VIEWER),
+    ("supply", "Снабжение", "Накладные без проектов и инструментов ПЛК.", _SUPPLY),
 )
 BUILTIN = tuple((code, name, description, builtin_rules(code, rules)) for code, name, description, rules in _BUILTIN)
 
@@ -572,6 +576,7 @@ def set_agent_access(agent_id: int, profile_id=KEEP, overrides=None, by: str = "
         before = {"профиль": row.profile_id, "исключения": row.overrides or {}}
         if profile_id is not KEEP:
             row.profile_id = profile_id or None
+            row.workspace_default = False
         row.overrides = overrides or {}
         row.updated_at, row.updated_by = now(), by
         journal.log("access.agent", agent.name, journal.changes(before, {"профиль": row.profile_id, "исключения": row.overrides}),
@@ -838,12 +843,29 @@ def document(agent_id: int, server: str = "", session=None) -> dict:
         row = s.query(NetAgentAccess).filter(NetAgentAccess.agent_id == agent_id).first()
         profile = _profile_of(s, row)
         user = s.get(User, agent.user_id)
-        dept = s.get(Department, agent.department_id) if agent.department_id else None
+        from . import departments, hub
+        dept = departments.active(s, agent.department_id) if departments.permits(s, user, agent) else None
+        workspace = departments.workspace(dept)
+        if row and row.workspace_default:
+            code = departments.default_profile(workspace["mode"])
+            if profile is None or profile.code != code:
+                profile = s.query(NetAccessProfile).filter_by(code=code).first()
+        profile_info = ({"code": profile.code, "name": profile.name, "version": profile.version} if profile else
+                        {"code": "", "name": "без профиля", "version": 0})
         base = normalize(profile.rules) if profile else normalize(EMPTY)
         rules = cap_by_person(merge(base, row.overrides if row else {}), user.role if user else "user",
                               dept.name if dept else "")
-        from . import hub
-        ctx = SimpleNamespace(agent_id=agent.id, department_id=agent.department_id, name=agent.name,
+        if user and user.role != "superuser" and workspace["mode"] != "plc":
+            # OPO profiles are not transferable even if a stale profile survives a move or administrator edit.
+            if profile_info["code"] in SEED_TOOL_PROFILES:
+                rules = cap_by_person(normalize(_VIEWER), user.role, dept.name if dept else "")
+            rules["plc"]["hosts"] = []
+            for tool in set(seed_tools()) | {"cad"}:
+                rules["mcp"].pop(tool, None)
+            if workspace["mode"] == "supply":
+                rules["data"].update(projects="none", to_base="none", tags="none", questions=False)
+                rules["edits"]["auto"] = "off"
+        ctx = SimpleNamespace(agent_id=agent.id, department_id=dept.id if dept else None, name=agent.name,
                               role=user.role if user else "user")
         from . import soul
         tools = hub.delivered_tools(ctx, rules)
@@ -862,12 +884,13 @@ def document(agent_id: int, server: str = "", session=None) -> dict:
                                          "soul": soul.digest(character),
                                          "sync": [offer["version"], offer["build"], offer["auto_update"]],
                                          "desktop": [window["sha256"], window["electron"]["sha256"]],
-                                         "person": person, "server": agents_server()})).hexdigest()[:12]
+                                         "person": person, "server": agents_server(),
+                                         "department_id": ctx.department_id, "department": dept.name if dept else "",
+                                         "workspace": workspace, "profile": profile_info})).hexdigest()[:12]
         doc = {"agent": agent.name, "agent_id": agent.id, "user": user.username if user else "", "person": person,
                "role": user.role if user else "",
-               "department": dept.name if dept else "", "harness": agent.harness, "rev": rev, "server": server,
-               "profile": {"code": profile.code, "name": profile.name, "version": profile.version} if profile else
-               {"code": "", "name": "без профиля", "version": 0},
+               "department": dept.name if dept else "", "department_id": ctx.department_id, "workspace": workspace,
+               "harness": agent.harness, "rev": rev, "server": server, "profile": profile_info,
                "rules": rules,
                "harness_config": render_hermes(agent.name, rules, server, tools, cache) if agent.harness == "hermes" else None,
                "soul": character, "synchronizer": offer, "desktop": window, "issued_at": now().isoformat(timespec="seconds")}

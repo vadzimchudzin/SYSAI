@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 
 from .. import config, settings_store, storage
 from ..db import Department, Employee, SessionLocal, User
-from . import a2a, access, agents, desktop, memory, enabled, files, gateway, hub, hub_bundles, installer, journal, live, mcp, pictures, plc_library, soul, spend, trace
+from . import a2a, access, agents, departments, desktop, memory, enabled, files, gateway, hub, hub_bundles, installer, journal, live, mcp, pictures, plc_library, soul, spend, trace
 from .models import NetAgent, NetAgentToken, NetSkill
 
 router = APIRouter()
@@ -163,10 +163,12 @@ def _choices() -> dict:
 def agents_page(request: Request, msg: str = "", error: str = ""):
     me = _person(request)
     boss = me["role"] == "superuser"
+    own = agents.listing(me)
+    assigned = departments.assigned(me["id"])
     spend = gateway.summary(days=1)["by_agent"]
-    return _page(request, "net/agents.html", agents=agents.listing(me), boss=boss, msg=msg, error=error,
+    return _page(request, "net/agents.html", agents=own, assigned_department=assigned, department_agent=assigned, boss=boss, msg=msg, error=error,
                  spend=spend, profiles=access.profiles() if boss else [], harnesses=agents.HARNESSES,
-                 can_create=boss or len(agents.listing(me)) < MAX_OWN_AGENTS,
+                 can_create=boss or (assigned is not None and len(own) < MAX_OWN_AGENTS),
                  sync_version=installer.version(), desktop_version=desktop.version(),
                  sync_build=installer.build()[:12], server_commit=(os.getenv("RENDER_GIT_COMMIT") or "")[:7],
                  agents_server=access.agents_server(), agents_server_now=_server(request), **_choices())
@@ -234,20 +236,43 @@ def agents_create(request: Request, user_id: str = Form(""), name: str = Form(""
     if not boss and len(agents.listing(me)) >= MAX_OWN_AGENTS:
         return _back("/agents", error=f"Не больше {MAX_OWN_AGENTS} агентов на человека")
     owner = _int(user_id) if boss else me["id"]
+    if not boss and department_id and _int(department_id) is None:
+        return _back("/agents", error="Нет такого действующего отдела")
     try:
-        # a plain user's own agent starts as «Наблюдатель»: access is given in the settings, by a superuser
+        # Employee defaults come from the approved department workspace, not from the submitted profile.
         agent = agents.create(owner or me["id"], name, _int(department_id), _int(employee_id) if boss else None, harness,
-                              profile if boss else "viewer", by=me["username"])
+                              profile if boss else "", by=me["username"], self_service=not boss)
     except agents.AgentError as exc:
         return _back("/agents", error=str(exc))
     return _back(f"/agents/{agent.id}", msg="Агент создан. Получите код и подключите компьютер")
 
 
+@router.post("/agents/install", response_class=HTMLResponse)
+def department_agent_install(request: Request):
+    """Prepare the caller's own Department agent; this route accepts no identity or profile from the form."""
+    me = _person(request)
+    if not departments.assigned(me["id"]):
+        return _back("/agents", error="Администратор должен подтвердить ваш отдел")
+    own = agents.listing(me) if me["role"] != "superuser" else []
+    existing = next((row for row in own if row["status"] != "disabled"), None)
+    if existing:
+        return agent_connect(request, existing["id"])
+    if own:
+        return _back("/agents", error="Агент отключён: сначала включите его")
+    try:
+        row = agents.create(me["id"], by=me["username"], self_service=True)
+    except agents.AgentError as exc:
+        return _back("/agents", error=str(exc))
+    return agent_connect(request, row.id)
+
+
 def _own_agent(me: dict, agent_id: int) -> NetAgent:
     with SessionLocal() as s:
         agent = s.get(NetAgent, agent_id)
-    if agent is None or (me["role"] != "superuser" and agent.user_id != me["id"]):
-        raise HTTPException(404, "Нет такого агента")
+        actor = s.get(User, me["id"])
+        if (agent is None or not actor or actor.status != "approved"
+                or (actor.role != "superuser" and not departments.permits(s, actor, agent))):
+            raise HTTPException(404, "Нет такого агента")
     return agent
 
 
@@ -407,17 +432,26 @@ async def agent_action(request: Request, agent_id: int, action: str):
                 overrides = json.loads(text) if text else {}
             except ValueError:
                 return _back(f"/agents/{agent_id}#access", error="Личные исключения: это не JSON")
-            access.set_agent_access(agent_id, _int(form.get("profile_id")), overrides, by=me["username"])
-            told = live.poke([agent_id], "access")
+            with SessionLocal() as s:
+                owner = s.get(User, agent.user_id)
+                department_id = _int(form.get("department_id")) if "department_id" in form else agent.department_id
+                if owner and owner.role != "superuser":
+                    department = departments.membership(s, owner)
+                    if not department or department_id != department.id:
+                        raise agents.AgentError("Агент должен относиться к подтверждённому отделу владельца")
+            profile_id = _int(form.get("profile_id")) if "profile_id" in form else access.KEEP
+            access.set_agent_access(agent_id, profile_id, overrides, by=me["username"])
             with SessionLocal() as s:
                 row = s.get(NetAgent, agent_id)
                 before = {"сотрудник": row.employee_id, "отдел": row.department_id}
-                row.employee_id = _int(form.get("employee_id"))
-                row.department_id = _int(form.get("department_id"))
+                if "employee_id" in form:
+                    row.employee_id = _int(form.get("employee_id"))
+                row.department_id = department_id
                 changes = journal.changes(before, {"сотрудник": row.employee_id, "отдел": row.department_id})
                 if changes:
                     journal.log("agent.settings", row.name, changes, actor=me["username"], agent_id=row.id, session=s)
                 s.commit()
+            told = live.poke([agent_id], "access")
             return _back(f"/agents/{agent_id}#access", msg="Доступы сохранены: " + (
                 "компьютер на связи — получил сразу" if told else
                 "компьютер сейчас не на связи — применит при следующем пульсе"))
@@ -499,6 +533,7 @@ def a2a_pulse(request: Request, e: int | None = None, s: int | None = None, m: i
 @router.post("/agents/a2a/lend/{agent_id:int}")
 async def a2a_lend(request: Request, agent_id: int):
     me = _person(request)
+    _own_agent(me, agent_id)
     form = await request.form()
     try:
         a2a.set_lend(agent_id, bool(form.get("lend")), me)
@@ -510,10 +545,7 @@ async def a2a_lend(request: Request, agent_id: int):
 @router.post("/agents/a2a/recall/{agent_id:int}")
 def a2a_recall(request: Request, agent_id: int):
     me = _person(request)
-    with SessionLocal() as s:
-        agent = s.get(NetAgent, agent_id)
-    if agent is None or (me["role"] != "superuser" and agent.user_id != me["id"]):
-        return _back("/agents/a2a", error="Отозвать агента может его владелец или суперпользователь")
+    _own_agent(me, agent_id)
     got = a2a.recall_by_person(agent_id, me["username"])
     said = "Агент отозван владельцем" + (f"; задачи переданы: {len(got.get('handed') or [])}" if got.get("handed") else "")
     return _back("/agents/a2a", msg=said if got.get("was") else "Агент и так не в совместной работе")
@@ -679,9 +711,33 @@ HUB_EMPTY = {"skill": "Навыков пока нет: загрузите пап
              "program": "Программ пока нет: загрузите папку с TOOL.md (kind: program) — скрипт или утилиту для ПК."}
 
 
+def _hub_workspace(me: dict):
+    if me["role"] == "superuser":
+        return None, True
+    with SessionLocal() as db:
+        department = departments.membership(db, db.get(User, me["id"]))
+        return (department.id if department else None,
+                departments.workspace(department)["mode"] == "plc")
+
+
+def _hub_can_download(me: dict, name: str, department_id=None):
+    if me["role"] == "superuser":
+        return True
+    assigned, plc = _hub_workspace(me)
+    return ((department_id is None or department_id == assigned)
+            and (name not in hub_bundles.BUNDLES or plc))
+
+
 def _hub_page(request: Request, me: dict, panel: str = "", selected: str = "", **ctx):
+    assigned, plc = _hub_workspace(me)
     items = hub.listing()
     queue = hub.review_queue()
+    if me["role"] != "superuser":
+        def visible(row):
+            return (row["department_id"] in (None, assigned)
+                    and (plc or row["name"] not in hub_bundles.BUNDLES))
+        items = [row for row in items if visible(row)]
+        queue = [row for row in queue if visible(row)]
     groups = [{"key": kind, "name": hub.KIND_GROUP[kind], "empty": HUB_EMPTY[kind],
                "items": ([hub.builtin()] if kind == "mcp" else []) + [i for i in items if i["kind"] == kind]}
               for kind in hub.KINDS]
@@ -694,7 +750,7 @@ def _hub_page(request: Request, me: dict, panel: str = "", selected: str = "", *
     ctx.setdefault("changes", [])
     return _page(request, "net/hub.html", groups=groups, queue=queue, summary=summary, chips=HUB_CHIPS, panel=panel,
                  panel_open=panel in ("item", "upload"), selected=selected, platform_ru=hub.PLATFORM_RU,
-                 boss=me["role"] == "superuser", me=me, bundles=hub_bundles.listing(), **ctx, **_choices())
+                 boss=me["role"] == "superuser", me=me, bundles=hub_bundles.listing() if plc else [], **ctx, **_choices())
 
 
 @router.get("/hub", response_class=HTMLResponse)
@@ -775,7 +831,8 @@ def hub_new(request: Request, skill_md: str = Form(...), changelog: str = Form("
 
 @router.get("/hub/bundled/{name}.zip")
 def hub_bundled_download(request: Request, name: str):
-    _person(request)
+    if not _hub_workspace(_person(request))[1]:
+        raise HTTPException(404, "Нет такого пакета")
     try:
         item = hub_bundles.package(name)
     except (OSError, hub.HubError) as exc:
@@ -798,6 +855,8 @@ def _bundle_install(name: str, me: dict) -> str:
 def hub_bundled_install_all(request: Request):
     """Every package that brings something new, in one step."""
     me = _person(request)
+    if not _hub_workspace(me)[1]:
+        raise HTTPException(404, "Нет таких пакетов")
     lines, errors = [], []
     for item in hub_bundles.listing():
         if item["state"] in ("update", "new", "pending"):
@@ -813,6 +872,8 @@ def hub_bundled_install_all(request: Request):
 @router.post("/hub/bundled/{name}/install")
 def hub_bundled_install(request: Request, name: str):
     me = _person(request)
+    if not _hub_workspace(me)[1]:
+        raise HTTPException(404, "Нет такого пакета")
     try:
         return _back(f"/hub/{name}", msg=_bundle_install(name, me))
     except (OSError, hub.HubError) as exc:
@@ -821,7 +882,12 @@ def hub_bundled_install(request: Request, name: str):
 
 @router.get("/hub/{name}/{version}.zip")
 def hub_download(request: Request, name: str, version: str):
-    _person(request)
+    me = _person(request)
+    with SessionLocal() as db:
+        skill = db.query(NetSkill).filter_by(name=name).first()
+        department_id = skill.department_id if skill else None
+    if not _hub_can_download(me, name, department_id):
+        raise HTTPException(404, "Нет такого пакета")
     try:
         blob, sha = hub.blob_of(name, version)
     except hub.HubError as exc:
@@ -834,7 +900,7 @@ def hub_download(request: Request, name: str, version: str):
 def hub_skill(request: Request, name: str, v: str = "", a: str = "", b: str = "", msg: str = "", error: str = "", edit: str = ""):
     me = _person(request)
     card = hub.card(name)
-    if card is None:
+    if card is None or not _hub_can_download(me, name, card.get("department_id")):
         raise HTTPException(404, "В хабе этого нет")
     chosen = next((x for x in card["versions"] if x["version"] == v), None) or \
         next((x for x in card["versions"] if x["current"]), None) or (card["versions"][0] if card["versions"] else None)
@@ -1122,7 +1188,9 @@ def files_raw(request: Request, path: str, v: int = 0, inline: str = ""):
 @router.get("/agents/download/install.ps1")
 def download_agent_installer(request: Request):
     """A Windows PowerShell installer tied to this server; the user enters a one-use code on the PC."""
-    _person(request)
+    me = _person(request)
+    if me["role"] != "superuser" and not departments.assigned(me["id"]):
+        raise HTTPException(404, "Нет доступного агента")
     data = installer.script(_server(request)).encode("utf-8-sig")
     return Response(data, media_type="application/octet-stream",
                     headers={"Content-Disposition": 'attachment; filename="SYSAI-install.ps1"',
@@ -1138,7 +1206,11 @@ def _exe_response(data: bytes, name: str) -> Response:
 @router.get("/agents/download/SYSAI-Setup.exe")
 def download_agent_setup(request: Request, code: str = ""):
     """The one-click installer: a real .exe with this server (and the code, when given) inside."""
-    _person(request)
+    me = _person(request)
+    if me["role"] != "superuser" and not departments.assigned(me["id"]):
+        raise HTTPException(404, "Нет доступного агента")
+    if code and not agents.permits_setup_code(code, me["id"]):
+        raise HTTPException(404, "Нет доступного кода подключения")
     return _exe_response(installer.exe(_server(request), code), installer.exe_name())
 
 
@@ -1147,6 +1219,8 @@ def agent_setup(request: Request, agent_id: int, code: str = ""):
     """The same installer for one agent: the file is named after it and carries its one-time code."""
     me = _person(request)
     agent = _own_agent(me, agent_id)
+    if code and not agents.permits_setup_code(code, me["id"], agent.id):
+        raise HTTPException(404, "Нет доступного кода подключения")
     return _exe_response(installer.exe(_server(request), code), installer.exe_name(agent.name))
 
 

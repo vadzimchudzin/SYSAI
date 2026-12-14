@@ -1,0 +1,325 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Пакет SYSAI для предпросмотра в 1С (v1)",
+  "description": "Проверяет структуру, не авторизацию, не арифметику, не совместимость с 1С и не защиту от дублей. Ограничения предпросмотра указаны в README.",
+  "type": "object",
+  "required": [
+    "format",
+    "version",
+    "source_document_id",
+    "revision",
+    "exchange_id",
+    "document_intent",
+    "target_validation",
+    "target_duplicate_policy",
+    "draft"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "const": "sysai.invoice.exchange"
+    },
+    "version": {
+      "const": 1
+    },
+    "source_document_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "minLength": 32,
+      "maxLength": 32
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "exchange_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "minLength": 64,
+      "maxLength": 64
+    },
+    "document_intent": {
+      "const": "unposted"
+    },
+    "target_validation": {
+      "type": "object",
+      "required": [
+        "compatible_with_1c",
+        "requires_configuration_mapping",
+        "requires_material_type_verification"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "compatible_with_1c": {
+          "const": false
+        },
+        "requires_configuration_mapping": {
+          "const": true
+        },
+        "requires_material_type_verification": {
+          "const": true
+        }
+      }
+    },
+    "target_duplicate_policy": {
+      "type": "object",
+      "required": [
+        "document_identity",
+        "retry_identity",
+        "same_revision",
+        "newer_revision",
+        "older_revision"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "document_identity": {
+          "const": "source_document_id"
+        },
+        "retry_identity": {
+          "const": "exchange_id"
+        },
+        "same_revision": {
+          "const": "no_duplicate_create"
+        },
+        "newer_revision": {
+          "const": "manual_review_no_create"
+        },
+        "older_revision": {
+          "const": "reject"
+        }
+      }
+    },
+    "draft": {
+      "$ref": "#/$defs/draft"
+    }
+  },
+  "$defs": {
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "decimal": {
+      "type": "string",
+      "pattern": "^-?(?:0|[1-9][0-9]{0,23})(?:\\.[0-9]{1,12})?$(?![\\s\\S])"
+    },
+    "draft": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "number",
+        "date",
+        "supplier",
+        "supplier_tax_id",
+        "currency",
+        "subtotal",
+        "vat",
+        "total",
+        "items",
+        "issues"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "number": {
+          "$ref": "#/$defs/text"
+        },
+        "date": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "minLength": 10,
+          "maxLength": 10
+        },
+        "supplier": {
+          "$ref": "#/$defs/text"
+        },
+        "supplier_tax_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$",
+          "minLength": 3,
+          "maxLength": 3
+        },
+        "subtotal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/decimal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "vat": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/decimal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "total": {
+          "$ref": "#/$defs/decimal"
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1000,
+          "items": {
+            "$ref": "#/$defs/line"
+          }
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/issue"
+          }
+        }
+      }
+    },
+    "line": {
+      "type": "object",
+      "required": [
+        "name",
+        "country",
+        "code",
+        "unit",
+        "quantity",
+        "unit_price",
+        "subtotal",
+        "vat_rate",
+        "vat",
+        "total",
+        "material_id",
+        "material_status"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/text"
+        },
+        "country": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "quantity": {
+          "$ref": "#/$defs/decimal"
+        },
+        "unit_price": {
+          "$ref": "#/$defs/decimal"
+        },
+        "subtotal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/decimal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "vat_rate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/decimal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "vat": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/decimal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "total": {
+          "$ref": "#/$defs/decimal"
+        },
+        "material_id": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "maxLength": 300,
+              "pattern": "^\\S(?:[\\s\\S]*\\S)?$(?![\\s\\S])",
+              "not": {
+                "pattern": "\\[[Нн][Ее][Рр][Аа][Зз][Бб][Оо][Рр][Чч][Ии][Вв][Оо]\\]|\\[[Uu][Nn][Rr][Ee][Aa][Dd][Aa][Bb][Ll][Ee]\\]"
+              }
+            }
+          ]
+        },
+        "material_status": {
+          "const": "confirmed"
+        }
+      }
+    },
+    "issue": {
+      "type": "object",
+      "required": [
+        "path",
+        "code",
+        "severity"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/text"
+        },
+        "code": {
+          "$ref": "#/$defs/text"
+        },
+        "severity": {
+          "const": "warning"
+        }
+      }
+    }
+  }
+}

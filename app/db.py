@@ -125,6 +125,7 @@ class User(Base):
     last_login_at = Column(DateTime(timezone=True), nullable=True)
     consent_at = Column(DateTime(timezone=True), nullable=True)   # consent to personal data processing (Law 99-Z)
     consent_version = Column(String(20), default="")
+    department_id = Column(Integer, ForeignKey("departments.id", ondelete="SET NULL"), nullable=True)
 
 
 class TelegramChat(Base):
@@ -193,6 +194,7 @@ class Department(Base):
     description = Column(Text, default="")
     regulations = Column(Text, default="")  # how the department works: rules, procedures, who signs what
     active = Column(Boolean, default=True)
+    agent_workspace = Column(String(12), nullable=True)  # null: known legacy names, otherwise general
     # The silence rule of the department's people (see Employee): their own card wins
     silence_contact_id = Column(Integer, nullable=True)
     silence_hours = Column(Integer, nullable=True)
@@ -1239,6 +1241,7 @@ def init_db():
         _add_column_if_missing("net_spend", column, f"{column} {ddl}")
     # which defaults of the code a built-in access profile was already given (access.ensure_builtin)
     _add_column_if_missing("net_access_profiles", "given", "given JSON")
+    _add_column_if_missing("net_agent_access", "workspace_default", "workspace_default BOOLEAN NOT NULL DEFAULT FALSE")
     _add_column_if_missing("net_agents", "debug_until", "debug_until TIMESTAMP")
     _add_column_if_missing("net_agents", "debug_by", "debug_by VARCHAR(64) DEFAULT ''")
     _add_column_if_missing("net_agents", "update_rev", "update_rev INTEGER DEFAULT 0")
@@ -1266,6 +1269,9 @@ def init_db():
     _add_column_if_missing("employees", "competencies", "competencies TEXT DEFAULT ''")
     _add_column_if_missing("employees", "responsibilities", "responsibilities TEXT DEFAULT ''")
     _add_column_if_missing("employees", "context", "context TEXT DEFAULT ''")
+    _add_column_if_missing("departments", "agent_workspace", "agent_workspace VARCHAR(12)")
+    _add_column_if_missing("users", "department_id",
+                           "department_id INTEGER REFERENCES departments(id) ON DELETE SET NULL")
     _add_column_if_missing("users", "consent_at", "consent_at TIMESTAMP")
     _add_column_if_missing("employees", "communication_style", "communication_style TEXT DEFAULT ''")
     _add_column_if_missing("employees", "org_order", "org_order INTEGER NOT NULL DEFAULT 0")

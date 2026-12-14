@@ -10,17 +10,22 @@
   <h1>Приём заявок закрыт</h1>
   <p>Свободной регистрации нет. Обратитесь к администратору.</p>
   {% else %}
-  <h1>Заявка на доступ</h1><p>Аккаунт появится после подтверждения администратором.</p>
+  <h1>Заявка на доступ</h1><p>Укажите свой отдел. Доступ к агенту отдела появится только после подтверждения заявки администратором.</p>
   <form method="post" action="/register" class="auth-form">
     <label class="f">Логин <input name="username" autocomplete="username" required autofocus value="{{ username }}" placeholder="ivan.petrov"></label>
     <label class="f">Имя <input name="display_name" autocomplete="name" value="{{ display_name }}" placeholder="Иван Петров"></label>
+    <label class="f">Отдел <select name="department_id" required>
+      <option value="">Выберите отдел</option>
+      {% for d in departments %}<option value="{{ d.id }}"{% if d.id|string == department_id|string %} selected{% endif %}>{{ d.name }}</option>{% endfor %}
+    </select></label>
+    {% if not departments %}<p class="warn small">Нет доступных отделов. Обратитесь к администратору.</p>{% endif %}
     <label class="f">Пароль <input type="password" name="password" autocomplete="new-password" required minlength="8"></label>
     <label class="f">Повторите пароль <input type="password" name="password2" autocomplete="new-password" required minlength="8"></label>
     {% set L = legal_info() %}
     <label class="consent"><input type="checkbox" name="consent" value="1" required>
-      <span>Даю согласие {{ L.legal_name }} на обработку моих персональных данных (логин, имя, пароль в виде хэша) для рассмотрения заявки и доступа к SYSAI до удаления учётной записи или отзыва согласия, в том числе на их хранение на серверах в США (хостинг Render), где не обеспечивается надлежащий уровень защиты персональных данных. Без согласия заявку рассмотреть нельзя. Отозвать согласие можно письмом на {{ L.legal_email }}. Подробнее в <a href="/privacy" target="_blank">Политике обработки персональных данных</a>.</span></label>
+      <span>Даю согласие {{ L.legal_name }} на обработку моих персональных данных (логин, имя, отдел, пароль в виде хэша) для рассмотрения заявки, доступа к SYSAI и агенту отдела до удаления учётной записи или отзыва согласия, в том числе на их хранение на серверах в США (хостинг Render), где не обеспечивается надлежащий уровень защиты персональных данных. Без согласия заявку рассмотреть нельзя. Отозвать согласие можно письмом на {{ L.legal_email }}. Подробнее в <a href="/privacy" target="_blank">Политике обработки персональных данных</a>.</span></label>
     {% if error %}<div class="warn small">{{ error }}</div>{% endif %}
-    <button class="btn primary wide">Отправить заявку</button>
+    <button class="btn primary wide"{% if not departments %} disabled{% endif %}>Отправить заявку</button>
   </form>
   {% endif %}
   <p class="small muted" style="margin-top:18px"><a href="/login" class="muted">← Ко входу</a></p>

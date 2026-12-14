@@ -22,8 +22,8 @@ const STALE_RULES = 'доступы SYSAI на этом компьютере с�
 const list = (v) => (Array.isArray(v) ? v : []);
 const words = (text) => String(text ?? '').split(/[\s\x1c-\x1f\x85]+/).filter(Boolean).join(' ');
 
-// The rules from access.json, or why there are none: {rules} | {error}.
-function load(home) {
+// The synchronizer-verified document from access.json, or why it is unavailable: {doc} | {error}.
+function loadDocument(home) {
   let raw;
   try {
     raw = fs.readFileSync(path.join(home, 'access.json'));
@@ -42,7 +42,13 @@ function load(home) {
     state = JSON.parse(fs.readFileSync(path.join(home, 'state.json'), 'utf8').replace(/^\uFEFF/, '')) || {};
   } catch { /* none yet */ }
   if (state.access_sha !== crypto.createHash('sha256').update(raw).digest('hex')) return { error: STALE_RULES };
-  const rules = signed.doc.rules;
+  return { doc: signed.doc };
+}
+
+function load(home) {
+  const { doc, error } = loadDocument(home);
+  if (!doc) return { error };
+  const rules = doc.rules;
   return rules && typeof rules === 'object' && !Array.isArray(rules) ? { rules } : { error: NO_RULES };
 }
 
@@ -205,5 +211,5 @@ function check(rules, action, target, { home = '', profileDir = '' } = {}) {
   return '';
 }
 
-module.exports = { WHOLE_PC, NO_RULES, STALE_RULES, SETTINGS_NOTE, load, fnmatch, commandDenied, norm, pathAllowed,
+module.exports = { loadDocument, WHOLE_PC, NO_RULES, STALE_RULES, SETTINGS_NOTE, load, fnmatch, commandDenied, norm, pathAllowed,
   guardedPath, touchesGuard, fullPath, check };

@@ -3,13 +3,17 @@
 {% block body %}
 <div class="page-h"><div><h1>{{ a.name }}</h1>
   <p><span class="pill {{ a.status_ru[1] }}">{{ a.status_ru[0] }}</span> {{ a.harness }} · {{ a.user_name }} ({{ a.user }}){% if a.department %} · {{ a.department }}{% endif %}</p></div>
-  <div class="actions"><a class="btn" href="/agents">← Агенты</a></div></div>
+  <div class="actions"><a class="btn" href="/agents">← {{ 'Агенты' if boss else 'Агент отдела' }}</a></div></div>
 {% if msg %}<div class="card note" role="status">{{ msg }}</div>{% endif %}
 {% if error %}<div class="card note warn" role="alert">{{ error }}</div>{% endif %}
 
 {% if code %}
 <section class="card" id="connect-code"><h2>Подключение компьютера</h2>
   <p>Код действует {{ ttl }} минут и только один раз. Установщик меняет его на токен агента; в SYSAI хранится только хэш токена, на ПК — защищённое хранилище Windows.</p>
+  {% if not boss %}
+  <p>Скачайте установщик и запустите его на компьютере с Windows. Код подключения уже вложен в файл.</p>
+  <p><a class="btn primary" href="/agents/{{ a.id }}/setup.exe?code={{ code }}">Скачать установщик (.exe)</a></p>
+  {% else %}
   <p><span class="net-code">{{ code }}</span></p>
   <p>На ПК сотрудника откройте PowerShell (обычный, не от администратора) и вставьте одну строку. Установится клиент «Агент SYSAI» с ярлыком:</p>
   <pre class="net-pre">$env:SYSAI_CODE='{{ code }}'; irm {{ server }}/agents/api/install.ps1 | iex</pre>
@@ -21,6 +25,7 @@
     <dt>Синхронизатор уже стоит</dt><dd><code>sysai-agent connect --server {{ server }} --code {{ code }}</code>, затем <code>sysai-agent sync</code></dd></dl>
   <details><summary class="small muted">Обменять код вручную, без установщика</summary>
   <pre class="net-pre">curl -X POST {{ server }}/agents/api/connect -H "Content-Type: application/json" -d "{\"code\":\"{{ code }}\",\"host\":\"%COMPUTERNAME%\",\"harness\":\"{{ agent.harness }}\"}"</pre></details>
+  {% endif %}
 </section>
 {% endif %}
 
@@ -60,7 +65,7 @@
   </dl>
   <div class="actions" style="margin-top:14px">
     {% if agent.status != 'disabled' %}
-    <form method="post" action="/agents/{{ a.id }}/connect"><button class="btn primary">{{ 'Подключить другой компьютер' if agent.status == 'active' else 'Получить код подключения' }}</button></form>
+    <form method="post" action="/agents/{{ a.id }}/connect"><button class="btn primary">{{ 'Подключить другой компьютер' if agent.status == 'active' else ('Получить код подключения' if boss else 'Установить') }}</button></form>
     <form method="post" action="/agents/{{ a.id }}/update"><button class="btn" title="Поставить последнюю версию синхронизатора и окна при следующем пульсе">Обновить сейчас</button></form>
     <form method="post" action="/agents/{{ a.id }}/disable" onsubmit="return confirm('Отключить {{ a.name }}? Токен будет отозван сразу.')"><button class="btn danger">Отключить</button></form>
     {% else %}

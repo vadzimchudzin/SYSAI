@@ -1,0 +1,244 @@
+"""Local, synthetic end-to-end checks of department agent authorization."""
+import re
+
+from fastapi.testclient import TestClient
+
+from app import accounts
+from app.db import Department, SessionLocal, User
+from app.net import access, agents, hub, installer
+from app.net.models import NetAgent, NetAgentToken
+
+
+def _seed():
+    with SessionLocal() as db:
+        opo, supply = Department(name="ОПО"), Department(name="Снабжение")
+        db.add_all([opo, supply])
+        admin_id = db.query(User.id).filter_by(role="superuser").scalar()
+        db.commit()
+        return admin_id, opo.id, supply.id
+
+
+def _employee(username, department=None):
+    accounts.create_user(username, "synthetic-password", "user", "test")
+    with SessionLocal() as db:
+        user_id = db.query(User.id).filter_by(username=username).scalar()
+    if department:
+        accounts.set_department(user_id, department)
+    return user_id
+
+
+def _sign_in(browser, username):
+    res = browser.post("/login", data={"username": username, "password": "synthetic-password"},
+                       follow_redirects=False)
+    assert res.headers["location"] == "/app"
+
+
+def test_install_only_provisions_owned_department_and_does_not_reuse_foreign_code(client, net_on, monkeypatch):
+    from app.main import app
+    admin_id, opo_id, supply_id = _seed()
+    own_id = _employee("qa-supply", supply_id)
+    opo_user = _employee("qa-opo", opo_id)
+    same_department_user = _employee("qa-colleague", supply_id)
+    opo_agent = agents.create(opo_user, "opo-agent", opo_id)
+    peer_agent = agents.create(same_department_user, "supply-colleague", supply_id)
+    foreign_code = agents.issue_code(opo_agent.id)
+    monkeypatch.setattr(installer, "exe", lambda _server, code: code.encode())
+    with TestClient(app) as browser:
+        _sign_in(browser, "qa-supply")
+        page = browser.get("/agents")
+        assert page.status_code == 200
+        assert 'action="/agents/install"' in page.text and "Снабжение" in page.text
+        assert "opo-agent" not in page.text and "supply-colleague" not in page.text
+        for target in (opo_agent.id, peer_agent.id):
+            assert browser.get(f"/agents/{target}").status_code == 404
+            assert browser.get(f"/agents/{target}/setup.exe").status_code == 404
+            assert browser.post(f"/agents/{target}/connect").status_code == 404
+        rejected = browser.post("/agents/create", data={"department_id": opo_id}, follow_redirects=False)
+        assert "error=" in rejected.headers["location"]
+        result = browser.post("/agents/install", data={"department_id": opo_id, "user_id": admin_id,
+                                                       "agent_id": opo_agent.id, "profile": "opo-lead"})
+        assert result.status_code == 200 and result.headers["Cache-Control"] == "no-store"
+        match = re.search(r'/agents/(\d+)/setup.exe\?code=([A-Z2-9-]+)', result.text)
+        assert match
+        agent_id, code = int(match[1]), match[2]
+        with SessionLocal() as db:
+            mine = db.get(NetAgent, agent_id)
+            assert (mine.user_id, mine.department_id) == (own_id, supply_id)
+        assert browser.get(match[0]).content == code.encode()
+        assert browser.get(f"/agents/{agent_id}/setup.exe?code={foreign_code}").status_code == 404
+        assert browser.get(f"/agents/download/SYSAI-Setup.exe?code={foreign_code}").status_code == 404
+        assert browser.post(f"/admin/users/{own_id}/department", data={"department_id": opo_id}).status_code == 403
+        bootstrap = browser.post("/agents/api/connect", json={"code": code, "department_id": opo_id,
+                                                               "workspace": {"mode": "plc"}})
+        assert bootstrap.status_code == 200
+        config = browser.get("/agents/api/config", headers={"Authorization": f"Bearer {bootstrap.json()['token']}"})
+        assert config.status_code == 200
+        doc = config.json()["doc"]
+        assert doc["department_id"] == supply_id
+        assert doc["workspace"] == {"mode": "supply", "capabilities": ["invoices"]}
+        assert doc["profile"]["code"] == "supply"
+        assert doc["rules"]["data"]["projects"] == "none"
+        assert browser.post("/agents/install").status_code == 200
+        with SessionLocal() as db:
+            assert db.query(NetAgent).filter_by(user_id=own_id).count() == 1
+
+
+def test_transfer_revokes_token_and_existing_bootstrap_code(client, net_on):
+    from app.main import app
+    _, opo_id, supply_id = _seed()
+    uid = _employee("qa-transfer", opo_id)
+    old_agent = agents.create(uid, "move-employee", opo_id)
+    _, token = agents.exchange(agents.issue_code(old_agent.id))
+    old_headers = {"Authorization": f"Bearer {token}"}
+    spare = agents.issue_code(old_agent.id)
+    before = client.get("/agents/api/config", headers=old_headers).json()["doc"]
+    assert before["workspace"] == {"mode": "plc", "capabilities": ["projects", "plc"]}
+    assert before["profile"]["code"] == "opo-engineer"
+    with TestClient(app) as user:
+        _sign_in(user, "qa-transfer")
+        assert user.get(f"/agents/{old_agent.id}").status_code == 200
+        changed = client.post(f"/admin/users/{uid}/department", data={"department_id": supply_id}, follow_redirects=False)
+        assert changed.status_code == 303 and "msg=" in changed.headers["location"]
+        assert user.get(f"/agents/{old_agent.id}").status_code == 404
+        assert "move-employee" not in user.get("/agents").text
+        assert user.post(f"/agents/{old_agent.id}/connect").status_code == 404
+        assert user.post("/agents/api/connect", json={"code": spare}).status_code == 400
+        for url in ("/agents/api/config", "/agents/api/hub/manifest", "/v1/models"):
+            assert user.get(url, headers=old_headers).status_code == 401
+        assert user.post("/mcp", headers=old_headers, json={}).status_code == 401
+        assert user.post("/agents/install").status_code == 200
+    assert client.get(f"/agents/{old_agent.id}").status_code == 200  # administrator can still manage it
+    with SessionLocal() as db:
+        assert db.query(NetAgentToken).filter_by(agent_id=old_agent.id, revoked_at=None).count() == 0
+
+
+def test_rename_changes_signed_workspace_revision_and_archive_denies_runtime(client, net_on):
+    _, _, supply_id = _seed()
+    uid = _employee("qa-renamed", supply_id)
+    agent = agents.create(uid, "opo-lookalike", supply_id)
+    _, token = agents.exchange(agents.issue_code(agent.id))
+    headers = {"Authorization": f"Bearer {token}"}
+    first = client.get("/agents/api/config", headers=headers).json()["doc"]
+    with SessionLocal() as db:
+        db.get(Department, supply_id).name = "QA general"
+        db.commit()
+    second = client.get("/agents/api/config", headers=headers).json()["doc"]
+    assert first["rev"] != second["rev"]
+    assert second["department_id"] == supply_id
+    assert second["workspace"] == {"mode": "general", "capabilities": []}
+    with SessionLocal() as db:
+        db.get(Department, supply_id).active = False
+        db.commit()
+    assert client.get("/agents/api/config", headers=headers).status_code == 401
+
+
+def test_hub_runtime_catalog_and_direct_archive_enforce_membership(client, net_on):
+    admin_id, opo_id, supply_id = _seed()
+    uid = _employee("qa-supply-hub", supply_id)
+    agent = agents.create(uid, "supply-hub")
+    _, token = agents.exchange(agents.issue_code(agent.id))
+    headers = {"Authorization": f"Bearer {token}"}
+    admin = {"id": admin_id, "username": "sysai", "role": "superuser"}
+    for name, dept in (("qa-opo-skill", opo_id), ("qa-supply-skill", supply_id), ("plc-project", None)):
+        skill = f"---\nname: {name}\ndescription: Synthetic test skill\nversion: 1.0.0\n---\n# QA skill\n"
+        hub.submit({hub.SKILL_DOC: skill}, user=admin, department_id=dept, review=True)
+        hub.publish(name, "1.0.0", admin)
+    manifest = client.get("/agents/api/hub/manifest", headers=headers).json()
+    assert {item["name"] for item in manifest["skills"]} == {"qa-supply-skill"}
+    for denied in ("qa-opo-skill", "plc-project"):
+        assert client.get(f"/agents/api/hub/skills/{denied}/1.0.0.zip", headers=headers).status_code == 404
+    assert client.get("/agents/api/hub/skills/qa-supply-skill/1.0.0.zip", headers=headers).status_code == 200
+    assert access.rules_for(agent.id)["plc"]["hosts"] == []
+
+    from app.main import app
+    with TestClient(app) as browser:
+        _sign_in(browser, "qa-supply-hub")
+        page = browser.get("/hub")
+        assert page.status_code == 200
+        assert "qa-supply-skill" in page.text and "qa-opo-skill" not in page.text
+        assert browser.get("/hub/qa-opo-skill").status_code == 404
+        assert browser.get("/hub/qa-opo-skill/1.0.0.zip").status_code == 404
+        assert browser.get("/hub/bundled/plc-kit.zip").status_code == 404
+        assert browser.post("/hub/bundled/plc-kit/install").status_code == 404
+
+
+def test_admin_workspace_edit_updates_an_implicit_profile_without_reenrollment(client, net_on):
+    _, opo_id, _ = _seed()
+    owner = _employee("qa-workspace", opo_id)
+    agent = agents.create(owner, "qa-workspace-agent")  # administrator-provisioned, no explicit profile
+    _, token = agents.exchange(agents.issue_code(agent.id))
+    auth = {"Authorization": f"Bearer {token}"}
+    initial = client.get("/agents/api/config", headers=auth).json()["doc"]
+    assert initial["profile"]["code"] == "opo-engineer"
+    for selector, mode, profile in (("supply", "supply", "supply"), ("auto", "plc", "opo-engineer")):
+        saved = client.post("/departments", data={"id": opo_id, "name": "ОПО", "active": "1", "agent_workspace": selector},
+                            follow_redirects=False)
+        assert saved.status_code == 303
+        current = client.get("/agents/api/config", headers=auth).json()["doc"]
+        assert current["rev"] != initial["rev"]
+        assert current["workspace"]["mode"] == mode and current["profile"]["code"] == profile
+        initial = current
+
+
+def test_new_department_columns_upgrade_an_existing_database_without_backfilling(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine, inspect, text
+    from sqlalchemy.orm import Session
+    from app import db
+    from app.net.models import NetAgentAccess
+
+    legacy = create_engine(f"sqlite:///{tmp_path / 'legacy.db'}")
+    try:
+        with legacy.begin() as conn:
+            conn.execute(text("""CREATE TABLE users (
+                id INTEGER PRIMARY KEY, username VARCHAR(64) NOT NULL UNIQUE,
+                display_name VARCHAR(120), password_hash VARCHAR(255) NOT NULL,
+                role VARCHAR(20), status VARCHAR(20), created_at TIMESTAMP, decided_at TIMESTAMP,
+                decided_by VARCHAR(64), last_login_at TIMESTAMP, consent_at TIMESTAMP, consent_version VARCHAR(20)
+            )"""))
+        db.Base.metadata.create_all(legacy)
+        columns = {"users": "department_id", "departments": "agent_workspace", "net_agent_access": "workspace_default"}
+        with legacy.begin() as conn:
+            for table, column in columns.items():
+                if table != "users":
+                    conn.execute(text(f"ALTER TABLE {table} DROP COLUMN {column}"))
+            conn.execute(text("INSERT INTO departments (id, name, active) VALUES (51, 'ОПО', TRUE)"))
+            conn.execute(text("INSERT INTO users (id, username, password_hash, role, status) VALUES "
+                              "(61, 'qa-legacy-admin', 'unchanged', 'superuser', 'approved'), "
+                              "(62, 'qa-legacy-user', 'unchanged', 'user', 'approved')"))
+            conn.execute(text("INSERT INTO net_agents (id, name, user_id, department_id) VALUES (71, 'legacy-agent', 62, 51)"))
+            conn.execute(text("INSERT INTO net_agent_access (id, agent_id) VALUES (81, 71)"))
+        for table, column in columns.items():
+            assert column not in {c['name'] for c in inspect(legacy).get_columns(table)}
+        monkeypatch.setattr(db, "engine", legacy)
+        db.init_db()
+        db.init_db()
+        with Session(legacy) as session:
+            admin, employee = session.get(User, 61), session.get(User, 62)
+            department = session.get(Department, 51)
+            assert admin.role == "superuser" and admin.status == "approved"
+            assert employee.password_hash == "unchanged" and employee.department_id is None
+            assert department.name == "ОПО" and department.agent_workspace is None
+            assert session.get(NetAgentAccess, 81).workspace_default is False
+            assert session.get(NetAgent, 71).department_id == department.id
+            assert not agents.departments.permits(session, employee, session.get(NetAgent, 71))
+    finally:
+        legacy.dispose()
+
+
+def test_transfer_can_install_when_both_department_names_have_the_same_slug_prefix(client, net_on):
+    from app.main import app
+    with SessionLocal() as db:
+        old = Department(name="QA Department Alpha", agent_workspace="plc")
+        new = Department(name="QA Department Beta", agent_workspace="supply")
+        db.add_all([old, new])
+        db.commit()
+        old_id, new_id = old.id, new.id
+    uid = _employee("qa-collision", old_id)
+    first = agents.create(uid, self_service=True)
+    with TestClient(app) as browser:
+        _sign_in(browser, "qa-collision")
+        client.post(f"/admin/users/{uid}/department", data={"department_id": new_id})
+        assert browser.post("/agents/install", follow_redirects=False).status_code == 200
+    with SessionLocal() as db:
+        second = db.query(NetAgent).filter_by(user_id=uid, department_id=new_id).one()
+        assert second.name != first.name
