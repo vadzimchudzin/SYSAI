@@ -15,12 +15,22 @@ for that photo and INVOICE_SETTINGS_DATABASE_URL (read-only). Set
 INVOICE_OCR_MODE=local instead to use Tesseract (text only, no network).
 An initial model proposal can become a saved, unconfirmed draft. Human review
 and confirmation are required before download. PDFs and HEIC are unsupported.
+
+The /api/invoices/batches collection accepts ordered multipart `pages` (up to
+20 JPEG/PNG files, 64 MiB total). Upload has no model side effects. Optionally
+supply Idempotency-Key for a retry of the same ordered photos. POST an explicit
+/recognize request, then poll GET for the durable state. If grouping requires
+review, POST /confirm with an ordered partition of zero-based page indices
+before submitting a new recognition request. Invoice cards retain the regular
+review/export flow; a retry never reprocesses a successfully saved draft.
 """
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import fcntl
+import hashlib
 import hmac
 from io import BytesIO
 import ipaddress
@@ -33,7 +43,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from typing import Callable
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
@@ -51,6 +61,12 @@ from .invoice_exchange import export_exchange
 MAX_PHOTO = 8 * 1024 * 1024
 MAX_PAGES = 5
 MAX_PAGE_BYTES = 24 * 1024 * 1024
+MAX_BATCH_PAGES = 20
+MAX_BATCH_BYTES = 64 * 1024 * 1024
+BATCH_LIST_LIMIT = 25
+_BATCH_WORKER_LIMIT = 4
+_BATCH_WORKERS = BoundedSemaphore(_BATCH_WORKER_LIMIT)
+_BATCH_EXECUTOR = ThreadPoolExecutor(max_workers=_BATCH_WORKER_LIMIT, thread_name_prefix="invoice-batch")
 MAX_MULTIPART_OVERHEAD = 64 * 1024
 MAX_OCR_TEXT = 200_000
 MAX_JSON = 512 * 1024
@@ -138,7 +154,9 @@ def _check_photo(data, declared):
         raise HTTPException(415, "Not a readable JPEG or PNG photo") from None
 
 
-def _multipart_pages(content_type, data):
+def _multipart_pages(content_type, data, *, max_pages=None, max_bytes=None, minimum=2):
+    max_pages = MAX_PAGES if max_pages is None else max_pages
+    max_bytes = MAX_PAGE_BYTES if max_bytes is None else max_bytes
     _, params = parse_options_header(content_type)
     boundary = params.get(b"boundary", b"")
     if not re.fullmatch(rb"[ -~]{1,70}", boundary) or boundary.endswith(b" "):
@@ -152,8 +170,8 @@ def _multipart_pages(content_type, data):
 
     def part_begin():
         nonlocal mime
-        if len(pages) >= MAX_PAGES:
-            raise HTTPException(413, f"Upload at most {MAX_PAGES} pages")
+        if len(pages) >= max_pages:
+            raise HTTPException(413, f"Upload at most {max_pages} pages")
         headers.clear()
         mime = None
 
@@ -184,7 +202,7 @@ def _multipart_pages(content_type, data):
     def part_data(chunk, start, end):
         nonlocal total
         total += end - start
-        if total > MAX_PAGE_BYTES or len(photo) + end - start > MAX_PHOTO:
+        if total > max_bytes or len(photo) + end - start > MAX_PHOTO:
             raise HTTPException(413, "Invoice pages exceed the size limit")
         photo.extend(memoryview(chunk)[start:end])
 
@@ -209,8 +227,8 @@ def _multipart_pages(content_type, data):
         raise HTTPException(400, "Malformed multipart invoice upload") from None
     if not complete:
         raise HTTPException(400, "Incomplete multipart invoice upload")
-    if len(pages) < 2:
-        raise HTTPException(422, "Upload at least two pages")
+    if len(pages) < minimum:
+        raise HTTPException(422, "Upload at least one page" if minimum == 1 else "Upload at least two pages")
     return pages
 
 
@@ -222,6 +240,14 @@ def _original_name(page):
     return "original" if page == 1 else f"original-{page}"
 
 
+def _fsync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _write(path, data):
     fd, tmp = tempfile.mkstemp(dir=path.parent)
     try:
@@ -230,6 +256,7 @@ def _write(path, data):
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(tmp, path)
+        _fsync_directory(path.parent)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -364,18 +391,21 @@ def create_app(*, storage_dir: str | Path, catalog_path: str | Path | None,
                token: str | None = None, local_dev: bool = False,
                ocr: Callable[[bytes, str, str], dict] | None = None,
                ocr_sends_external: bool = False,
-               ocr_pages: Callable[[list[tuple[bytes, str]]], dict] | None = None) -> FastAPI:
+               ocr_pages: Callable[[list[tuple[bytes, str]]], dict] | None = None,
+               classify_batch: Callable[[list[tuple[bytes, str]]], dict] | None = None) -> FastAPI:
     """Build the app with an explicit storage directory; OCR is off unless injected."""
     root = Path(storage_dir).resolve()
     repo = Path(__file__).resolve().parents[1]
     if root == repo or repo in root.parents or root in repo.parents:
         raise ValueError("Use a dedicated invoice storage directory outside the repository")
     return _create_workspace(storage_dir=root, catalog_path=catalog_path, token=token, local_dev=local_dev,
-                             ocr=ocr, ocr_sends_external=ocr_sends_external, ocr_pages=ocr_pages)
+                             ocr=ocr, ocr_sends_external=ocr_sends_external, ocr_pages=ocr_pages,
+                             classify_batch=classify_batch)
 
 
 def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False, ocr=None,
-                      ocr_sends_external=False, hosted_guard=None, ocr_pages=None, ocr_unavailable_reason=None):
+                      ocr_sends_external=False, hosted_guard=None, ocr_pages=None, ocr_unavailable_reason=None,
+                      classify_batch=None):
     root = Path(storage_dir).resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if root.stat().st_mode & 0o077 or root.stat().st_uid != os.getuid():
@@ -572,16 +602,19 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
             result.append(invoice_summary(folder))
         return {"invoices": result, "next_after_document_id": None}
 
+    def blank_card(doc_id, mimes):
+        return {"id": doc_id, "mime": mimes[0], "revision": 1, "approved_revision": None,
+                "pages": [{"page": i, "mime": mime} for i, mime in enumerate(mimes, 1)],
+                "ocr_status": "ready" if ocr else "unavailable", "ocr_text": "", "ocr_engine": None, "ocr_warnings": [], "ocr_quality": {},
+                "ocr_suggestion": None, "ocr_validation": None, "ocr_error": None,
+                "draft": {"items": []}}
+
     def store_pages(pages):
         for data, mime in pages:
             _check_photo(data, mime)
         doc_id = secrets.token_hex(16)
         folder = root / doc_id
-        card = {"id": doc_id, "mime": pages[0][1], "revision": 1, "approved_revision": None,
-                "pages": [{"page": i, "mime": mime} for i, (_, mime) in enumerate(pages, 1)],
-                "ocr_status": "ready" if ocr else "unavailable", "ocr_text": "", "ocr_engine": None, "ocr_warnings": [], "ocr_quality": {},
-                "ocr_suggestion": None, "ocr_validation": None, "ocr_error": None,
-                "draft": {"items": []}}
+        card = blank_card(doc_id, [mime for _, mime in pages])
         try:
             folder.mkdir(mode=0o700)
         except OSError:
@@ -613,6 +646,396 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         data = await _body(request, MAX_PAGE_BYTES + MAX_MULTIPART_OVERHEAD)
         return await run_in_threadpool(store_multipart, request.headers["content-type"], data)
 
+    # Batch manifests are independent of invoice cards. The manifest lock is
+    # held from admission until the background task finishes, including across
+    # processes. A process exit releases the lock, but cannot grant new consent.
+    batch_root = root / "batches"
+
+    def batch_storage(*, create=False):
+        try:
+            if create:
+                batch_root.mkdir(mode=0o700, exist_ok=True)
+            if batch_root.is_symlink():
+                raise HTTPException(503, "Batch storage must be private")
+            info = batch_root.stat()
+            if not batch_root.is_dir() or info.st_mode & 0o077 or info.st_uid != os.getuid():
+                raise HTTPException(503, "Batch storage must be private")
+            if create:
+                _fsync_directory(root)
+        except FileNotFoundError:
+            if create:
+                raise HTTPException(503, "Invoice batch storage unavailable") from None
+            return False
+        except OSError:
+            raise HTTPException(503, "Invoice batch storage unavailable") from None
+        return True
+
+    def batch_directory(batch_id):
+        if not re.fullmatch(DOC_ID, batch_id) or not batch_storage():
+            raise HTTPException(404, "Invoice batch not found")
+        folder = batch_root / batch_id
+        if not (folder / "batch.json").is_file():
+            raise HTTPException(404, "Invoice batch not found")
+        return folder
+
+    class BatchManifestUnavailable(HTTPException):
+        def __init__(self):
+            super().__init__(503, "Invoice batch manifest unavailable")
+
+    def batch_read(folder):
+        try:
+            batch = json.loads((folder / "batch.json").read_bytes())
+        except (ValueError, OSError, RecursionError):
+            raise BatchManifestUnavailable() from None
+        if (not isinstance(batch, dict) or batch.get("batch_id") != folder.name
+                or batch.get("status") not in ("uploaded", "running", "needs_confirmation", "partial", "failed", "completed")
+                or not isinstance(batch.get("upload_digest"), str)
+                or any(not isinstance(batch.get(key), list) for key in ("pages", "groups", "duplicates", "uncertain"))
+                or any(not isinstance(group, dict) or "status" not in group for group in batch["groups"])):
+            raise BatchManifestUnavailable()
+        return batch
+
+    def batch_write(folder, batch):
+        _write(folder / "batch.json", json.dumps(batch, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+
+    def batch_view(batch):
+        return {k: v for k, v in batch.items() if k != "upload_digest"}
+
+    def read_batch_state(folder):
+        batch = batch_read(folder)
+        if batch["status"] != "running":
+            return batch_view(batch)
+        try:
+            with locked(folder, nonblocking=True):
+                batch = batch_read(folder)
+                if batch["status"] == "running":
+                    batch["status"] = "partial" if any(g["status"] == "completed" for g in batch["groups"]) else "failed"
+                    batch["error"] = "interrupted"
+                    for group in batch["groups"]:
+                        if group["status"] == "running":
+                            group.update(status="failed", error="interrupted")
+                    batch_write(folder, batch)
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise
+        return batch_view(batch)
+
+    def store_batch(content_type, data, key):
+        originals = _multipart_pages(content_type, data, max_pages=MAX_BATCH_PAGES, max_bytes=MAX_BATCH_BYTES, minimum=1)
+        hashes = [hashlib.sha256(photo).hexdigest() for photo, _ in originals]
+        digest = hashlib.sha256(json.dumps(list(zip(hashes, [mime for _, mime in originals]))).encode()).hexdigest()
+        batch_id = hashlib.sha256(("invoice-batch-upload:" + key).encode()).hexdigest()[:32] if key else secrets.token_hex(16)
+        folder = batch_root / batch_id
+
+        def existing():
+            if batch_read(folder)["upload_digest"] != digest:
+                raise HTTPException(409, "This upload key already belongs to another batch")
+            return read_batch_state(folder)
+
+        if batch_storage() and folder.exists():
+            return existing()
+        for photo, mime in originals:
+            _check_photo(photo, mime)
+        batch_storage(create=True)
+        batch = {"batch_id": batch_id, "status": "uploaded", "error": None, "upload_digest": digest,
+                 "pages": [{"page_index": i, "mime": mime, "size": len(photo)} for i, (photo, mime) in enumerate(originals)],
+                 "groups": [], "duplicates": [], "uncertain": [], "requires_review": False}
+        stage = None
+        try:
+            stage = Path(tempfile.mkdtemp(prefix=".upload-", dir=batch_root))
+            for i, (photo, _) in enumerate(originals, 1):
+                _write(stage / _original_name(i), photo)
+            batch_write(stage, batch)
+            try:
+                # Published folders are nonempty: rename cannot overwrite an
+                # already-published batch with the same idempotency key.
+                stage.rename(folder)
+            except OSError:
+                if folder.exists():
+                    return existing()
+                raise
+            _fsync_directory(batch_root)
+        except OSError:
+            raise HTTPException(503, "Invoice batch storage unavailable") from None
+        finally:
+            if stage is not None:
+                shutil.rmtree(stage, ignore_errors=True)
+        return batch_view(batch)
+
+    @app.post("/api/invoices/batches", status_code=201)
+    async def upload_batch(request: Request):
+        if _media_type(request) != "multipart/form-data":
+            raise HTTPException(415, "Upload batch photos as multipart/form-data")
+        key = request.headers.get("idempotency-key")
+        if key is not None and not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", key):
+            raise HTTPException(422, "Invalid batch idempotency key")
+        data = await _body(request, MAX_BATCH_BYTES + MAX_MULTIPART_OVERHEAD)
+        return await run_in_threadpool(store_batch, request.headers["content-type"], data, key)
+
+    @app.get("/api/invoices/batches")
+    def list_batches(after_batch_id: str = ""):
+        if after_batch_id and not re.fullmatch(DOC_ID, after_batch_id):
+            raise HTTPException(422, "Invalid batch cursor")
+        if not batch_storage():
+            return {"batches": [], "next_after_batch_id": None}
+        dirs = sorted(p for p in batch_root.iterdir() if re.fullmatch(DOC_ID, p.name)
+                      and p.name > after_batch_id and (p / "batch.json").is_file())
+        batches = []
+        for folder in dirs:
+            try:
+                batch = read_batch_state(folder)
+            except BatchManifestUnavailable:
+                # Leave the damaged record and its originals intact for recovery.
+                continue
+            if len(batches) == BATCH_LIST_LIMIT:
+                return {"batches": batches, "next_after_batch_id": batches[-1]["batch_id"]}
+            batches.append(batch)
+        return {"batches": batches, "next_after_batch_id": None}
+
+    @app.get("/api/invoices/batches/{batch_id}")
+    def get_batch(batch_id: str):
+        return read_batch_state(batch_directory(batch_id))
+
+    @app.get("/api/invoices/batches/{batch_id}/original/{page_index}")
+    def get_batch_original(batch_id: str, page_index: int):
+        folder = batch_directory(batch_id)
+        pages = batch_read(folder)["pages"]
+        if not 0 <= page_index < len(pages):
+            raise HTTPException(404, "Invoice batch page not found")
+        return Response((folder / _original_name(page_index + 1)).read_bytes(), media_type=pages[page_index]["mime"])
+
+    def validate_batch_group(indices, pages):
+        if (type(indices) is not list or not indices
+                or any(type(i) is not int or not 0 <= i < len(pages) for i in indices)
+                or len(set(indices)) != len(indices)):
+            raise ValueError("Every group must contain distinct valid page indices")
+
+    def supported_batch_group(indices, pages):
+        return len(indices) <= MAX_PAGES and sum(pages[i]["size"] for i in indices) <= MAX_PAGE_BYTES
+
+    def pending_group(indices, *, identity=None, needs_review=False, **metadata):
+        return {"page_indices": indices, "identity": identity, "requires_review": needs_review,
+                "status": "pending", "invoice_id": None, "error": None, **metadata}
+
+    def checked_classification(result, pages):
+        # The engine validates its full model schema; the storage boundary
+        # independently verifies that no original is silently lost or reused.
+        if (type(result) is not dict or type(result.get("requires_review")) is not bool
+                or any(type(result.get(k)) is not list or len(result[k]) > len(pages)
+                       for k in ("groups", "duplicates", "uncertain"))):
+            raise ValueError("Invalid batch partition")
+        seen, grouped, groups, duplicates, uncertain = set(), set(), [], [], []
+
+        def add(indices):
+            validate_batch_group(indices, pages)
+            if seen.intersection(indices):
+                raise ValueError("Overlapping batch partition")
+            seen.update(indices)
+
+        for entry in result["groups"]:
+            indices = entry["page_indices"]
+            add(indices)
+            grouped.update(indices)
+            if type(entry.get("requires_review")) is not bool:
+                raise ValueError("Missing batch group review status")
+            fits = supported_batch_group(indices, pages)
+            group = pending_group(indices, identity=entry.get("identity"),
+                                  needs_review=entry["requires_review"] or not fits,
+                                  confidence=entry.get("confidence"), page_metadata=entry.get("page_metadata", []))
+            if not fits:
+                group["error"] = "group_exceeds_limits"
+            groups.append(group)
+        for entry in result["uncertain"]:
+            index, reason = entry["page_index"], entry["reason"]
+            add([index])
+            if not isinstance(reason, str) or not reason.strip():
+                raise ValueError("Missing uncertain page reason")
+            uncertain.append({"page_index": index, "reason": reason[:500]})
+        canonical_pages = grouped | {entry["page_index"] for entry in uncertain}
+        for entry in result["duplicates"]:
+            index, canonical = entry["page_index"], entry["duplicate_of"]
+            add([index])
+            if type(canonical) is not int or canonical == index or canonical not in canonical_pages:
+                raise ValueError("Invalid duplicate source")
+            duplicates.append({"page_index": index, "duplicate_of": canonical})
+        if len(seen) != len(pages):
+            raise ValueError("Incomplete batch partition")
+        review = result["requires_review"] or bool(uncertain) or any(g["requires_review"] for g in groups)
+        fields = {"groups": groups, "duplicates": duplicates, "uncertain": uncertain, "requires_review": review}
+        if len(json.dumps(fields, ensure_ascii=False, allow_nan=False).encode("utf-8")) > MAX_JSON:
+            raise ValueError("Batch partition exceeds the size limit")
+        return fields
+
+    def confirm_batch_groups(batch_id, body):
+        if type(body) is not dict or set(body) != {"groups"} or type(body["groups"]) is not list or not body["groups"]:
+            raise HTTPException(422, "Provide nonempty confirmed group page lists")
+        folder = batch_directory(batch_id)
+        with locked(folder, nonblocking=True):
+            batch = batch_read(folder)
+            if (batch["status"] == "uploaded" and batch["groups"]
+                    and body["groups"] == [g["page_indices"] for g in batch["groups"]]
+                    and all(type(i) is int for group in body["groups"] for i in group)):
+                return batch_view(batch)
+            if batch["status"] != "needs_confirmation":
+                raise HTTPException(409, "This batch is not awaiting grouping confirmation")
+            groups = body["groups"]
+            pages = batch["pages"]
+            assigned = set()
+            try:
+                for group in groups:
+                    validate_batch_group(group, pages)
+                    if not supported_batch_group(group, pages):
+                        raise ValueError(f"An invoice can contain at most {MAX_PAGES} pages and {MAX_PAGE_BYTES // (1024 * 1024)} MiB")
+                    if assigned.intersection(group):
+                        raise ValueError("A page may belong to only one invoice")
+                    assigned.update(group)
+                omitted = set(range(len(pages))) - assigned
+                duplicates = [pair for pair in batch["duplicates"] if pair["page_index"] in omitted]
+                if ({pair["page_index"] for pair in duplicates} != omitted
+                        or any(pair["duplicate_of"] not in assigned for pair in duplicates)):
+                    raise ValueError("Assign every nonduplicate page to an invoice")
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
+            proposed = {tuple(g["page_indices"]): g.get("identity") for g in batch["groups"]}
+            batch.update(status="uploaded", groups=[pending_group(g, identity=proposed.get(tuple(g))) for g in groups],
+                         duplicates=duplicates, requires_review=False, uncertain=[], error=None)
+            batch_write(folder, batch)
+            return batch_view(batch)
+
+    @app.post("/api/invoices/batches/{batch_id}/confirm")
+    async def confirm_batch(batch_id: str, request: Request):
+        return await run_in_threadpool(confirm_batch_groups, batch_id, await _json(request))
+
+    def materialize_batch_invoice(folder, batch, group):
+        doc_id = group["invoice_id"]
+        invoice = root / doc_id
+        if (invoice / "card.json").is_file():
+            return
+        invoice.mkdir(mode=0o700, exist_ok=True)
+        indices = group["page_indices"]
+        for number, index in enumerate(indices, 1):
+            source = folder / _original_name(index + 1)
+            target = invoice / _original_name(number)
+            try:
+                # Both live in the same private workspace. Originals are
+                # immutable, so no second upload or duplicate copy is needed.
+                os.link(source, target)
+            except FileExistsError:
+                if not os.path.samefile(source, target):
+                    raise
+        write(invoice, blank_card(doc_id, [batch["pages"][index]["mime"] for index in indices]))
+        _fsync_directory(root)
+
+    def batch_failure(exc, fallback):
+        if isinstance(exc, HTTPException):
+            return {401: "authorization_changed", 403: "authorization_changed", 429: "budget_exceeded",
+                    503: "recognition_unavailable"}.get(exc.status_code, fallback)
+        return fallback
+
+    def process_batch(folder, batch, claim, classifier, runner, group_runner):
+        try:
+            if not batch["groups"]:
+                try:
+                    originals = [((folder / _original_name(i + 1)).read_bytes(), page["mime"])
+                                 for i, page in enumerate(batch["pages"])]
+                    result = classifier(originals)
+                    batch.update(checked_classification(result, batch["pages"]))
+                    del originals
+                except Exception as exc:
+                    batch.update(status="failed", error=batch_failure(exc, "classification_failed"))
+                    batch_write(folder, batch)
+                    return
+                if batch["requires_review"]:
+                    batch.update(status="needs_confirmation")
+                    batch_write(folder, batch)
+                    return
+                batch_write(folder, batch)
+            for group in batch["groups"]:
+                if group["status"] == "completed":
+                    continue
+                group.update(status="running", error=None, invoice_id=group["invoice_id"] or secrets.token_hex(16))
+                # Persist the identity before writing the card. A crash before
+                # the result checkpoint retries the same card, not a new one.
+                batch_write(folder, batch)
+                try:
+                    materialize_batch_invoice(folder, batch, group)
+                    card = recognize_card(group["invoice_id"], False, runner, group_runner, require_draft=True)
+                    success = card["ocr_status"] == "draft_ready"
+                    group.update(status="completed" if success else "failed", error=None if success else "extraction_failed")
+                except Exception as exc:
+                    group.update(status="failed", error=batch_failure(exc, "extraction_failed"))
+                batch_write(folder, batch)
+                if group["error"] in {"authorization_changed", "budget_exceeded", "recognition_unavailable"}:
+                    # Avoid spending further work when access, budget or the
+                    # configured gateway must first be restored.
+                    break
+            completed = sum(g["status"] == "completed" for g in batch["groups"])
+            batch.update(status=("completed" if completed == len(batch["groups"]) else "partial" if completed else "failed"),
+                         error=next((g["error"] for g in batch["groups"] if g["error"]), None))
+            batch_write(folder, batch)
+        finally:
+            claim.__exit__(None, None, None)
+            _BATCH_WORKERS.release()
+
+    @app.post("/api/invoices/batches/{batch_id}/recognize", status_code=202)
+    async def recognize_batch(batch_id: str, request: Request):
+        body = await _json(request)
+        if (type(body) is not dict or set(body) - {"recognize", "allow_external"}
+                or body.get("recognize") is not True):
+            raise HTTPException(422, "Explicit recognition request required")
+        if ocr_sends_external and body.get("allow_external") is not True:
+            raise HTTPException(422, "Explicit permission to send batch photos to OpenRouter is required")
+        if hosted_guard is None:
+            classifier, runner, group_runner = classify_batch, ocr, ocr_pages
+        else:
+            classifier = request.scope.get("sysai.invoice_batch_classifier") if ocr else None
+            runner = request.scope.get("sysai.invoice_recognizer") if ocr else None
+            group_runner = request.scope.get("sysai.invoice_pages_recognizer") if ocr else None
+        return await run_in_threadpool(admit_batch, batch_id, classifier, runner, group_runner)
+
+    def admit_batch(batch_id, classifier, runner, group_runner):
+        folder = batch_directory(batch_id)
+        batch = batch_read(folder)
+        terminal = {"completed", "needs_confirmation"}
+        if batch["status"] in terminal:
+            return JSONResponse(batch_view(batch))
+        claim = locked(folder, nonblocking=True)
+        handed_off = acquired_slot = entered = False
+        try:
+            try:
+                claim.__enter__()
+                entered = True
+            except HTTPException as exc:
+                batch = batch_read(folder)
+                if exc.status_code == 409:
+                    if batch["status"] == "running":
+                        return JSONResponse(batch_view(batch), status_code=202)
+                    if batch["status"] in terminal:
+                        return JSONResponse(batch_view(batch))
+                raise
+            batch = batch_read(folder)
+            if batch["status"] in terminal:
+                return JSONResponse(batch_view(batch))
+            if runner is None or (classifier is None and not batch["groups"]):
+                raise HTTPException(503, ocr_unavailable_reason or "Batch recognition unavailable")
+            if not _BATCH_WORKERS.acquire(blocking=False):
+                raise HTTPException(503, "Batch recognition is busy. Please try again later")
+            acquired_slot = True
+            batch.update(status="running", error=None)
+            batch_write(folder, batch)
+            response = JSONResponse(batch_view(batch), status_code=202)
+            # Admit work independently of response consumption. A disconnected
+            # desktop cannot leave a claim stranded or a job unfired.
+            _BATCH_EXECUTOR.submit(process_batch, folder, batch, claim, classifier, runner, group_runner)
+            handed_off = True
+            return response
+        finally:
+            if not handed_off:
+                if entered:
+                    claim.__exit__(None, None, None)
+                if acquired_slot:
+                    _BATCH_WORKERS.release()
+
     @app.get("/api/invoices/{doc_id}")
     def get_card(doc_id: str):
         return view(read(directory(doc_id)))
@@ -641,26 +1064,29 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         group_runner = ocr_pages if hosted_guard is None else request.scope.get("sysai.invoice_pages_recognizer") if ocr else None
         return await run_in_threadpool(recognize_card, doc_id, body.get("preserve_draft", False), runner, group_runner)
 
-    def recognize_card(doc_id, preserve_draft, runner, group_runner):
+    def recognize_card(doc_id, preserve_draft, runner, group_runner, require_draft=False):
         folder = directory(doc_id)
         with locked(folder, nonblocking=True):
             card = read(folder)
             pages = _pages(card)
             if runner is None or (len(pages) > 1 and ocr_sends_external and group_runner is None):
                 raise HTTPException(503, ocr_unavailable_reason or "OCR unavailable. Enter fields manually.")
-            if view(card)["ocr_status"] in ("text_ready", "draft_ready", "empty"):
+            if view(card)["ocr_status"] in (("draft_ready",) if require_draft else ("text_ready", "draft_ready", "empty")):
                 return view(card)
             card["ocr_run_mode"] = "openrouter" if ocr_sends_external else "local"
             try:
                 if len(pages) == 1:
                     mime = card["mime"]
-                    result = _recognition_result(runner((folder / _original_name(1)).read_bytes(), mime, _photo_filename(mime)))
+                    result = _recognition_result(runner((folder / _original_name(1)).read_bytes(), mime, _photo_filename(mime)),
+                                                 strict=require_draft)
                 else:
                     originals = [((folder / _original_name(page["page"])).read_bytes(), page["mime"]) for page in pages]
                     recognized = group_runner(originals) if group_runner else _local_page_results(originals, runner)
                     result = _group_recognition_result(recognized, len(pages), require_draft=ocr_sends_external)
+                if require_draft and result["ocr_status"] != "draft_ready":
+                    raise ValueError("Recognition did not return an invoice draft")
                 card.update(result)
-                if (ocr_sends_external and not preserve_draft and card["revision"] == 1
+                if ((ocr_sends_external or require_draft) and not preserve_draft and card["revision"] == 1
                         and card["draft"] == {"items": []} and card["ocr_suggestion"] is not None):
                     card.update(draft=card["ocr_suggestion"], revision=2, approved_revision=None, ocr_prefilled_revision=2)
             except Exception as exc:
@@ -834,10 +1260,14 @@ _VISION_CHILD = """
 import json, sys
 from app import invoice_vision, llm
 llm.record_cost = lambda model, usage: None
-if sys.argv[1] == "pages":
+if sys.argv[1] in ("pages", "classify"):
     stream = sys.stdin.buffer
     pages = [(stream.read(size), mime) for size, mime in json.loads(sys.argv[2])]
-    result = invoice_vision.recognize_pages(pages)
+    if sys.argv[1] == "classify":
+        from app.invoice_batch import classify_invoice_batch
+        result = classify_invoice_batch(pages)
+    else:
+        result = invoice_vision.recognize_pages(pages)
 else:
     result = invoice_vision.recognize(sys.stdin.buffer.read(), sys.argv[1], sys.argv[2])
 sys.stdout.write(json.dumps(result, ensure_ascii=False, allow_nan=False))
@@ -859,7 +1289,7 @@ def _readonly_settings_url(url):
     raise ValueError("Set INVOICE_SETTINGS_DATABASE_URL to a read-only cabinet settings database URL")
 
 
-def _configured_vision(url, api_key, *, grouped=False):
+def _configured_vision(url, api_key, *, grouped=False, classify=False):
     database = _readonly_settings_url(url)
 
     def run(data, *args):
@@ -874,9 +1304,9 @@ def _configured_vision(url, api_key, *, grouped=False):
 
     def recognize_pages(pages):
         layout = json.dumps([(len(data), mime) for data, mime in pages])
-        return run(b"".join(data for data, _ in pages), "pages", layout)
+        return run(b"".join(data for data, _ in pages), "classify" if classify else "pages", layout)
 
-    return recognize_pages if grouped else run
+    return recognize_pages if grouped or classify else run
 
 
 def create_from_env():
@@ -886,15 +1316,16 @@ def create_from_env():
                 else "local" if os.getenv("INVOICE_LOCAL_OCR") == "1" else "off")
     if mode not in {"off", "openrouter", "local"}:
         raise ValueError("INVOICE_OCR_MODE must be off, openrouter, or local")
-    ocr = ocr_pages = None
+    ocr = ocr_pages = classify_batch = None
     if mode == "openrouter":
         url = os.getenv("INVOICE_SETTINGS_DATABASE_URL", "").strip()
         key = os.getenv("OPENROUTER_API_KEY", "").strip()
         ocr = _configured_vision(url, key)
         ocr_pages = _configured_vision(url, key, grouped=True)
+        classify_batch = _configured_vision(url, key, classify=True)
     elif mode == "local":
         from .invoice_ocr import recognize
         ocr = recognize
     return create_app(storage_dir=os.environ["INVOICE_STORAGE"], catalog_path=os.getenv("INVOICE_CATALOG") or None,
                       token=os.getenv("INVOICE_TOKEN") or None, local_dev=os.getenv("INVOICE_LOCAL_DEV") == "1",
-                      ocr=ocr, ocr_sends_external=mode == "openrouter", ocr_pages=ocr_pages)
+                      ocr=ocr, ocr_sends_external=mode == "openrouter", ocr_pages=ocr_pages, classify_batch=classify_batch)

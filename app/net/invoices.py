@@ -180,6 +180,7 @@ async def hosted_invoices(scope, receive, send):
     wrapped = {**scope, "sysai.invoice_authorized": _AUTHORIZED}
     if path.endswith("/recognize"):
         wrapped["sysai.invoice_recognizer"] = lambda data, mime, filename: _recognize(request, tenant, data, mime, filename)
+        wrapped["sysai.invoice_batch_classifier"] = lambda pages: _classify_batch(request, tenant, pages)
         wrapped["sysai.invoice_pages_recognizer"] = lambda pages: invoice_vision.recognize_pages(
             pages, chat=_recognition_chat(request, tenant), model=gateway.model_for("vision"))
     await service(wrapped, receive, send)
@@ -198,13 +199,19 @@ def _recognize(request, tenant, data, mime, filename):
                                     model=gateway.model_for("vision"))
 
 
-def _recognition_chat(request, tenant):
-    # Recheck after acquiring the document lock and before a paid transmission.
-    status, current, ctx = _tenant(request)
-    if status != 200 or current != tenant:
-        raise HTTPException(status if status != 200 else 403, "Invoice authorization no longer valid")
+def _classify_batch(request, tenant, pages):
+    from ..invoice_batch import classify_invoice_batch
 
+    return classify_invoice_batch(pages, chat=_recognition_chat(request, tenant), model=gateway.model_for("vision"))
+
+
+def _recognition_chat(request, tenant):
     def chat(model, messages, *, temperature, max_tokens, timeout):
+        # A batch may outlive the request or do several Vision calls. Recheck
+        # the bearer, current membership and unchanged tenant at transmission.
+        status, current, ctx = _tenant(request)
+        if status != 200 or current != tenant:
+            raise HTTPException(status if status != 200 else 403, "Invoice authorization no longer valid")
         try:
             return gateway.private_invoice_vision(ctx, model, messages, max_tokens=max_tokens, timeout=timeout)
         except gateway.GatewayError as exc:

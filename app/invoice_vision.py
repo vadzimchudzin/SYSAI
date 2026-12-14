@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from . import llm, settings_store
 from .invoice_draft import validate_draft
 
@@ -31,10 +32,17 @@ GROUP_SYSTEM = (
     'Ты распознаёшь фото накладной ТТН/ТН. Все изображения — страницы ОДНОЙ накладной. Верни только JSON:\n'
     '{"draft":{' + _HEADER + '},"pages":[{"page":1,"text":"полный текст страницы","items":[' + _ROW + ']}],"warnings":[]}'
     + _RULES + """
+Фото могут быть повёрнуты; определяй ориентацию по направлению текста и таблицы.
 Верни ровно один элемент pages на каждое изображение в указанном порядке. Не пропускай страницы.
 Для каждой страницы верни её товарные строки в исходном порядке; если их нет, верни пустой массив items.
 Строку товара, продолжающуюся на следующей странице, распознай целиком в items страницы, где она началась.
-Не удаляй одинаковые товарные строки из разных страниц. Не включай заголовки таблиц и строки переноса итогов как товары.
+Сначала найди все приложения и сопоставь их с указателями в основной накладной. Если в основной таблице есть сводная строка,
+например «Товары согласно приложению», «по перечню» или общий итог позиций из приложения, не включай её в items:
+товары из приложения уже являются отдельными строками. Если основная страница содержит также самостоятельные
+фактические товары, сохрани их. Не включай заголовки, подытоги страницы, итоги переноса, «Итого», «Всего» и суммы
+по приложению как товары. Не удаляй одинаковые настоящие товарные строки, если они напечатаны в разных позициях.
+Привяжи каждую строку к изображению, где она напечатана (или начинается). Сверь число строк с явно указанным
+количеством товарных позиций, если оно есть; при расхождении предупреди, не дополняй пропуски догадками.
 В draft включи только реквизиты и явно указанные итоги всей накладной, а не суммы страницы, переноса или вычисленные итоги.
 Если различаются реквизиты или итоги и нельзя определить значение для всей накладной, оставь null и предупреди.
 В warnings указывай номера страниц, к которым относится предупреждение.
@@ -82,6 +90,43 @@ def _unique_json_keys(pairs):
     return value
 
 
+_GROUP_TOTAL_LABELS = frozenset({
+    "итого", "всего", "итого по странице", "всего по странице", "итого по накладной",
+    "всего по накладной", "итого по приложению", "всего по приложению", "перенос",
+    "товары согласно приложению", "товар согласно приложению", "товары по приложению",
+    "товары по перечню", "согласно приложению",
+})
+
+
+# Allow document-reference qualifiers, not arbitrary text after a summary label.
+_APPENDIX_SUMMARY = re.compile(
+    r"(?:(?:товары? )?согласно приложению|товары? по приложению|товары по перечню)"
+    r"(?: *(?:№|n(?:o\.)?) *[0-9]+(?:[/-][0-9]+)?)?"
+    r"(?:[,;]? на (?:[0-9]+|одном|двух|тр[её]х|четыр[её]х|пяти|шести|семи|восьми|девяти|десяти)"
+    r" (?:листе|листах|л\.?))?"
+    r"(?:[,;]? [0-9]+ (?:наименование|наименования|наименований|позиция|позиции|позиций))?"
+)
+
+
+def _group_items(pages, warnings):
+    items, sources = [], []
+    for page in pages:
+        omitted = False
+        for row in page["items"]:
+            name = row.get("name")
+            label = " ".join(name.casefold().split()).strip(" :.;") if isinstance(name, str) else ""
+            # No prefix/fuzzy matching: a product description merely mentioning an appendix stays.
+            if ((label in _GROUP_TOTAL_LABELS or _APPENDIX_SUMMARY.fullmatch(label))
+                    and not row.get("code") and not row.get("country")):
+                omitted = True
+                continue
+            items.append(row)
+            sources.append(page["page"])
+        if omitted:
+            warnings.append(f'Страница {page["page"]}: сводные строки и итоги исключены из списка товаров')
+    return items, sources
+
+
 def _extract(system, parts, *, chat, model=None, page_count=0):
     if model is None:
         model = settings_store.get("vision_model")
@@ -118,7 +163,8 @@ def _extract(system, parts, *, chat, model=None, page_count=0):
         raise ValueError("Некорректные предупреждения модели")
     proposal = dict(parsed["draft"])
     if page_count:
-        proposal["items"] = [row for page in pages for row in page["items"]]
+        # Separate from accounting fields: one source page per draft row, in draft order.
+        proposal["items"], item_source_pages = _group_items(pages, warnings)
         pages = [{"page": page["page"], "text": page["text"]} for page in pages]
     if isinstance(proposal.get("items"), list):
         for item in proposal["items"]:
@@ -126,7 +172,7 @@ def _extract(system, parts, *, chat, model=None, page_count=0):
                 item.pop("material_id", None)
                 item.pop("material_status", None)
     validated = validate_draft(proposal)
-    return {**({"pages": pages} if page_count else {"text": parsed["text"]}),
+    return {**({"pages": pages, "item_source_pages": item_source_pages} if page_count else {"text": parsed["text"]}),
             "draft": proposal, "validation": validated,
             "engine": f"openrouter:{model}", "reviewed": False,
             "warnings": warnings + ["Распознавание моделью требует проверки по оригиналу перед экспортом"]}

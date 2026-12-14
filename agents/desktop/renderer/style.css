@@ -1144,3 +1144,9 @@ html[data-theme="light"] .conv > .tools .tool { background: transparent; }
 .supply-batch li { display: grid; justify-items: start; gap: 4px; padding-block: 6px; overflow-wrap: anywhere; }
 .supply-batch li p { margin: 0; }
 .supply-field-hint { color: var(--text, inherit); font-weight: 600; }
+
+.supply-batch-original { margin: 8px 0; width: 100%; }
+.supply-batch-original img { display: block; width: 100%; max-height: min(45vh, 380px); object-fit: contain; object-position: left top; margin-top: 6px; }
+.supply-batch-membership { min-width: 0; width: 100%; margin: 8px 0; }
+.supply-batch-membership label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.supply-batch-membership select { color: inherit; background: var(--card); max-width: 100%; padding: 4px; }

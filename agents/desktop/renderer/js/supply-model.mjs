@@ -62,3 +62,16 @@ export function checkedSavedCard(current, latest) {
     approved_revision: latest.approved_revision, review_status: invalid ? 'needs_review' : latest.review_status,
     exchange1c_ready: !invalid && approved(latest) && latest.exchange1c_ready === true };
 }
+
+// A partition is valid only when each original is explicitly assigned exactly
+// once. Preserve the operator's order inside each document.
+export function explicitPagePartition(pageIds, groups) {
+  if (!Array.isArray(pageIds) || !pageIds.length || !Array.isArray(groups) || !groups.length) return null;
+  const remaining = new Set(pageIds);
+  if (remaining.size !== pageIds.length || pageIds.some(id => id == null || id === '')) return null;
+  for (const group of groups) {
+    if (!Array.isArray(group) || !group.length) return null;
+    for (const id of group) if (!remaining.delete(id)) return null;
+  }
+  return remaining.size ? null : groups.map(group => [...group]);
+}

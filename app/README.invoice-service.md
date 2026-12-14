@@ -4,7 +4,7 @@
 
 Агент «Снабжение» использует обработчик накладных на сервере, на котором зарегистрирован агент, если на этом сервере обработчик включён. Адрес и токен вводить не нужно. Отдельный запуск FastAPI для сотрудника не требуется. Нужна актуальная версия приложения. Состояние подключения видно в разделе «Накладные» в приложении.
 
-«Установить» → открыть агент → «Все накладные» → «Загрузить фото» → выбрать фото или пачку фото → дождаться автоматического распознавания → проверить данные → подтвердить накладную → скачать файл. Для загрузки выгрузки JSON в 1С нужна отдельная настроенная обработка 1С.
+«Установить» → открыть агент → «Все накладные» → «Загрузить фото» → выбрать смешанную пачку фото → дождаться автоматической группировки и распознавания → сверить накладные → подтвердить каждую → скачать выгрузку. При неоднозначности сначала подтвердите состав страниц. См. [работу с пачкой фото](../docs/supply-invoice-prototype.md#пачка-фото-и-несколько-страниц). Для загрузки выгрузки JSON в 1С нужна отдельная настроенная обработка 1С.
 
 ## Optional standalone service
 
@@ -59,7 +59,7 @@ protects one shared workspace; there are no separate user roles or tenants.
   confidence warnings, not structured fields, and sends nothing off-machine.
 
 Uploading alone never calls either recognizer. In OpenRouter mode the operator
-must explicitly consent to sending that individual photo to OpenRouter.
+must explicitly consent to sending the photos being recognized to OpenRouter.
 Do not approve that transfer for documents you are not authorized to share.
 An initial structured result may prefill and save a **new, unconfirmed** draft
 with validation messages; it never overwrites a saved manual draft. Read the
@@ -77,6 +77,16 @@ an explicit selection. Omit both (or send null values) for unmatched lines;
 `"needs_confirmation"` is also accepted without an ID. On read, use the
 `validation.items` entries and `validation.issues` to distinguish currently
 valid selections from raw saved values that need correction.
+
+## API пакетов фото
+
+Ниже пути сервиса относительно `/api/invoices`. Для штатного агента запросы идут через SYSAI с проверкой доступа; отдельный сервис сотруднику настраивать не нужно. В автономном режиме для автоматической группировки требуется OpenRouter: локальный Tesseract не группирует страницы и не формирует структурированные товарные строки.
+
+1. **Сохранить оригиналы:** `POST /batches` с `multipart/form-data`, по одной файловой части `pages` на фото в порядке выбора. Допускается 1–20 фото JPEG/PNG, до 8 МиБ на фото и 64 МиБ на пакет. Ответ `201` для нового пакета содержит `batch_id`, `status: "uploaded"` и метаданные страниц. Загрузка не вызывает провайдера. Необязательный `Idempotency-Key` позволяет повторить ту же загрузку; другое содержимое с тем же ключом даёт `409`.
+2. **Запустить обработку:** `POST /batches/{batch_id}/recognize` с `{"recognize":true,"allow_external":true}`. `allow_external: true` обязателен при внешнем распознавании и передаётся только после согласия оператора. Принятая фоновая работа возвращает `202`. Повтор запроса для уже выполняющейся обработки не запускает вторую работу; для `completed` или `needs_confirmation` возвращается текущее состояние (`200`).
+3. **Опросить состояние:** `GET /batches/{batch_id}`. Помимо `uploaded` и `running`, возможны `needs_confirmation`, `completed`, `partial` и `failed`. `groups` содержит состав и состояние групп; `invoice_id` у завершённой группы указывает на карточку для сверки. `GET /batches/{batch_id}/original/{page_index}` отдаёт оригинал по индексу с нуля. Список: `GET /batches`, пагинация через `after_batch_id` из `next_after_batch_id`.
+4. **Подтвердить неоднозначный состав:** при `needs_confirmation` проверьте `groups`, `uncertain`, `duplicates` и оригиналы. Отправьте `POST /batches/{batch_id}/confirm` с полным распределением, например `{"groups":[[0,2],[1]]}`. Каждая страница входит только в одну группу; пропустить можно только отмеченный дубликат, если его исходная страница включена. Лимит группы — 5 страниц и 24 МиБ. Подтверждение возвращает `uploaded` и само не запускает обработку: снова отправьте `/recognize` с согласия оператора и продолжите опрос.
+5. **Сверить результат:** повтор `/recognize` для незавершённого пакета сохраняет готовые группы и повторяет незавершённую работу без загрузки фото. `completed` означает готовность черновиков к сверке, а не одобрение для выгрузки. Исправьте ошибки в каждой карточке и отдельно подтвердите её сохранённую версию перед скачиванием.
 
 ## Package for 1C external processing (setup required)
 

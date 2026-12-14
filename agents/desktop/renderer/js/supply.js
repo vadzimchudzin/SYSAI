@@ -1,5 +1,5 @@
 import { h, icon } from './dom.js';
-import { STAGES, CARDS, HEADERS, ITEMS, QUEUES, queueInvoices, approved, candidateList, canChoose, checkedSavedCard, catalogQuery, clearMatch, questionContext, selectedMaterial, validatedMaterial, stageStates, pendingInitialRecognition, uncertainField } from './supply-model.mjs';
+import { STAGES, CARDS, HEADERS, ITEMS, QUEUES, queueInvoices, approved, candidateList, canChoose, checkedSavedCard, catalogQuery, clearMatch, questionContext, selectedMaterial, validatedMaterial, stageStates, pendingInitialRecognition, uncertainField, explicitPagePartition } from './supply-model.mjs';
 
 const text = (value) => h('p', { text: value });
 const btn = (label, click, disabled = false, kind = '') => h('button', { class: `btn ${kind}`, type: 'button', text: label, onclick: click, disabled });
@@ -14,8 +14,18 @@ const imageTypes = ['image/jpeg', 'image/png'];
 const maxPhoto = 8 * 1024 * 1024;
 const maxGroupedPhotos = 5;
 const maxGroupedBytes = 24 * 1024 * 1024;
+const maxBatchPhotos = 20;
+const maxBatchBytes = 64 * 1024 * 1024;
 const scopeChanged = 'Подключение или доступ к снабжению изменились.';
 const retryableJob = job => ['failed','consent','retryReady'].includes(job.state);
+const batchRecovery = {
+  authorization_changed: 'Доступ к распознаванию изменился. Проверьте подключение агента и разрешение Vision, затем повторите.',
+  budget_exceeded: 'Лимит распознавания исчерпан. Попросите администратора проверить лимит и повторите обработку позже.',
+  recognition_unavailable: 'Распознавание недоступно. Проверьте модель и настройки OpenRouter в SYS AI, затем повторите.',
+  classification_failed: 'Не удалось распределить страницы. Повторите обработку сохранённых фото.',
+  interrupted: 'Обработка прервалась. Продолжите с сохранённого пакета.',
+  extraction_failed: 'Не удалось получить данные всех документов. Повтор обработает только незавершённые карточки.',
+};
 const recognitionRetry = 'Фото уже сохранено. Повторите распознавание без загрузки.';
 const ocrUnavailableReasons = new Map([
   ['Agent access does not allow Vision', 'Попросите администратора разрешить этому агенту распознавание изображений (Vision).'],
@@ -58,6 +68,7 @@ export class SupplyView {
     this.invoices = []; this.selected = 'overview'; this.message = ''; this.status = 'unknown';
     this.busy = false; this.dirty = false;
     this.batch = []; this.batchRunning = false; this.combine = false; this.scope = null; this.navigation = 0;
+    this.durable = new Map(); this.memberships = new Map(); this.batchPreview = null;
     this.warnUnsaved = (event) => { event.preventDefault(); event.returnValue = ''; };
     this.render();
   }
@@ -100,6 +111,7 @@ export class SupplyView {
           if (this.dirty) window.removeEventListener('beforeunload', this.warnUnsaved);
           this.scope = scope; this.card = null; this.photo = null; this.draft = null; this.validation = null;
           this.dirty = false; this.invoices = []; this.exported.clear(); this.catalogLoaded = null;
+          this.clearDurable();
         }
         if (!service?.configured) { this.status = 'unconfigured'; return; }
         if (this.api.readiness) {
@@ -108,8 +120,12 @@ export class SupplyView {
           this.ocrReadiness = ocrUnavailable(ready);
         }
         await this.list(); this.status = 'connected';
+        if (this.api.batchList && scope) await this.restoreDurable(scope);
       }
-      catch (error) { this.status = 'failed'; throw error; }
+      catch (error) {
+        this.batchFailure(error, 'Не удалось проверить подключение к пакетам.');
+        this.status = 'failed'; throw error;
+      }
       if (this.card) {
         const latest = await this.api.card(this.card.id);
         if (latest?.id !== this.card.id) throw new Error('Не удалось обновить карточку.');
@@ -119,7 +135,10 @@ export class SupplyView {
     });
   }
 
-  async list() { this.invoices = (await this.api.list()).invoices; }
+  async list(scope) {
+    const result = await (scope ? this.api.list(scope) : this.api.list());
+    if (!scope || this.scope === scope) this.invoices = result.invoices;
+  }
 
   hasCatalog() { return this.catalogLoaded ?? this.card?.catalog_configured ?? false; }
 
@@ -240,12 +259,14 @@ export class SupplyView {
   }
 
   pending(id) {
-    return this.batch.some(job => job.id === id && ['queued','recognizing'].includes(job.state));
+    return this.batch.some(job => job.id === id && ['queued','recognizing'].includes(job.state)) || [...this.durable.values()].some(batch =>
+      batch.groups?.some(group => group.invoice_id === id && group.status !== 'completed'));
   }
 
   async upload(files) {
     const photos = Array.from(files || []);
     if (!photos.length || this.batchRunning || this.status !== 'connected') return;
+    if (this.api.batchUpload) return this.uploadDurable(photos);
     const grouped = this.combine && photos.length > 1;
     const additions = (grouped ? [photos] : photos.map(photo => [photo])).map(pages => ({
       pages, names: pages.map(page => page.name), scope: this.scope, state: 'queued',
@@ -355,6 +376,278 @@ export class SupplyView {
     }
   }
 
+  clearDurable() {
+    clearTimeout(this.batchTimer); this.batchTimer = null;
+    this.durable.clear(); this.memberships.clear(); this.batchPreview = null; this.pendingUpload = null; this.recentBatchId = null;
+  }
+
+  keepBatch(value, id = value?.batch_id) {
+    if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id) || value?.batch_id !== id || typeof value.status !== 'string') throw new Error('Сервис не подтвердил состояние пакета.');
+    this.durable.set(id, value);
+    if (value.status !== 'needs_confirmation') this.memberships.delete(id);
+    return value;
+  }
+
+  batchFailure(error, fallback) {
+    if ([scopeChanged, 'Подключение агента изменилось', 'Нет доступа к сервису накладных', 'Снабжение недоступно этому агенту'].some(reason => error?.message?.includes(reason))) {
+      this.clearDurable(); this.status = 'failed'; this.message = scopeChanged;
+      if (this.dirty) window.removeEventListener('beforeunload', this.warnUnsaved);
+      this.scope = null; this.invoices = []; this.exported.clear(); this.card = null; this.photo = null;
+      this.draft = null; this.validation = null; this.dirty = false; this.render();
+    } else this.message = fallback;
+  }
+
+  async restoreDurable(scope) {
+    try {
+      const recovered = [];
+      const cursors = new Set();
+      let cursor;
+      do {
+        const result = await this.api.batchList(scope, cursor);
+        if (scope !== this.scope) return;
+        if (!Array.isArray(result?.batches)) throw new Error();
+        recovered.push(...result.batches);
+        cursor = result.next_after_batch_id;
+        if (cursor && cursors.has(cursor)) throw new Error();
+        cursors.add(cursor);
+      } while (cursor);
+      this.durable.clear();
+      for (const batch of recovered) this.keepBatch(batch);
+    } catch (error) {
+      this.batchFailure(error, 'Не удалось обновить список пакетов. Нажмите «Обновить список» и проверьте сохранённые фото.');
+    } finally { this.scheduleBatches(); }
+  }
+
+  scheduleBatches() {
+    clearTimeout(this.batchTimer); this.batchTimer = null;
+    if (this.status !== 'connected' || ![...this.durable.values()].some(batch => batch.status === 'running')) return;
+    this.batchTimer = setTimeout(() => this.pollBatches(), 1500);
+    this.batchTimer?.unref?.();
+  }
+
+  async pollBatches() {
+    if (this.busy || this.batchRunning) { this.scheduleBatches(); return; }
+    if (this.batchPolling) return;
+    this.batchPolling = true;
+    const scope = this.scope;
+    let changed = false;
+    try {
+      let refreshCards = false;
+      for (const batch of this.durable.values()) {
+        if (batch.status !== 'running') continue;
+        const latest = await this.api.batchGet(batch.batch_id, scope);
+        if (scope !== this.scope || this.durable.get(batch.batch_id) !== batch) continue;
+        if (JSON.stringify(latest) === JSON.stringify(batch)) continue;
+        this.keepBatch(latest, batch.batch_id); changed = true;
+        refreshCards ||= latest.status !== 'running' || latest.groups?.some(group => group.status === 'completed' &&
+          !batch.groups?.some(previous => previous.invoice_id === group.invoice_id && previous.status === 'completed'));
+      }
+      if (refreshCards && scope === this.scope) await this.list(scope);
+      this.scheduleBatches();
+    } catch (error) {
+      this.batchFailure(error, 'Не удалось проверить ход обработки. Нажмите «Обновить список». Фото загружать заново не нужно.');
+      changed = true;
+    } finally { this.batchPolling = false; }
+    if (changed) this.renderPanel();
+  }
+
+  async uploadDurable(photos) {
+    if (this.pendingUpload) return;
+    this.message = '';
+    if (!this.scope || photos.length > maxBatchPhotos || photos.reduce((sum, file) => sum + file.size, 0) > maxBatchBytes ||
+        photos.some(file => !imageTypes.includes(file.type) || file.size < 1 || file.size > maxPhoto)) {
+      this.message = 'Выберите до 20 фото JPEG или PNG: до 8 МБ на фото и до 64 МБ на пакет.';
+      this.renderPanel(); return;
+    }
+    // A new selection is a new logical drop, even when the photos are the
+    // same. Only a retry of this drop reuses the key, scope, and file order.
+    const uploadKey = `desktop:${globalThis.crypto.randomUUID()}`;
+    this.pendingUpload = {photos, scope:this.scope, uploadKey};
+    return this.savePendingUpload();
+  }
+
+  async savePendingUpload() {
+    const pending = this.pendingUpload;
+    if (!pending || this.status !== 'connected' || this.busy || this.batchRunning || pending.scope !== this.scope) return;
+    const {photos, scope, uploadKey} = pending;
+    this.message = ''; this.batchRunning = true; this.batchUploading = true; this.renderPanel();
+    try {
+      // Reuse the exact bytes if the first response was lost after storage.
+      pending.files ??= await Promise.all(photos.map(async file => ({mime:file.type, bytes:new Uint8Array(await file.arrayBuffer())})));
+      const batch = this.keepBatch(await this.api.batchUpload(pending.files, scope, uploadKey));
+      this.recentBatchId = batch.batch_id;
+      this.pendingUpload = null;
+      this.batchUploading = false; this.renderPanel();
+      if (!this.ocrReadiness && batch.status === 'uploaded') await this.launchBatch(batch.batch_id, scope);
+    } catch (error) {
+      this.batchFailure(error, this.batchUploading
+        ? 'Загрузка не подтверждена. Повторите сохранение этого пакета: повтор не создаст копию. Если фото не читаются, отмените повтор и выберите снимки заново.'
+        : 'Не удалось запустить обработку. Обновите список и повторите для сохранённого пакета.');
+    } finally {
+      this.batchRunning = false; this.batchUploading = false; this.scheduleBatches(); this.renderPanel();
+    }
+  }
+
+  async launchBatch(id, scope) {
+    if (!this.externalConsent(scope)) {
+      this.message = 'Фото сохранены. Чтобы распознать их, разрешите отправку в OpenRouter.'; return;
+    }
+    await this.sendBatchRecognition(id, scope);
+  }
+
+  async sendBatchRecognition(id, scope) {
+    const result = await this.api.batchRecognize(id, true, scope);
+    const batch = this.keepBatch(result?.batch_id && result.status ? result : await this.api.batchGet(id, scope), id);
+    if (batch.groups?.some(group => group.status === 'completed')) await this.list(scope);
+  }
+
+  async actOnBatch(id, groups) {
+    if (this.batchRunning || this.busy || this.status !== 'connected' || this.ocrReadiness) return;
+    const scope = this.scope;
+    this.batchRunning = true; this.message = ''; this.renderPanel();
+    try {
+      if (groups) {
+        // Never start recognition until the explicit partition is accepted.
+        if (!this.externalConsent(scope)) {
+          this.message = 'Фото сохранены. Для распознавания нужно согласие на отправку в OpenRouter.'; return;
+        }
+        const confirmed = this.keepBatch(await this.api.batchConfirm(id, groups, scope), id);
+        if (confirmed.status !== 'uploaded') throw new Error();
+        await this.sendBatchRecognition(id, scope);
+      } else await this.launchBatch(id, scope);
+    } catch (error) {
+      this.batchFailure(error, 'Операция не подтверждена. Обновите список и повторите для сохранённого пакета.');
+    } finally { this.batchRunning = false; this.scheduleBatches(); this.renderPanel(); }
+  }
+
+  async previewBatchOriginal(id, index, name) {
+    if (this.batchRunning || this.busy || this.status !== 'connected') return;
+    const scope = this.scope;
+    this.batchPreview = {id, name}; this.renderPanel();
+    this.panel.querySelector?.('.supply-batch-original')?.scrollIntoView({block:'nearest'});
+    const preview = this.batchPreview;
+    try {
+      const photo = await this.api.batchOriginal(id, index, scope);
+      if (this.batchPreview === preview && scope === this.scope) this.batchPreview = {...preview, photo};
+    } catch (error) {
+      if (this.batchPreview === preview && scope === this.scope) {
+        this.batchPreview = {...preview, error:true};
+        this.batchFailure(error, 'Не удалось открыть оригинал. Повторите просмотр.');
+      }
+    }
+    this.renderPanel();
+  }
+
+  durableRows() {
+    if (!this.durable.size && !this.pendingUpload && !this.batchUploading) return null;
+    const disabled = this.batchRunning || this.busy || this.status !== 'connected';
+    const labels = {uploaded:'Фото сохранены', running:'Распознаём документы…', needs_confirmation:'Проверьте распределение страниц',
+      partial:'Часть документов готова', failed:'Обработка не завершилась', completed:'Готово к сверке'};
+    const priority = batch => batch.batch_id === this.recentBatchId ? -1 : Number(batch.status === 'completed');
+    const rows = [...this.durable.values()].sort((a, b) => priority(a) - priority(b));
+    return h('section', {class:'supply-batch', 'aria-label':'Пакеты накладных'},
+      h('h3', {text:'Пакеты фото'}), this.batchUploading && h('p', {role:'status', text:'Загружаем оригиналы…'}),
+      this.pendingUpload && !this.batchUploading && h('div', {class:'supply-actions'},
+        btn('Повторить сохранение пакета', () => this.savePendingUpload(), disabled, 'primary'),
+        btn('Отменить повтор', () => {this.pendingUpload = null; this.message = ''; this.renderPanel();}, disabled, 'outline')),
+      h('ul', {}, rows.map((batch) => {
+        const id = batch.batch_id;
+        const pages = (Array.isArray(batch.pages) ? batch.pages : []).map((page, index) => ({
+          id: Number.isInteger(page?.index) ? page.index : Number.isInteger(page?.page_index) ? page.page_index : index,
+          name: `Страница ${index + 1}`, size: page?.size,
+        }));
+        const invoiceGroups = Array.isArray(batch.groups) ? batch.groups : [];
+        const duplicateIds = new Set((Array.isArray(batch.duplicates) ? batch.duplicates : []).map(entry => entry?.page_index));
+        const uncertainIds = new Set((Array.isArray(batch.uncertain) ? batch.uncertain : []).map(entry => entry?.page_index));
+        const reviewPages = pages.map(page => ({...page, duplicate:duplicateIds.has(page.id), uncertain:uncertainIds.has(page.id)}));
+        let review;
+        if (batch.status === 'needs_confirmation' && reviewPages.length) {
+          let groups = this.memberships.get(id);
+          if (!groups) {
+            // Proposals are editable, never accepted without the user's click.
+            // An oversized proposal stays one group until the user corrects it.
+            const available = new Set(reviewPages.filter(page => !page.duplicate && !page.uncertain).map(page => page.id));
+            groups = Array.from({length: reviewPages.length}, (_, index) =>
+              (invoiceGroups[index]?.page_indices || []).filter(page => available.delete(page)));
+            this.memberships.set(id, groups);
+          }
+          review = this.pageMembership({batch_id:id, pages:reviewPages}, groups, {
+            disabled: disabled || !!this.ocrReadiness,
+            assign: (page, target) => {
+              for (const group of groups) { const i = group.indexOf(page); if (i >= 0) group.splice(i, 1); }
+              if (target !== null && groups[target]) groups[target].push(page);
+              this.renderPanel();
+            },
+            move: (index, position, delta) => {
+              const group = groups[index];
+              [group[position + delta], group[position]] = [group[position], group[position + delta]];
+              this.renderPanel();
+            },
+            preview: page => this.previewBatchOriginal(id, page, pages.find(p => p.id === page)?.name),
+            confirm: partition => this.actOnBatch(id, partition),
+          });
+        }
+        const preview = this.batchPreview?.id === id ? this.batchPreview : null;
+        const readyGroups = invoiceGroups.filter(group => group.status === 'completed' && group.invoice_id);
+        const done = readyGroups.length;
+        return h('li', {}, h('strong', {text:`Пакет ${id.slice(0, 8)} · фото: ${pages.length}`}),
+          h('p', {role:'status', text:batch.status === 'running' && !invoiceGroups.length ? 'Группируем страницы…' : labels[batch.status] || 'Состояние не подтверждено'}),
+          invoiceGroups.length > 0 && text(`Карточек готово: ${done} из ${invoiceGroups.length}`),
+          duplicateIds.size > 0 && text(`Повторных снимков: ${duplicateIds.size}. Они не учитываются в товарных строках.`),
+          ['partial','failed'].includes(batch.status) && text(Object.hasOwn(batchRecovery, batch.error)
+            ? batchRecovery[batch.error] : 'Оригиналы сохранены. Повторите обработку без загрузки фото.'),
+          ['uploaded','partial','failed'].includes(batch.status) && btn(batch.status === 'uploaded' ? 'Распознать сохранённые фото' : 'Повторить обработку пакета',
+            () => this.actOnBatch(id), disabled || !!this.ocrReadiness),
+          h('details', {open:!!preview}, h('summary', {text:'Все оригиналы пакета'}), h('div', {class:'supply-actions'}, pages.map(page =>
+            btn(page.name, () => this.previewBatchOriginal(id, page.id, page.name), disabled, 'outline')))),
+          preview && h('figure', {class:'supply-batch-original'}, h('figcaption', {text:preview.name}),
+            btn('Закрыть оригинал', () => {this.batchPreview = null; this.renderPanel();}),
+            preview.photo && imageTypes.includes(preview.photo.mime) ? h('img', {src:`data:${preview.photo.mime};base64,${preview.photo.base64}`, alt:preview.name}) :
+              text(preview.error ? 'Оригинал не загрузился.' : 'Загружаем оригинал…')),
+          review && invoiceGroups.some(group => group.error === 'group_exceeds_limits') &&
+            text('Предложенная группа превышает 5 страниц или 24 МБ на документ. Проверьте состав: группа не будет разбита автоматически.'),
+          review && invoiceGroups.length > 0 && h('div', {}, h('strong', {text:'Предварительные группы ИИ'}),
+            h('ul', {}, invoiceGroups.map(group => h('li', {text:group.page_indices?.map(index => `стр. ${index + 1}`).join(' → ')})))),
+          review,
+          h('div', {class:'supply-actions'}, readyGroups.map((group, index) =>
+            btn(group.identity?.document_number ? `Открыть накладную № ${group.identity.document_number}` : `Открыть карточку ${index + 1}`,
+              () => this.selectInvoice(group.invoice_id), disabled, 'outline'))));
+      })));
+  }
+
+  pageMembership(batch, groups, {disabled, assign, move, preview, confirm}) {
+    const pages = batch.pages;
+    const assigned = new Set(groups.flat());
+    const selectedPages = pages.filter(page => !page.duplicate || assigned.has(page.id));
+    const valid = explicitPagePartition(selectedPages.map(page => page.id), groups.filter(group => group.length));
+    const withinLimits = valid?.every(group => group.length <= maxGroupedPhotos &&
+      group.reduce((sum, id) => sum + (pages.find(page => page.id === id)?.size || 0), 0) <= maxGroupedBytes);
+    const label = page => page.name || `Страница ${pages.indexOf(page) + 1}`;
+    const original = page => btn(`Оригинал: ${label(page)}`, () => preview(page.id), disabled, 'outline');
+    return h('fieldset', {class:'supply-surface supply-batch-membership', disabled},
+      h('legend', {text:'Проверьте состав документов'}),
+      text('Откройте оригиналы. Назначьте страницы документам и расставьте их по порядку. Повторный снимок можно не включать.'),
+      h('ul', {}, pages.map(page => h('li', {}, original(page),
+        page.uncertain && text('ИИ не смог уверенно определить документ.'),
+        h('label', {}, `Документ — ${label(page)}`, h('select', {
+          'data-batch-page': `${batch.batch_id}:${page.id}`,
+          onchange:event => {
+            assign(page.id, event.target.value === '' ? null : Number(event.target.value));
+            this.panel.querySelector?.(`[data-batch-page="${batch.batch_id}:${page.id}"]`)?.focus();
+          },
+        }, h('option', {value:'', selected:!assigned.has(page.id), text:page.duplicate ? 'Не включать (повторный снимок)' : 'Не назначена'}),
+        pages.map((_, index) => h('option', {value:String(index), selected:groups[index]?.includes(page.id), text:`Документ ${index + 1}`}))))))),
+      groups.map((group, index) => group.length ? h('section', {}, h('h4', {text:`Документ ${index + 1}`}),
+        h('ol', {}, group.map((id, position) => {
+          const page = pages.find(p => p.id === id);
+          return h('li', {}, text(label(page)), h('div', {class:'supply-actions'},
+            btn(`Раньше: ${label(page)}`, () => move(index, position, -1), position === 0),
+            btn(`Позже: ${label(page)}`, () => move(index, position, 1), position === group.length - 1)));
+        }))) : null),
+      valid && !withinLimits && text('В одном документе может быть не более 5 страниц и 24 МБ. Проверьте состав.'),
+      btn('Подтвердить состав и начать распознавание', () => withinLimits && confirm(valid), disabled || !withinLimits, 'primary'));
+  }
+
   batchRows() {
     const jobs = this.batch.filter(job => job.scope === this.scope);
     if (!jobs.length) return null;
@@ -379,28 +672,29 @@ export class SupplyView {
     const status = this.status === 'unconfigured' ? 'Подключение накладных пока недоступно. Убедитесь, что агент снабжения установлен и связан с SYS AI.' :
       this.status === 'failed' ? 'Не удалось связаться с обработчиком накладных. Проверьте интернет и повторите проверку.' :
         this.status === 'connected' ? 'Сервис накладных подключён. Адрес и токен вводить не нужно.' : this.busy ? 'Проверяем подключение…' : 'Подключение ещё не проверено.';
-    const photoInput = h('input', { hidden: true, type: 'file', multiple: true, accept: imageTypes.join(','), disabled: unavailable || this.batchRunning,
+    const uploadDisabled = unavailable || this.batchRunning || this.busy || (this.api?.batchUpload && (!this.scope || !!this.pendingUpload));
+    const photoInput = h('input', { hidden: true, type: 'file', multiple: true, accept: imageTypes.join(','), disabled: uploadDisabled,
       onchange: (event) => this.upload(event.target.files) });
     const filtered = queueInvoices(this.invoices, this.queue, this.exported);
-    this.panel.replaceChildren(h('h2', { text: QUEUES[this.queue] }), h('p', { role: 'status', text: status }),
+    const content = [h('h2', { text: QUEUES[this.queue] }), h('p', { role: 'status', text: status }),
       !unavailable && this.ocrReadiness && text(this.ocrReadiness),
+      !unavailable && this.api?.batchUpload && !this.scope && text('Синхронизируйте агент с SYS AI, чтобы подтвердить доступ к пакетам накладных.'),
       btn(unavailable ? 'Проверить подключение' : 'Обновить список', () => this.refresh(), this.busy || this.batchRunning),
+      (this.message || this.busy) && this.messageNode(),
       this.queue === 'catalog' ? this.catalogPane(unavailable) : h('div', { class: 'supply-queue' },
-        this.queue === 'all' && h('div', { class: 'supply-upload' }, btn('Загрузить фото', () => photoInput.click(), unavailable || this.batchRunning, 'primary'),
-          h('label', {}, h('input', {type:'checkbox', checked:this.combine, disabled:unavailable || this.batchRunning,
-            onchange:event => { this.combine = event.target.checked; }}), 'Объединить выбранные фото в один документ'),
-          h('small', { text: 'JPEG / PNG до 8 МБ. По умолчанию одно фото — одна накладная.' }), photoInput),
-        this.queue === 'all' && this.batchRows(),
+        this.queue === 'all' && h('div', { class: 'supply-upload' }, btn('Загрузить фото', () => photoInput.click(), uploadDisabled, 'primary'),
+          h('small', { text: 'JPEG / PNG до 8 МБ на фото. Страницы распределяются по накладным автоматически.' }), photoInput),
+        this.queue === 'all' && (this.api?.batchUpload ? (!unavailable && this.durableRows()) : this.batchRows()),
         this.queue === 'exported' && text('Показаны выгрузки, выполненные в этом окне. История на сервере пока не ведётся.'),
         this.queue === 'all' && !filtered.length && !unavailable && h('div', { class: 'supply-surface supply-onboarding' },
           h('h3', { text: 'Добавьте первую накладную' }),
-          text(this.ocrReadiness ? 'Можно загрузить фото и сохранить оригинал в карточке.' :
+          text(this.ocrReadiness ? 'Можно загрузить фото и сохранить оригиналы в пакете до восстановления распознавания.' :
             'Загрузите фото: распознавание начнётся автоматически. После сверки и подтверждения сохранённой версии можно скачать файл.'),
           this.catalogLoaded !== true && text('Если каталог отдела ещё не загружен, добавьте книгу Excel в разделе «Номенклатура».'),
           btn('Открыть номенклатуру', () => { this.setQueue('catalog'); this.back(); }, false, 'outline')),
         filtered.length ? h('ul', {}, filtered.map(i => h('li', {}, btn(i.number ? `Накладная № ${i.number}` : `Накладная · ${String(i.id).slice(0, 8)}`,
-          () => this.selectInvoice(i.id), unavailable || this.busy || this.pending(i.id))))) : text('В этом списке нет накладных.')),
-      this.messageNode());
+          () => this.selectInvoice(i.id), unavailable || this.busy || this.pending(i.id))))) : text('В этом списке нет накладных.'))];
+    this.panel.replaceChildren(...content.filter(Boolean));
     return status;
   }
 
