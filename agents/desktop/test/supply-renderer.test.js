@@ -336,3 +336,42 @@ test('saved unavailable photos recover on card reopen or refresh using the curre
     assert.equal(prompts,2);
   }
 });
+
+test('accepted saved numeric recheck is a collapsed text-only audit, not human approval', async t => {
+  const previousWindow = global.window;
+  global.window = {removeEventListener() {}};
+  t.after(() => { global.window = previousWindow; });
+  const {SupplyView} = await component;
+  const change = {row:0, field:'quantity', page:2, previous:'<img src=x onerror=alert(1)>', printed:'2'};
+  const latest = {id:'audit-card', revision:3, approved_revision:null, review_status:'needs_review', ocr_status:'draft_ready',
+    draft:{items:[{name:'Test row', quantity:'2'}]}, ocr_recheck:{status:'applied',changes:[change,
+      {row:null,field:'total',page:1,previous:100,printed:'120'},
+    ]}};
+  const view = new SupplyView({api:{status:async()=>({configured:true}), list:async()=>({invoices:[]}), card:async()=>structuredClone(latest)}});
+  view.setCard({...latest, ocr_recheck:undefined});
+  view.editSection = 'items';
+  assert.doesNotMatch(rendered(view.documentCard()), /ИИ перепроверил по оригиналу/);
+  await view.refresh();
+  const walk = function* (node) {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {for (const child of node) yield* walk(child); return;}
+    yield node; yield* walk(node.children);
+  };
+  const audit = [...walk(view.documentCard())].find(node=>node.attrs?.class === 'supply-recheck-audit');
+  assert.equal(audit.tag,'details');
+  assert.equal(audit.attrs.open,undefined);
+  assert.equal(audit.children[0].attrs.text,'ИИ перепроверил по оригиналу');
+  assert.deepEqual([...walk(audit)].filter(node=>node.tag==='li').map(node=>node.attrs.text),[
+    'Позиция 1 · Количество: <img src=x onerror=alert(1)> → 2 (стр. 2)',
+    'Итог · С НДС: 100 → 120 (стр. 1)',
+  ]);
+  assert.ok([...walk(audit)].every(node=>node.tag !== 'img' && node.attrs?.html === undefined));
+  assert.equal(view.card.approved_revision,null);
+  assert.equal(view.card.review_status,'needs_review');
+  assert.equal(view.draft.items[0].quantity,'2');
+  for (const ocr_recheck of [null, {status:'attempting', changes:[change]}, {status:'failed', changes:[change]},
+    {status:'applied', changes:[]}, {status:'applied', changes:[{...change, field:'__proto__'}, {...change,page:0}]}]) {
+    view.card = {...latest, ocr_recheck};
+    assert.doesNotMatch(rendered(view.documentCard()), /ИИ перепроверил по оригиналу/);
+  }
+});

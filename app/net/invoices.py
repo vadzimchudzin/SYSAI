@@ -183,6 +183,8 @@ async def hosted_invoices(scope, receive, send):
         wrapped["sysai.invoice_batch_classifier"] = lambda pages: _classify_batch(request, tenant, pages)
         wrapped["sysai.invoice_pages_recognizer"] = lambda pages: invoice_vision.recognize_pages(
             pages, chat=_recognition_chat(request, tenant), model=gateway.model_for("vision"))
+        wrapped["sysai.invoice_pages_rechecker"] = lambda pages, result: invoice_vision.recheck_pages(
+            pages, result, chat=_recognition_chat(request, tenant), model=gateway.model_for("vision"))
     await service(wrapped, receive, send)
 
 
