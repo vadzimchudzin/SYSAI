@@ -215,7 +215,7 @@ test('renderer remembers consent through the preload and registration, but promp
     arrayBuffer:async () => Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, byte).buffer});
   async function freshView() {
     const handlers = new Map();
-    const card = {id, revision:1, draft:{items:[]}, ocr_enabled:true, ocr_mode:'openrouter'};
+    const batch = {batch_id:id, status:'uploaded', pages:[{page_index:0}, {page_index:1}], groups:[]};
     registerSupplyHandlers((key, fn) => handlers.set(key, fn), {service:f.newService(), fetcher:async (url, options) => {
       const route = new URL(url).pathname.split('/agents/api/supply')[1];
       seen.push([route, options.headers.Authorization]);
@@ -223,11 +223,12 @@ test('renderer remembers consent through the preload and registration, but promp
       if (route === '/api/status') result = {available:true, catalog_loaded:false, ocr_enabled:true, ocr_mode:'openrouter'};
       else if (route.endsWith('/recognize')) {
         assert.deepEqual(JSON.parse(options.body), {recognize:true, allow_external:true});
-        result = {...card, ocr_status:'draft_ready'};
-      } else if (route === '/api/invoices/pages') {
+        result = {...batch, status:'completed'};
+      } else if (route === '/api/invoices/batches' && options.method === 'POST') {
         assert.equal(options.body.getAll('pages').length, 2);
-        result = {...card, ocr_status:'ready'};
+        result = batch;
       }
+      else if (route === '/api/invoices/batches') result = {batches:[]};
       else result = {invoices:[]};
       return new Response(JSON.stringify(result), {headers:{'Content-Type':'application/json'}});
     }});
@@ -239,23 +240,22 @@ test('renderer remembers consent through the preload and registration, but promp
     const view = new SupplyView({api});
     await view.refresh();
     assert.equal(view.status, 'connected');
-    view.combine = true;
     await view.upload([photo(1), photo(2)]);
     return view;
   }
   const first = await freshView();
-  assert.equal(first.batch[0].state, 'done');
+  assert.equal(first.durable.get(id).status, 'completed');
   f.credentials.token = 'rotated-token';
   const reopened = await freshView();
   assert.equal(reopened.scope, first.scope);
-  assert.equal(reopened.batch[0].state, 'done');
+  assert.equal(reopened.durable.get(id).status, 'completed');
   assert.equal(prompts, 1);
   f.update({department_id:43});
   const otherDepartment = await freshView();
   assert.notEqual(otherDepartment.scope, first.scope);
-  assert.equal(otherDepartment.batch[0].state, 'consent');
+  assert.equal(otherDepartment.durable.get(id).status, 'uploaded');
   assert.equal(prompts, 2);
-  assert.equal(seen.filter(([route]) => route === '/api/invoices/pages').length, 3);
+  assert.equal(seen.filter(([route]) => route === '/api/invoices/batches').length, 6);
   assert.deepEqual(seen.filter(([route]) => route.endsWith('/recognize')).map(([,auth]) => auth),
     ['Bearer first-token','Bearer rotated-token']);
   assert.deepEqual([...storage.keys()], [`sysai:supply:openrouter-consent:v1:${first.scope}`]);

@@ -6,6 +6,30 @@ const LIMIT = 12 * 1024 * 1024;
 const MAX_PHOTO = 8 * 1024 * 1024;
 const MAX_PAGES = 5;
 const MAX_PAGE_BYTES = 24 * 1024 * 1024;
+const BATCH_PATH = '/api/invoices/batches';
+const MAX_BATCH_PAGES = 20;
+const MAX_BATCH_BYTES = 64 * 1024 * 1024;
+const SCOPE_CHANGED = 'Подключение или доступ к снабжению изменились.';
+function batchPath(id) {
+  if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)) throw new Error('Неверный идентификатор пакета.');
+  return `${BATCH_PATH}/${id}`;
+}
+function batchIndex(index) {
+  if (!Number.isSafeInteger(index) || index < 0 || index >= MAX_BATCH_PAGES) throw new Error('Неверный номер страницы пакета.');
+  return index;
+}
+function batchGroups(groups) {
+  const seen = new Set();
+  if (!Array.isArray(groups) || !groups.length || groups.length > MAX_BATCH_PAGES) throw new Error('Проверьте состав документов.');
+  return groups.map(group => {
+    if (!Array.isArray(group) || !group.length || group.length > MAX_BATCH_PAGES) throw new Error('Проверьте состав документов.');
+    return group.map(value => {
+      const index = batchIndex(value);
+      if (seen.has(index)) throw new Error('Каждая страница должна быть назначена только один раз.');
+      seen.add(index); return index;
+    });
+  });
+}
 const PHOTO_TYPES = ['image/jpeg', 'image/png'];
 const JPEG_HEADER = [0xff, 0xd8, 0xff];
 const PNG_HEADER = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -45,9 +69,9 @@ function revision(value) {
   if (Number.isSafeInteger(value) && value > 0) return value;
   throw new Error('Неверная версия карточки.');
 }
-function groupedPhotos(files) {
-  if (!Array.isArray(files) || files.length < 2 || files.length > MAX_PAGES) {
-    throw new Error(`Выберите от 2 до ${MAX_PAGES} страниц накладной.`);
+function groupedPhotos(files, {minimum = 2, maximum = MAX_PAGES, maxBytes = MAX_PAGE_BYTES} = {}) {
+  if (!Array.isArray(files) || files.length < minimum || files.length > maximum) {
+    throw new Error(`Выберите от ${minimum} до ${maximum} страниц накладной.`);
   }
   let total = 0;
   const pages = [];
@@ -60,12 +84,13 @@ function groupedPhotos(files) {
     const header = mime === 'image/jpeg' ? JPEG_HEADER : PNG_HEADER;
     if (!header.every((byte, i) => bytes[i] === byte)) throw new Error('Формат страницы не соответствует JPEG или PNG.');
     total += bytes.byteLength;
-    if (total > MAX_PAGE_BYTES) throw new Error('Общий размер страниц не должен превышать 24 МБ.');
-    pages.push({mime, bytes});
+    if (total > maxBytes) throw new Error(`Общий размер страниц не должен превышать ${maxBytes / 1024 ** 2} МБ.`);
+    const extension = mime === 'image/jpeg' ? 'jpg' : 'png';
+    pages.push({mime, bytes, name: `page-${pages.length + 1}.${extension}`});
   }
   const body = new FormData();
-  for (const [index, {mime, bytes}] of pages.entries()) {
-    body.append('pages', new Blob([bytes], {type: mime}), `page-${index + 1}.${mime === 'image/jpeg' ? 'jpg' : 'png'}`);
+  for (const {mime, bytes, name} of pages) {
+    body.append('pages', new Blob([bytes], {type: mime}), name);
   }
   return body;
 }
@@ -86,10 +111,11 @@ async function readLimited(response) {
   return Buffer.concat(chunks, count);
 }
 function createClient(service, fetcher = globalThis.fetch) {
-  async function request(path, method = 'GET', body, type = 'application/json', binary = false, timeout = 30000, {scope, metadata} = {}) {
+  async function request(path, method = 'GET', body, type = 'application/json', binary = false, timeout = 30000, {scope, metadata, uploadKey} = {}) {
     const cfg = await service.resolve();
-    if (scope != null && scope !== cfg.consentScope) throw new Error('Подключение или доступ к снабжению изменились.');
+    if (scope != null && (scope !== cfg.consentScope || !cfg.current())) throw new Error('Подключение или доступ к снабжению изменились.');
     const headers = { Authorization: `Bearer ${cfg.token}` };
+    if (uploadKey !== undefined) headers['Idempotency-Key'] = uploadKey;
     // A null type lets fetch supply the multipart Content-Type and matching boundary.
     if (body !== undefined && type !== null) headers['Content-Type'] = type;
     const data = body !== undefined && type === 'application/json' ? JSON.stringify(body) : body;
@@ -116,7 +142,7 @@ function createClient(service, fetcher = globalThis.fetch) {
     catch {
       throw new Error(`Ответ сервиса накладных неполный или слишком большой.${method === 'GET' ? '' : ` ${verifyResult}`}`);
     }
-    if (!cfg.current()) throw new Error('Подключение или доступ к снабжению изменились.');
+    if (!cfg.current()) throw new Error(SCOPE_CHANGED);
     const mime = response.headers.get('content-type')?.split(';')[0];
     if (binary) {
       if (!binary.includes(mime)) throw new Error('Неожиданный формат файла.');
@@ -128,7 +154,31 @@ function createClient(service, fetcher = globalThis.fetch) {
     catch { throw new Error('Сервис накладных вернул некорректные данные.'); }
     return metadata ? metadata(result, cfg) : result;
   }
+  function batchRequest(path, scope, method = 'GET', body, type, binary = false, timeout, uploadKey) {
+    if (typeof scope !== 'string' || !scope) throw new Error(SCOPE_CHANGED);
+    return request(path, method, body, type, binary, timeout, {scope, uploadKey});
+  }
   return {
+    batchList: (scope, after) => {
+      if (after === undefined) return batchRequest(BATCH_PATH, scope);
+      batchPath(after);
+      return batchRequest(`${BATCH_PATH}?after_batch_id=${after}`, scope);
+    },
+    batchGet: (id, scope) => batchRequest(batchPath(id), scope),
+    batchUpload: (files, scope, uploadKey) => {
+      if (typeof uploadKey !== 'string' || uploadKey.length < 1 || uploadKey.length > 128 || /[^A-Za-z0-9._:-]/.test(uploadKey)) {
+        throw new Error('Неверный ключ повторной загрузки пакета.');
+      }
+      return batchRequest(BATCH_PATH, scope, 'POST', groupedPhotos(files, {
+        minimum:1, maximum:MAX_BATCH_PAGES, maxBytes:MAX_BATCH_BYTES,
+      }), null, false, 60000, uploadKey);
+    },
+    batchRecognize: (id, external, scope) => {
+      if (external !== true) throw new Error('Нужно согласие на внешнее распознавание.');
+      return batchRequest(`${batchPath(id)}/recognize`, scope, 'POST', {recognize:true, allow_external:true});
+    },
+    batchConfirm: (id, groups, scope) => batchRequest(`${batchPath(id)}/confirm`, scope, 'POST', {groups:batchGroups(groups)}),
+    batchOriginal: (id, index, scope) => batchRequest(`${batchPath(id)}/original/${batchIndex(index)}`, scope, 'GET', undefined, undefined, PHOTO_TYPES),
     status: () => ({configured: service.configured()}),
     readiness: () => request('/api/status', undefined, undefined, undefined, undefined, undefined, {metadata: (result, cfg) => {
       if (![result?.available, result?.catalog_loaded, result?.ocr_enabled].every(value => typeof value === 'boolean')) {
@@ -140,7 +190,7 @@ function createClient(service, fetcher = globalThis.fetch) {
           ? {ocr_unavailable_reason: result.ocr_unavailable_reason.slice(0, 240)} : {}),
         ...(cfg.consentScope ? {consentScope: cfg.consentScope} : {})};
     }}),
-    list: () => request('/api/invoices'),
+    list: scope => request('/api/invoices', undefined, undefined, undefined, undefined, undefined, {scope}),
     card: (id) => request(docPath(id)),
     original: (id, page) => {
       const path = `${docPath(id)}/original`;
