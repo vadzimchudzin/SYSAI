@@ -1,6 +1,7 @@
 'use strict';
 const { execFile } = require('node:child_process');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { promisify } = require('node:util');
 const { readJson } = require('./config');
 const { workspaceFor } = require('./department');
@@ -54,32 +55,42 @@ async function registeredApiConfig(home, execute = run) {
 
 function registeredInvoiceService(home, execute = run) {
   let bound;
-  const identity = ({agent, server, public_key, department_id}) => JSON.stringify([agent, server, public_key, department_id]);
+  const identity = ({agent, server, public_key, department_id}) => [agent, server, public_key, department_id];
+  const matchesCredential = (cfg, credentials) => {
+    const verified = identity(credentials);
+    return identity(cfg).every((value, index) => value === verified[index]);
+  };
+  const workspaceIdentity = cfg => JSON.stringify([...identity(cfg), 'supply', cfg.agent_id, cfg.user]);
   function local() {
     const cfg = readJson(path.join(home, 'agent.json')) || {};
     const {doc} = loadDocument(home);
-    return workspaceFor(cfg.agent, doc) === 'supply' ? {...cfg, department_id: doc.department_id} : null;
+    return workspaceFor(cfg.agent, doc) === 'supply'
+      ? {...cfg, department_id: doc.department_id, agent_id: doc.agent_id, user: doc.user} : null;
   }
   function current(registration) {
     const cfg = local();
-    return !!cfg && identity(cfg) === registration;
+    return !!cfg && workspaceIdentity(cfg) === registration;
   }
   return {
     configured() { return Boolean(local()); },
     async resolve() {
       const cfg = local();
       if (!cfg) throw new Error('Снабжение недоступно этому агенту.');
-      const registration = identity(cfg);
+      const registration = workspaceIdentity(cfg);
       if (bound && bound !== registration) throw new Error(changed);
       const base = serviceBase(cfg.server);
       const credentials = await readCredential(home, execute);
       if (!current(registration) || (bound && bound !== registration)) throw new Error(changed);
-      if (!credentials || identity(credentials) !== registration ||
+      if (!credentials || !matchesCredential(cfg, credentials) ||
           typeof credentials.token !== 'string' || !/^[\x21-\x7e]+$/.test(credentials.token)) {
         throw new Error('Нет подтверждённого подключения к снабжению. Синхронизируйте агент и повторите попытку.');
       }
       bound = registration;
-      return {base, token: credentials.token, current: () => current(registration)};
+      // Do not persist consent against a legacy snapshot with only a reusable agent name.
+      // Account and agent identity come from the synchronized access document, not the rotating token.
+      const consentScope = Number.isSafeInteger(cfg.agent_id) && cfg.agent_id > 0 && typeof cfg.user === 'string' && cfg.user.trim()
+        ? createHash('sha256').update('sysai:supply:consent:v1\0').update(registration).digest('hex') : undefined;
+      return {base, token: credentials.token, consentScope, current: () => current(registration)};
     },
   };
 }

@@ -4,6 +4,11 @@ const path = require('node:path');
 // Narrow routes on the registered server; the credential stays in main.
 const LIMIT = 12 * 1024 * 1024;
 const MAX_PHOTO = 8 * 1024 * 1024;
+const MAX_PAGES = 5;
+const MAX_PAGE_BYTES = 24 * 1024 * 1024;
+const PHOTO_TYPES = ['image/jpeg', 'image/png'];
+const JPEG_HEADER = [0xff, 0xd8, 0xff];
+const PNG_HEADER = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const MAX_CATALOG = 8 * 1024 * 1024;
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -40,6 +45,30 @@ function revision(value) {
   if (Number.isSafeInteger(value) && value > 0) return value;
   throw new Error('Неверная версия карточки.');
 }
+function groupedPhotos(files) {
+  if (!Array.isArray(files) || files.length < 2 || files.length > MAX_PAGES) {
+    throw new Error(`Выберите от 2 до ${MAX_PAGES} страниц накладной.`);
+  }
+  let total = 0;
+  const pages = [];
+  for (const file of files) {
+    const {mime, bytes} = file || {};
+    if (!PHOTO_TYPES.includes(mime) || !(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > MAX_PHOTO) {
+      throw new Error('Каждая страница должна быть фотографией JPEG или PNG до 8 МБ.');
+    }
+    // Check the declared type before sending bytes. The service still validates the full image.
+    const header = mime === 'image/jpeg' ? JPEG_HEADER : PNG_HEADER;
+    if (!header.every((byte, i) => bytes[i] === byte)) throw new Error('Формат страницы не соответствует JPEG или PNG.');
+    total += bytes.byteLength;
+    if (total > MAX_PAGE_BYTES) throw new Error('Общий размер страниц не должен превышать 24 МБ.');
+    pages.push({mime, bytes});
+  }
+  const body = new FormData();
+  for (const [index, {mime, bytes}] of pages.entries()) {
+    body.append('pages', new Blob([bytes], {type: mime}), `page-${index + 1}.${mime === 'image/jpeg' ? 'jpg' : 'png'}`);
+  }
+  return body;
+}
 async function readLimited(response) {
   const reader = response.body?.getReader();
   if (!reader) return Buffer.alloc(0);
@@ -57,10 +86,12 @@ async function readLimited(response) {
   return Buffer.concat(chunks, count);
 }
 function createClient(service, fetcher = globalThis.fetch) {
-  async function request(path, method = 'GET', body, type = 'application/json', binary = false, timeout = 30000) {
+  async function request(path, method = 'GET', body, type = 'application/json', binary = false, timeout = 30000, {scope, metadata} = {}) {
     const cfg = await service.resolve();
+    if (scope != null && scope !== cfg.consentScope) throw new Error('Подключение или доступ к снабжению изменились.');
     const headers = { Authorization: `Bearer ${cfg.token}` };
-    if (body !== undefined) headers['Content-Type'] = type;
+    // A null type lets fetch supply the multipart Content-Type and matching boundary.
+    if (body !== undefined && type !== null) headers['Content-Type'] = type;
     const data = body !== undefined && type === 'application/json' ? JSON.stringify(body) : body;
     if (typeof data === 'string' && Buffer.byteLength(data) > 524288) throw new Error('Черновик слишком большой.');
     const verifyResult = 'Обновите список и проверьте результат перед повтором.';
@@ -92,27 +123,35 @@ function createClient(service, fetcher = globalThis.fetch) {
       return {mime, base64: buffer.toString('base64')};
     }
     if (mime !== 'application/json') throw new Error('Сервис накладных вернул ответ неизвестного формата.');
-    try { return JSON.parse(buffer.toString('utf8')); }
+    let result;
+    try { result = JSON.parse(buffer.toString('utf8')); }
     catch { throw new Error('Сервис накладных вернул некорректные данные.'); }
+    return metadata ? metadata(result, cfg) : result;
   }
   return {
     status: () => ({configured: service.configured()}),
-    readiness: async () => {
-      const result = await request('/api/status');
+    readiness: () => request('/api/status', undefined, undefined, undefined, undefined, undefined, {metadata: (result, cfg) => {
       if (![result?.available, result?.catalog_loaded, result?.ocr_enabled].every(value => typeof value === 'boolean')) {
         throw new Error('Сервис накладных не подтвердил готовность. Повторите подключение.');
       }
       return {available: result.available, catalog_loaded: result.catalog_loaded, ocr_enabled: result.ocr_enabled,
-        ocr_mode: result.ocr_mode === 'openrouter' ? 'openrouter' : null};
-    },
+        ocr_mode: result.ocr_mode === 'openrouter' ? 'openrouter' : null,
+        ...(cfg.consentScope ? {consentScope: cfg.consentScope} : {})};
+    }}),
     list: () => request('/api/invoices'),
     card: (id) => request(docPath(id)),
-    original: (id) => request(`${docPath(id)}/original`, 'GET', undefined, undefined, ['image/jpeg', 'image/png']),
-    upload: (mime, bytes) => {
-      if (!['image/jpeg','image/png'].includes(mime) || !(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > MAX_PHOTO) throw new Error('Выберите JPEG или PNG до 8 МБ.');
-      return request('/api/invoices', 'POST', bytes, mime);
+    original: (id, page) => {
+      const path = `${docPath(id)}/original`;
+      if (page === undefined) return request(path, 'GET', undefined, undefined, PHOTO_TYPES);
+      if (!Number.isSafeInteger(page) || page < 1 || page > MAX_PAGES) throw new Error('Неверный номер страницы накладной.');
+      return request(`${path}/${page}`, 'GET', undefined, undefined, PHOTO_TYPES);
     },
-    recognize: (id, allowExternal) => request(`${docPath(id)}/recognize`, 'POST', {recognize: true, ...(allowExternal === true ? {allow_external: true} : {})}, undefined, false, 215000),
+    upload: (mime, bytes, scope) => {
+      if (!PHOTO_TYPES.includes(mime) || !(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > MAX_PHOTO) throw new Error('Выберите JPEG или PNG до 8 МБ.');
+      return request('/api/invoices', 'POST', bytes, mime, false, undefined, {scope});
+    },
+    uploadMany: (files, scope) => request('/api/invoices/pages', 'POST', groupedPhotos(files), null, false, undefined, {scope}),
+    recognize: (id, allowExternal, scope) => request(`${docPath(id)}/recognize`, 'POST', {recognize: true, ...(allowExternal === true ? {allow_external: true} : {})}, undefined, false, 215000, {scope}),
     catalog: (query) => {
       if (typeof query !== 'string' || !query.trim() || [...query.trim()].length > 300) throw new Error('Введите от 1 до 300 символов для поиска.');
       return request(`/api/catalog?${new URLSearchParams({query})}`);

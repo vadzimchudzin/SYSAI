@@ -41,11 +41,18 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 from PIL import Image
+from python_multipart import MultipartParser
+from python_multipart.exceptions import MultipartParseError
+from python_multipart.multipart import parse_options_header
 
 from . import invoice_draft as draftlib
 from .invoice_exchange import export_exchange
 
 MAX_PHOTO = 8 * 1024 * 1024
+MAX_PAGES = 5
+MAX_PAGE_BYTES = 24 * 1024 * 1024
+MAX_MULTIPART_OVERHEAD = 64 * 1024
+MAX_OCR_TEXT = 200_000
 MAX_JSON = 512 * 1024
 MAX_PIXELS = 20_000_000
 MAX_ITEMS = 100
@@ -131,6 +138,90 @@ def _check_photo(data, declared):
         raise HTTPException(415, "Not a readable JPEG or PNG photo") from None
 
 
+def _multipart_pages(content_type, data):
+    _, params = parse_options_header(content_type)
+    boundary = params.get(b"boundary", b"")
+    if not re.fullmatch(rb"[ -~]{1,70}", boundary) or boundary.endswith(b" "):
+        raise HTTPException(400, "Invalid multipart boundary")
+    pages = []
+    headers = {}
+    name, value, photo = bytearray(), bytearray(), bytearray()
+    total = header_bytes = 0
+    mime = None
+    complete = False
+
+    def part_begin():
+        nonlocal mime
+        if len(pages) >= MAX_PAGES:
+            raise HTTPException(413, f"Upload at most {MAX_PAGES} pages")
+        headers.clear()
+        mime = None
+
+    def header_chunk(target, chunk, start, end):
+        nonlocal header_bytes
+        header_bytes += end - start
+        if header_bytes > MAX_MULTIPART_OVERHEAD:
+            raise HTTPException(413, "Multipart headers exceed the size limit")
+        target.extend(memoryview(chunk)[start:end])
+
+    def header_end():
+        key = bytes(name).lower()
+        if key not in {b"content-type", b"content-disposition"} or key in headers:
+            raise HTTPException(400, "Invalid multipart page headers")
+        headers[key] = bytes(value)
+        name.clear()
+        value.clear()
+
+    def headers_finished():
+        nonlocal mime
+        disposition, options = parse_options_header(headers.get(b"content-disposition", b""))
+        if disposition != b"form-data" or options.get(b"name") != b"pages" or not options.get(b"filename"):
+            raise HTTPException(422, "Expected ordered file parts named pages")
+        mime = headers.get(b"content-type", b"").decode("latin-1").strip().lower()
+        if mime not in PHOTO_TYPES.values():
+            raise HTTPException(415, "Upload JPEG or PNG pages")
+
+    def part_data(chunk, start, end):
+        nonlocal total
+        total += end - start
+        if total > MAX_PAGE_BYTES or len(photo) + end - start > MAX_PHOTO:
+            raise HTTPException(413, "Invoice pages exceed the size limit")
+        photo.extend(memoryview(chunk)[start:end])
+
+    def part_end():
+        pages.append((bytes(photo), mime))
+        photo.clear()
+
+    def end():
+        nonlocal complete
+        complete = True
+
+    parser = MultipartParser(boundary, {
+        "on_part_begin": part_begin,
+        "on_header_field": lambda chunk, start, end: header_chunk(name, chunk, start, end),
+        "on_header_value": lambda chunk, start, end: header_chunk(value, chunk, start, end),
+        "on_header_end": header_end, "on_headers_finished": headers_finished,
+        "on_part_data": part_data, "on_part_end": part_end, "on_end": end,
+    })
+    try:
+        parser.write(data)
+    except MultipartParseError:
+        raise HTTPException(400, "Malformed multipart invoice upload") from None
+    if not complete:
+        raise HTTPException(400, "Incomplete multipart invoice upload")
+    if len(pages) < 2:
+        raise HTTPException(422, "Upload at least two pages")
+    return pages
+
+
+def _pages(card):
+    return card.get("pages") or [{"page": 1, "mime": card["mime"]}]
+
+
+def _original_name(page):
+    return "original" if page == 1 else f"original-{page}"
+
+
 def _write(path, data):
     fd, tmp = tempfile.mkstemp(dir=path.parent)
     try:
@@ -169,11 +260,17 @@ def _draft_fields(value):
             "items": [fields(row, draftlib.ITEM_FIELDS) for row in rows]}
 
 
-def _recognition_result(result):
+def _recognition_result(result, *, strict=False):
     # Local OCR provides text; model providers may additionally include a raw reply and a proposed draft.
-    text = (result.get("raw_reply") or (result.get("text") or "").strip())[:200_000]
+    text = result.get("raw_reply") or (result.get("text") or "").strip()
+    if strict and len(text) > MAX_OCR_TEXT:
+        raise ValueError("Combined OCR text exceeds the size limit")
+    text = text[:MAX_OCR_TEXT]
     engine = (result.get("engine") or "recognition")[:100]
-    warnings = [str(w)[:500] for w in result.get("warnings", [])[:20]]
+    all_warnings = result.get("warnings", [])
+    warnings = [str(w)[:500] for w in all_warnings[:20]]
+    if strict and (len(all_warnings) > 20 or any(len(str(w)) > 500 for w in all_warnings[:20])):
+        warnings.append("Часть предупреждений сокращена. Проверьте все страницы оригинала.")
     for value in [text, engine, *warnings]:
         value.encode("utf-8")
     quality = {k: result[k] for k in ("word_count", "low_confidence_words", "rotation_degrees")
@@ -182,6 +279,9 @@ def _recognition_result(result):
     if result.get("draft") is not None:
         try:
             fields = result["draft"]
+            if strict and (not isinstance(fields, dict) or not isinstance(fields.get("items"), list)
+                           or any(not isinstance(row, dict) for row in fields["items"])):
+                raise ValueError("Malformed combined draft")
             claim = {key: fields[key] for key in draftlib.HEADER_FIELDS if key in fields}
             # Never import model-generated catalog selections, validation, or confirmation flags.
             item_fields = set(draftlib.ITEM_FIELDS) - {"material_id", "material_status"}
@@ -204,12 +304,40 @@ def _recognition_result(result):
             values += [value for item in candidate["items"] for value in item.values()]
             if any(value is not None and str(value).strip() for value in values):
                 suggestion = candidate
-        except (AttributeError, ValueError, KeyError, TypeError, HTTPException):
+        except (AttributeError, ValueError, KeyError, TypeError, HTTPException) as exc:
+            if strict:
+                raise ValueError("Invalid combined draft") from exc
             warnings.append("Не удалось разобрать предложенные поля. Сверьтесь с оригиналом и заполните вручную.")
     validation = draftlib.validate_draft(suggestion) if suggestion is not None else None
     return {"ocr_text": text, "ocr_engine": engine, "ocr_warnings": warnings, "ocr_quality": quality,
             "ocr_suggestion": suggestion, "ocr_validation": validation, "ocr_error": None,
             "ocr_status": "draft_ready" if suggestion is not None else "text_ready" if text else "empty"}
+
+
+def _photo_filename(mime):
+    return "original.jpeg" if mime == "image/jpeg" else "original.png"
+
+
+def _local_page_results(pages, runner):
+    result = {"pages": [], "warnings": []}
+    for number, (data, mime) in enumerate(pages, 1):
+        page = runner(data, mime, _photo_filename(mime))
+        result["pages"].append({"page": number, "text": page.get("text")})
+        result["warnings"].extend(f"Страница {number}: {w}" for w in page.get("warnings", []))
+        result["engine"] = page.get("engine")
+    return result
+
+
+def _group_recognition_result(result, count, *, require_draft):
+    pages = result.get("pages")
+    if (not isinstance(pages, list) or len(pages) != count
+            or any(not isinstance(page, dict) or type(page.get("page")) is not int or page["page"] != i
+                   or not isinstance(page.get("text"), str) or not page["text"].strip()
+                   for i, page in enumerate(pages, 1))
+            or require_draft and not isinstance(result.get("draft"), dict)):
+        raise ValueError("Recognition did not return every invoice page")
+    text = "\n\n".join(f"Страница {i} / {count}\n{page['text'].strip()}" for i, page in enumerate(pages, 1))
+    return _recognition_result({**result, "raw_reply": None, "text": text}, strict=True)
 
 
 def _schema(properties):
@@ -235,18 +363,19 @@ TOOLS = [
 def create_app(*, storage_dir: str | Path, catalog_path: str | Path | None,
                token: str | None = None, local_dev: bool = False,
                ocr: Callable[[bytes, str, str], dict] | None = None,
-               ocr_sends_external: bool = False) -> FastAPI:
+               ocr_sends_external: bool = False,
+               ocr_pages: Callable[[list[tuple[bytes, str]]], dict] | None = None) -> FastAPI:
     """Build the app with an explicit storage directory; OCR is off unless injected."""
     root = Path(storage_dir).resolve()
     repo = Path(__file__).resolve().parents[1]
     if root == repo or repo in root.parents or root in repo.parents:
         raise ValueError("Use a dedicated invoice storage directory outside the repository")
     return _create_workspace(storage_dir=root, catalog_path=catalog_path, token=token, local_dev=local_dev,
-                             ocr=ocr, ocr_sends_external=ocr_sends_external)
+                             ocr=ocr, ocr_sends_external=ocr_sends_external, ocr_pages=ocr_pages)
 
 
 def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False, ocr=None,
-                      ocr_sends_external=False, hosted_guard=None):
+                      ocr_sends_external=False, hosted_guard=None, ocr_pages=None):
     root = Path(storage_dir).resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if root.stat().st_mode & 0o077 or root.stat().st_uid != os.getuid():
@@ -317,7 +446,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         if status in {"unavailable", "ready"} or (ocr and run_mode != active_mode):
             status = "ready" if ocr else "unavailable"
         validation = validate_current(card["draft"])
-        return {**card, "ocr_status": status, "ocr_enabled": ocr is not None,
+        return {**card, "pages": _pages(card), "ocr_status": status, "ocr_enabled": ocr is not None,
                 "ocr_mode": active_mode if ocr else None, "validation": validation,
                 "catalog_configured": catalog is not None, **readiness(card, validation)}
 
@@ -441,21 +570,28 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
             result.append(invoice_summary(folder))
         return {"invoices": result, "next_after_document_id": None}
 
-    def store_photo(data, mime):
-        _check_photo(data, mime)
+    def store_pages(pages):
+        for data, mime in pages:
+            _check_photo(data, mime)
         doc_id = secrets.token_hex(16)
         folder = root / doc_id
-        folder.mkdir(mode=0o700)
-        card = {"id": doc_id, "mime": mime, "revision": 1, "approved_revision": None,
+        card = {"id": doc_id, "mime": pages[0][1], "revision": 1, "approved_revision": None,
+                "pages": [{"page": i, "mime": mime} for i, (_, mime) in enumerate(pages, 1)],
                 "ocr_status": "ready" if ocr else "unavailable", "ocr_text": "", "ocr_engine": None, "ocr_warnings": [], "ocr_quality": {},
                 "ocr_suggestion": None, "ocr_validation": None, "ocr_error": None,
                 "draft": {"items": []}}
         try:
-            _write(folder / "original", data)
+            folder.mkdir(mode=0o700)
+        except OSError:
+            raise HTTPException(503, "Invoice storage unavailable") from None
+        try:
+            for i, (data, _) in enumerate(pages, 1):
+                _write(folder / _original_name(i), data)
+            # card.json is the visibility marker. Publish it only after every original is durable.
             write(folder, card)
         except OSError:
-            shutil.rmtree(folder)
-            raise
+            shutil.rmtree(folder, ignore_errors=True)
+            raise HTTPException(503, "Invoice storage unavailable") from None
         return view(card)
 
     @app.post("/api/invoices", status_code=201)
@@ -463,7 +599,17 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         mime = _media_type(request)
         if mime not in PHOTO_TYPES.values():
             raise HTTPException(415, "Upload a JPEG or PNG photo")
-        return await run_in_threadpool(store_photo, await _body(request, MAX_PHOTO), mime)
+        return await run_in_threadpool(store_pages, [(await _body(request, MAX_PHOTO), mime)])
+
+    def store_multipart(content_type, data):
+        return store_pages(_multipart_pages(content_type, data))
+
+    @app.post("/api/invoices/pages", status_code=201)
+    async def upload_pages(request: Request):
+        if _media_type(request) != "multipart/form-data":
+            raise HTTPException(415, "Upload ordered pages as multipart/form-data")
+        data = await _body(request, MAX_PAGE_BYTES + MAX_MULTIPART_OVERHEAD)
+        return await run_in_threadpool(store_multipart, request.headers["content-type"], data)
 
     @app.get("/api/invoices/{doc_id}")
     def get_card(doc_id: str):
@@ -471,8 +617,15 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
 
     @app.get("/api/invoices/{doc_id}/original")
     def get_original(doc_id: str):
+        return get_original_page(doc_id, 1)
+
+    @app.get("/api/invoices/{doc_id}/original/{page}")
+    def get_original_page(doc_id: str, page: int):
         folder = directory(doc_id)
-        return Response((folder / "original").read_bytes(), media_type=read(folder)["mime"])
+        pages = _pages(read(folder))
+        if not 1 <= page <= len(pages):
+            raise HTTPException(404, "Invoice page not found")
+        return Response((folder / _original_name(page)).read_bytes(), media_type=pages[page - 1]["mime"])
 
     @app.post("/api/invoices/{doc_id}/recognize")
     async def recognize(doc_id: str, request: Request):
@@ -483,21 +636,28 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         if ocr_sends_external and body.get("allow_external") is not True:
             raise HTTPException(422, "Explicit permission to send this photo to OpenRouter is required")
         runner = ocr if hosted_guard is None else request.scope.get("sysai.invoice_recognizer") if ocr else None
-        return await run_in_threadpool(recognize_card, doc_id, body.get("preserve_draft", False), runner)
+        group_runner = ocr_pages if hosted_guard is None else request.scope.get("sysai.invoice_pages_recognizer") if ocr else None
+        return await run_in_threadpool(recognize_card, doc_id, body.get("preserve_draft", False), runner, group_runner)
 
-    def recognize_card(doc_id, preserve_draft, runner):
+    def recognize_card(doc_id, preserve_draft, runner, group_runner):
         folder = directory(doc_id)
         with locked(folder, nonblocking=True):
             card = read(folder)
-            if runner is None:
+            pages = _pages(card)
+            if runner is None or (len(pages) > 1 and ocr_sends_external and group_runner is None):
                 raise HTTPException(503, "OCR unavailable. Enter fields manually.")
             if view(card)["ocr_status"] in ("text_ready", "draft_ready", "empty"):
                 return view(card)
             card["ocr_run_mode"] = "openrouter" if ocr_sends_external else "local"
             try:
-                filename = "original.jpeg" if card["mime"] == "image/jpeg" else "original.png"
-                result = runner((folder / "original").read_bytes(), card["mime"], filename)
-                card.update(**_recognition_result(result))
+                if len(pages) == 1:
+                    mime = card["mime"]
+                    result = _recognition_result(runner((folder / _original_name(1)).read_bytes(), mime, _photo_filename(mime)))
+                else:
+                    originals = [((folder / _original_name(page["page"])).read_bytes(), page["mime"]) for page in pages]
+                    recognized = group_runner(originals) if group_runner else _local_page_results(originals, runner)
+                    result = _group_recognition_result(recognized, len(pages), require_draft=ocr_sends_external)
+                card.update(result)
                 if (ocr_sends_external and not preserve_draft and card["revision"] == 1
                         and card["draft"] == {"items": []} and card["ocr_suggestion"] is not None):
                     card.update(draft=card["ocr_suggestion"], revision=2, approved_revision=None, ocr_prefilled_revision=2)
@@ -672,7 +832,12 @@ _VISION_CHILD = """
 import json, sys
 from app import invoice_vision, llm
 llm.record_cost = lambda model, usage: None
-result = invoice_vision.recognize(sys.stdin.buffer.read(), sys.argv[1], sys.argv[2])
+if sys.argv[1] == "pages":
+    stream = sys.stdin.buffer
+    pages = [(stream.read(size), mime) for size, mime in json.loads(sys.argv[2])]
+    result = invoice_vision.recognize_pages(pages)
+else:
+    result = invoice_vision.recognize(sys.stdin.buffer.read(), sys.argv[1], sys.argv[2])
 sys.stdout.write(json.dumps(result, ensure_ascii=False, allow_nan=False))
 """
 
@@ -692,20 +857,24 @@ def _readonly_settings_url(url):
     raise ValueError("Set INVOICE_SETTINGS_DATABASE_URL to a read-only cabinet settings database URL")
 
 
-def _configured_vision(url, api_key):
+def _configured_vision(url, api_key, *, grouped=False):
     database = _readonly_settings_url(url)
 
-    def recognize(data, mime, filename):
+    def run(data, *args):
         with tempfile.TemporaryDirectory(prefix="invoice-vision-") as scratch:
             env = {"PATH": os.defpath, "DATA_DIR": scratch, "DATABASE_URL": database,
                    "OPENROUTER_API_KEY": api_key, "OPENROUTER_BASE_URL": "https://openrouter.ai/api/v1",
                    "PYTHONIOENCODING": "utf-8"}
-            completed = subprocess.run([sys.executable, "-c", _VISION_CHILD, mime, filename],
+            completed = subprocess.run([sys.executable, "-c", _VISION_CHILD, *args],
                                        input=data, env=env, cwd=Path(__file__).resolve().parents[1],
                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=200, check=True)
             return json.loads(completed.stdout)
 
-    return recognize
+    def recognize_pages(pages):
+        layout = json.dumps([(len(data), mime) for data, mime in pages])
+        return run(b"".join(data for data, _ in pages), "pages", layout)
+
+    return recognize_pages if grouped else run
 
 
 def create_from_env():
@@ -715,13 +884,15 @@ def create_from_env():
                 else "local" if os.getenv("INVOICE_LOCAL_OCR") == "1" else "off")
     if mode not in {"off", "openrouter", "local"}:
         raise ValueError("INVOICE_OCR_MODE must be off, openrouter, or local")
-    ocr = None
+    ocr = ocr_pages = None
     if mode == "openrouter":
         url = os.getenv("INVOICE_SETTINGS_DATABASE_URL", "").strip()
-        ocr = _configured_vision(url, os.getenv("OPENROUTER_API_KEY", "").strip())
+        key = os.getenv("OPENROUTER_API_KEY", "").strip()
+        ocr = _configured_vision(url, key)
+        ocr_pages = _configured_vision(url, key, grouped=True)
     elif mode == "local":
         from .invoice_ocr import recognize
         ocr = recognize
     return create_app(storage_dir=os.environ["INVOICE_STORAGE"], catalog_path=os.getenv("INVOICE_CATALOG") or None,
                       token=os.getenv("INVOICE_TOKEN") or None, local_dev=os.getenv("INVOICE_LOCAL_DEV") == "1",
-                      ocr=ocr, ocr_sends_external=mode == "openrouter")
+                      ocr=ocr, ocr_sends_external=mode == "openrouter", ocr_pages=ocr_pages)

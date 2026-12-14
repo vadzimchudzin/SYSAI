@@ -31,7 +31,8 @@ def test_invoice_onboarding_on_install_and_access_pages(
             assert 'Адрес и токен вводить не нужно' in page.text
             assert 'В актуальной версии агента' in page.text
             assert 'подключается автоматически при установке через SYSAI' in page.text
-            assert '«Накладные», добавьте фото через «Загрузить фото»' in page.text
-            assert 'запустите распознавание, если оно доступно' in page.text
+            assert '«Все накладные» и выберите фото через «Загрузить фото»' in page.text
+            assert 'распознавание начнётся автоматически' in page.text
+            assert 'Можно загрузить пачку фото или объединить несколько страниц одной накладной' in page.text
             assert 'Проверьте данные, подтвердите накладную и скачайте файл' in page.text
             assert 'отдельно настроенная обработка 1С' in page.text
