@@ -2,12 +2,17 @@
 {% block head %}<link rel="stylesheet" href="{{ asset('net.css') }}">{% endblock %}
 {% block body %}
 <div class="page-h"><div><h1>Доступы агентов</h1>
-  <p>Что агенту можно — задаётся только здесь, в профиле. Разрешённое агент делает сам, остальное запрещено. SYSAI подписывает профиль, синхронизатор на ПК проверяет по нему каждое действие агента.</p></div>
+  <p>Профили задают правила доступа агента. Рабочая область подразделения определяет, какие специализированные разделы сотрудник видит после установки. Разрешённое агент делает сам, остальное запрещено. SYSAI подписывает профиль, синхронизатор на ПК проверяет по нему каждое действие агента.</p></div>
   <div class="actions"><a class="btn" href="/agents">← Агенты</a></div></div>
 <nav class="nx-chips ac-nav" aria-label="Разделы страницы"><a class="nx-chip" href="#profiles">Профили <span class="nx-chip-count">{{ profiles|length }}</span></a><a class="nx-chip" href="#models">Модели сети</a><a class="nx-chip" href="#limits">Ограничения сети</a><a class="nx-chip" href="#soul">Характер агентов</a><a class="nx-chip" href="#log">Изменения</a></nav>
 {% if msg %}<div class="card note" role="status">{{ msg }}</div>{% endif %}
 {% if error %}<div class="card note warn" role="alert">{{ error }}</div>{% endif %}
 
+<section class="card" aria-labelledby="access-workspace-title">
+  <h2 id="access-workspace-title">Рабочая область агента</h2>
+  <p>Чтобы проверить рабочую область конкретного агента, откройте его карточку и найдите блок «Доступы». В нём показаны активная рабочая область и ссылка на редактирование именно его подразделения.</p>
+  <a class="btn sm" href="/agents#all-agents">Перейти к агентам</a>
+</section>
 <h2 class="ac-title" id="profiles">Профили</h2>
 <p class="ac-lead">У агента один профиль и личные исключения (на странице агента). Откройте профиль, чтобы изменить его; агенты применят изменения при следующей синхронизации, до 5 минут.</p>
 {% for p in profiles %}{% set r = p.rules %}

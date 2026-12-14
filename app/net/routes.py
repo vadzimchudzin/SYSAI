@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from .. import config, settings_store, storage
 from ..db import Department, Employee, SessionLocal, User
 from . import a2a, access, agents, departments, desktop, memory, enabled, files, gateway, hub, hub_bundles, installer, journal, live, mcp, pictures, plc_library, soul, spend, trace
-from .models import NetAgent, NetAgentToken, NetSkill
+from .models import NetAccessProfile, NetAgent, NetAgentToken, NetSkill
 
 router = APIRouter()
 MAX_OWN_AGENTS = 3
@@ -244,6 +244,12 @@ def agents_create(request: Request, user_id: str = Form(""), name: str = Form(""
                               profile if boss else "", by=me["username"], self_service=not boss)
     except agents.AgentError as exc:
         return _back("/agents", error=str(exc))
+    if boss and profile == "supply" and agent.department_id:
+        with SessionLocal() as s:
+            affected = departments.apply_workspace_profile(s, agent.department_id, profile)
+            s.commit()
+        if affected:
+            live.poke(affected, "access")
     return _back(f"/agents/{agent.id}", msg="Агент создан. Получите код и подключите компьютер")
 
 
@@ -432,26 +438,29 @@ async def agent_action(request: Request, agent_id: int, action: str):
                 overrides = json.loads(text) if text else {}
             except ValueError:
                 return _back(f"/agents/{agent_id}#access", error="Личные исключения: это не JSON")
+            profile_id = _int(form.get("profile_id")) if "profile_id" in form else access.KEEP
             with SessionLocal() as s:
-                owner = s.get(User, agent.user_id)
-                department_id = _int(form.get("department_id")) if "department_id" in form else agent.department_id
+                row = s.get(NetAgent, agent_id)
+                if row is None:
+                    raise agents.AgentError("Нет такого агента")
+                owner = s.get(User, row.user_id)
+                department_id = _int(form.get("department_id")) if "department_id" in form else row.department_id
                 if owner and owner.role != "superuser":
                     department = departments.membership(s, owner)
                     if not department or department_id != department.id:
                         raise agents.AgentError("Агент должен относиться к подтверждённому отделу владельца")
-            profile_id = _int(form.get("profile_id")) if "profile_id" in form else access.KEEP
-            access.set_agent_access(agent_id, profile_id, overrides, by=me["username"])
-            with SessionLocal() as s:
-                row = s.get(NetAgent, agent_id)
+                access.set_agent_access(agent_id, profile_id, overrides, by=me["username"], session=s)
                 before = {"сотрудник": row.employee_id, "отдел": row.department_id}
                 if "employee_id" in form:
                     row.employee_id = _int(form.get("employee_id"))
                 row.department_id = department_id
+                profile = s.get(NetAccessProfile, profile_id) if profile_id is not access.KEEP and profile_id else None
+                affected = departments.apply_workspace_profile(s, department_id, profile.code if profile else None)
                 changes = journal.changes(before, {"сотрудник": row.employee_id, "отдел": row.department_id})
                 if changes:
                     journal.log("agent.settings", row.name, changes, actor=me["username"], agent_id=row.id, session=s)
                 s.commit()
-            told = live.poke([agent_id], "access")
+            told = live.poke(sorted(set(affected) | {agent_id}), "access")
             return _back(f"/agents/{agent_id}#access", msg="Доступы сохранены: " + (
                 "компьютер на связи — получил сразу" if told else
                 "компьютер сейчас не на связи — применит при следующем пульсе"))

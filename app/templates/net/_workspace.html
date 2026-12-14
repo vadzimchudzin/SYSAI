@@ -1,0 +1,13 @@
+{% macro workspace_summary(workspace) -%}
+  {% if workspace %}
+    {% set names = {'supply': 'Снабжение', 'plc': 'ПЛК', 'general': 'Общая'} %}
+    {% set capabilities = workspace.capabilities or [] %}
+    <b>Рабочая область: {{ names.get(workspace.mode, 'Не определена') }}</b>
+    {% if 'invoices' in capabilities %} · Накладные{% endif %}
+    {% if 'projects' in capabilities %} · Проекты{% endif %}
+    {% if 'plc' in capabilities %} · Инженерные инструменты ПЛК{% endif %}
+    {% if not capabilities %} · Без специализированных разделов{% endif %}
+  {% else %}
+    <b>Рабочая область пока не определена</b>
+  {% endif %}
+{%- endmacro %}

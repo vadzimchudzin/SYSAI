@@ -379,7 +379,12 @@ def signed_offer(home, client, cfg: dict) -> dict:
         raise DesktopError("подпись настроек не сходится с ключом SYSAI, полученным при подключении")
     if signed["doc"].get("agent") != cfg["agent"]:
         raise DesktopError(f"настройки для другого агента ({signed['doc'].get('agent')})")
-    return offer(signed["doc"])
+    got = offer(signed["doc"])
+    if got:
+        # install.ps1 may continue after a failed full sync. The first window
+        # must still see the workspace from the same verified registration.
+        signing.cache_verified(home, signed)
+    return got
 
 
 def launch(home, files=(), popen=None) -> int:

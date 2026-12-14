@@ -1,4 +1,5 @@
 {% extends "base.html" %}{% from "net/_trace.html" import run_head %}{% block title %}{{ a.name }} — агенты — SYSAI{% endblock %}
+{% from "net/_workspace.html" import workspace_summary %}
 {% block head %}<link rel="stylesheet" href="{{ asset('net.css') }}">{% endblock %}
 {% block body %}
 <div class="page-h"><div><h1>{{ a.name }}</h1>
@@ -9,6 +10,7 @@
 
 {% if code %}
 <section class="card" id="connect-code"><h2>Подключение компьютера</h2>
+  <p>{{ workspace_summary(doc.doc.workspace) }}</p>
   <p>Код действует {{ ttl }} минут и только один раз. Установщик меняет его на токен агента; в SYSAI хранится только хэш токена, на ПК — защищённое хранилище Windows.</p>
   {% if not boss %}
   <p>Скачайте установщик и запустите его на компьютере с Windows. Код подключения уже вложен в файл.</p>
@@ -81,6 +83,15 @@
 </section>
 
 <section class="card" id="access"><h2>Доступы</h2>
+  <div class="row between" id="agent-workspace">
+    <div>
+      <p>{{ workspace_summary(doc.doc.workspace) }}</p>
+      {% if doc.doc.department %}<p class="small muted">Подразделение: {{ doc.doc.department }}</p>{% endif %}
+    </div>
+    {% if boss and doc.doc.department_id and doc.doc.department %}
+    <a class="btn sm" href="/departments?view=list&amp;edit={{ doc.doc.department_id }}#department-workspace-{{ doc.doc.department_id }}">Изменить рабочую область отдела</a>
+    {% endif %}
+  </div>
   <p class="small muted">Профиль «{{ doc.profile.name }}» v{{ doc.profile.version }} · ревизия <code>{{ a.rev }}</code>{% if a.applied_rev %} · на ПК <code>{{ a.applied_rev }}</code>{% endif %}. Агент никогда не получает больше прав, чем у его человека.</p>
   <div class="net-rules">
     <div><b>{{ sections.commands }}</b>{% if rules.commands.run %}выполняются без вопросов; запрещено: {{ rules.commands.deny|length }} шаблонов{% else %}выключены{% endif %}</div>
@@ -96,6 +107,7 @@
     <div><b>{{ sections.files }}</b>{% if rules.files.read or rules.files.write %}чтение: {{ (rules.files.read + rules.files.write)|unique|join(', ') or '—' }}<br>запись: {{ rules.files.write|join(', ') or '—' }}{% else %}не открыто{% endif %}</div>
   </div>
   {% if boss %}
+  <p class="small muted">Если сохранить профиль «Снабжение» для выбранного отдела, его сотрудники получат рабочую область «Снабжение» с накладными вместо проектов.</p>
   <form method="post" action="/agents/{{ a.id }}/access" class="net-form" style="margin-top:14px">
     <label class="f">Профиль <select name="profile_id">{% for p in profiles %}<option value="{{ p.id }}" {{ 'selected' if p.code == doc.profile.code }}>{{ p.name }} (v{{ p.version }})</option>{% endfor %}</select></label>
     <label class="f">Отдел <select name="department_id"><option value="">—</option>{% for d in departments %}<option value="{{ d.id }}" {{ 'selected' if d.id == agent.department_id }}>{{ d.name }}</option>{% endfor %}</select></label>

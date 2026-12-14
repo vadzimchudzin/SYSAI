@@ -92,9 +92,13 @@ def test_employee_without_department_has_no_install_or_admin_create(client, visi
     assert Tags(admin.text).attrs('a', href='/agents/access')
 
 
-@pytest.mark.parametrize('position, own_name, other_name', [(0, 'ОПО', 'Снабжение'), (1, 'Снабжение', 'ОПО')])
+@pytest.mark.parametrize('position, own_name, other_name', [(0, 'ОПО', 'Снабжение'), (1, 'ОМТС', 'ОПО')])
 def test_employee_installs_from_only_their_department_card(client, visitor, net_on, departments,
                                                        position, own_name, other_name):
+    if position == 1:
+        rename = client.post('/departments', data={'id': departments[position], 'name': own_name, 'active': '1'},
+                             follow_redirects=False)
+        assert rename.status_code == 303
     assert 'Заявка отправлена' in request_access(visitor, departments[position]).text
     client.post(f'/admin/users/{employee_id()}/approve')
     signed_in = visitor.post('/login', data={'username': 'qa-employee', 'password': 'local-password'},
@@ -106,6 +110,11 @@ def test_employee_installs_from_only_their_department_card(client, visitor, net_
     assert '<h2 id="department-agent-title">' in listing.text
     assert own_name in listing.text
     assert other_name not in listing.text
+    expected_area, expected_feature = [('ПЛК', 'Проекты'), ('Снабжение', 'Накладные')][position]
+    assert f'Рабочая область: {expected_area}' in listing.text
+    assert f'· {expected_feature}' in listing.text
+    if position == 1:
+        assert '· Проекты' not in listing.text
     tags = Tags(listing.text)
     assert len(tags.attrs('form', method='post', action='/agents/install')) == 1
     assert not tags.attrs('form', action='/agents/create')
@@ -115,6 +124,10 @@ def test_employee_installs_from_only_their_department_card(client, visitor, net_
     installed = visitor.post('/agents/install')
     assert installed.status_code == 200
     assert 'Скачать установщик (.exe)' in installed.text
+    assert f'Рабочая область: {expected_area}' in installed.text
+    if position == 1:
+        assert '<b>Интернет</b>весь' in installed.text
+    assert 'Изменить рабочую область отдела' not in installed.text
     installer_links = [link['href'] for link in Tags(installed.text).attrs('a')
                        if '/setup.exe?code=' in link.get('href', '')]
     assert len(installer_links) == 1
@@ -144,3 +157,20 @@ def test_admin_department_workspace_selector_reads_back_explicit_mode(client):
     tags = Tags(edit.text)
     assert not any('selected' in option for option in tags.attrs('option', value='supply'))
     assert all('selected' in option for option in tags.attrs('option', value='auto'))
+
+
+
+def test_admin_access_links_to_the_agents_exact_department_workspace(client, net_agent):
+    agent_url = f"/agents/{net_agent['id']}"
+    dept_id = net_agent['department_id']
+    assert Tags(client.get('/agents/access').text).attrs('a', href='/agents#all-agents')
+    assert Tags(client.get('/agents').text).attrs('a', href=f'{agent_url}#access')
+    agent = client.get(agent_url)
+    assert agent.status_code == 200
+    assert 'Рабочая область: ПЛК' in agent.text
+    editor = f'/departments?view=list&edit={dept_id}#department-workspace-{dept_id}'
+    assert Tags(agent.text).attrs('a', href=editor)
+    edit = client.get(editor)
+    assert edit.status_code == 200
+    assert Tags(edit.text).attrs('label', id=f'department-workspace-{dept_id}')
+    assert Tags(edit.text).attrs('select', name='agent_workspace')

@@ -2,6 +2,10 @@
 same bytes the server signs)."""
 import base64
 import json
+import hashlib
+from pathlib import Path
+
+from . import fsutil
 
 
 def canonical(obj) -> bytes:
@@ -20,3 +24,17 @@ def verify(signed, key_b64: str, key_id: str = "") -> bool:
         return True
     except Exception:  # noqa: BLE001  any damage or another key: not trusted
         return False
+
+
+def cache_verified(home: Path, signed: dict) -> str:
+    """Publish a verified access snapshot, without marking full synchronization applied."""
+    home = Path(home)
+    blob = json.dumps(signed, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8")
+    sha = hashlib.sha256(blob).hexdigest()
+    fsutil.atomic_write(home / "access.json", blob)
+    state_path = home / "state.json"
+    state = fsutil.read_json(state_path, {}) or {}
+    if state.get("access_sha") != sha:
+        state["access_sha"] = sha
+        fsutil.write_json(state_path, state)
+    return sha
