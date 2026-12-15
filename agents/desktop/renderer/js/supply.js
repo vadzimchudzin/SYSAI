@@ -108,7 +108,7 @@ export class SupplyView {
     this.originalPane = h('section', { class: 'pane-section supply-flow', 'aria-label': 'Оригинал накладной' });
     this.cardPane = h('section', { class: 'pane-section supply-flow', 'aria-label': 'Карточка документа' });
     this.queue = 'all'; this.exported = new Map(); this.rowIndex = 0;
-    this.invoices = []; this.selected = 'overview'; this.message = ''; this.status = 'unknown';
+    this.invoices = []; this.catalogPending = false; this.selected = 'overview'; this.message = ''; this.status = 'unknown';
     this.busy = false; this.dirty = false;
     this.batch = []; this.batchRunning = false; this.combine = false; this.scope = null; this.navigation = 0;
     this.durable = new Map(); this.memberships = new Map(); this.batchPreview = null;
@@ -153,13 +153,14 @@ export class SupplyView {
           // A card, its originals, and its batch labels belong to the previous registration.
           if (this.dirty) window.removeEventListener('beforeunload', this.warnUnsaved);
           this.scope = scope; this.card = null; this.photo = null; this.draft = null; this.validation = null;
-          this.dirty = false; this.invoices = []; this.exported.clear(); this.catalogLoaded = null;
+          this.dirty = false; this.invoices = []; this.exported.clear(); this.catalogLoaded = null; this.catalogPending = false;
           this.clearDurable();
         }
         if (!service?.configured) { this.status = 'unconfigured'; return; }
         if (this.api.readiness) {
           if (ready?.available !== true) throw new Error('Обработчик накладных пока не готов.');
           this.catalogLoaded = ready.catalog_loaded;
+          this.catalogPending = ready.catalog_pending === true && !ready.catalog_loaded;
           this.ocrReadiness = ocrUnavailable(ready);
         }
         await this.list(); this.status = 'connected';
@@ -805,7 +806,7 @@ export class SupplyView {
           h('h3', { text: 'Добавьте первую накладную' }),
           text(this.ocrReadiness ? 'Можно загрузить фото и сохранить оригиналы в пакете до восстановления распознавания.' :
             'Загрузите фото: распознавание начнётся автоматически. После сверки и подтверждения сохранённой версии можно скачать файл.'),
-          this.catalogLoaded !== true && text('Если каталог отдела ещё не загружен, добавьте книгу Excel в разделе «Номенклатура».'),
+          this.catalogLoaded !== true && !this.catalogPending && text('Если каталог отдела ещё не загружен, добавьте книгу Excel в разделе «Номенклатура».'),
           btn('Открыть номенклатуру', () => { this.setQueue('catalog'); this.back(); }, false, 'outline')),
         filtered.length ? h('ul', {}, filtered.map(i => h('li', {}, btn(i.number ? `Накладная № ${i.number}` : `Накладная · ${String(i.id).slice(0, 8)}`,
           () => this.selectInvoice(i.id), unavailable || this.busy || this.pending(i.id))))) : text('В этом списке нет накладных.'))];
@@ -898,7 +899,7 @@ export class SupplyView {
     return this.run(async () => {
       const result = await this.api.importCatalog();
       if (result == null) return; // Native picker or replacement confirmation was canceled.
-      this.catalogLoaded = true;
+      this.catalogLoaded = true; this.catalogPending = false;
       this.message = `Каталог загружен. Позиций: ${result.records}. Замечаний к файлу: ${result.issues}.`;
       if (this.card && this.dirty) {
         this.catalogChoices = new WeakMap(); // Preserve edits, but do not reuse old catalog validation.
@@ -912,20 +913,32 @@ export class SupplyView {
   }
 
   catalogPane(unavailable) {
-    const query = h('input', { placeholder: 'Название или код', 'aria-label': 'Поиск по номенклатуре', maxlength: 300, disabled: unavailable || this.busy || this.catalogLoaded === false });
+    const cannotSearch = unavailable || this.busy || (this.catalogLoaded === false && !this.catalogPending);
+    const heading = h('h3', { text: this.catalogPending ? 'Каталог проверяется' : this.catalogLoaded === true ? 'Каталог отдела загружен' : this.catalogLoaded === false ? 'Каталог отдела ещё не загружен' : 'Каталог отдела' });
+    const query = h('input', { placeholder: 'Название или код', 'aria-label': 'Поиск по номенклатуре', maxlength: 300, disabled: cannotSearch });
     const results = h('div', { class: 'supply-candidates', role: 'status' });
     return h('div', { class: 'supply-queue' }, h('div', { class: 'supply-surface supply-onboarding' },
-      h('h3', { text: this.catalogLoaded === true ? 'Каталог отдела загружен' : this.catalogLoaded === false ? 'Каталог отдела ещё не загружен' : 'Каталог отдела' }),
+      heading,
       text('Выберите файл Excel (.xlsx, до 8 МБ) с кодами и наименованиями. Новый файл заменит каталог для отдела.'),
-      btn(this.catalogLoaded === true ? 'Заменить каталог XLSX' : 'Загрузить каталог XLSX', () => this.importCatalog(), unavailable || this.busy || !this.api?.importCatalog, 'primary')),
+      btn(this.catalogLoaded === true || this.catalogPending ? 'Заменить каталог XLSX' : 'Загрузить каталог XLSX', () => this.importCatalog(), unavailable || this.busy || !this.api?.importCatalog, 'primary')),
       query,
       btn('Найти', async () => {
         if (!query.value.trim()) { results.replaceChildren(text('Введите запрос.')); return; }
         results.replaceChildren(text('Поиск…'));
         try { const list = candidateList(await this.api.catalog(query.value));
+          // Only the same rendered view can act on the settled search.
+          if (!results.isConnected) return;
           results.replaceChildren(...(list.length ? list.map(c => this.candidate(c)) : [text('Совпадений нет.')]));
+          if (this.catalogPending && this.api.readiness) {
+            const refreshed = await this.api.readiness().catch(() => null);
+            if (results.isConnected && refreshed?.available && refreshed.catalog_loaded &&
+                (refreshed.consentScope ?? null) === this.scope) {
+              this.catalogPending = false; this.catalogLoaded = true;
+              heading.textContent = 'Каталог отдела загружен';
+            }
+          }
         } catch (error) { results.replaceChildren(text(error.message)); }
-      }, unavailable || this.busy || this.catalogLoaded === false), results);
+      }, cannotSearch), results);
   }
 
   candidate(c, action) {
@@ -957,7 +970,7 @@ export class SupplyView {
       form.append(h('div', { class: 'supply-fields' }, Object.entries(HEADERS).map(([key,label]) => this.field(label, this.draft, key, changed))),
         ...this.fieldGroups(HEADER_GROUPS, this.draft, changed));
     } else {
-      if (!this.hasCatalog()) form.append(text('Каталог ещё не загружен. Добавьте файл XLSX в «Номенклатуре» или заполните строки вручную.'));
+      if (!this.hasCatalog() && !this.catalogPending) form.append(text('Каталог ещё не загружен. Добавьте файл XLSX в «Номенклатуре» или заполните строки вручную.'));
       if (!this.draft.items.length) form.append(text('Пока нет позиций.'));
       const i = this.rowIndex;
       if (this.draft.items[i]) form.append(this.item(this.draft.items[i], i, changed));
@@ -1013,7 +1026,7 @@ export class SupplyView {
       clearMatch(row); this.catalogChoices.delete(row); changed(); this.render();
     }, !row.material_id && !row.material_status),
       btn('Удалить позицию', () => { this.draft.items.splice(i, 1); this.rowIndex = Math.max(0, Math.min(i, this.draft.items.length - 1)); changed(); this.render(); }));
-    if (this.hasCatalog()) holder.append(query, btn('Найти в каталоге', async () => {
+    if (this.hasCatalog() || this.catalogPending) holder.append(query, btn('Найти в каталоге', async () => {
       if (!query.value.trim()) { results.replaceChildren(text('Введите запрос для поиска.')); return; }
       const current = ++generation;
       results.replaceChildren(text('Поиск…'));

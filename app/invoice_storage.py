@@ -17,6 +17,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from .db import Base
 
 
+# Non-hex prefix distinguishes versions written after successful workbook validation.
+VALIDATED_CATALOG_VERSION = "v"
+
+
 FILES = Table(
     "supply_invoice_files", Base.metadata,
     Column("tenant", String(100), primary_key=True),
@@ -135,26 +139,36 @@ class DatabaseInvoiceStorage:
                 raise FileNotFoundError(path.name)
             return bytes(data)
 
-    def catalog_source(self, cached_version):
-        # A single query on cache misses is sufficient to label a blob with
-        # its own version even if another worker replaces it concurrently.
-        where = self._where(self.catalog)
-        with self._transaction(None) as conn:
-            version = conn.scalar(select(FILES.c.version).where(where))
-            if version is None:
-                raise FileNotFoundError(self.catalog.name)
-            if version == cached_version:
-                return version, None
-            row = conn.execute(select(FILES.c.version, FILES.c.content).where(where)).one()
-            return row.version, bytes(row.content)
+    @staticmethod
+    def catalog_version_validated(version):
+        return version.startswith(VALIDATED_CATALOG_VERSION)
 
-    def write(self, path, data, *, claims=(), operation="write"):
+    def catalog_version(self):
+        with self._transaction(None) as conn:
+            return conn.scalar(select(FILES.c.version).where(self._where(self.catalog)))
+
+    def catalog_source(self, version):
+        # Do not transfer a replacement blob when a queued warmup references
+        # an older version. The two columns are from one committed row.
+        with self._transaction(None) as conn:
+            data = conn.scalar(select(FILES.c.content).where(self._where(self.catalog), FILES.c.version == version))
+            if data is None:
+                raise FileNotFoundError(self.catalog.name)
+            return bytes(data)
+
+    def write(self, path, data, *, claims=(), operation="write", validated_catalog=False):
+        version = uuid4().hex
+        if validated_catalog:
+            if path != self.catalog:
+                raise ValueError("Expected a catalog path")
+            version = VALIDATED_CATALOG_VERSION + version[1:]
         with self._transaction(operation) as conn:
             self._fence(conn, claims)
-            insert = self.insert(FILES).values(**self._key(path), content=data, version=uuid4().hex)
+            insert = self.insert(FILES).values(**self._key(path), content=data, version=version)
             conn.execute(insert.on_conflict_do_update(index_elements=list(FILES.primary_key.columns),
                                                      set_={"content": insert.excluded.content,
                                                            "version": insert.excluded.version}))
+        return version
 
     def publish(self, marker, metadata, originals, *, links=(), claims=(), operation):
         """Publish an entire new card/batch, or return False if already published."""

@@ -260,3 +260,13 @@ test('renderer remembers consent through the preload and registration, but promp
     ['Bearer first-token','Bearer rotated-token']);
   assert.deepEqual([...storage.keys()], [`sysai:supply:openrouter-consent:v1:${first.scope}`]);
 });
+
+test('readiness preserves the checking state without overriding a validated catalog', async t => {
+  const {svc} = fixture(t);
+  let loaded = false;
+  const client = createClient(svc, async () => new Response(JSON.stringify({available:true,
+    catalog_loaded:loaded, catalog_pending:true, ocr_enabled:true}), {headers:{'Content-Type':'application/json'}}));
+  assert.equal((await client.readiness()).catalog_pending, true);
+  loaded = true;
+  assert.equal((await client.readiness()).catalog_pending, undefined);
+});

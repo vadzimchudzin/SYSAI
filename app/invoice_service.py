@@ -26,6 +26,7 @@ review/export flow; a retry never reprocesses a successfully saved draft.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -251,15 +252,17 @@ def _fsync_directory(path):
         os.close(fd)
 
 
-def _write(path, data):
+def _write(path, data, *, identity=False):
     fd, tmp = tempfile.mkstemp(dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(tmp, path)
+            os.replace(tmp, path)
+            key = _catalog_file_key(os.fstat(stream.fileno())) if identity else None
         _fsync_directory(path.parent)
+        return key
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -473,7 +476,8 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         catalog = Path(catalog_path).resolve() if catalog_path is not None else None
     else:
         root, catalog = storage.root, storage.catalog
-    read_catalog, read_catalog_codes = _catalog_reader(catalog, source=storage.catalog_source if storage else None)
+    reader = _CatalogReader(catalog, storage)
+    read_catalog_codes = reader.codes
 
     def exists(path):
         return storage.exists(path) if storage else path.is_file()
@@ -566,7 +570,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         if type(revision) is not int or revision != card["revision"]:
             raise HTTPException(409, "Draft revision changed. Reload the saved card before continuing.")
 
-    def lookup(query):
+    def checked_query(query):
         query = query.strip() if isinstance(query, str) else ""
         if not query or len(query) > 300:
             raise HTTPException(422, "Enter a catalog query of 1–300 characters")
@@ -574,9 +578,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
             query.encode("utf-8")
         except UnicodeError:
             raise HTTPException(422, "Invalid catalog query") from None
-        if catalog is None or not exists(catalog):
-            raise HTTPException(503, "Catalog unavailable. Configure the local catalog file.")
-        return read_catalog(query)
+        return query
 
     def match_issues(draft):
         selected = []
@@ -651,13 +653,9 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
     else:
         @app.get("/api/status")
         def hosted_status():
-            if storage:
-                storage.exists(catalog)  # A DB outage is not an empty catalog or workspace.
-            try:
-                catalog_loaded = bool(read_catalog_codes())
-            except HTTPException:
-                catalog_loaded = False
-            return {"available": True, "catalog_loaded": catalog_loaded, "ocr_enabled": ocr is not None,
+            state = reader.status()
+            return {"available": True, "catalog_loaded": state == "ready", "ocr_enabled": ocr is not None,
+                    **({"catalog_pending": True} if state == "checking" else {}),
                     "ocr_mode": "openrouter" if ocr else None,
                     **({"ocr_unavailable_reason": ocr_unavailable_reason} if ocr_unavailable_reason else {})}
 
@@ -1321,11 +1319,18 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                                  "X-Invoice-Export-Type": ("exchange1c-requires-setup" if format == "exchange1c"
                                                            else "generic-not-1c")})
 
-    @app.get("/api/catalog")
-    def search_catalog(query: str):
-        return {"candidates": lookup(query)}
+    async def lookup(query):
+        from .invoice_catalog import search_candidates
 
-    def rpc(message):
+        query = checked_query(query)
+        snapshot = await reader.snapshot()
+        return await run_in_threadpool(search_candidates, snapshot[0], query, limit=4)
+
+    @app.get("/api/catalog")
+    async def search_catalog(query: str):
+        return {"candidates": await lookup(query)}
+
+    async def rpc(message):
         ident = message.get("id") if isinstance(message, dict) else None
 
         def reply(key, payload):
@@ -1375,17 +1380,19 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
             return error(-32602, "Invalid revision or export format")
         try:
             if name == "catalog_lookup":
-                result = {"candidates": lookup(args["query"])}
+                result = {"candidates": await lookup(args["query"])}
             elif name == "draft_list":
-                result = list_mcp_drafts(args.get("after_document_id", ""))
+                result = await run_in_threadpool(list_mcp_drafts, args.get("after_document_id", ""))
             else:
-                card = read(directory(args["document_id"]))
-                if name == "draft_read":
-                    result = view(card)
-                elif name == "draft_validate":
-                    result = current_validation(card)
-                else:
-                    result = export(card, args["revision"], args["format"])
+                def draft_result():
+                    card = read(directory(args["document_id"]))
+                    if name == "draft_read":
+                        return view(card)
+                    if name == "draft_validate":
+                        return current_validation(card)
+                    return export(card, args["revision"], args["format"])
+
+                result = await run_in_threadpool(draft_result)
             return reply("result", {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]})
         except HTTPException as exc:
             return reply("result", {"isError": True, "content": [{"type": "text", "text": exc.detail}]})
@@ -1398,44 +1405,151 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
             if exc.status_code != 400 or exc.detail != "Invalid JSON":
                 raise
             return {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
-        result = await run_in_threadpool(rpc, message)
+        result = await rpc(message)
         return Response(status_code=202) if result is None else result
 
+    app.state.catalog_reader = reader
     return app
 
 
-def _catalog_reader(path, *, source=None):
-    lock = Lock()
-    cached_key, cached, valid_codes = None, None, frozenset()
+# Parsing large workbooks is CPU- and memory-heavy. Keep it outside both the
+# event loop and the request worker pool, with at most one parse running and a
+# bounded queue. No DB connection is held while parsing.
+_CATALOG_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="invoice-catalog")
+_CATALOG_SLOTS = BoundedSemaphore(8)
 
-    def current():
+
+def _catalog_file_key(stat):
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+class _CatalogChanged(Exception):
+    pass
+
+
+class _CatalogReader:
+    def __init__(self, path, storage):
+        self.path = path
+        self.storage = storage
+        self.lock = Lock()
+        self.key = self.future = self.validated_file = None
+
+    def _version(self):
+        if self.storage:
+            return self.storage.catalog_version()
+        try:
+            return _catalog_file_key(self.path.stat()) if self.path is not None else None
+        except FileNotFoundError:
+            return None
+        except OSError:
+            raise HTTPException(503, "Catalog storage unavailable") from None
+
+    def published(self, key):
+        # Filesystem uploads carry the identity of the very inode published by
+        # that upload, not a stat of a path another upload may have replaced.
+        if key is None:
+            return
+        if not self.storage:
+            with self.lock:
+                self.validated_file = key
+        self._warm(key)
+
+    def _load(self, expected):
         from .invoice_catalog import load_catalog
-        nonlocal cached_key, cached, valid_codes
-        with lock:
+
+        def parse(workbook):
             try:
-                if source:
-                    key, data = source(cached_key)
-                    workbook = BytesIO(data) if data is not None else None
-                else:
-                    if path is None:
-                        raise FileNotFoundError
-                    stat = path.stat()
-                    key = stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
-                    workbook = path
-                if key != cached_key:
-                    cached = load_catalog(workbook)
-                    valid_codes = frozenset(record.code for record in cached.records
-                                            if cached.code_status.get(record.code) != "conflicting_code")
-                    cached_key = key
-                return cached, valid_codes
+                catalog = load_catalog(workbook)
             except Exception:
-                raise HTTPException(503, "Catalog could not be loaded. Check the local .xlsx configuration.") from None
+                return None
+            codes = frozenset(record.code for record in catalog.records
+                              if catalog.code_status.get(record.code) != "conflicting_code")
+            return catalog, codes
 
-    def read(query):
-        from .invoice_catalog import search_candidates
-        return search_candidates(current()[0], query, limit=4)
+        try:
+            if self.storage:
+                return parse(BytesIO(self.storage.catalog_source(expected)))
+            with self.path.open("rb") as file:
+                if _catalog_file_key(os.fstat(file.fileno())) != expected:
+                    raise _CatalogChanged
+                result = parse(file)
+                if _catalog_file_key(os.fstat(file.fileno())) != expected:
+                    raise _CatalogChanged
+                return result
+        except FileNotFoundError:
+            raise _CatalogChanged from None
+        except OSError:
+            raise HTTPException(503, "Catalog storage unavailable") from None
 
-    return read, lambda: current()[1]
+    def _warm(self, key):
+        # Read the version before entering this short bookkeeping lock. No
+        # file, I/O, parsing or waiting is performed while holding it.
+        with self.lock:
+            if self.key == key and self.future is not None:
+                if not self.future.done() or self.future.exception() is None:
+                    return self.future
+            if not _CATALOG_SLOTS.acquire(blocking=False):
+                return None
+            try:
+                future = _CATALOG_POOL.submit(self._load, key)
+            except BaseException:
+                _CATALOG_SLOTS.release()
+                raise
+            future.add_done_callback(lambda _: _CATALOG_SLOTS.release())
+            self.key, self.future = key, future
+            return future
+
+    def status(self):
+        key = self._version()
+        if key is None:
+            return "missing"
+        known = key == self.validated_file or (self.storage and self.storage.catalog_version_validated(key))
+        future = self._warm(key)
+        # A validated version is ready without waiting for its optional warmup.
+        if future is not None and future.done():
+            try:
+                snapshot = future.result()
+                return "ready" if snapshot is not None and snapshot[1] else "unusable"
+            except _CatalogChanged:
+                return "checking"
+            except (HTTPException, OSError):
+                if not known:
+                    return "checking"
+        return "ready" if known else "checking"
+
+    def _pending(self):
+        key = self._version()
+        if key is None:
+            raise HTTPException(503, "Catalog unavailable. Configure the local catalog file.")
+        future = self._warm(key)
+        if future is None:
+            raise HTTPException(503, "Catalog is being prepared. Retry shortly.")
+        return future
+
+    @staticmethod
+    def _require(snapshot):
+        if snapshot is None:
+            raise HTTPException(503, "Catalog could not be loaded. Check the local .xlsx configuration.")
+        return snapshot
+
+    def codes(self):
+        for _ in range(2):
+            try:
+                return self._require(self._pending().result())[1]
+            except _CatalogChanged:
+                pass
+        raise HTTPException(503, "Catalog changed. Retry shortly.")
+
+    async def snapshot(self):
+        for _ in range(2):
+            try:
+                future = await run_in_threadpool(self._pending)
+                # One disconnected client must not cancel another client's
+                # shared queued load.
+                return self._require(await asyncio.shield(asyncio.wrap_future(future)))
+            except _CatalogChanged:
+                pass
+        raise HTTPException(503, "Catalog changed. Retry shortly.")
 
 
 # Existing llm.chat logs paid usage to the main database by default. Isolate

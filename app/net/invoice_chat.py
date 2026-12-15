@@ -104,6 +104,8 @@ async def _run(client, name, args, catalog_exists):
         return batch
     if name == "catalog_status":
         status = await _get(client, "/api/status")
+        if status.get("catalog_pending"):
+            return {"catalog_loaded": False, "status": "checking"}
         if status["catalog_loaded"]:
             return {"catalog_loaded": True, "status": "ready"}
         return {"catalog_loaded": False, "status": "unusable" if await catalog_exists() else "missing"}

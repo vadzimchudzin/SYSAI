@@ -123,19 +123,21 @@ def _bounded_xlsx(data):
                 parser.Parse(b"", True)
 
 
-def _replace_catalog(path, data, storage=None):
+def _replace_catalog(path, data, storage=None, reader=None):
     try:
         _bounded_xlsx(data)
         summary = catalog_import_summary(BytesIO(data))
     except Exception:
         raise HTTPException(422, "Expected a readable XLSX with usable catalog rows and supported dimensions") from None
     if storage:
-        storage.write(storage.catalog, data, operation="write_catalog")
+        key = storage.write(storage.catalog, data, operation="write_catalog", validated_catalog=True)
     else:
         try:
-            _write(path, data)
+            key = _write(path, data, identity=reader is not None)
         except OSError:
             raise HTTPException(503, "Catalog storage unavailable") from None
+    if reader is not None:
+        reader.published(key)
     return summary
 
 
@@ -155,7 +157,7 @@ def _workspace(data_dir, tenant, ocr_unavailable_reason, engine=None):
     async def upload_catalog(request: Request):
         if _media_type(request) != XLSX:
             raise HTTPException(415, "Upload a raw XLSX catalog")
-        return await run_in_threadpool(_replace_catalog, catalog, await _body(request, MAX_CATALOG), storage)
+        return await run_in_threadpool(_replace_catalog, catalog, await _body(request, MAX_CATALOG), storage, service.state.catalog_reader)
 
     async def catalog_exists():
         if storage:
