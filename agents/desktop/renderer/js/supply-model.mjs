@@ -78,7 +78,7 @@ export function checkedSavedCard(current, latest) {
     return { ...current, review_status: 'needs_review', exchange1c_ready: false, validation: null };
   }
   const invalid = latest.validation.issues.some(issue => issue.severity === 'error');
-  return { ...current, validation: latest.validation, catalog_configured: latest.catalog_configured,
+  return { ...current, validation: latest.validation, catalog_configured: latest.catalog_configured, catalog_matching: latest.catalog_matching,
     approved_revision: latest.approved_revision, review_status: invalid ? 'needs_review' : latest.review_status,
     exchange1c_ready: !invalid && approved(latest) && latest.exchange1c_ready === true };
 }
@@ -94,4 +94,30 @@ export function explicitPagePartition(pageIds, groups) {
     for (const id of group) if (!remaining.delete(id)) return null;
   }
   return remaining.size ? null : groups.map(group => [...group]);
+}
+
+// Label only explicit evidence returned by the current catalog endpoint.
+// A search hit (exact or otherwise) never changes the draft's selected code.
+export function catalogMatchKind(candidate) {
+  if (!canChoose(candidate)) return 'conflict';
+  const reasons = Array.isArray(candidate.reasons) ? candidate.reasons : [];
+  if (reasons.includes('previously_confirmed_selection')) return 'remembered';
+  return !reasons.includes('technical_dimension_conflict') &&
+    ['exact_code', 'exact_article', 'normalized_name_exact'].some(reason => reasons.includes(reason)) ? 'exact' : 'approximate';
+}
+
+export function invoiceAmount({total, currency} = {}) {
+  if (total === undefined || total === null || String(total).trim() === '') return 'Сумма не указана';
+  // Preserve the value read from the draft, including its precision and any
+  // unrecognized currency. Never turn an empty amount into zero.
+  return `${String(total).trim()}${currency ? ` ${currency}` : ''}`;
+}
+
+export function catalogSuggestionFor(card, row, index) {
+  if (card?.catalog_matching?.status !== 'ready' || !Number.isInteger(index) || index < 0) return null;
+  const saved = card.draft?.items?.[index];
+  if (!saved || !['name','code','unit'].every(key => (saved[key] ?? '') === (row?.[key] ?? ''))) return null;
+  const suggestion = card.catalog_matching.rows?.find?.(item => item?.line === index + 1);
+  const query = String(row?.name ?? '');
+  return suggestion?.query === query && ['exact','approximate','ambiguous','no_match','remembered'].includes(suggestion.status) ? suggestion : null;
 }

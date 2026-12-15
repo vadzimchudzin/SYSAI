@@ -955,6 +955,14 @@ def document(agent_id: int, server: str = "", session=None) -> dict:
                 blocked_programs = set(hub_bundles.BUNDLES) | {"ecostruxure machine expert", "autocad", "oda file converter"}
                 rules["programs"] = [p for p in rules["programs"] if p.lower() not in blocked_programs and p != "*"]
                 rules["edits"]["auto"] = "off"
+                if agent.harness == "hermes" and user and dept:
+                    # Local confirmations only. Never consumed by server authorization.
+                    rules["supply_local"] = {
+                        "approval": "documents-v2", "spillover_read": "own-profile-v1",
+                        # No general shell sandbox: only these literal, non-mutating commands may be auto-approved.
+                        "commands": ["pwd", "Get-Location", "ver"] if rules["commands"]["run"] else [],
+                    }
+
         ctx = SimpleNamespace(agent_id=agent.id, department_id=dept.id if dept else None, name=agent.name,
                               role=user.role if user else "user")
         from . import soul

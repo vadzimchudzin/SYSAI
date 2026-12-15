@@ -8,6 +8,9 @@ const MAX_PHOTO = 8 * 1024 * 1024;
 const MAX_PAGES = 5;
 const MAX_PAGE_BYTES = 24 * 1024 * 1024;
 const BATCH_PATH = '/api/invoices/batches';
+const EXPORT_BATCH_PATH = '/api/invoices/exports';
+const MAX_EXPORT_DOCUMENTS = 48;
+const EXPORT_SKIP_REASONS = ['not_available','needs_review','exchange_requirements','excel_unsupported'];
 const MAX_BATCH_PAGES = 20;
 const MAX_BATCH_BYTES = 64 * 1024 * 1024;
 // A cold catalog may still be indexing when the first user searches.
@@ -196,6 +199,15 @@ function createClient(service, fetcher = globalThis.fetch) {
       if (method === 'PUT' && path === '/api/catalog' && [415, 422].includes(response.status)) {
         throw new Error('Сервис не принял каталог. Проверьте формат XLSX и строки с кодами номенклатуры.');
       }
+      if (method === 'GET' && path.includes('/export?')) {
+        if (response.status === 409) throw new Error('Карточка изменилась или сохранённая версия больше не подтверждена. Проверьте её.');
+        if (response.status === 422 && path.endsWith('&format=exchange1c')) throw new Error('Проверьте подтверждённые коды каталога по всем позициям для пакета 1С.');
+        if (response.status === 422 && path.endsWith('&format=xlsx')) throw new Error('Не удалось представить данные в Excel. Попробуйте CSV или проверьте поля карточки.');
+      }
+      if (path === EXPORT_BATCH_PATH) {
+        if ([404,405].includes(response.status)) throw new Error('Сервис пока не поддерживает выгрузку ZIP. Выгрузите накладные по одной.');
+        if (response.status === 413) throw new Error('Архив слишком большой. Сузьте список или выгрузите накладные по одной.');
+      }
       throw new Error(errors[response.status] || `Сервис накладных вернул ошибку (${response.status}).`);
     }
     let buffer;
@@ -303,9 +315,35 @@ function createClient(service, fetcher = globalThis.fetch) {
       if (confirmed !== true) throw new Error('Нужна явная проверка оригинала.');
       return request(`${docPath(id)}/approve`, 'POST', {revision: revision(rev), confirmed});
     },
-    export: (id, rev, format) => {
-      if (!['json','csv','exchange1c'].includes(format)) throw new Error('Неизвестный формат экспорта.');
-      return request(`${docPath(id)}/export?revision=${revision(rev)}&format=${format}`, 'GET', undefined, undefined, [format === 'csv' ? 'text/csv' : 'application/json']);
+    exportBatch: (ids, format, scope) => {
+      if (!['csv','xlsx','exchange1c'].includes(format)) throw new Error('Неизвестный формат экспорта.');
+      if (typeof scope !== 'string' || !scope) throw new Error(SCOPE_CHANGED);
+      if (!Array.isArray(ids) || !ids.length || ids.length > MAX_EXPORT_DOCUMENTS || new Set(ids).size !== ids.length) {
+        throw new Error('Для выгрузки ZIP нужен список из 1–48 разных накладных.');
+      }
+      ids.forEach(docPath);
+      return request(EXPORT_BATCH_PATH, 'POST', {document_ids:ids, format}, undefined, false, 60000, {
+        scope, metadata: result => {
+          const {archive_base64:base64, exported, skipped} = result || {};
+          const remaining = new Set(ids);
+          const invalid = () => new Error('Сервис вернул неполный результат выгрузки. Архив не скачан.');
+          if (!Array.isArray(exported) || !Array.isArray(skipped) || exported.length + skipped.length !== ids.length) throw invalid();
+          for (const item of exported) {
+            if (!remaining.delete(item?.id) || !Number.isSafeInteger(item.revision) || item.revision < 1) throw invalid();
+          }
+          for (const item of skipped) {
+            if (!remaining.delete(item?.id) || !EXPORT_SKIP_REASONS.includes(item.reason)) throw invalid();
+          }
+          // A ZIP containing files starts with the PK local-file header (UEsDB on the wire).
+          if (exported.length ? (typeof base64 !== 'string' || !base64.startsWith('UEsDB')) : base64 !== null) throw invalid();
+          return {exported, skipped, base64, mime:'application/zip'};
+        },
+      });
+    },
+    export: (id, rev, format, scope) => {
+      if (!['json','csv','exchange1c','xlsx'].includes(format)) throw new Error('Неизвестный формат экспорта.');
+      return request(`${docPath(id)}/export?revision=${revision(rev)}&format=${format}`, 'GET', undefined, undefined, [format === 'csv' ? 'text/csv' : format === 'xlsx' ? XLSX : 'application/json'],
+        30000, {scope});
     },
   };
 }

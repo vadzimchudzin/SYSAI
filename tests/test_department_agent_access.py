@@ -77,6 +77,10 @@ def test_install_only_provisions_owned_department_and_does_not_reuse_foreign_cod
         assert doc["department_id"] == supply_id
         assert doc["workspace"] == {"mode": "supply", "capabilities": ["invoices"]}
         assert doc["profile"]["code"] == "supply"
+        assert doc["rules"]["supply_local"] == {
+            "approval": "documents-v2", "spillover_read": "own-profile-v1", "commands": ["pwd", "Get-Location", "ver"],
+        }
+        assert doc["rules"]["edits"]["auto"] == "off"
         assert doc["rules"]["data"]["projects"] == "none"
         assert browser.post("/agents/install").status_code == 200
         with SessionLocal() as db:

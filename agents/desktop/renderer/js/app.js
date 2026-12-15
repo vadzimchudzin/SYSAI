@@ -561,6 +561,74 @@ function withSwarm(text) {
     + 'сверяют; пишешь и правишь файлы ты сам по их отчёту. Мелкую задачу делай без роя.' }], text);
 }
 
+// One queue for chat attachments. The Supply view already signals when its
+// initial readiness check or another operation finishes; do not poll or start
+// a competing refresh while that operation is running.
+function chatInvoiceQueue(isCurrent, save) {
+  const waiting = new Map();
+  let draining = false, scheduled = false;
+  const deferRetry = (job, changed) => {
+    waiting.delete(job);
+    job.phase = 'upload_error';
+    job.detail = 'Проверьте подключение к накладным и повторите сохранение.';
+    changed();
+  };
+  const wake = () => {
+    if (draining || scheduled || !waiting.size) return;
+    scheduled = true;
+    queueMicrotask(async () => {
+      scheduled = false;
+      draining = true;
+      try {
+        for (const [job, {view, current, changed}] of waiting) {
+          if (job.id || !job.paths?.length) {
+            waiting.delete(job);
+            continue;
+          }
+          if (!isCurrent(view, current)) { deferRetry(job, changed); continue; }
+          if (view.busy || view.batchRunning) break;
+          if (view.status !== 'connected' && (!job.scope || job.scope === view.scope)) {
+            try { await view.refresh(); } catch { /* Keep the attachment available for explicit retry. */ }
+            if (!isCurrent(view, current)) { deferRetry(job, changed); continue; }
+            if (view.busy || view.batchRunning) break;
+          }
+          waiting.delete(job);
+          // A job bound to a known registration must not follow a scope change.
+          // Keep the instruction in chat, but release its stale attachment paths.
+          if (job.scope && job.scope !== view.scope) {
+            job.paths = null;
+            job.phase = 'cancelled';
+            job.detail = 'Подключение изменилось. Прикрепите фото заново в нужном рабочем пространстве.';
+            changed();
+            continue;
+          }
+          if (view.status !== 'connected' || !view.scope) {
+            deferRetry(job, changed);
+            continue;
+          }
+          // Initial startup jobs had no scope when queued. Bind the whole
+          // waiting cohort now, before another registration can become active.
+          for (const [next, queued] of waiting) if (queued.view === view) next.scope ||= view.scope;
+          job.scope ||= view.scope;
+          await save(view, job, changed);
+        }
+      } finally { draining = false; }
+    });
+  };
+  return { wake, enqueue(view, current, job, changed) {
+    if (waiting.has(job) || job.active || job.id || !job.paths?.length) return;
+    job.scope ||= view.scope;
+    job.phase = 'connecting';
+    job.detail = '';
+    waiting.set(job, {view, current, changed});
+    changed();
+    wake();
+  } };
+}
+
+const chatInvoiceUploads = chatInvoiceQueue((view, conv) => S.info.workspace === 'supply' &&
+  pane?.supply === view && S.convs.get(conv.id) === conv && !S.deleted.has(conv.id), saveChatInvoice);
+
 function drawInvoiceBatch(conv, block) {
   if (block.type !== 'supply_batch') return;
   const view = pane?.supply;
@@ -581,35 +649,33 @@ function drawInvoiceBatch(conv, block) {
   const phases = { connecting:'Проверяем подключение…', uploading:'Сохраняем фото…', starting:'Запускаем распознавание…',
     upload_error:'Фото не подтверждены', cancelled:'Повтор отменён', recognition_error:'Запуск не подтверждён' };
   const detail = enabled && scopeValid && (!batch || batch.status === 'uploaded') ? job?.detail : '';
-  const status = !enabled ? 'Доступно в рабочем пространстве «Снабжение».' : !scopeValid && id ? 'Доступ к пакету изменился.' :
+  const status = !enabled ? 'Доступно в рабочем пространстве «Снабжение».' : !scopeValid && id ? 'Доступ к сохранённым фото изменился.' :
     phases[job?.phase] && (!batch || batch.status === 'uploaded') ? phases[job.phase] : batch ? (statuses[batch.status] || 'Состояние не подтверждено') :
-    id ? 'Обновите состояние сохранённого пакета.' : 'Пакет не подтверждён. Если фото сохранились, они доступны в списке накладных.';
+    id ? 'Проверить состояние сохранённых фото можно в накладных.' : 'Сохранение фото не подтверждено. Уже сохранённые снимки доступны в накладных.';
   const action = (label, onClick, disabled = busy) => h('button', {class:'btn', type:'button', text:label, disabled, onclick:onClick});
   const groups = batch?.groups || [];
   const ready = groups.filter(group => group.status === 'completed' && batchId(group.invoice_id));
   const partial = batch && batch.status !== 'running' ? groups.filter(group => group.error === 'extraction_incomplete' && batchId(group.invoice_id)) : [];
   const changed = () => updateInvoiceBlock(conv, block);
+  const showResults = batch?.status === 'needs_confirmation' ? 'Проверить распределение страниц' :
+    batch?.status === 'completed' && ready.length === 1 ? 'Открыть накладную' : 'Показать накладные';
   block.card.replaceChildren(h('strong', {text:'Обработка накладных'}), h('p', {role:'status', text:status}),
     ...[detail && h('p', {text:detail}), batch && ['completed','partial','failed'].includes(batch.status) && job?.instruction &&
       (job.turn === 'error' ? h('p', {text:'Запрос агенту не подтверждён. При необходимости задайте его повторно отдельным сообщением.'}) :
         !job.turn && S.acp.state !== 'ready' ? h('p', {text:'Запрос будет отправлен, когда агент подключится.'}) : null), enabled && batch && block.error && h('p', {text:block.error}),
       partial.length > 0 && h('p', {text:incompleteExtractionWarning}),
       retryBlocked && h('p', {text:'Сохраните правки открытого черновика перед повторным распознаванием.'}), groups.length > 0 && h('p', {text:`Карточек готово: ${ready.length} из ${groups.length}`}),
-      enabled && !id && job?.paths && job.phase === 'upload_error' && action('Повторить сохранение', () => saveChatInvoice(view, job, changed)),
+      enabled && !id && job?.paths && job.phase === 'upload_error' && action('Повторить сохранение', () => chatInvoiceUploads.enqueue(view, conv, job, changed)),
       enabled && !id && job?.paths && job.phase === 'upload_error' && action('Отменить повтор', () => { if (cancelChatInvoice(job)) changed(); }),
       enabled && id && !batch && scopeValid && action('Обновить состояние', () => view.refresh()),
       enabled && id && !batch && scopeValid && action('Открыть список накладных', () => view.showChatBatch(id)),
-      batch && action(batch.status === 'needs_confirmation' ? 'Проверить группы страниц' : 'Открыть пакет', () => view.showChatBatch(id)),
+      batch && action(showResults, () => view.showChatBatch(id)),
       batch && (batch.status === 'running' || job?.phase === 'recognition_error') && action('Обновить состояние', () => view.refresh()),
       batch && ['uploaded','partial','failed'].includes(batch.status) && action(batch.status === 'uploaded' ? 'Распознать фото' : 'Повторить обработку',
         async () => {
           block.error = await view.actOnBatch(id) || '';
           drawInvoiceBatch(conv, block);
         }, busy || retryBlocked || !!view.ocrReadiness),
-      ...partial.map(group => action(group.identity?.document_number ? `Открыть неполный черновик № ${group.identity.document_number}` :
-        'Открыть неполный черновик', () => view.selectInvoice(group.invoice_id))),
-      ...ready.map((group, index) => action(group.identity?.document_number ? `Открыть накладную № ${group.identity.document_number}` :
-        `Открыть карточку ${index + 1}`, () => view.selectInvoice(group.invoice_id))),
     ].filter(Boolean));
 }
 
@@ -670,7 +736,7 @@ async function sendInvoice(text, files, conv) {
   if (conv === current()) localStorage.setItem('sysai.session.last', conv.id);
   touch(conv.id);
   drawThread(); drawTop(); saveConv(conv, true);
-  void saveChatInvoice(pane.supply, block.job, () => updateInvoiceBlock(conv, block));
+  chatInvoiceUploads.enqueue(pane.supply, conv, block.job, () => updateInvoiceBlock(conv, block));
   return true;
 }
 
@@ -795,6 +861,7 @@ async function sendOwned({ text, files }, conv, invoiceJob = null) {
     saveConv(conv, true);
     let stopReason = null;
     const toolsBefore = conv.tools.size;
+    const invoiceScope = S.info.workspace === 'supply' ? view.scope : null;
     try {
       const res = await api.acp.request('session/prompt', { sessionId: conv.key, prompt });
       stopReason = res && res.stopReason;
@@ -806,6 +873,8 @@ async function sendOwned({ text, files }, conv, invoiceJob = null) {
     }
     touch(conv.id);
     saveConv(conv, true);
+    // A tool can save before a turn fails, and not every bridge emits tool updates.
+    if (invoiceScope && S.info.workspace === 'supply') void view.refreshAfterChat(invoiceScope);
     // ход с действием (инструменты работали) — не пустой круг: счёт толчков «продолжай» заново
     const acted = conv.tools.size > toolsBefore;
     // ход кончился ошибкой (или текстом Hermes об ошибке) — помним когда: ПК проснулся — продолжаем его (onWake)
@@ -1385,6 +1454,7 @@ class Pane {
     this.supply = new SupplyView({ api: api.supply, openCanvas: (section) => this.show(section),
       ask: (context) => composer.chip('Вопрос по накладной', context) });
     this.supply.onBatchViewChange = () => {
+      chatInvoiceUploads.wake();
       for (const conv of S.convs.values()) for (const block of conv.blocks) {
         if (conv === current() || (block.job?.instruction && !block.job.turn)) drawInvoiceBatch(conv, block);
       }
@@ -2063,11 +2133,21 @@ function liveWhy() {
   return line ? ` · ${line}` : '';
 }
 
+async function setSupplyPermissions(on) {
+  try {
+    S.supplyPermissions = await api.supply.setPermissions(on);
+    composer.update();
+  } catch (err) { toast(err.message, 'err'); }
+}
+
 let workspaceRefresh = 0;
 async function refreshWorkspace() {
   const seq = ++workspaceRefresh;
   const workspace = normalizeWorkspace(await api.workspace().catch(() => null));
-  if (seq !== workspaceRefresh || workspace === S.info.workspace) return;
+  const permissions = workspace === 'supply' ? await api.supply.permissions?.().catch(() => null) : null;
+  if (seq !== workspaceRefresh) return;
+  S.supplyPermissions = permissions;
+  if (workspace === S.info.workspace) { composer.update(); return; }
   S.info.workspace = workspace;
   S.auto = { on: false, count: 0 };
   pane.updateWorkspace(workspace);
@@ -2087,6 +2167,7 @@ async function main() {
   S.info = await api.info().catch(() => ({}));
   document.title = S.info.agent ? `Агент SYSAI — ${S.info.agent}` : 'Агент SYSAI';
   S.info.workspace = normalizeWorkspace(S.info.workspace);
+  S.supplyPermissions = S.info.workspace === 'supply' ? await api.supply.permissions?.().catch(() => null) : null;
   S.auto = S.info.workspace === 'plc' ? await api.auto.get().catch(() => ({ on: false, count: 0 })) : { on: false, count: 0 };
   swarmPanel = new SwarmPanel({ api,
     // рой проверяет то, что человек как раз пишет; проект — папка текущего разговора
@@ -2099,7 +2180,7 @@ async function main() {
   composer = new Composer({ send, stop, setConfig, auto: () => S.auto, setAuto, undoEdit, recentEdits: () => api.auto.recent(),
     swarm: () => swarmPanel.open(), ...queueHooks(),
     supply: () => S.info.workspace === 'supply',
-    // Supply reviews actual ACP requests. Project-wide auto-approval remains PLC-only at IPC too.
+    permissionMode: () => S.supplyPermissions, setPermissionMode: setSupplyPermissions,
     permissionRequests: (conv) => S.info.workspace === 'supply' && conv ? [...conv.asks]
       .filter(([id]) => S.askKind.get(id) === 'session/request_permission')
       .map(([, block]) => block.el) : [],

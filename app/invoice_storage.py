@@ -9,7 +9,7 @@ import time
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import BigInteger, Column, LargeBinary, String, Table, and_, delete, literal, select, text, update
+from sqlalchemy import BigInteger, Column, LargeBinary, String, Table, and_, delete, literal, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
@@ -106,6 +106,8 @@ class DatabaseInvoiceStorage:
             kind, object_id, name = "catalog", "", "catalog.xlsx"
         elif parts == (".legacy-imported",):
             kind, object_id, name = "internal", "", "legacy-imported"
+        elif len(parts) == 3 and parts[0] == ".catalog-memory":
+            kind, object_id, name = "memory", parts[1], parts[2]
         elif len(parts) == 3 and parts[0] == "batches":
             kind, object_id, name = "batch", parts[1], parts[2]
         elif len(parts) == 2:
@@ -156,7 +158,23 @@ class DatabaseInvoiceStorage:
                 raise FileNotFoundError(self.catalog.name)
             return bytes(data)
 
-    def write(self, path, data, *, claims=(), operation="write", validated_catalog=False):
+    def read_catalog_memory(self, paths):
+        keys = {(path.parent.name, path.name): path for path in paths}
+        if not keys:
+            return {}
+        query = select(FILES.c.object_id, FILES.c.name, FILES.c.content).where(
+            FILES.c.tenant == self.tenant, FILES.c.kind == "memory",
+            tuple_(FILES.c.object_id, FILES.c.name).in_(keys))
+        with self._transaction(None) as conn:
+            return {keys[object_id, name]: bytes(content) for object_id, name, content in conn.execute(query)}
+
+    def _upsert(self, conn, path, data, version):
+        insert = self.insert(FILES).values(**self._key(path), content=data, version=version)
+        conn.execute(insert.on_conflict_do_update(index_elements=list(FILES.primary_key.columns),
+                                                 set_={"content": insert.excluded.content,
+                                                       "version": insert.excluded.version}))
+
+    def write(self, path, data, *, claims=(), operation="write", validated_catalog=False, memory=()):
         version = uuid4().hex
         if validated_catalog:
             if path != self.catalog:
@@ -164,10 +182,9 @@ class DatabaseInvoiceStorage:
             version = VALIDATED_CATALOG_VERSION + version[1:]
         with self._transaction(operation) as conn:
             self._fence(conn, claims)
-            insert = self.insert(FILES).values(**self._key(path), content=data, version=version)
-            conn.execute(insert.on_conflict_do_update(index_elements=list(FILES.primary_key.columns),
-                                                     set_={"content": insert.excluded.content,
-                                                           "version": insert.excluded.version}))
+            self._upsert(conn, path, data, version)
+            for memory_path, payload in sorted(memory):
+                self._upsert(conn, memory_path, payload, uuid4().hex)
         return version
 
     def publish(self, marker, metadata, originals, *, links=(), claims=(), operation):

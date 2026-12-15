@@ -6,7 +6,7 @@ const {pathToFileURL} = require('node:url');
 const path = require('node:path');
 const source = path.join(__dirname, '../renderer/js/supply.js');
 const data = code => `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
-const dom = data(`export const icon = () => null; export const h = (tag, attrs, ...children) => ({tag, attrs, children, scrollTop:0, append(...nodes) {this.children.push(...nodes);}, replaceChildren(...nodes) {this.children = nodes;}});`);
+const dom = data(`export const icon = () => null; export const h = (tag, attrs, ...children) => ({tag, attrs, children, scrollTop:0, querySelectorAll() { return []; }, append(...nodes) {this.children.push(...nodes);}, replaceChildren(...nodes) {this.children = nodes;}});`);
 const component = import(data(readFileSync(source,'utf8').replace('./dom.js',dom)
   .replace('./supply-model.mjs',pathToFileURL(path.join(path.dirname(source),'supply-model.mjs')).href)));
 const rendered = obj => JSON.stringify(obj);
@@ -434,7 +434,7 @@ test('batch failures explain known group diagnostics, retain legacy recovery and
     assert.match(rendered(rows), /Карточек готово: 1 из 3/);
     assert.match(rendered(rows), /Все оригиналы пакета.*Страница 1.*Страница 2.*Страница 3/);
     assert.doesNotMatch(rendered(rows), /providerSecret|extraction_failed|Открыть карточку 2/);
-    const retry = findText(rows, 'Повторить обработку пакета');
+    const retry = findText(rows, 'Повторить обработку');
     assert.equal(retry.attrs.disabled, false);
     await retry.attrs.onclick();
     assert.deepEqual(calls, [[id,true,'agent-a/workspace-a']]);
@@ -487,4 +487,152 @@ test('search started while the catalog is checking explains the wait', async () 
   assert.match(rendered(pane), /Поиск продолжится после проверки/);
   finish({candidates:[]});
   await click;
+});
+
+function resultNodes(value) {
+  if (Array.isArray(value)) return value.flatMap(resultNodes);
+  return value && typeof value === 'object' ? [value, ...resultNodes(value.children)] : [];
+}
+
+test('a completed upload appears once per saved document with distinct markers, human status, and closed technical details', async () => {
+  const {SupplyView} = await component;
+  const id = '7'.repeat(32);
+  const docs = Array.from({length:6}, (_, i) => ({id:String(i).repeat(32), revision:2,
+    review_status:i === 1 ? 'approved' : 'needs_review', draft:{number:i < 2 ? '222' : `TEST-${i}`,
+      supplier:`Поставщик ${i}`, total:i === 0 ? 0 : '10.50', currency:'BYN', items:[]}}));
+  const view = new SupplyView({api:{batchUpload(){}}});
+  view.status = 'connected';
+  for (const card of docs) view.rememberInvoice(card);
+  view.keepBatch({batch_id:id,status:'completed',pages:[{index:0},{index:1}],duplicates:[{page_index:1,duplicate_of:0}],
+    groups:docs.map(card => ({status:'completed',invoice_id:card.id,identity:{document_number:card.draft.number}}))});
+  view.renderPanel();
+  const all = resultNodes(view.panel);
+  const rows = all.filter(node => node.attrs?.class === 'supply-result-card');
+  assert.equal(rows.length, 6);
+  assert.equal(new Set(rows.map(node => node.attrs.dataset.marker)).size,6);
+  assert.equal(rows.filter(row => resultNodes(row).some(node => node.attrs?.['aria-label'] === 'Накладная № 222')).length, 2);
+  assert.match(rendered(rows[0]), /Поставщик 0.*0 BYN.*К проверке/);
+  assert.match(rendered(rows[1]), /Поставщик 1.*10.50 BYN.*Готова к выгрузке/);
+  assert.equal(all.filter(node => node.attrs?.class === 'supply-process-card').length,0);
+  const details = resultNodes(rows[0]).find(node => node.tag === 'details');
+  assert.equal(details.attrs.open,false);
+  assert.match(rendered(details), /ID документа:.*ID обработки:.*Повторных снимков: 1/);
+});
+
+test('an idle results pane opens one card automatically, but scope, navigation, focus or edits can veto it', async t => {
+  const {SupplyView} = await component;
+  const id = 'b'.repeat(32), doc = 'c'.repeat(32);
+  const completed = {batch_id:id,status:'completed',groups:[{status:'completed',invoice_id:doc}]};
+  const before = global.document;
+  t.after(() => { global.document = before; });
+  global.document = {activeElement:null};
+  const view = new SupplyView({api:{card:async () => ({id:doc})}});
+  view.panel.querySelector = () => null;
+  view.activeView = 'supplyQueue';
+  view.panelVisible = () => true;
+  const opened = [];
+  view.openInvoiceCard = card => { opened.push(card.id); };
+  for (const scenario of ['idle','dirty','navigated','focused','changed_during_fetch','multiple']) {
+    global.document.activeElement = null; view.dirty = false;
+    view.watchResult(id);
+    if (scenario === 'dirty') view.dirty = true;
+    if (scenario === 'navigated') view.navigation++;
+    if (scenario === 'focused') global.document.activeElement = {closest:()=>true};
+    view.api.card = async () => {
+      if (scenario === 'changed_during_fetch') view.navigation++;
+      return {id:doc};
+    };
+    const batch = scenario === 'multiple' ? {...completed,groups:[...completed.groups,{status:'completed',invoice_id:'d'.repeat(32)}]} : completed;
+    await view.openResult(batch);
+    assert.deepEqual(opened,[doc],scenario);
+  }
+});
+
+test('catalog evidence remains a suggestion and stale row edits cannot inherit it', async () => {
+  const {catalogSuggestionFor, catalogMatchKind} = await import('../renderer/js/supply-model.mjs');
+  const row = {name:'Стойка 40×40',unit:'шт',code:'Р-40'};
+  const candidate = {code:'40',name:row.name,reasons:['normalized_name_exact']};
+  const exact = {line:1,query:row.name,status:'exact',candidates:[candidate]};
+  const card = {draft:{items:[row]},catalog_matching:{status:'ready',rows:[exact]}};
+  assert.equal(catalogSuggestionFor(card,{...row},0),exact);
+  assert.equal(catalogSuggestionFor(card,{...row,name:'Стойка 45×45'},0),null);
+  assert.equal(catalogSuggestionFor(card,{...row,unit:'м'},0),null);
+  assert.equal(catalogSuggestionFor(card,{...row},1),null);
+  assert.equal(catalogMatchKind(candidate),'exact');
+  const remembered = {...candidate,reasons:['previously_confirmed_selection']};
+  assert.equal(catalogMatchKind(remembered),'remembered');
+  assert.equal(catalogMatchKind({...candidate,reasons:['shared_leading_name: стойка']}),'approximate');
+  assert.equal(catalogMatchKind({...candidate,reasons:[...candidate.reasons,'technical_dimension_conflict']}),'approximate');
+  assert.equal(catalogMatchKind({...candidate,code_status:'conflicting_code'}),'conflict');
+  const {SupplyView} = await component;
+  const view = new SupplyView({});
+  view.card = card;
+  assert.match(rendered(view.catalogRowStatus(row,0)),/Точное · не выбрано/);
+  card.catalog_matching.rows[0] = {...exact,status:'remembered',candidates:[remembered]};
+  assert.match(rendered(view.catalogRowStatus(row,0)),/Из прошлого выбора · не выбрано/);
+  assert.match(rendered(view.candidate(remembered, () => {}, 'remembered')),/Ранее выбранный код/);
+  card.catalog_matching.rows[0] = {...exact,status:'approximate'};
+  assert.match(rendered(view.catalogRowStatus(row,0)),/Нужен выбор/);
+  assert.equal(Object.hasOwn(row,'material_status'),false);
+});
+
+test('list summaries use supplier and amount without requesting full drafts when both fields are present', async () => {
+  const {SupplyView} = await component;
+  const id = 'd'.repeat(32), requested = [];
+  const summary = {id, number:'71', supplier:'ООО Итог', total:0, currency:'BYN', review_status:'needs_review'};
+  const view = new SupplyView({api:{list:async () => ({invoices:[summary]}), card:async id => { requested.push(id); }}});
+  view.panelVisible = () => true;
+  view.status = 'connected';
+  await view.list();
+  view.loadInvoiceDetails(view.invoices);
+  view.renderPanel();
+  assert.deepEqual(requested,[]);
+  assert.match(rendered(view.panel), /Накладная № 71.*ООО Итог.*0 BYN.*К проверке/);
+});
+
+test('settled chat refresh reads a newer saved revision without navigating or overwriting unsaved edits', async () => {
+  await withWindow(async () => {
+    const id = 'c'.repeat(32), scope = 'chat-test';
+    const card = (revision, supplier) => ({id,revision,draft:{supplier,items:[{name:'Test'}, {name:'Second'}]},review_status:'needs_review'});
+    let saved = card(2,'Initial');
+    const view = new (await component).SupplyView({api:{card:async () => structuredClone(saved),list:async () => ({invoices:[]})}});
+    view.status = 'connected'; view.scope = scope; view.setCard(saved);
+    view.selected = view.editSection = 'items'; view.rowIndex = 1;
+    saved = card(3,'Chat');
+    await view.refreshAfterChat(scope);
+    assert.equal(view.draft.supplier,'Chat');
+    assert.equal(view.rowIndex,1);
+    assert.equal(view.selected,'items');
+    view.draft.supplier = 'Unsaved'; view.dirty = true;
+    saved = card(4,'Another chat edit');
+    await view.refreshAfterChat(scope);
+    assert.equal(view.draft.supplier,'Unsaved');
+    assert.equal(view.card.revision,3);
+    assert.match(view.chatNotice(), /В чате сохранена новая версия/);
+    assert.equal(view.invoices[0].supplier,'Another chat edit');
+  }, () => true);
+});
+
+test('bulk selection lists only unique eligible exact and remembered suggestions and waits for an explicit click', async () => {
+  await withWindow(async () => {
+    const statuses = ['exact','remembered','approximate','ambiguous','exact'];
+    const reasons = ['exact_code','previously_confirmed_selection','normalized_name_tokens: стойка','exact_article','exact_code'];
+    const items = statuses.map((_, i) => ({name:`Стойка ${i}`}));
+    const view = new (await component).SupplyView({});
+    view.setCard({id:'fixture',revision:2,draft:{items},ocr_quality:{uncertain_fields:['items[4].name']},
+      catalog_matching:{status:'ready',rows:items.map((row,i) => ({line:i+1,query:row.name,status:statuses[i],
+        candidates:[{code:`C-${i}`,name:row.name,reasons:[reasons[i]]}]}))}});
+    view.render = () => {}; view.markDirty = () => { view.dirty = true; };
+    const choice = view.bulkCatalogChoices();
+    assert.match(rendered(choice),/C-0.*C-1/);
+    assert.doesNotMatch(rendered(choice),/C-[234]/);
+    assert.ok(view.draft.items.every(row => !row.material_id));
+    view.draft.items[0].name = 'Changed';
+    findText(choice,'Выбрать перечисленные коды').attrs.onclick();
+    assert.ok(view.draft.items.every(row => !row.material_id));
+    view.draft.items[0].name = items[0].name;
+    findText(view.bulkCatalogChoices(),'Выбрать перечисленные коды').attrs.onclick();
+    assert.deepEqual(view.draft.items.map(row => row.material_id),['C-0','C-1',undefined,undefined,undefined]);
+    assert.equal(view.dirty,true);
+  }, () => true);
 });

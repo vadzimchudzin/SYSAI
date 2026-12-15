@@ -41,7 +41,7 @@ function nodes(root) {
   return [root, ...nodes(root.children)];
 }
 
-const byLabel = (root, label) => nodes(root).find(node => node.attrs?.text === label);
+const byLabel = (root, label) => nodes(root).find(node => (node.attrs?.['aria-label'] || node.attrs?.text) === label);
 
 test('invoice routing requires Supply, an attachment and an explicit processing request', async () => {
   const {invoiceRequest, invoicePhotoSelection, NEW_INVOICE, batchPromptContext} = await model;
@@ -94,8 +94,8 @@ test('chat saves ordered originals first, uses scoped consent, and then polls gr
   assert.deepEqual([...new Set(phases)], ['connecting','uploading','saved','starting']);
   assert.match(JSON.stringify(view.panel), /Группируем страницы/);
   await view.pollBatches();
-  assert.match(JSON.stringify(view.panel), /Готово к сверке/);
-  assert.ok(byLabel(view.panel, 'Открыть накладную № 123'));
+  assert.match(JSON.stringify(view.panel), /К проверке/);
+  assert.ok(byLabel(view.panel, 'Накладная № 123'));
 });
 
 test('consent cancellation preserves a saved upload and retry recognizes it without uploading twice', async t => {
@@ -161,12 +161,71 @@ test('failed partial extraction remains openable, is not counted ready, and cann
   assert.equal(view.pending(firstDoc), false);
   let open;
   view.selectInvoice = id => { open = id; };
-  byLabel(view.panel, 'Открыть неполный черновик').attrs.onclick();
+  const row = nodes(view.panel).find(node => node.attrs?.dataset?.invoiceId === firstDoc);
+  assert.ok(byLabel(row, 'Неполный черновик'));
+  byLabel(row, 'Накладная без номера').attrs.onclick();
   assert.equal(open, firstDoc);
   view.card = {id:firstDoc};
   view.dirty = true;
   view.renderPanel();
-  assert.equal(byLabel(view.panel, 'Повторить обработку пакета').attrs.disabled, true);
+  assert.equal(byLabel(view.panel, 'Повторить обработку').attrs.disabled, true);
   assert.match(await view.actOnBatch(batchId), /Сохраните правки/);
   assert.deepEqual(calls, []);
+});
+
+const appSource = readFileSync(path.join(renderer, 'app.js'), 'utf8');
+const readinessQueue = import(data(appSource.slice(appSource.indexOf('function chatInvoiceQueue('),
+  appSource.indexOf('const chatInvoiceUploads =')) + '\nexport {chatInvoiceQueue};'));
+const flushQueue = () => new Promise(resolve => setImmediate(resolve));
+
+test('chat sends queued during startup automatically drain once in order', async t => {
+  const {chatInvoiceQueue} = await readinessQueue;
+  const {makeInvoiceJob, saveChatInvoice} = await model;
+  const {SupplyView} = await component;
+  let finishReady;
+  const ready = new Promise(resolve => { finishReady = resolve; });
+  const {api, calls} = fixture(t, {readiness: () => ready});
+  const view = new SupplyView({api});
+  const jobs = [makeInvoiceJob(files, 'chat:first'), makeInvoiceJob(files, 'chat:second')];
+  const queue = chatInvoiceQueue(() => true, saveChatInvoice);
+  view.onBatchViewChange = queue.wake;
+  const opening = view.refresh();
+  for (const job of jobs) queue.enqueue(view, 'chat', job, () => {});
+  queue.enqueue(view, 'chat', jobs[0], () => {});
+  await flushQueue();
+  assert.deepEqual(calls, []);
+  assert.deepEqual(jobs.map(job => job.phase), ['connecting', 'connecting']);
+  finishReady({available:true, consentScope:'supply-a', catalog_loaded:true, ocr_enabled:true, ocr_mode:'openrouter'});
+  await opening;
+  await flushQueue();
+  assert.deepEqual(calls.filter(call => call[0] === 'upload'), jobs.map(job => ['upload', files, 'supply-a', job.uploadKey]));
+  queue.wake();
+  await flushQueue();
+  assert.equal(calls.filter(call => call[0] === 'upload').length, 2);
+});
+
+test('chat readiness failure keeps instruction, files and retry key; stale scope is not sent', async () => {
+  const {chatInvoiceQueue} = await readinessQueue;
+  const {makeInvoiceJob} = await model;
+  const saves = [];
+  const queue = chatInvoiceQueue(() => true, async (_view, job) => saves.push(job.uploadKey));
+  const view = {busy:false, status:'unknown', scope:null, refresh:async () => { throw new Error('not ready'); }};
+  const job = {...makeInvoiceJob(files, 'chat:retry'), instruction:'Распознай накладные'};
+  queue.enqueue(view, 'chat', job, () => {});
+  await flushQueue();
+  assert.equal(job.phase, 'upload_error');
+  assert.deepEqual(job.paths, files);
+  assert.equal(job.instruction, 'Распознай накладные');
+  view.status = 'connected'; view.scope = 'supply-a';
+  queue.wake(); await flushQueue();
+  assert.deepEqual(saves, []); // actual failure needs a deliberate retry
+  queue.enqueue(view, 'chat', job, () => {}); await flushQueue();
+  assert.deepEqual(saves, ['chat:retry']);
+  const stale = makeInvoiceJob(files, 'chat:old-scope');
+  view.busy = true;
+  queue.enqueue(view, 'chat', stale, () => {}); await flushQueue();
+  view.busy = false; view.scope = 'supply-b';
+  queue.wake(); await flushQueue();
+  assert.equal(stale.phase, 'cancelled');
+  assert.deepEqual(saves, ['chat:retry']);
 });

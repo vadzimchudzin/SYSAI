@@ -127,6 +127,15 @@ def test_hosted_tenant_scope_persistence_and_catalog(tmp_path, net_on, monkeypat
         assert export.status_code == 200, export.text
         assert export.json()["source_document_id"] == doc_id
         assert c.get(path, headers=other).status_code == 404
+        bulk_path = listing + "/exports"
+        requested = {"document_ids": [doc_id], "format": "exchange1c"}
+        assert c.post(bulk_path, json=requested).status_code == 401
+        assert c.post(bulk_path, headers=denied, json=requested).status_code == 403
+        denied_bulk = c.post(bulk_path, headers=other, json=requested).raise_for_status().json()
+        assert denied_bulk == {"exported": [], "skipped": [{"id": doc_id, "reason": "not_available"}], "archive_base64": None}
+        peer_bulk = c.post(bulk_path, headers=peer, json=requested).raise_for_status().json()
+        assert peer_bulk["exported"] == [{"id": doc_id, "revision": 2}]
+        assert peer_bulk["archive_base64"].startswith("UEsDB") and not peer_bulk["skipped"]
 
 
 def test_hosted_invoice_database_survives_replaced_container(tmp_path, net_on, monkeypatch):
@@ -547,6 +556,8 @@ def test_supply_chat_batch_card_edits_and_read_only_catalog(tmp_path, net_on, mo
         card = value("draft_read", document_id=document_id)
         ref = {"document_id": document_id, "revision": card["revision"]}
         assert card["draft"]["number"] == "CHAT-7"
+        assert card["catalog_matching"] == {"status": "unavailable", "rows": []}
+        assert result("draft_read", other, document_id=document_id)["isError"]
         assert result("draft_catalog_match", line_number=1, **ref)["isError"]
 
         catalog_url = BASE + "/api/catalog"
@@ -585,7 +596,12 @@ def test_supply_chat_batch_card_edits_and_read_only_catalog(tmp_path, net_on, mo
         ambiguous = value("draft_catalog_match", line_number=1, **ref)
         assert ambiguous["status"] == "needs_choice" and ambiguous["selection_required"]
         assert {item["code"] for item in ambiguous["candidates"]} == {"FIT-A", "FIT-B"}
-        assert value("draft_read", document_id=document_id) == card
+        refreshed = value("draft_read", document_id=document_id)
+        assert refreshed["catalog_matching"]["rows"][0]["status"] == "ambiguous"
+        assert {item["code"] for item in refreshed["catalog_matching"]["rows"][0]["candidates"]} == {"FIT-A", "FIT-B"}
+        assert {k: v for k, v in refreshed.items() if k != "catalog_matching"} == {
+            k: v for k, v in card.items() if k != "catalog_matching"}
+        assert result("draft_read", other, document_id=document_id)["isError"]
         payload = {"header": {"supplier": "Corrected Synthetic"},
                    "lines": [{"line_number": 1, "fields": {"gross_mass": "12.5", "gross_mass_unit": "кг"}}]}
         assert result("draft_edit", other, **ref, **payload)["isError"]
