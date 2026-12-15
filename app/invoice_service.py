@@ -467,7 +467,7 @@ def create_app(*, storage_dir: str | Path, catalog_path: str | Path | None,
 
 def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False, ocr=None,
                       ocr_sends_external=False, hosted_guard=None, ocr_pages=None, ocr_unavailable_reason=None,
-                      classify_batch=None, recheck_pages=None, storage=None):
+                      classify_batch=None, recheck_pages=None, storage=None, catalog_reader=None):
     if storage is None:
         root = Path(storage_dir).resolve()
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -476,7 +476,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         catalog = Path(catalog_path).resolve() if catalog_path is not None else None
     else:
         root, catalog = storage.root, storage.catalog
-    reader = _CatalogReader(catalog, storage)
+    reader = catalog_reader if catalog_reader is not None else _CatalogReader(catalog, storage)
     read_catalog_codes = reader.codes
 
     def exists(path):

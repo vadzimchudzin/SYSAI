@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Каталог товаров ОМТС — SYSAI_Hub{% endblock %}
+{% block head %}
+<style>
+.catalog-form { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
+.catalog-input { min-inline-size: min(100%, 13rem); }
+</style>
+{% endblock %}
+{% block body %}
+{% set states = {'ready': 'Доступен', 'checking': 'Проверяется', 'missing': 'Не загружен', 'unusable': 'Не читается', 'unavailable': 'Временно недоступен'} %}
+<div class="page-h">
+  <div><a href="/hub">← Хаб</a><h1>Каталог товаров ОМТС</h1><p>Встроенная MCP-интеграция{% if department %} · {{ department }}{% endif %}</p></div>
+</div>
+{% if catalog_departments is not none %}
+<section class="card note">
+  {% if catalog_departments %}
+  <form class="catalog-form" action="/hub/integrations/supply-catalog" method="get">
+    <label for="catalog-department">Отдел снабжения</label>
+    <select class="catalog-input" id="catalog-department" name="department_id" required>
+      <option value="">Выберите отдел</option>
+      {% for id, name in catalog_departments %}<option value="{{ id }}"{% if selected_department == id %} selected{% endif %}>{{ name }}</option>{% endfor %}
+    </select>
+    <button class="btn">Открыть каталог отдела</button>
+  </form>
+  {% if not department %}<p>Выберите отдел, чтобы проверить доступность и найти товары в его каталоге.</p>{% endif %}
+  {% else %}<p>Нет активных отделов снабжения.</p>{% endif %}
+</section>
+{% endif %}
+{% if department %}
+<section class="card note">
+  <p><b>Каталог:</b> {{ states.get(catalog_state, states.unavailable) }}.</p>
+  <p>Интеграция автоматически подключается к агенту «Снабжение». В чате попросите найти товар по названию, артикулу или коду. В накладной подтвердите выбранный код в карточке.</p>
+  <p><a href="/agents">Перейти к агентам</a> · Инструменты: <code>catalog_status</code>, <code>catalog_lookup</code>.</p>
+  {% if catalog_state == 'checking' %}<p>Каталог ещё проверяется. <a href="/hub/integrations/supply-catalog{% if selected_department is not none %}?department_id={{ selected_department }}{% endif %}">Проверить снова</a>.</p>{% endif %}
+  {% if catalog_state in ('missing', 'unusable') %}<p>Проверьте загрузку каталога в рабочей области агента «Снабжение».</p>{% endif %}
+</section>
+{% if catalog_state == 'ready' %}
+<section class="card note">
+  <form class="catalog-form" action="/hub/integrations/supply-catalog" method="get">
+    {% if selected_department is not none %}<input type="hidden" name="department_id" value="{{ selected_department }}">{% endif %}
+    <label for="catalog-query">Название, артикул или код товара</label>
+    <input class="catalog-input" id="catalog-query" name="query" type="search" maxlength="300" value="{{ query }}" required>
+    <button class="btn primary">Найти в каталоге</button>
+  </form>
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  {% if candidates is not none %}
+    {% if candidates %}
+    <ul>{% for candidate in candidates %}<li><b>{{ candidate.name }}</b> · код {{ candidate.code }}{% if candidate.article %} · артикул {{ candidate.article }}{% endif %}{% if candidate.unit %} · {{ candidate.unit }}{% endif %}{% if candidate.code_status == 'conflicting_code' %} · конфликт кода{% endif %}</li>{% endfor %}</ul>
+    {% else %}<p role="status">Товары не найдены. Попробуйте уточнить название или код.</p>{% endif %}
+  {% endif %}
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}

@@ -717,6 +717,7 @@ def test_cold_saved_catalog_status_and_search_are_independent(net_on, monkeypatc
         # Settle the upload-triggered warmup before creating a cold workspace.
         client.get(catalog, headers=auth, params={"query": "VALIDATED-NEW"}).raise_for_status()
         invoices._workspace.cache_clear()
+        invoices._catalog_readers.pop((None, tenant, invoices.db.engine), None)
         entered.clear()
         release.clear()
         try:

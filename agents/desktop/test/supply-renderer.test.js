@@ -472,3 +472,19 @@ test('a cold catalog is checking rather than missing, and search is available', 
   await view.refresh();
   assert.match(rendered(view.panel), /Каталог отдела загружен/);
 });
+
+test('search started while the catalog is checking explains the wait', async () => {
+  let finish;
+  const view = await connected({
+    readiness:async () => ({available:true, catalog_loaded:false, catalog_pending:true}),
+    catalog:async () => new Promise(resolve => { finish = resolve; }),
+  });
+  const find = (node, predicate) => !node || typeof node !== 'object' ? undefined :
+    predicate(node) ? node : (node.children || []).map(child => find(child, predicate)).find(Boolean);
+  const pane = view.catalogPane(false);
+  find(pane, node => node.attrs?.['aria-label'] === 'Поиск по номенклатуре').value = '0000005810';
+  const click = find(pane, node => node.attrs?.text === 'Найти').attrs.onclick();
+  assert.match(rendered(pane), /Поиск продолжится после проверки/);
+  finish({candidates:[]});
+  await click;
+});

@@ -1,11 +1,15 @@
-"""Department-scoped invoice API for installed SYSAI agents (no browser workspace)."""
+"""Department-scoped invoice API for SYSAI agents and read-only catalog discovery."""
+import json
+import re
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
-import re
+from threading import Lock
+from weakref import WeakValueDictionary
 from xml.parsers.expat import ParserCreate
 from zipfile import ZipFile
 
+import httpx
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
@@ -13,9 +17,9 @@ from starlette.concurrency import run_in_threadpool
 from starlette.routing import get_route_path
 
 from .. import config, db, invoice_vision
-from ..db import SessionLocal, User
+from ..db import Department, SessionLocal, User
 from ..invoice_catalog import catalog_import_summary
-from ..invoice_service import _body, _create_workspace, _media_type, _write
+from ..invoice_service import _CatalogReader, _body, _create_workspace, _media_type, _write
 from ..invoice_storage import DatabaseInvoiceStorage, invoice_tenant, use_database
 from . import access, agents, departments, enabled, gateway, invoice_chat
 
@@ -141,13 +145,30 @@ def _replace_catalog(path, data, storage=None, reader=None):
     return summary
 
 
+_catalog_readers = WeakValueDictionary()
+_catalog_readers_lock = Lock()
+
+
+def _shared_catalog_reader(data_dir, tenant, engine, catalog, storage):
+    # OCR options can differ across agents or the Hub. They must not create a
+    # second catalog index for the same tenant and backend.
+    key = (data_dir, tenant, engine)
+    with _catalog_readers_lock:
+        reader = _catalog_readers.get(key)
+        if reader is None:
+            path = catalog.resolve() if catalog is not None else None
+            _catalog_readers[key] = reader = _CatalogReader(path, storage)
+        return reader
+
+
 @lru_cache(maxsize=8)
 def _workspace(data_dir, tenant, ocr_unavailable_reason, engine=None):
     ocr_enabled = ocr_unavailable_reason is None
     path = Path(data_dir) / "supply-invoices" / tenant if data_dir is not None else None
     catalog = path / "catalog.xlsx" if path is not None else None
     storage = DatabaseInvoiceStorage(engine, tenant) if engine is not None else None
-    service = _create_workspace(storage_dir=path, catalog_path=catalog, storage=storage,
+    reader = _shared_catalog_reader(data_dir, tenant, engine, catalog, storage)
+    service = _create_workspace(storage_dir=path, catalog_path=catalog, storage=storage, catalog_reader=reader,
                                 ocr=invoice_vision.recognize if ocr_enabled else None,
                                 ocr_sends_external=ocr_enabled,
                                 ocr_unavailable_reason=ocr_unavailable_reason,
@@ -258,6 +279,10 @@ def _configured_workspace(tenant, ctx):
         reason = "Select an image-capable invoice recognition model in SYSAI settings"
     elif not str(config.openrouter_key() or "").strip():
         reason = gateway.INVOICE_VISION_NO_KEY
+    return _tenant_workspace(tenant, reason)
+
+
+def _tenant_workspace(tenant, reason):
     engine = db.engine
     if use_database(engine):
         return _workspace(None, tenant, reason, engine)
@@ -267,3 +292,54 @@ def _configured_workspace(tenant, ctx):
     if root.resolve() != root or tenant_path.resolve() != tenant_path:
         raise ValueError("Invoice storage cannot be symlinked outside its tenant directory")
     return _workspace(data_dir, tenant, reason)
+
+
+def _catalog_department(department):
+    if department is None or "invoices" not in departments.workspace(department)["capabilities"]:
+        return None
+    tenant = invoice_tenant(department.id, department.created_at)
+    return (department.id, department.name, tenant) if tenant else None
+
+
+def hub_catalog_department(user_id, department_id=None):
+    """Only an approved superuser can explicitly select a different tenant."""
+    with SessionLocal() as session:
+        user = session.get(User, user_id)
+        if user is None or user.status != "approved":
+            return None
+        if user.role == "superuser":
+            return _catalog_department(departments.active(session, department_id))
+        if department_id is None:
+            return _catalog_department(departments.membership(session, user))
+        return None
+
+
+def hub_catalog_departments(user_id):
+    """Return selectable department names and IDs, not storage keys."""
+    with SessionLocal() as session:
+        user = session.get(User, user_id)
+        if user is None or user.status != "approved" or user.role != "superuser":
+            return []
+        active = session.query(Department).filter_by(active=True).order_by(Department.name, Department.id)
+        return [(entry[0], entry[1]) for row in active if (entry := _catalog_department(row))]
+
+
+async def hub_catalog_call(tenant, tool, query=None):
+    """Invoke only the existing read-only catalog tools in-process. No bearer is minted."""
+    if tool not in ("catalog_status", "catalog_lookup"):
+        raise ValueError("Not a Hub catalog tool")
+    service = await run_in_threadpool(_tenant_workspace, tenant, "OCR is not available in the Hub")
+
+    async def dispatch(scope, receive, send):
+        await service({**scope, "sysai.invoice_authorized": _AUTHORIZED}, receive, send)
+
+    arguments = {"query": query} if tool == "catalog_lookup" else {}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=dispatch),
+                                 base_url="http://invoice-workspace") as client:
+        response = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                                   "params": {"name": tool, "arguments": arguments}})
+    response.raise_for_status()
+    result = response.json()["result"]
+    if result.get("isError"):
+        return None
+    return json.loads(result["content"][0]["text"])

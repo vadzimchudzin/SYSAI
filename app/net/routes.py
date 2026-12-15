@@ -8,12 +8,15 @@ import weakref
 from urllib.parse import quote
 
 import anyio
+import httpx
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, WebSocket
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from sqlalchemy.exc import SQLAlchemyError
+from starlette.concurrency import run_in_threadpool
 
 from .. import config, settings_store, storage
 from ..db import Department, Employee, SessionLocal, User
-from . import a2a, access, agents, departments, desktop, memory, enabled, files, gateway, hub, hub_bundles, installer, journal, live, mcp, pictures, plc_library, soul, spend, trace
+from . import a2a, access, agents, departments, desktop, memory, enabled, files, gateway, hub, hub_bundles, installer, invoices, journal, live, mcp, pictures, plc_library, soul, spend, trace
 from .models import NetAccessProfile, NetAgent, NetAgentToken, NetSkill
 
 router = APIRouter()
@@ -739,6 +742,17 @@ def _hub_can_download(me: dict, name: str, department_id=None):
 
 def _hub_page(request: Request, me: dict, panel: str = "", selected: str = "", **ctx):
     assigned, plc = _hub_workspace(me)
+    boss = me["role"] == "superuser"
+    catalog = None if boss else invoices.hub_catalog_department(me["id"])
+    builtins = [hub.builtin()]
+    if boss or catalog:
+        builtins.append({"name": "supply-catalog", "kind": "mcp", "icon": "plug",
+                         "title": "Каталог товаров ОМТС", "description": "Поиск в каталоге отдела из чата агента Снабжение",
+                         "department_id": catalog[0] if catalog else None,
+                         "department": catalog[1] if catalog else "Выбор отдела", "status": "published",
+                         "status_ru": ("встроенный MCP", "blue"), "review": 0, "delivery": "always",
+                         "spec": {"tools": ["catalog_status", "catalog_lookup"]},
+                         "hub_href": "/hub/integrations/supply-catalog"})
     items = hub.listing()
     queue = hub.review_queue()
     if me["role"] != "superuser":
@@ -748,9 +762,9 @@ def _hub_page(request: Request, me: dict, panel: str = "", selected: str = "", *
         items = [row for row in items if visible(row)]
         queue = [row for row in queue if visible(row)]
     groups = [{"key": kind, "name": hub.KIND_GROUP[kind], "empty": HUB_EMPTY[kind],
-               "items": ([hub.builtin()] if kind == "mcp" else []) + [i for i in items if i["kind"] == kind]}
+               "items": (builtins if kind == "mcp" else []) + [i for i in items if i["kind"] == kind]}
               for kind in hub.KINDS]
-    summary = {"skills": sum(1 for i in items if i["kind"] == "skill"), "mcp": 1 + sum(1 for i in items if i["kind"] == "mcp"),
+    summary = {"skills": sum(1 for i in items if i["kind"] == "skill"), "mcp": len(builtins) + sum(1 for i in items if i["kind"] == "mcp"),
                "programs": sum(1 for i in items if i["kind"] == "program"), "review": len(queue),
                "on_demand": sum(1 for i in items if i["delivery"] == "on_demand")}
     ctx.setdefault("k", None)
@@ -766,6 +780,41 @@ def _hub_page(request: Request, me: dict, panel: str = "", selected: str = "", *
 def hub_page(request: Request, q: str = "", upload: str = "", msg: str = "", error: str = ""):
     me = _person(request)
     return _hub_page(request, me, panel="upload" if upload else "", q=q, msg=msg, error=error)
+
+
+@router.get("/hub/integrations/supply-catalog", response_class=HTMLResponse)
+async def hub_supply_catalog(request: Request, query: str = "", department_id: int | None = None):
+    me = await run_in_threadpool(_person, request)
+    boss = me["role"] == "superuser"
+    options = await run_in_threadpool(invoices.hub_catalog_departments, me["id"]) if boss else None
+    department = await run_in_threadpool(invoices.hub_catalog_department, me["id"], department_id)
+    if not department and (not boss or department_id is not None):
+        raise HTTPException(404, "Not found")
+    query = query.strip()
+    state, candidates, error = "unavailable", None, ""
+    try:
+        status = None
+        if department and department[2] not in getattr(request.app.state, "invoice_legacy_blocked", ()):
+            status = await invoices.hub_catalog_call(department[2], "catalog_status")
+        if status:
+            state = status["status"]
+        if len(query) > 300:
+            error = "Введите не более 300 символов."
+        elif query and state == "ready":
+            result = await invoices.hub_catalog_call(department[2], "catalog_lookup", query)
+            if result is None:
+                error = "Поиск пока недоступен. Попробуйте ещё раз."
+            else:
+                candidates = result["candidates"]
+    except (OSError, ValueError, SQLAlchemyError, httpx.HTTPError):
+        state = "unavailable"
+    response = await run_in_threadpool(_page, request, "net/hub_supply_catalog.html",
+                                       department=department[1] if department else None,
+                                       selected_department=department_id, catalog_departments=options,
+                                       catalog_state=state, candidates=candidates, query=query[:300], error=error)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 @router.get("/hub/plc-library", response_class=HTMLResponse)
