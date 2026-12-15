@@ -228,7 +228,7 @@ def test_auto_lets_jev_pick_only_among_the_agents_models(client, net_agent, monk
     assert body["reasoning"] == {"effort": "high"}  # a budget of tokens the router refuses; the effort is a hint
     plugin = body["plugins"][-1]
     assert plugin["id"] == "jev-router" and plugin["cost_tier"] == "low"
-    assert plugin["models"] == ["google/gemini-2.5-flash-lite", "google/gemini-3.5-flash-lite", "google/gemini-3.8-flash"]
+    assert plugin["models"] == ["google/gemini-2.5-flash-lite", "google/gemini-3.5-flash", "google/gemini-3.5-flash-lite", "google/gemini-3.8-flash"]
     # dearer than gemini-3.8-flash per prompt or per completion token: never; routers (-1) are not models
     assert plugin["excluded_models"] == ["anthropic/claude-opus-4.1", "openai/o3-pro", "x-ai/grok-long"]
     with SessionLocal() as s:

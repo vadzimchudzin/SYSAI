@@ -37,7 +37,7 @@ TIERS = access.TIERS
 # was shut down on 23.10.2026, gpt-5 goes on 11.12.2026, gpt-4.1-mini on 14.01.2027.
 DEFAULT_MODELS = {"cheap": "google/gemini-2.5-flash-lite", "mid": "google/gemini-3.5-flash-lite",
                   "strong": "google/gemini-3.8-flash", "vision": ""}
-VISION_DEFAULT = "google/gemini-3.5-flash-lite"
+VISION_DEFAULT = "google/gemini-3.5-flash"
 # the spare model of each tier: another provider, about the same price and strength, pictures too
 EMBED_DEFAULT = "openai/text-embedding-3-small"  # the memory (Hindsight) turns facts into vectors with it
 EMBED_INPUTS = 256                               # texts in one request at most
