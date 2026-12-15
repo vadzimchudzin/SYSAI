@@ -3,9 +3,9 @@ from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 import re
+from xml.parsers.expat import ParserCreate
 from zipfile import ZipFile
 
-from defusedxml.ElementTree import iterparse
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
@@ -14,7 +14,7 @@ from starlette.routing import get_route_path
 
 from .. import config, db, invoice_vision
 from ..db import SessionLocal, User
-from ..invoice_catalog import load_catalog
+from ..invoice_catalog import catalog_import_summary
 from ..invoice_service import _body, _create_workspace, _media_type, _write
 from ..invoice_storage import DatabaseInvoiceStorage, invoice_tenant, use_database
 from . import access, agents, departments, enabled, gateway, invoice_chat
@@ -52,9 +52,18 @@ def _tenant(request):
         return 200, tenant, ctx
 
 
+_SHEET_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+_ROW_TAG, _CELL_TAG, _DIMENSION_TAG = (_SHEET_NS + tag for tag in ("row", "c", "dimension"))
+_COORDINATE = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,5})")
+
+
+def _reject_catalog_xml(*_args):
+    raise ValueError("Catalog XML cannot contain a DTD or entity declaration")
+
+
 def _bounded_xlsx(data):
-    # Bound decompression and spreadsheet dimensions before openpyxl sees the
-    # workbook. A tiny XLSX can otherwise declare billions of empty cells.
+    # Check decompression, XML complexity and spreadsheet dimensions before
+    # openpyxl allocates cells. Expat callbacks avoid building any XML tree.
     with ZipFile(BytesIO(data)) as archive:
         entries = archive.infolist()
         if (len(entries) > 128 or sum(item.file_size for item in entries) > MAX_EXPANDED
@@ -64,55 +73,60 @@ def _bounded_xlsx(data):
         for entry in entries:
             if entry.is_dir():
                 continue
-            lower = entry.filename.lower()
-            if not lower.endswith((".xml", ".rels", ".vml")):
+            if not entry.filename.lower().endswith((".xml", ".rels", ".vml")):
                 raise ValueError("Only plain catalog workbooks are supported")
+            depth = rows = cells = 0
+
+            def start(tag, attributes):
+                nonlocal elements, depth, rows, cells
+                elements += 1
+                depth += 1
+                if elements > MAX_XML_ELEMENTS or depth > 64:
+                    raise ValueError("Catalog XML exceeds limits")
+                if tag == _ROW_TAG:
+                    rows += 1
+                    cells = 0
+                    if max(rows, int(attributes.get("r", "0"))) > MAX_ROWS:
+                        raise ValueError("Catalog has too many rows")
+                elif tag == _CELL_TAG or tag == _DIMENSION_TAG:
+                    is_cell = tag == _CELL_TAG
+                    if is_cell:
+                        cells += 1
+                        if cells > MAX_COLUMNS:
+                            raise ValueError("Catalog has too many columns")
+                    for coordinate in attributes.get("r" if is_cell else "ref", "").split(":"):
+                        if not coordinate:
+                            continue
+                        match = _COORDINATE.fullmatch(coordinate)
+                        if not match:
+                            raise ValueError("Invalid catalog coordinates")
+                        column = 0
+                        for ch in match[1]:
+                            column = 26 * column + ord(ch) - 64
+                        if column > MAX_COLUMNS or int(match[2]) > MAX_ROWS:
+                            raise ValueError("Catalog dimensions exceed limits")
+
+            def end(_tag):
+                nonlocal depth
+                depth -= 1
+
+            parser = ParserCreate(namespace_separator="}")
+            parser.StartElementHandler = start
+            parser.EndElementHandler = end
+            parser.StartDoctypeDeclHandler = _reject_catalog_xml
+            parser.EntityDeclHandler = _reject_catalog_xml
+            parser.UnparsedEntityDeclHandler = _reject_catalog_xml
+            parser.ExternalEntityRefHandler = _reject_catalog_xml
             with archive.open(entry) as stream:
-                parents = []
-                rows = cells = 0
-                for event, element in iterparse(stream, events=("start", "end"), forbid_dtd=True):
-                    if event == "end":
-                        parents.pop()
-                        if parents:
-                            parents[-1].remove(element)
-                        element.clear()
-                        continue
-                    elements += 1
-                    parents.append(element)
-                    if elements > MAX_XML_ELEMENTS or len(parents) > 64:
-                        raise ValueError("Catalog XML exceeds limits")
-                    ns, _, local = element.tag.rpartition("}")
-                    if ns != "{http://schemas.openxmlformats.org/spreadsheetml/2006/main":
-                        continue
-                    if local == "row":
-                        rows += 1
-                        cells = 0
-                        if max(rows, int(element.get("r", "0"))) > MAX_ROWS:
-                            raise ValueError("Catalog has too many rows")
-                    if local in {"c", "dimension"}:
-                        if local == "c":
-                            cells += 1
-                            if cells > MAX_COLUMNS:
-                                raise ValueError("Catalog has too many columns")
-                        for coordinate in element.get("r" if local == "c" else "ref", "").split(":"):
-                            if not coordinate:
-                                continue
-                            match = re.fullmatch(r"([A-Z]{1,3})([1-9][0-9]{0,5})", coordinate)
-                            if not match:
-                                raise ValueError("Invalid catalog coordinates")
-                            column = 0
-                            for ch in match[1]:
-                                column = column * 26 + ord(ch) - ord("A") + 1
-                            if column > MAX_COLUMNS or int(match[2]) > MAX_ROWS:
-                                raise ValueError("Catalog dimensions exceed limits")
+                while chunk := stream.read(64 * 1024):
+                    parser.Parse(chunk, False)
+                parser.Parse(b"", True)
 
 
 def _replace_catalog(path, data, storage=None):
     try:
         _bounded_xlsx(data)
-        catalog = load_catalog(BytesIO(data))
-        if not any(catalog.code_status.get(row.code) != "conflicting_code" for row in catalog.records):
-            raise ValueError("No usable catalog records")
+        summary = catalog_import_summary(BytesIO(data))
     except Exception:
         raise HTTPException(422, "Expected a readable XLSX with usable catalog rows and supported dimensions") from None
     if storage:
@@ -122,7 +136,7 @@ def _replace_catalog(path, data, storage=None):
             _write(path, data)
         except OSError:
             raise HTTPException(503, "Catalog storage unavailable") from None
-    return {"records": len(catalog.records), "issues": len(catalog.issues)}
+    return summary
 
 
 @lru_cache(maxsize=8)

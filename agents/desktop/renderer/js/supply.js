@@ -71,8 +71,28 @@ const recognitionErrors = new Map([
 ]);
 const publicRecognitionError = error => typeof error?.message === 'string' && error.message.length <= 240
   ? recognitionErrors.get(error.message) : undefined;
-const recognitionFailure = code => code === 'openrouter_failed' ? 'OpenRouter не смог обработать фото.' :
+// Only reason identifiers cross the display boundary. Ignore API explanation,
+// provider status and any other payload fields, even for a known reason.
+const diagnosticMessages = new Map([
+  ['provider_timeout', 'Сервис распознавания не ответил вовремя. Повторите позже.'],
+  ['provider_http_error', 'Сервис распознавания отклонил запрос. Повторите позже или обратитесь к администратору.'],
+  ['provider_transport', 'Не удалось связаться с сервисом распознавания. Повторите позже.'],
+  ['provider_invalid_envelope', 'Сервис распознавания вернул ответ без результата. Повторите позже или обратитесь к администратору.'],
+  ['invalid_json', 'Модель вернула некорректный JSON. Повторите распознавание или заполните накладную вручную.'],
+  ['malformed_result', 'Модель вернула строки или реквизиты в неподдерживаемом формате. Повторите распознавание или заполните их вручную.'],
+  ['invalid_draft', 'Не удалось разобрать поля накладной. Повторите распознавание или заполните их вручную.'],
+  ['invalid_page_coverage', 'В ответе модели не удалось подтвердить все страницы. Проверьте порядок и читаемость фото перед повтором.'],
+  ['incomplete_rows', 'Не удалось подтвердить все товарные строки. Сверьте черновик с оригиналом.'],
+  ['original_unreadable', 'Не удалось открыть сохранённый оригинал. Проверьте, открывается ли фото, или обратитесь к администратору.'],
+  ['recognition_failed', 'Не удалось получить черновик. Повторите распознавание или заполните накладную вручную.'],
+]);
+const diagnosticMessage = diagnostic => diagnosticMessages.get(diagnostic?.reason);
+const recognitionFailure = (code, diagnostic) => diagnosticMessage(diagnostic) || legacyRecognitionFailure(code);
+const legacyRecognitionFailure = code => code === 'openrouter_failed' ? 'OpenRouter не смог обработать фото.' :
   code === 'local_failed' ? 'Локальное распознавание не удалось.' : 'Не удалось распознать фото.';
+const cardRecognitionFailure = card => card.ocr_status === 'failed' || card.ocr_error === 'extraction_incomplete'
+  ? diagnosticMessage(card.ocr_diagnostic) || (card.ocr_error === 'extraction_incomplete'
+    ? incompleteExtractionWarning : legacyRecognitionFailure(card.ocr_error)) : null;
 const issueLabels = {missing:'не заполнено',unreadable:'неразборчиво',invalid_text:'ожидается текст',invalid_number:'неверное число',invalid_date:'неверная дата',invalid_currency_format:'ожидается трёхбуквенный код валюты',vat_rate_out_of_range:'ставка вне диапазона 0–100',line_subtotal_mismatch:'не совпадает с количеством × ценой',line_vat_mismatch:'не совпадает с рассчитанным НДС',line_total_mismatch:'не совпадает с суммой и НДС строки',invoice_total_mismatch:'не совпадает с суммой и НДС накладной',line_sum_mismatch:'не совпадает с итогом позиций',unmatched:'код каталога ещё не выбран'};
 function issuePath(path) {
   const match = /^items\[(\d+)\](?:\.(\w+))?$/.exec(path);
@@ -167,6 +187,12 @@ export class SupplyView {
 
   stageCard() { return this.card && { ...this.card, catalog_configured: this.hasCatalog() }; }
 
+  stageLabels() {
+    const labels = stageStates(this.stageCard(), this.draft, this.validation, this.dirty, row => this.materialOf(row));
+    if (this.card?.ocr_error === 'extraction_incomplete') labels[1] = 'Неполное распознавание';
+    return labels;
+  }
+
   materialOf(row) { return selectedMaterial(row) && this.catalogChoices?.get(row) === selectedMaterial(row) ? selectedMaterial(row) : ''; }
 
   syncMaterialChoices() {
@@ -226,7 +252,7 @@ export class SupplyView {
   markDirty() {
     if (!this.dirty) window.addEventListener('beforeunload', this.warnUnsaved);
     this.dirty = true; this.validation = null;
-    const states = stageStates(this.stageCard(), this.draft, this.validation, this.dirty, row => this.materialOf(row));
+    const states = this.stageLabels();
     this.canvas.querySelectorAll('[data-stage]').forEach((node, i) => { node.textContent = states[i]; });
     const table = this.cardPane.querySelector('.supply-table-wrap');
     if (table) table.replaceWith(this.rowTable());
@@ -373,11 +399,17 @@ export class SupplyView {
           const result = await this.api.recognize(job.id, job.mode === 'openrouter', job.scope);
           if (result?.id !== job.id) throw new Error();
           if (!['draft_ready','text_ready','empty'].includes(result.ocr_status)) {
-            update(job, 'failed', `${recognitionFailure(result.ocr_error)} ${recognitionRetry}`);
+            this.rememberInvoice(result);
+            if (this.card?.id === job.id && !this.dirty) this.setCard(result);
+            update(job, 'failed', `${recognitionFailure(result.ocr_error, result.ocr_diagnostic)} ${recognitionRetry}`);
             continue;
           }
           this.rememberInvoice(result);
           if (this.card?.id === job.id && !this.dirty) this.setCard(result);
+          if (result.ocr_error === 'extraction_incomplete') {
+            update(job, 'failed', cardRecognitionFailure(result));
+            continue;
+          }
           update(job, result.ocr_status === 'draft_ready' ? 'done' : 'manual',
             result.ocr_status === 'draft_ready' ? undefined : 'Готовых полей нет. Сверьтесь с фото и заполните карточку.');
         } catch (error) {
@@ -661,6 +693,11 @@ export class SupplyView {
         const preview = this.batchPreview?.id === id ? this.batchPreview : null;
         const readyGroups = invoiceGroups.filter(group => group.status === 'completed' && group.invoice_id);
         const partialGroups = invoiceGroups.filter(group => retainedPartial(batch, group));
+        const failedBatch = ['partial','failed'].includes(batch.status);
+        const groupFailures = failedBatch ? invoiceGroups.flatMap((group, index) => {
+          const message = group.status === 'failed' && diagnosticMessage(group.error_diagnostic);
+          return message ? [text(`Документ ${index + 1}: ${message}`)] : [];
+        }) : [];
         const dirtyPartial = this.batchHasUnsavedCard(id);
         const done = readyGroups.length;
         return h('li', {dataset:{batchId:id}}, h('strong', {text:`Пакет ${id.slice(0, 8)} · фото: ${pages.length}`}),
@@ -669,7 +706,8 @@ export class SupplyView {
           duplicateIds.size > 0 && text(`Повторных снимков: ${duplicateIds.size}. Они не учитываются в товарных строках.`),
           partialGroups.length > 0 && text(incompleteExtractionWarning),
           dirtyPartial && text('Сохраните правки открытого черновика перед повторным распознаванием.'),
-          ['partial','failed'].includes(batch.status) && text(Object.hasOwn(batchRecovery, batch.error)
+          groupFailures,
+          failedBatch && text(typeof batch.error === 'string' && Object.hasOwn(batchRecovery, batch.error)
             ? batchRecovery[batch.error] : 'Оригиналы сохранены. Повторите обработку без загрузки фото.'),
           ['uploaded','partial','failed'].includes(batch.status) && btn(batch.status === 'uploaded' ? 'Распознать сохранённые фото' : 'Повторить обработку пакета',
             () => this.actOnBatch(id), disabled || dirtyPartial || !!this.ocrReadiness),
@@ -779,7 +817,7 @@ export class SupplyView {
   render() {
     const status = this.renderPanel();
     const unavailable = this.status !== 'connected';
-    const states = stageStates(this.stageCard(), this.draft, this.validation, this.dirty, row => this.materialOf(row));
+    const states = this.stageLabels();
     const targets = ['original', 'recognition', 'items', 'issues', 'export'];
     const statusLine = () => this.card ? h('p', { class: 'supply-revision', text: this.revisionText() }) : text(unavailable ? status : 'Загрузите фото или выберите сохранённую накладную.');
     const head = (label) => [h('header', { class: 'supply-head' }, h('div', {}, h('div', { class: 'supply-kicker', text: 'Снабжение / Накладные' }),
@@ -830,6 +868,7 @@ export class SupplyView {
 
   documentCard() {
     const active = this.editSection || 'header';
+    const failure = cardRecognitionFailure(this.card);
     const unavailable = ocrUnavailable(this.card);
     return h('div', { class: 'supply-review-layout' }, this.original(true), h('div', { class: 'supply-data supply-surface' },
       h('div', { class: 'supply-cards', role: 'group', 'aria-label': 'Разделы карточки' },
@@ -837,7 +876,8 @@ export class SupplyView {
           type:'button', text:label, 'aria-pressed': String(key === active), onclick: () => this.open(key) }))),
       h('p', { class: 'supply-issues-count', text: this.issueSummary() }),
       unavailable && text(unavailable),
-      this.card.ocr_error === 'extraction_incomplete' && text(incompleteExtractionWarning),
+      failure && text(failure),
+      this.card.ocr_error === 'extraction_incomplete' && failure !== incompleteExtractionWarning && text(incompleteExtractionWarning),
       this.card.ocr_error !== 'extraction_incomplete' && this.card.review_status !== 'approved' && this.card.ocr_status === 'draft_ready' && text('Поля заполнены распознаванием. Сверьте значения со всеми страницами оригинала.'),
       (this.card.ocr_warnings || []).map(text), recheckAudit(this.card),
       active === 'header' && this.section('header'), this.rowTable(), active === 'items' && this.section('items')));
@@ -994,10 +1034,12 @@ export class SupplyView {
     const unavailable = ocrUnavailable(doc);
     const job = this.batch.find(entry => entry.scope === this.scope && entry.id === doc.id);
     const retry = job ? retryableJob(job) : ['ready','failed'].includes(doc.ocr_status);
-    return h('div', {}, text(stageStates(doc, this.draft, this.validation, this.dirty, row => this.materialOf(row))[1]),
+    const failure = cardRecognitionFailure(doc);
+    return h('div', {}, text(this.stageLabels()[1]),
       this.dirty && text('Сохраните изменения перед распознаванием.'),
       unavailable && text(unavailable),
       job?.detail && job.state !== 'unavailable' && text(job.detail),
+      !job?.detail && failure && text(failure),
       retry && btn('Повторить распознавание', () => {
         if (job) return this.processBatch([job]);
         const recovery = {id:doc.id, names:[doc.draft?.number || doc.id], mode:doc.ocr_mode,

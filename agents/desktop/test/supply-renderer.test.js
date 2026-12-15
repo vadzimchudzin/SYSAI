@@ -375,3 +375,88 @@ test('accepted saved numeric recheck is a collapsed text-only audit, not human a
     assert.doesNotMatch(rendered(view.documentCard()), /ИИ перепроверил по оригиналу/);
   }
 });
+
+const findText = (node, value) => {
+  if (Array.isArray(node)) return node.map(child => findText(child, value)).find(Boolean);
+  if (node?.attrs?.text === value) return node;
+  return node?.children && findText(node.children, value);
+};
+
+test('saved card and automatic job show only allowlisted failure text and retry the original ID', async () => {
+  await withWindow(async () => {
+    const raw = '<img src=x onerror=providerSecret()>';
+    const calls = [];
+    let card = draftCard('saved-card', 'ready', 'local');
+    const view = await connected({
+      upload: async () => { calls.push('upload'); return card; },
+      card: async id => { assert.equal(id, card.id); return card; },
+      recognize: async id => {
+        calls.push(id);
+        return card = {...draftCard(id, 'failed', 'local'), ocr_error:'local_failed',
+          ocr_diagnostic:{reason:'provider_timeout', explanation:raw, provider_status:raw}};
+      },
+    });
+    await view.upload([photo('saved.png',1)]);
+    assert.equal(view.batch[0].state, 'failed');
+    assert.match(rendered(view.panel), /Сервис распознавания не ответил вовремя/);
+    assert.doesNotMatch(rendered(view.panel), /providerSecret|local_failed|Готово к сверке/);
+    await view.selectInvoice(card.id);
+    assert.match(rendered(view.documentCard()), /Сервис распознавания не ответил вовремя/);
+    assert.doesNotMatch(rendered(view.documentCard()), /providerSecret/);
+    const retry = findText(view.recognition(), 'Повторить распознавание');
+    assert.equal(retry.attrs.disabled, false);
+    await retry.attrs.onclick();
+    assert.deepEqual(calls, ['upload','saved-card','saved-card']);
+
+    for (const diagnostic of [undefined, {reason:raw, explanation:raw}, {reason:'toString', explanation:raw}]) {
+      view.setCard({...card, ocr_diagnostic:diagnostic});
+      assert.match(rendered(view.documentCard()), /Локальное распознавание не удалось/);
+      assert.doesNotMatch(rendered(view.documentCard()), /providerSecret|toString/);
+    }
+  }, () => true);
+});
+
+test('batch failures explain known group diagnostics, retain legacy recovery and retry a saved batch', async () => {
+  await withWindow(async () => {
+    const id = 'a'.repeat(32), goodId = 'b'.repeat(32), failedId = 'c'.repeat(32);
+    const raw = '<svg onload=providerSecret()>';
+    const calls = [];
+    const groups = [{status:'completed', invoice_id:goodId},
+      {status:'failed', invoice_id:failedId, error:'extraction_failed',
+        error_diagnostic:{reason:'invalid_page_coverage', explanation:raw}},
+      {status:'failed', error:'extraction_failed', error_diagnostic:{reason:raw, explanation:raw}}];
+    const batch = {batch_id:id, status:'partial', error:'extraction_failed', groups, pages:[{index:0},{index:1},{index:2}]};
+    const view = await connected({batchRecognize:async (...args) => { calls.push(args); return batch; }});
+    view.durable.set(id,batch);
+    const rows = view.durableRows();
+    assert.match(rendered(rows), /Документ 2: В ответе модели не удалось подтвердить все страницы/);
+    assert.match(rendered(rows), /Повтор обработает только незавершённые карточки/);
+    assert.match(rendered(rows), /Карточек готово: 1 из 3/);
+    assert.match(rendered(rows), /Все оригиналы пакета.*Страница 1.*Страница 2.*Страница 3/);
+    assert.doesNotMatch(rendered(rows), /providerSecret|extraction_failed|Открыть карточку 2/);
+    const retry = findText(rows, 'Повторить обработку пакета');
+    assert.equal(retry.attrs.disabled, false);
+    await retry.attrs.onclick();
+    assert.deepEqual(calls, [[id,true,'agent-a/workspace-a']]);
+    assert.deepEqual(view.durable.get(id).groups.map(g => g.invoice_id), [goodId,failedId,undefined]);
+  }, () => true);
+});
+
+test('incomplete recognition keeps the saved draft without presenting it as ready', async () => {
+  await withWindow(async () => {
+    const partial = {...draftCard('partial', 'draft_ready', 'local'), ocr_error:'extraction_incomplete',
+      ocr_diagnostic:{reason:'incomplete_rows'}};
+    const view = await connected({
+      upload:async () => draftCard(partial.id, 'ready', 'local'),
+      recognize:async () => partial,
+      card:async () => partial,
+    });
+    await view.upload([photo('pages.png',1)]);
+    assert.equal(view.batch[0].state, 'failed');
+    await view.selectInvoice(partial.id);
+    assert.equal(view.draft.number, 'TEST-partial');
+    assert.match(rendered(view.recognition()), /Неполное распознавание/);
+    assert.match(rendered(view.documentCard()), /Не удалось подтвердить все товарные строки/);
+    assert.doesNotMatch(rendered(view.documentCard()), /Поля заполнены распознаванием/);
+  }, () => true);
+});

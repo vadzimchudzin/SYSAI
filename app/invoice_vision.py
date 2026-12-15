@@ -8,6 +8,7 @@ import base64
 import json
 import re
 from . import llm, settings_store
+from .invoice_diagnostics import InvoiceDiagnosticError
 from .invoice_draft import parse_decimal, validate_draft
 
 _HEADER = ('"number":null,"date":null,"supplier":null,"supplier_tax_id":null,"currency":null,'
@@ -77,6 +78,7 @@ GROUP_SYSTEM = (
 Привяжи каждую строку к изображению, где она напечатана (или начинается). Сверь число строк с явно указанным
 количеством товарных позиций, если оно есть; при расхождении предупреди, не дополняй пропуски догадками.
 В draft включи только реквизиты и явно указанные итоги всей накладной, а не суммы страницы, переноса или вычисленные итоги.
+Не добавляй ключ items в draft даже с пустым значением: строки должны быть только в pages[].items.
 Если различаются реквизиты или итоги и нельзя определить значение для всей накладной, оставь null и предупреди.
 В warnings указывай номера страниц, к которым относится предупреждение.
 """
@@ -185,25 +187,26 @@ def _extract(system, parts, *, chat, model=None, page_count=0):
             value = "\n".join(lines[1:-1])
     try:
         parsed = json.loads(value, object_pairs_hook=_unique_json_keys if page_count else None)
-    except (ValueError, TypeError) as exc:
-        raise ValueError("Модель вернула неподходящий ответ. Черновик не создан") from exc
+    except (ValueError, TypeError, RecursionError):
+        raise InvoiceDiagnosticError("invalid_json", "Модель вернула неподходящий ответ. Черновик не создан") from None
     if not isinstance(parsed, dict) or not isinstance(parsed.get("draft"), dict):
-        raise ValueError("В ответе модели отсутствует структура накладной")
+        raise InvoiceDiagnosticError("invalid_draft", "В ответе модели отсутствует структура накладной")
     if page_count:
         pages = parsed.get("pages")
         if (not isinstance(pages, list) or len(pages) != page_count
                 or any(not isinstance(page, dict) or type(page.get("page")) is not int or page["page"] != i
                        or not isinstance(page.get("text"), str) or not page["text"].strip()
-                       or not isinstance(page.get("items"), list)
-                       or any(not isinstance(row, dict) for row in page["items"])
-                       for i, page in enumerate(pages, 1))
-                or "items" in parsed["draft"]):
-            raise ValueError("Ответ модели не охватывает все страницы накладной")
+                       for i, page in enumerate(pages, 1))):
+            raise InvoiceDiagnosticError("invalid_page_coverage", "Ответ модели не охватывает все страницы накладной")
+        if ("items" in parsed["draft"] or any(not isinstance(page.get("items"), list)
+                                               or any(not isinstance(row, dict) for row in page["items"])
+                                               for page in pages)):
+            raise InvoiceDiagnosticError("malformed_result", "Строки товаров в ответе модели имеют неверный формат")
     elif not isinstance(parsed.get("text"), str):
-        raise ValueError("В ответе модели отсутствует текст накладной")
+        raise InvoiceDiagnosticError("invalid_draft", "В ответе модели отсутствует текст накладной")
     warnings = parsed.get("warnings", [])
     if not isinstance(warnings, list) or any(not isinstance(w, str) for w in warnings):
-        raise ValueError("Некорректные предупреждения модели")
+        raise InvoiceDiagnosticError("invalid_draft", "Некорректные предупреждения модели")
     proposal = dict(parsed["draft"])
     if page_count:
         # Separate from accounting fields: one source page per draft row, in draft order.

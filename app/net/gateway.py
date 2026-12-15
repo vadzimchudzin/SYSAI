@@ -589,21 +589,33 @@ def private_invoice_vision(ctx: AgentCtx, model: str, messages: list, *, max_tok
         _check_budgets(ctx, rules, "")
         body = {"model": model, "messages": messages, "temperature": 0,
                 "max_tokens": max_tokens, "usage": {"include": True}, "user": ctx.name}
+
+        def provider_error(reason, message="Invoice recognition provider failed", status=None):
+            error = GatewayError(502, "upstream_error", message)
+            error.invoice_reason = reason
+            error.invoice_provider_status = status
+            return error
+
         try:
             response = httpx.post(f"{config.OPENROUTER_BASE_URL}/chat/completions", json=body, headers=_headers(key),
                                   timeout=httpx.Timeout(timeout, connect=10.0))
-            if response.status_code != 200:
-                raise ValueError("Unexpected provider status")
-            data = response.json()
+        except httpx.TimeoutException:
+            raise provider_error("provider_timeout") from None
         except (httpx.HTTPError, ValueError):
-            raise GatewayError(502, "upstream_error", "Invoice recognition provider failed") from None
+            raise provider_error("provider_transport") from None
+        if response.status_code != 200:
+            raise provider_error("provider_http_error", status=response.status_code)
+        try:
+            data = response.json()
+        except (ValueError, RecursionError):
+            raise provider_error("provider_invalid_envelope") from None
         usage = data.get("usage") if isinstance(data, dict) else None
         try:
             text = data["choices"][0]["message"]["content"]
             if data.get("error") or not isinstance(text, str):
                 raise ValueError("Invalid provider content")
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
-            raise GatewayError(502, "upstream_error", "Invoice recognition provider returned no text") from None
+            raise provider_error("provider_invalid_envelope", "Invoice recognition provider returned no text") from None
     except GatewayError as exc:
         record(ctx, plan, usage, ms=_ms(started), error=exc)
         raise

@@ -83,3 +83,48 @@ def test_invalid_workbook_headers(tmp_path):
     book.save(path)
     with pytest.raises(ValueError, match='Код'):
         load_catalog(path)
+
+
+def test_upload_summary_does_not_build_search_index(xlsx, monkeypatch):
+    from app import invoice_catalog
+
+    def unexpected(*_args):
+        pytest.fail('Upload validation must not compute search features')
+
+    monkeypatch.setattr(invoice_catalog, '_features', unexpected)
+    assert invoice_catalog.catalog_import_summary(xlsx) == {'records': 10, 'issues': 4}
+
+
+def test_duplicate_checks_verify_collisions_and_include_excluded_rows(tmp_path, monkeypatch):
+    from app import invoice_catalog
+
+    book = Workbook()
+    sheet = book.active
+    sheet.append(['Код', 'Наименование', 'Базовая ед. изм.', 'Цена'])
+    sheet.append(['CONFLICT', 'Изделие', 'шт', 10])
+    sheet.append(['COPY', 'Деталь', 'шт'])
+    sheet.append(['COPY', 'Деталь', 'шт'])
+    sheet.append(['CONFLICT', 'Изделие', 'шт', 11])
+    sheet.append(['CONFLICT', 'Группа'])
+    path = tmp_path / 'collision.xlsx'
+    book.save(path)
+
+    monkeypatch.setattr(invoice_catalog, '_fingerprint', lambda *_args: 1)
+    catalog = load_catalog(path)
+    assert [(issue.kind, issue.source_rows) for issue in catalog.issues] == [
+        ('possible_group', (6,)), ('conflicting_code', (2, 5, 6)), ('duplicate_code', (3, 4)),
+    ]
+    assert invoice_catalog.catalog_import_summary(path) == {'records': 4, 'issues': 3}
+
+
+def test_upload_summary_rejects_all_conflicting_records(tmp_path):
+    from app.invoice_catalog import catalog_import_summary
+
+    book = Workbook()
+    book.active.append(['Код', 'Наименование'])
+    book.active.append(['A', 'Изделие'])
+    book.active.append(['A', 'Деталь'])
+    path = tmp_path / 'no-usable-codes.xlsx'
+    book.save(path)
+    with pytest.raises(ValueError, match='No usable catalog records'):
+        catalog_import_summary(path)
