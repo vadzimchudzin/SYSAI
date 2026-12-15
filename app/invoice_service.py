@@ -55,7 +55,8 @@ from python_multipart import MultipartParser
 from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import parse_options_header
 
-from . import invoice_draft as draftlib
+from . import invoice_diagnostics, invoice_draft as draftlib
+from .invoice_diagnostics import InvoiceDiagnosticError
 from .invoice_exchange import export_exchange
 
 MAX_PHOTO = 8 * 1024 * 1024
@@ -293,7 +294,7 @@ def _recognition_result(result, *, strict=False):
     # Local OCR provides text; model providers may additionally include a raw reply and a proposed draft.
     text = result.get("raw_reply") or (result.get("text") or "").strip()
     if strict and len(text) > MAX_OCR_TEXT:
-        raise ValueError("Combined OCR text exceeds the size limit")
+        raise InvoiceDiagnosticError("invalid_draft", "Combined OCR text exceeds the size limit")
     text = text[:MAX_OCR_TEXT]
     engine = (result.get("engine") or "recognition")[:100]
     all_warnings = result.get("warnings", [])
@@ -333,9 +334,9 @@ def _recognition_result(result, *, strict=False):
             values += [value for item in candidate["items"] for value in item.values()]
             if any(value is not None and str(value).strip() for value in values):
                 suggestion = candidate
-        except (AttributeError, ValueError, KeyError, TypeError, HTTPException) as exc:
+        except (AttributeError, ValueError, KeyError, TypeError, HTTPException):
             if strict:
-                raise ValueError("Invalid combined draft") from exc
+                raise InvoiceDiagnosticError("malformed_result", "Invalid combined draft") from None
             warnings.append("Не удалось разобрать предложенные поля. Сверьтесь с оригиналом и заполните вручную.")
     validation = draftlib.validate_draft(suggestion) if suggestion is not None else None
     return {"ocr_text": text, "ocr_engine": engine, "ocr_warnings": warnings, "ocr_quality": quality,
@@ -406,9 +407,10 @@ def _group_recognition_result(result, count, *, require_draft, page_indices=(), 
     if (not isinstance(pages, list) or len(pages) != count
             or any(not isinstance(page, dict) or type(page.get("page")) is not int or page["page"] != i
                    or not isinstance(page.get("text"), str) or not page["text"].strip()
-                   for i, page in enumerate(pages, 1))
-            or require_draft and not isinstance(result.get("draft"), dict)):
-        raise ValueError("Recognition did not return every invoice page")
+                   for i, page in enumerate(pages, 1))):
+        raise InvoiceDiagnosticError("invalid_page_coverage", "Recognition did not return every invoice page")
+    if require_draft and not isinstance(result.get("draft"), dict):
+        raise InvoiceDiagnosticError("invalid_draft", "Recognition did not return an invoice draft")
     text = "\n\n".join(f"Страница {i} / {count}\n{page['text'].strip()}" for i, page in enumerate(pages, 1))
     warnings, deficits = _incomplete_pages(result, pages, page_indices, page_metadata, prior_incomplete or {})
     if deficits and not warnings:
@@ -416,7 +418,8 @@ def _group_recognition_result(result, count, *, require_draft, page_indices=(), 
     checked = _recognition_result({**result, "raw_reply": None, "text": text,
                                    "warnings": [*warnings, *result.get("warnings", [])]}, strict=True)
     if deficits:
-        checked.update(ocr_error="extraction_incomplete", ocr_incomplete_pages=deficits)
+        checked.update(ocr_error="extraction_incomplete", ocr_incomplete_pages=deficits,
+                       ocr_diagnostic=invoice_diagnostics.diagnostic("incomplete_rows"))
     elif prior_incomplete:
         checked["ocr_incomplete_pages"] = {}
     return checked
@@ -1059,6 +1062,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                 if group["status"] == "completed":
                     continue
                 group.update(status="running", error=None, invoice_id=group["invoice_id"] or secrets.token_hex(16))
+                group.pop("error_diagnostic", None)
                 # Persist the identity before writing the card. A crash before
                 # the result checkpoint retries the same card, not a new one.
                 batch_write(folder, batch, owner)
@@ -1071,8 +1075,12 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                     success = card["ocr_status"] == "draft_ready" and not incomplete
                     group.update(status="completed" if success else "failed", error=(None if success else
                                  "extraction_incomplete" if incomplete else "extraction_failed"))
+                    if not success and card.get("ocr_diagnostic"):
+                        group["error_diagnostic"] = card["ocr_diagnostic"]
                 except Exception as exc:
                     group.update(status="failed", error=batch_failure(exc, "extraction_failed"))
+                    if group["error"] == "extraction_failed":
+                        group["error_diagnostic"] = invoice_diagnostics.from_exception(exc)
                 batch_write(folder, batch, owner)
                 if group["error"] in {"authorization_changed", "budget_exceeded", "recognition_unavailable"}:
                     # Avoid spending further work when access, budget or the
@@ -1195,16 +1203,20 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                     write(folder, card, owner, parent_claim)
                 return view(card)
             card["ocr_run_mode"] = "openrouter" if ocr_sends_external else "local"
+            failure_reason = "original_unreadable"
             try:
                 originals = [(read_file(folder / _original_name(page["page"])), page["mime"]) for page in pages]
+                failure_reason = "recognition_failed"
                 if storage:
                     storage.ensure(owner, parent_claim)
                 if len(originals) == 1:
                     data, mime = originals[0]
                     recognized = runner(data, mime, _photo_filename(mime))
+                    failure_reason = "invalid_draft"
                     result = _recognition_result(recognized, strict=require_draft)
                 else:
                     recognized = group_runner(originals) if group_runner else _local_page_results(originals, runner)
+                    failure_reason = "invalid_draft"
                     result = _group_recognition_result(recognized, len(pages), require_draft=ocr_sends_external,
                                                        page_indices=page_indices, page_metadata=page_metadata,
                                                        prior_incomplete=card.get("ocr_incomplete_pages"))
@@ -1214,6 +1226,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                 blank = card["revision"] == 1 and card["draft"] == {"items": []}
                 replace_partial = (was_incomplete and not incomplete and card.get("approved_revision") is None
                                    and card.get("ocr_prefilled_revision") == card["revision"])
+                card.pop("ocr_diagnostic", None)
                 card.update(result)
                 if ((ocr_sends_external or require_draft) and not preserve_draft and (blank or replace_partial)
                         and card["ocr_suggestion"] is not None):
@@ -1224,7 +1237,9 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                 if hosted_guard is not None and isinstance(exc, HTTPException):
                     raise
                 # Keep an earlier useful partial result if its retry cannot be read.
+                card["ocr_diagnostic"] = invoice_diagnostics.from_exception(exc, failure_reason)
                 if was_incomplete:
+                    write(folder, card, owner, parent_claim)
                     return view(card)
                 # Do not expose provider error bodies, credentials, or input image/text.
                 card.update(ocr_text="", ocr_engine=None, ocr_warnings=[], ocr_quality={}, ocr_suggestion=None,
