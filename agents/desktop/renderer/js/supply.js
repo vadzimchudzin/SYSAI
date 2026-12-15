@@ -924,7 +924,7 @@ export class SupplyView {
       query,
       btn('Найти', async () => {
         if (!query.value.trim()) { results.replaceChildren(text('Введите запрос.')); return; }
-        results.replaceChildren(text('Поиск…'));
+        results.replaceChildren(text(this.catalogPending ? 'Каталог проверяется. Поиск продолжится после проверки…' : 'Поиск…'));
         try { const list = candidateList(await this.api.catalog(query.value));
           // Only the same rendered view can act on the settled search.
           if (!results.isConnected) return;
@@ -1029,7 +1029,7 @@ export class SupplyView {
     if (this.hasCatalog() || this.catalogPending) holder.append(query, btn('Найти в каталоге', async () => {
       if (!query.value.trim()) { results.replaceChildren(text('Введите запрос для поиска.')); return; }
       const current = ++generation;
-      results.replaceChildren(text('Поиск…'));
+      results.replaceChildren(text(this.catalogPending ? 'Каталог проверяется. Поиск продолжится после проверки…' : 'Поиск…'));
       try {
         const candidates = candidateList(await this.api.catalog(query.value));
         if (current !== generation || !results.isConnected) return;

@@ -270,3 +270,38 @@ test('readiness preserves the checking state without overriding a validated cata
   loaded = true;
   assert.equal((await client.readiness()).catalog_pending, undefined);
 });
+
+test('first catalog search can outlast the ordinary request deadline without changing readiness timeout', {timeout: 3000}, async t => {
+  const {svc} = fixture(t);
+  const deadlines = [];
+  let onSearch;
+  t.mock.method(AbortSignal, 'timeout', (ms) => {
+    const controller = new AbortController();
+    deadlines.push({ms, controller});
+    return controller.signal;
+  });
+  const client = createClient(svc, (url, {signal}) => {
+    if (url.endsWith('/api/status')) return new Response(JSON.stringify({available:true,
+      catalog_loaded:false, catalog_pending:true, ocr_enabled:true}), {headers:{'Content-Type':'application/json'}});
+    assert.match(url, /\/api\/catalog\?query=0000005810$/);
+    return new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), {once:true});
+      onSearch((elapsed) => {
+        const {ms, controller} = deadlines.at(-1);
+        if (elapsed >= ms) controller.abort();
+        else resolve(new Response('{"candidates":[{"code":"0000005810"}]}', {headers:{'Content-Type':'application/json'}}));
+      });
+    });
+  });
+  assert.equal((await client.readiness()).catalog_pending, true);
+  let entered = new Promise(resolve => { onSearch = resolve; });
+  let result = client.catalog('0000005810');
+  (await entered)(55_000);
+  assert.deepEqual(await result, {candidates:[{code:'0000005810'}]});
+  assert.deepEqual(deadlines.map(({ms}) => ms), [30_000, 120_000]);
+  entered = new Promise(resolve => { onSearch = resolve; });
+  result = client.catalog('0000005810');
+  const timedOut = assert.rejects(result, /Поиск по каталогу не завершился вовремя/);
+  (await entered)(120_000);
+  await timedOut;
+});

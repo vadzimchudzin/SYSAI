@@ -10,6 +10,8 @@ const MAX_PAGE_BYTES = 24 * 1024 * 1024;
 const BATCH_PATH = '/api/invoices/batches';
 const MAX_BATCH_PAGES = 20;
 const MAX_BATCH_BYTES = 64 * 1024 * 1024;
+// A cold catalog may still be indexing when the first user searches.
+const CATALOG_SEARCH_TIMEOUT = 120_000;
 const SCOPE_CHANGED = 'Подключение или доступ к снабжению изменились.';
 function batchPath(id) {
   if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)) throw new Error('Неверный идентификатор пакета.');
@@ -177,10 +179,14 @@ function createClient(service, fetcher = globalThis.fetch) {
     if (typeof data === 'string' && Buffer.byteLength(data) > 524288) throw new Error('Черновик слишком большой.');
     const verifyResult = 'Обновите список и проверьте результат перед повтором.';
     let response;
+    const signal = AbortSignal.timeout(timeout);
     try {
       response = await fetcher(`${cfg.base}${path}`, {method, headers, body: data,
-        redirect: 'error', signal: AbortSignal.timeout(timeout)});
+        redirect: 'error', signal});
     } catch {
+      if (signal.aborted && method === 'GET' && path.startsWith('/api/catalog?')) {
+        throw new Error('Поиск по каталогу не завершился вовремя. Повторите запрос.');
+      }
       throw new Error(method === 'GET' ? 'Нет связи с сервисом накладных. Повторите попытку.'
         : `Нет связи с сервисом накладных. ${verifyResult}`);
     }
@@ -285,7 +291,7 @@ function createClient(service, fetcher = globalThis.fetch) {
     recognize: (id, allowExternal, scope) => request(`${docPath(id)}/recognize`, 'POST', {recognize: true, ...(allowExternal === true ? {allow_external: true} : {})}, undefined, false, 215000, {scope}),
     catalog: (query) => {
       if (typeof query !== 'string' || !query.trim() || [...query.trim()].length > 300) throw new Error('Введите от 1 до 300 символов для поиска.');
-      return request(`/api/catalog?${new URLSearchParams({query})}`, 'GET', undefined, undefined, false, 120000);
+      return request(`/api/catalog?${new URLSearchParams({query})}`, 'GET', undefined, undefined, false, CATALOG_SEARCH_TIMEOUT);
     },
     replaceCatalog: (bytes) => {
       if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > MAX_CATALOG) throw new Error('Выберите файл каталога XLSX до 8 МБ.');
