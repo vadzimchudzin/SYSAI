@@ -383,6 +383,7 @@ def _incomplete_pages(result, pages, page_indices, page_metadata, prior):
     by_index = {entry["page_index"]: entry for entry in page_metadata
                 if isinstance(entry, dict) and type(entry.get("page_index")) is int}
     warnings, deficits = [], {}
+    earlier_ledgers = set()
     for i, page in enumerate(pages, 1):
         extracted = sources.count(i)
         metadata = by_index.get(page_indices[i - 1], {}) if i <= len(page_indices) else {}
@@ -396,6 +397,15 @@ def _incomplete_pages(result, pages, page_indices, page_metadata, prior):
                 and all(type(n) is int and 1 <= n <= 10000 for n in ordinals)
                 and len(set(ordinals)) == len(ordinals)):
             observed = len(ordinals)
+            ledger = frozenset(ordinals)
+            # A continued table may repeat its headings, and OCR need not read every
+            # ordinal. Reject only an entire ledger already corroborated on an earlier
+            # page when all of its ordinals precede this page's classified first row.
+            if anchored and extracted and ledger in earlier_ledgers and max(ledger) < start:
+                raise InvoiceDiagnosticError("invalid_page_coverage", "Repeated row ordinals contradict the classified page")
+            if (metadata.get("role") in ("main", "appendix", "continuation")
+                    and type(start) is int and start == min(ledger) and extracted >= observed):
+                earlier_ledgers.add(ledger)
         else:
             observed = 0
         lower_bound = max(observed, int(anchored), prior.get(str(i), 0))

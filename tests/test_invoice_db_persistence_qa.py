@@ -126,7 +126,7 @@ def test_partial_batch_retries_only_unfinished_invoice_after_redeploy(vision_hos
         first, second = (group['invoice_id'] for group in partial['groups'])
         first_path = f'{INVOICES}/{first}'
         first_card = read(c, first_path, owner)
-        assert calls == {'classify': 1, 'first': 1, 'second': 1}
+        assert calls == {'classify': 1, 'first': 1, 'second': 2}
     replace_container()
     with TestClient(app) as c:
         assert read(c, path, owner) == partial
@@ -135,7 +135,7 @@ def test_partial_batch_retries_only_unfinished_invoice_after_redeploy(vision_hos
         c.post(path + '/recognize', headers=owner, json=CONSENT).raise_for_status()
         completed = poll(c, path, owner, 'completed')
         assert [group['invoice_id'] for group in completed['groups']] == [first, second]
-        assert calls == {'classify': 1, 'first': 1, 'second': 2}
+        assert calls == {'classify': 1, 'first': 1, 'second': 3}
     replace_container()
     with TestClient(app) as c:
         assert read(c, path, owner) == completed
@@ -145,7 +145,7 @@ def test_partial_batch_retries_only_unfinished_invoice_after_redeploy(vision_hos
         assert read(c, second_path, owner)['draft']['supplier'] == 'QA Beta'
         assert c.get(second_path + '/original', headers=owner).raise_for_status().content == photos[2][0]
         c.post(path + '/recognize', headers=owner, json=CONSENT).raise_for_status()
-        assert calls == {'classify': 1, 'first': 1, 'second': 2}
+        assert calls == {'classify': 1, 'first': 1, 'second': 3}
 
 
 def test_same_revision_concurrent_updates_have_one_winner_after_redeploy(replace_container, net_on):

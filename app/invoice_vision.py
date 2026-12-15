@@ -7,9 +7,10 @@ from __future__ import annotations
 import base64
 import json
 import re
+from decimal import DecimalException
 from . import llm, settings_store
 from .invoice_diagnostics import InvoiceDiagnosticError
-from .invoice_draft import parse_decimal, validate_draft
+from .invoice_draft import HEADER_FIELDS, ITEM_FIELDS, parse_decimal, validate_draft
 
 _HEADER = ('"number":null,"date":null,"supplier":null,"supplier_tax_id":null,"currency":null,'
            '"subtotal":null,"vat":null,"total":null')
@@ -104,7 +105,7 @@ def _image(data, mime):
 
 
 def recognize_pages(pages, *, chat=None, model=None):
-    """Extract one draft using the ordered original images in a single Vision call."""
+    """Extract one draft using the ordered original images, with at most one recovery call."""
     from .invoice_service import MAX_PAGE_BYTES, MAX_PAGES, MAX_PHOTO, PHOTO_TYPES
 
     if (not 2 <= len(pages) <= MAX_PAGES or sum(len(data) for data, _ in pages) > MAX_PAGE_BYTES
@@ -120,7 +121,7 @@ def _unique_json_keys(pairs):
     value = {}
     for key, item in pairs:
         if key in value:
-            raise ValueError("Duplicate field in the grouped recognition response")
+            raise ValueError("Duplicate field in the recognition response")
         value[key] = item
     return value
 
@@ -178,15 +179,54 @@ def _extract(system, parts, *, chat, model=None, page_count=0):
     model = str(model or "").strip()
     if not model:
         raise RuntimeError("Выберите модель распознавания с поддержкой изображений в настройках SYSAI")
-    raw = (chat or llm.chat)(model, [{"role": "system", "content": system}, {"role": "user", "content": parts}],
-                            temperature=0.0, max_tokens=16000, timeout=180)
-    value = raw.strip()
-    if value.startswith("```"):
-        lines = value.splitlines()
-        if lines[-1].strip() == "```":
-            value = "\n".join(lines[1:-1])
+    call = llm.chat if chat is None else chat
+    for attempt in range(2):
+        prompt = system
+        if attempt:
+            prompt += _RECOVERY_INSTRUCTIONS
+            if page_count:
+                prompt += (f"В pages должно быть ровно {page_count} элементов. Только pages[].items содержит "
+                           "массивы объектов товарных строк. Ключ draft.items запрещён.\n")
+        try:
+            raw = call(model, [{"role": "system", "content": prompt}, {"role": "user", "content": parts}],
+                       temperature=0.0, max_tokens=16000, timeout=180)
+        except llm.IncompleteResponse as exc:
+            # Only a provider's explicit output-limit signal is retryable here.
+            # Authentication, budget, transport and other provider errors propagate unchanged.
+            if attempt:
+                exc.invoice_recovery_attempted = True
+                raise
+            continue
+        try:
+            return _parse_extraction(raw, model=model, page_count=page_count)
+        except InvoiceDiagnosticError as exc:
+            if attempt:
+                exc.invoice_recovery_attempted = True
+                raise
+
+
+_RECOVERY_INSTRUCTIONS = """
+Повторно прочитай ВСЕ исходные изображения: предыдущий ответ не удалось разобрать полностью.
+Верни один компактный объект JSON по указанной выше схеме, без Markdown, пояснений и лишних ключей.
+Не пропускай страницы, товарные строки или читаемые реквизиты. Сохрани порядок и привязку к страницам.
+Вместо дробных JSON-чисел используй точные строки из документа. Не угадывай и не вычисляй значения:
+нечитаемое поле — null с предупреждением. Не подтверждай черновик или совпадения с каталогом.
+"""
+
+
+def _reject_json_constant(value):
+    raise ValueError("Non-JSON constant in recognition response")
+
+
+def _parse_extraction(raw, *, model, page_count):
     try:
-        parsed = json.loads(value, object_pairs_hook=_unique_json_keys if page_count else None)
+        if not isinstance(raw, str):
+            raise TypeError("Expected model text")
+        value = raw.strip()
+        lines = value.splitlines()
+        if len(lines) >= 3 and lines[0].lower() in ("```", "```json") and lines[-1] == "```":
+            value = "\n".join(lines[1:-1])
+        parsed = json.loads(value, object_pairs_hook=_unique_json_keys, parse_constant=_reject_json_constant)
     except (ValueError, TypeError, RecursionError):
         raise InvoiceDiagnosticError("invalid_json", "Модель вернула неподходящий ответ. Черновик не создан") from None
     if not isinstance(parsed, dict) or not isinstance(parsed.get("draft"), dict):
@@ -212,16 +252,37 @@ def _extract(system, parts, *, chat, model=None, page_count=0):
         # Separate from accounting fields: one source page per draft row, in draft order.
         proposal["items"], item_source_pages = _group_items(pages, warnings)
         pages = [_page_transcript(page) for page in pages]
-    if isinstance(proposal.get("items"), list):
-        for item in proposal["items"]:
-            if isinstance(item, dict):
-                item.pop("material_id", None)
-                item.pop("material_status", None)
-    validated = validate_draft(proposal)
+    proposal = _checked_proposal(proposal)
+    try:
+        validated = validate_draft(proposal)
+    except (ValueError, TypeError, KeyError, AttributeError, DecimalException):
+        raise InvoiceDiagnosticError("malformed_result", "Не удалось проверить реквизиты накладной") from None
     return {**({"pages": pages, "item_source_pages": item_source_pages} if page_count else {"text": parsed["text"]}),
             "draft": proposal, "validation": validated,
             "engine": f"openrouter:{model}", "reviewed": False,
             "warnings": warnings + ["Распознавание моделью требует проверки по оригиналу перед экспортом"]}
+
+
+def _checked_proposal(proposal):
+    """Apply the same field contract and size limit as the service before recovery ends."""
+    from fastapi import HTTPException
+    from .invoice_service import MAX_JSON, _draft_fields
+
+    rows = proposal.get("items", [])
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise InvoiceDiagnosticError("malformed_result", "Строки товаров в ответе модели имеют неверный формат")
+    # Project only fields the service can store; never carry model-supplied approval/catalog state.
+    item_fields = set(ITEM_FIELDS) - {"material_id", "material_status"}
+    claim = {key: proposal[key] for key in HEADER_FIELDS if key in proposal}
+    if "items" in proposal:
+        claim["items"] = [{key: row[key] for key in item_fields if key in row} for row in rows]
+    try:
+        checked = _draft_fields(claim)
+        if len(json.dumps(checked, ensure_ascii=False).encode("utf-8")) > MAX_JSON // 2:
+            raise ValueError("Model draft exceeds the size limit")
+    except (HTTPException, ValueError):
+        raise InvoiceDiagnosticError("malformed_result", "Реквизиты накладной в ответе модели имеют неверный формат") from None
+    return claim
 
 
 _RECHECK_SYSTEM = '''Сделай полный повторный визуальный обход спорных числовых строк накладной, затем верни изменения одним JSON.
