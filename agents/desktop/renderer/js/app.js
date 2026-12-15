@@ -151,7 +151,10 @@ function onConvChange(conv, what) {
     if (here) composer.drawLive();
   } else if (what === 'running' || what === 'ask') {
     drawSessions();
-    if (here) { composer.update(); composer.drawPlan(); composer.drawLive(); }
+    if (here) {
+      if (what === 'ask' && S.info.workspace === 'supply') drawThread();
+      composer.update(); composer.drawPlan(); composer.drawLive();
+    }
     drawStatus();
     const busy = [...S.convs.values()].some((c) => c.running);
     $('brand-tile').classList.toggle('live', busy);
@@ -2096,6 +2099,10 @@ async function main() {
   composer = new Composer({ send, stop, setConfig, auto: () => S.auto, setAuto, undoEdit, recentEdits: () => api.auto.recent(),
     swarm: () => swarmPanel.open(), ...queueHooks(),
     supply: () => S.info.workspace === 'supply',
+    // Supply reviews actual ACP requests. Project-wide auto-approval remains PLC-only at IPC too.
+    permissionRequests: (conv) => S.info.workspace === 'supply' && conv ? [...conv.asks]
+      .filter(([id]) => S.askKind.get(id) === 'session/request_permission')
+      .map(([, block]) => block.el) : [],
     invoice: (text, files) => invoiceRequest(S.info.workspace, text, files),
     project: () => { const c = current(); const p = c && projectOf(c.cwd); return p ? p.name : ''; }, ready: () => S.acp.state === 'ready' && Boolean(current()),
     idle: () => (!S.info.connected ? 'Компьютер не подключён к SYSAI' : S.acp.state === 'ready' ? 'Открываю разговор…'

@@ -1,7 +1,7 @@
 import { NEW_INVOICE } from './supply-chat.mjs';
 // The message box under the conversation: text (Enter sends, Shift+Enter — a new line), files (the paperclip,
 // dragging, pasting a picture), «правки без вопросов» (the window allows the agent's edits inside the project
-// folders itself — lib/autoapprove.js), the pickers of the session (model, thinking), «/» commands, send and stop;
+// folders itself — lib/autoapprove.js), the session reasoning picker, «/» commands, send and stop;
 // above it the agent's plan while it works and the messages waiting for the turn to end (the queue: writing while the
 // agent works does not stop it).
 import { h, icon, clear, basename } from './dom.js';
@@ -18,7 +18,6 @@ const EFFORT_RU = { default: 'обычно', none: 'без размышлени�
 const AUTO_OFF = 'Агент спросит перед каждой правкой файла';
 const AUTO_ON = 'Правки в папках проектов — сразу. Материалы (materials/), секреты, удаление и файлы вне проектов — с вопросом';
 const PICKERS = [
-  { id: 'model', icon: 'cube', title: 'Модель', label: (o, v) => (v && v.name) || o.currentValue || 'модель' },
   { id: 'reasoning_effort', icon: 'spark', title: 'Глубина размышлений', label: (o) => `Мышление: ${EFFORT_RU[o.currentValue] || o.currentValue}`,
     name: (v) => (EFFORT_RU[v.value] ? EFFORT_RU[v.value][0].toUpperCase() + EFFORT_RU[v.value].slice(1) : v.name || v.value) },
 ];
@@ -79,6 +78,21 @@ export class Composer {
     });
     this.autoText = h('span');
     this.autoBtn = h('button', { class: 'picker auto-toggle' }, icon('shield', 'sm'), this.autoText);
+    this.permissionText = h('span', { text: 'Разрешения' });
+    this.permissionBtn = h('button', { class: 'picker', type: 'button', hidden: true, 'aria-haspopup': 'menu',
+      title: 'Просмотреть запросы на разрешение в этом разговоре' }, icon('shield', 'sm'), this.permissionText);
+    this.permissionBtn.addEventListener('click', () => {
+      if (menuOpenFor(this.permissionBtn)) { closeMenu(); return; }
+      const requests = this.hooks.permissionRequests?.(this.conv) || [];
+      const items = requests.length ? requests.map((request, i) => ({
+        label: request.querySelector('.q span')?.textContent || `Запрос ${i + 1}`, value: request,
+      })) : [{ header: 'Нет запросов на разрешение в этом разговоре' }];
+      openMenu(this.permissionBtn, items, { above: true, onPick: (request) => {
+        if (!(this.hooks.permissionRequests?.(this.conv) || []).includes(request)) return;
+        request.scrollIntoView({ block: 'center' });
+        request.querySelector('.opts button')?.focus({ preventScroll: true });
+      } });
+    });
     this.pickers = h('div', { class: 'pickers' });
     // Соты: значка нет, пока в настройках профиля соты не включены; мигает, когда рой идёт
     this.combBtn = h('button', { class: 'icon-btn comb-btn', title: 'Соты: рой агентов', hidden: true }, icon('comb'));
@@ -105,7 +119,7 @@ export class Composer {
     this.queueBtn.addEventListener('click', () => this.submit());
     this.slash = null;
     this.box = h('div', { class: 'composer' }, this.list, this.input,
-      h('div', { class: 'bar' }, this.attachBtn, this.invoiceBtn, this.autoBtn, this.pickers, h('span', { class: 'grow' }), this.sendBtn,
+      h('div', { class: 'bar' }, this.attachBtn, this.invoiceBtn, this.autoBtn, this.permissionBtn, this.pickers, h('span', { class: 'grow' }), this.sendBtn,
         this.queueBtn));
     this.hint = h('div', { class: 'hint' }, h('span', { text: 'Enter — отправить · Shift+Enter — новая строка' }),
       h('span', { class: 'more', text: ' · агент работает в пределах доступов SYSAI' }), this.planPill);
@@ -228,6 +242,7 @@ export class Composer {
 
   setConversation(conv) {
     if (this.conv === conv) { this.update(); this.drawPlan(); this.drawLive(); return; }
+    if (menuOpenFor(this.permissionBtn)) closeMenu();
     if (this.conv) this.drafts.set(this.conv.id, { text: this.input.value, files: this.files, chips: this.chips });
     this.conv = conv;
     const d = (conv && this.drafts.get(conv.id)) || { text: (conv && this.kept[this._key(conv)]) || '', files: [], chips: [] };
@@ -398,6 +413,11 @@ export class Composer {
     const supply = this.hooks.supply?.();
     const ready = invoice || this.hooks.ready();
     this.invoiceBtn.hidden = !supply;
+    this.permissionBtn.hidden = !supply;
+    const permissionCount = supply ? (this.hooks.permissionRequests?.(conv) || []).length : 0;
+    const permissionLabel = permissionCount ? `Разрешения · ${permissionCount}` : 'Разрешения';
+    if ((!supply || permissionLabel !== this.permissionText.textContent) && menuOpenFor(this.permissionBtn)) closeMenu();
+    this.permissionText.textContent = permissionLabel;
     this.sendBtn.classList.toggle('stop', running);
     this.sendBtn.replaceChildren(icon(running ? 'stop' : 'up'));
     this.sendBtn.title = running ? 'Остановить (Esc)' : 'Отправить (Enter)';
@@ -421,7 +441,7 @@ export class Composer {
       const opt = (conv.config || []).find((o) => o.id === spec.id);
       if (!opt) continue;
       const values = flat(opt.options);
-      if (values.length < 2 && spec.id !== 'model') continue;
+      if (values.length < 2) continue;
       const cur = values.find((v) => v.value === opt.currentValue);
       const b = h('button', { class: 'picker', title: spec.title }, icon(spec.icon, 'sm'), h('span', { text: spec.label(opt, cur) }), icon('chevD', 'sm'));
       b.addEventListener('click', () => {

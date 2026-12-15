@@ -4,6 +4,7 @@
 (() => {
   const scene = new URLSearchParams(location.search).get('scene') || 'work';
   // ?theme=light — посмотреть светлую тему на стенде: app.js читает этот ключ при загрузке
+  const supplyComposer = scene === 'supply-composer';
   const theme = new URLSearchParams(location.search).get('theme');
   if (theme) localStorage.setItem('sysai.theme', theme);
   const listeners = {};
@@ -35,6 +36,16 @@
   const out = (t) => [{ type: 'content', content: text(t) }];
   const MODEL = [{ id: 'model', name: 'Модель', type: 'select', currentValue: 'strong', options: [
     { value: 'strong', name: 'Claude Sonnet — сильная' }, { value: 'mid', name: 'GPT — средняя' }, { value: 'cheap', name: 'Kimi — быстрая' }] }];
+
+  const SUPPLY_CONFIG = [{ id: 'model', currentValue: 'sysai/custom', options: [{ value: 'sysai/custom', name: 'Custom endpoint · sysai/custom' }] },
+    { id: 'reasoning_effort', currentValue: 'default', options: [{ value: 'default' }, { value: 'high' }] }];
+  const supplyCalls = [];
+  const documentId = 'a'.repeat(32);
+  const invoice = { id: documentId, revision: 1, review_status: 'draft', draft: { number: 'QA-47', supplier: 'Учебный поставщик', gross_mass: '27,5', gross_mass_unit: 'кг', items: [] } };
+  const batch = { batch_id: 'b'.repeat(32), status: 'uploaded', pages: [], groups: [] };
+  const samplePhoto = '/fixtures/invoice-qa-47.jpg';
+  let supplySession = '';
+  let completed = null;
 
   function script(sid) {
     const u = (update) => emit('acp:notification', { method: 'session/update', params: { sessionId: sid, update } });
@@ -75,18 +86,41 @@
   }
 
   let gen = 0;
-  let workspace = new URLSearchParams(location.search).get('workspace') || 'plc';
+  let workspace = new URLSearchParams(location.search).get('workspace') || (supplyComposer ? 'supply' : 'plc');
   window.sysai = {
     info: async () => ({ version: '0.10.1', electron: '33.2.0', agent: workspace === 'plc' ? 'opo-ivanov' : 'fixture-agent', workspace, person: 'Иванов Пётр Сергеевич', connected: true,
       server: 'https://hostless.cloud/apps/sysai', home: 'C:\\Users\\ivanov\\SYSAI', profile: 'sysai' }),
     workspace: async () => workspace,
-    supply: { status: async () => ({configured: true}), list: async () => ({invoices: []}) },
+    supply: supplyComposer ? {
+      status: async () => ({configured: true}),
+      readiness: async () => ({ available: true, consentScope: 'supply-composer-fixture', catalog_loaded: true, ocr_enabled: true, ocr_mode: 'openrouter' }),
+      list: async () => ({ invoices: completed ? [{ id: documentId, number: 'QA-47', review_status: 'draft' }] : [] }),
+      batchList: async () => ({ batches: completed ? [completed] : [] }),
+      batchUpload: async () => { throw new Error('This fixture uploads through chat only'); },
+      batchUploadPaths: async (...args) => { supplyCalls.push(['upload', ...args]); return batch; },
+      batchRecognize: async (...args) => {
+        supplyCalls.push(['recognize', ...args]);
+        completed = { ...batch, status: 'completed', groups: [{ status: 'completed', invoice_id: documentId, identity: { document_number: 'QA-47' } }] };
+        return completed;
+      },
+      card: async () => invoice,
+      original: async () => null,
+    } : { status: async () => ({configured: true}), list: async () => ({invoices: []}) },
     ready: () => {},
     acp: {
       state: async () => (scene === 'boot' ? { state: 'error', message: 'Hermes завершился с кодом 1', stderr: 'ModuleNotFoundError: No module named acp' }
         : { state: 'ready', generation: ++gen, agentInfo: { version: '0.23.1' } }),
       restart: async () => {},
       request: async (method, params) => {
+        if (supplyComposer) {
+          if (method === 'session/list') return { sessions: [] };
+          if (method === 'session/new') { supplySession = `s-new-${Date.now()}`; return { sessionId: supplySession, configOptions: SUPPLY_CONFIG }; }
+          if (method === 'session/prompt') { supplyCalls.push(['prompt', params]); return { stopReason: 'end_turn' }; }
+          if (method === 'session/set_config_option') {
+            supplyCalls.push(['config', params]);
+            return { configOptions: SUPPLY_CONFIG.map(o => o.id === params.configId ? { ...o, currentValue: params.value } : o) };
+          }
+        }
         if (method === 'session/list') return { sessions: scene === 'empty' ? SESSIONS.slice(1) : SESSIONS };
         if (method === 'session/new') return { sessionId: `s-new-${Date.now()}`, configOptions: MODEL };
         if (method === 'session/load') {
@@ -97,7 +131,7 @@
         if (method === 'session/prompt') { await sleep(1500); return { stopReason: 'end_turn' }; }
         return {};
       },
-      notify: async () => {}, respond: async () => {},
+      notify: async () => {}, respond: async (...args) => { if (supplyComposer) supplyCalls.push(['respond', ...args]); },
       onState: on('acp:state'), onNotification: on('acp:notification'), onRequest: on('acp:request'), onRequestGone: on('acp:request-gone'),
     },
     auto: { get: async () => ({ on: true, count: 3, project: 'Элеватор Благовещенск', root: '/tmp/sysai-ui-demo' }), set: async (v) => ({ on: v, count: 3 }),
@@ -167,7 +201,7 @@
         },
         stop: async () => true,
         // «Рой: вкл» и число сот под полем: в стенде помнится до перезагрузки страницы
-        prefs: (() => { let p = { on: true, cells: 8 }; return async (next) => { if (next) p = { on: Boolean(next.on), cells: next.cells || 0 }; return p; }; })(),
+        prefs: (() => { let p = { on: !supplyComposer, cells: 8 }; return async (next) => { if (next) p = { on: Boolean(next.on), cells: next.cells || 0 }; return p; }; })(),
         onState: (fn) => { subs.add(fn); return () => subs.delete(fn); },
       };
     })(),
@@ -214,7 +248,7 @@
             : 'оба умеют OPC UA: переменные по именам, адреса %M не нужны' } };
       },
     },
-    dialog: { files: async () => [] }, conv: { export: async () => '' }, clipboard: { write: async () => {} },
+    dialog: { files: async () => supplyComposer ? [samplePhoto] : [] }, conv: { export: async () => '' }, clipboard: { write: async () => {} },
     storage: { list: async () => ({ items: [] }), fetch: async () => '', upload: async () => ({}) },
     projects: {
       list: () => rpc('projects:list'), create: (n, s) => rpc('projects:create', n, s), info: (n) => rpc('projects:info', n),
@@ -357,6 +391,11 @@
 
   // Тестовый хук: уронить и поднять агента (acp:state не‑ready, затем новый ready с новой generation) —
   // проверять сценарий «очередь переживает перезапуск агента» в браузере. Только для стенда.
-  window.__sysaiTest = { workspace: (next) => { workspace = next; emit('swarm:changed', {}); }, drop: () => emit('acp:state', { state: 'stopped' }),
+  window.__sysaiTest = { supplyCalls, permission: (id = 9100) => emit('acp:request', {
+    id, method: 'session/request_permission', params: { sessionId: supplySession,
+      toolCall: { title: 'Чтение приложения к накладной QA-47', kind: 'read' }, options: [
+        { kind: 'allow_once', optionId: 'allow-once' }, { kind: 'reject_once', optionId: 'reject-once' },
+      ] },
+  }), permissionGone: (id) => emit('acp:request-gone', {id}), workspace: (next) => { workspace = next; emit('swarm:changed', {}); }, drop: () => emit('acp:state', { state: 'stopped' }),
     revive: () => emit('acp:state', { state: 'ready', generation: ++gen, agentInfo: { version: '0.23.1' } }) };
 })();
