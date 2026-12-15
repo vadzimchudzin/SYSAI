@@ -263,6 +263,7 @@ function createClient(service, fetcher = globalThis.fetch) {
         throw new Error('Сервис накладных не подтвердил готовность. Повторите подключение.');
       }
       return {available: result.available, catalog_loaded: result.catalog_loaded, ocr_enabled: result.ocr_enabled,
+        ...(result.catalog_pending === true && !result.catalog_loaded ? {catalog_pending: true} : {}),
         ocr_mode: result.ocr_mode === 'openrouter' ? 'openrouter' : null,
         ...(!result.ocr_enabled && typeof result.ocr_unavailable_reason === 'string'
           ? {ocr_unavailable_reason: result.ocr_unavailable_reason.slice(0, 240)} : {}),
@@ -284,11 +285,11 @@ function createClient(service, fetcher = globalThis.fetch) {
     recognize: (id, allowExternal, scope) => request(`${docPath(id)}/recognize`, 'POST', {recognize: true, ...(allowExternal === true ? {allow_external: true} : {})}, undefined, false, 215000, {scope}),
     catalog: (query) => {
       if (typeof query !== 'string' || !query.trim() || [...query.trim()].length > 300) throw new Error('Введите от 1 до 300 символов для поиска.');
-      return request(`/api/catalog?${new URLSearchParams({query})}`);
+      return request(`/api/catalog?${new URLSearchParams({query})}`, 'GET', undefined, undefined, false, 120000);
     },
     replaceCatalog: (bytes) => {
       if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > MAX_CATALOG) throw new Error('Выберите файл каталога XLSX до 8 МБ.');
-      return request('/api/catalog', 'PUT', bytes, XLSX);
+      return request('/api/catalog', 'PUT', bytes, XLSX, false, 120000);
     },
     save: (id, rev, draft) => request(docPath(id), 'PUT', {revision: revision(rev), draft}),
     validate: (id) => request(`${docPath(id)}/validate`),

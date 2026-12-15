@@ -565,7 +565,12 @@ def test_supply_chat_batch_card_edits_and_read_only_catalog(tmp_path, net_on, mo
             foreign_catalog = tmp_path / "supply-invoices" / tenant / "catalog.xlsx"
             foreign_catalog.parent.mkdir(parents=True, exist_ok=True)
             foreign_catalog.write_bytes(b"corrupt")
-        assert value("catalog_status", other) == {"catalog_loaded": False, "status": "unusable"}
+        deadline = monotonic() + 4
+        state = value("catalog_status", other)
+        while state["status"] == "checking" and monotonic() < deadline:
+            sleep(.02)
+            state = value("catalog_status", other)
+        assert state == {"catalog_loaded": False, "status": "unusable"}
         assert value("catalog_status")["status"] == "ready"
         one = value("draft_catalog_match", line_number=1, **ref)
         assert one["status"] == "unique_exact" and one["selection_required"]
@@ -649,3 +654,76 @@ def test_chat_edit_rejects_approval_between_read_and_write(tmp_path, net_on, mon
                                 ).raise_for_status().json()
         assert human_edit["revision"] == revision + 1 and human_edit["approved_revision"] is None
         assert human_edit["draft"]["supplier"] == "Human Revision"
+
+
+def test_cold_saved_catalog_status_and_search_are_independent(net_on, monkeypatch):
+    """The existing production blob has no validation marker until replaced."""
+    from app import invoice_catalog
+    from app.main import app
+
+    monkeypatch.setenv("SUPPLY_INVOICE_STORAGE", "database")
+    dept = _department("Cold persisted catalog", "supply")
+    _, _, auth = _agent("cold-persisted-catalog", dept)
+    with SessionLocal() as session:
+        department = session.get(Department, dept)
+        tenant = invoices.invoice_tenant(dept, department.created_at)
+    store = invoices.DatabaseInvoiceStorage(invoices.db.engine, tenant)
+    store.write(store.catalog, _catalog("COLD-5810"))
+    assert not store.catalog_version_validated(store.catalog_version())
+
+    entered, release = Event(), Event()
+    loads = []
+    original = invoice_catalog.load_catalog
+
+    def paused(workbook):
+        loads.append(1)
+        entered.set()
+        assert release.wait(6), "status was unable to return while the index worker was blocked"
+        return original(workbook)
+
+    monkeypatch.setattr(invoice_catalog, "load_catalog", paused)
+    catalog, status = BASE + "/api/catalog", BASE + "/api/status"
+    with TestClient(app) as client, ThreadPoolExecutor(max_workers=4) as requests:
+        try:
+            response = requests.submit(client.get, status, headers=auth)
+            assert entered.wait(2)
+            checking = response.result(timeout=2).raise_for_status().json()
+            assert checking["available"] and not checking["catalog_loaded"] and checking["catalog_pending"]
+            result = _call(client, auth, "catalog_status").raise_for_status().json()["result"]
+            assert json.loads(result["content"][0]["text"]) == {"catalog_loaded": False, "status": "checking"}
+            assert client.get(BASE + "/api/invoices", headers=auth).raise_for_status().json()["invoices"] == []
+            pending = [requests.submit(client.get, catalog, headers=auth, params={"query": query})
+                       for query in ("COLD-5810", "without any match 87346")]
+            assert client.get("/health").raise_for_status().json()["ok"]
+            assert client.get(status, headers=auth).raise_for_status().json()["catalog_pending"]
+        finally:
+            release.set()
+        exact, empty = [search.result(timeout=4).raise_for_status().json()["candidates"] for search in pending]
+        assert exact[0]["code"] == "COLD-5810" and "exact_code" in exact[0]["reasons"]
+        assert empty == [] and len(loads) == 1
+        assert client.get(status, headers=auth).raise_for_status().json()["catalog_loaded"] is True
+
+        # A replaced, corrupt legacy blob cannot inherit the prior readiness.
+        store.write(store.catalog, b"corrupt")
+        assert client.get(catalog, headers=auth, params={"query": "COLD-5810"}).status_code == 503
+        invalid = client.get(status, headers=auth).raise_for_status().json()
+        assert not invalid["catalog_loaded"] and "catalog_pending" not in invalid
+
+        # A newly validated blob can report ready after workspace recreation
+        # even if indexing is still suspended. The prior corrupt result is stale.
+        client.put(catalog, headers={**auth, "Content-Type": invoices.XLSX},
+                   content=_catalog("VALIDATED-NEW")).raise_for_status()
+        assert store.catalog_version_validated(store.catalog_version())
+        # Settle the upload-triggered warmup before creating a cold workspace.
+        client.get(catalog, headers=auth, params={"query": "VALIDATED-NEW"}).raise_for_status()
+        invoices._workspace.cache_clear()
+        entered.clear()
+        release.clear()
+        try:
+            ready = requests.submit(client.get, status, headers=auth)
+            assert entered.wait(2)
+            metadata = ready.result(timeout=2).raise_for_status().json()
+            assert metadata["catalog_loaded"] is True and "catalog_pending" not in metadata
+        finally:
+            release.set()
+        assert client.get(catalog, headers=auth, params={"query": "VALIDATED-NEW"}).raise_for_status().json()["candidates"][0]["code"] == "VALIDATED-NEW"

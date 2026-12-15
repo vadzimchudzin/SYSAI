@@ -460,3 +460,15 @@ test('incomplete recognition keeps the saved draft without presenting it as read
     assert.doesNotMatch(rendered(view.documentCard()), /Поля заполнены распознаванием/);
   }, () => true);
 });
+
+test('a cold catalog is checking rather than missing, and search is available', async () => {
+  let ready = false;
+  const view = await connected({readiness:async () => ({available:true, catalog_loaded:ready, catalog_pending:!ready})});
+  view.setQueue('catalog');
+  assert.match(rendered(view.panel), /Каталог проверяется/);
+  assert.doesNotMatch(rendered(view.panel), /Каталог отдела ещё не загружен/);
+  assert.match(rendered(view.panel), /"aria-label":"Поиск по номенклатуре","maxlength":300,"disabled":false/);
+  ready = true;
+  await view.refresh();
+  assert.match(rendered(view.panel), /Каталог отдела загружен/);
+});
