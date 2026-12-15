@@ -42,7 +42,7 @@ def hosted(tmp_path, net_on, monkeypatch):
         else:
             assert images == [photos[2][0]]
             calls['second'] += 1
-            if behavior['fail_second_once'] and calls['second'] == 1:
+            if behavior['fail_second_once'] and calls['second'] <= 2:
                 return '{truncated'
         item = dict(name='QA synthetic product', quantity='1', total='10')
         draft = dict(number='5149306', supplier='QA Alpha' if len(images) == 2 else 'QA Beta',
@@ -118,13 +118,13 @@ def test_partial_batch_reopens_and_retries_only_unfinished_document(hosted):
         cards = [c.get(listing + '/' + x['id'], headers=owner).raise_for_status().json()
                  for x in c.get(listing, headers=owner).raise_for_status().json()['invoices']]
         first = next(x for x in cards if x['ocr_status'] == 'draft_ready')
-        assert calls == {'classify': 1, 'first': 1, 'second': 1}
+        assert calls == {'classify': 1, 'first': 1, 'second': 2}
     invoices._workspace.cache_clear()
     with TestClient(app) as c:
         poll(c, path, owner, 'partial')
         c.post(path + '/recognize', headers=owner, json=CONSENT).raise_for_status()
         poll(c, path, owner, 'completed')
-        assert calls == {'classify': 1, 'first': 1, 'second': 2}
+        assert calls == {'classify': 1, 'first': 1, 'second': 3}
         cards = [c.get(listing + '/' + x['id'], headers=owner).raise_for_status().json()
                  for x in c.get(listing, headers=owner).raise_for_status().json()['invoices']]
         assert len(cards) == 2 and {x['ocr_status'] for x in cards} == {'draft_ready'}
@@ -135,7 +135,7 @@ def test_partial_batch_reopens_and_retries_only_unfinished_document(hosted):
                            params={'revision': card['revision'], 'format': 'json'})
             assert export.status_code == 409
         c.post(path + '/recognize', headers=owner, json=CONSENT).raise_for_status()
-        assert calls == {'classify': 1, 'first': 1, 'second': 2}
+        assert calls == {'classify': 1, 'first': 1, 'second': 3}
 
 
 def test_upload_replay_is_idempotent_after_workspace_reopen(hosted):

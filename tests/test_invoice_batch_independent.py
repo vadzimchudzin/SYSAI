@@ -192,7 +192,7 @@ def test_hosted_multipage_model_gets_all_originals_once_and_partial_reply_can_re
         draft = proposal('QA-COMBINED')['draft']
         lines = draft.pop('items')
         observations = [{'page': 1, 'text': 'Synthetic header', 'items': []}]
-        if len(calls) > 1:
+        if len(calls) > 2:
             observations.append({'page': 2, 'text': 'Synthetic line items', 'items': lines})
         return json.dumps({'pages': observations, 'draft': draft})
 
@@ -207,12 +207,12 @@ def test_hosted_multipage_model_gets_all_originals_once_and_partial_reply_can_re
         assert not calls
         first = c.post(route, headers=owner, json=CONSENT).raise_for_status().json()
         assert first['ocr_status'] == 'failed' and first['revision'] == 1
-        assert len(calls) == 1
+        assert len(calls) == 2
         final = c.post(route, headers=owner, json=CONSENT).raise_for_status().json()
         assert final['ocr_status'] == 'draft_ready' and final['draft']['number'] == 'QA-COMBINED'
         assert final['id'] == card['id'] and final['approved_revision'] is None
         assert [row['name'] for row in final['draft']['items']] == ['QA Widget']
-        assert calls == [[(f'data:{mime};base64', data) for data, mime, _ in photos]] * 2
+        assert calls == [[(f'data:{mime};base64', data) for data, mime, _ in photos]] * 3
         assert [item['id'] for item in c.get(listing, headers=owner).json()['invoices']] == [card['id']]
     invoices._workspace.cache_clear()
     with TestClient(app) as c:

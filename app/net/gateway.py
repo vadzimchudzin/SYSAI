@@ -570,6 +570,10 @@ def record_refused_token(agent_id: int, user_id, why: str) -> None:
 INVOICE_VISION_NO_KEY = "Configure an OpenRouter API key in SYSAI settings to enable invoice recognition"
 
 
+class _InvoiceVisionTruncated(GatewayError, llm.IncompleteResponse):
+    """A paid, incomplete result that the invoice extractor may retry once."""
+
+
 def private_invoice_vision(ctx: AgentCtx, model: str, messages: list, *, max_tokens: int, timeout: float) -> str:
     """Use the cabinet-selected model, with agent Vision access and spend accounting.
 
@@ -590,8 +594,8 @@ def private_invoice_vision(ctx: AgentCtx, model: str, messages: list, *, max_tok
         body = {"model": model, "messages": messages, "temperature": 0,
                 "max_tokens": max_tokens, "usage": {"include": True}, "user": ctx.name}
 
-        def provider_error(reason, message="Invoice recognition provider failed", status=None):
-            error = GatewayError(502, "upstream_error", message)
+        def provider_error(reason, message="Invoice recognition provider failed", status=None, *, error_type=GatewayError):
+            error = error_type(502, "upstream_error", message)
             error.invoice_reason = reason
             error.invoice_provider_status = status
             return error
@@ -611,8 +615,25 @@ def private_invoice_vision(ctx: AgentCtx, model: str, messages: list, *, max_tok
             raise provider_error("provider_invalid_envelope") from None
         usage = data.get("usage") if isinstance(data, dict) else None
         try:
-            text = data["choices"][0]["message"]["content"]
-            if data.get("error") or not isinstance(text, str):
+            choice = data["choices"][0]
+            finish = choice.get("finish_reason")
+            if finish == "content_filter":
+                raise provider_error("provider_content_filtered", "Invoice recognition provider filtered its result")
+            if finish == "error":
+                raise provider_error("provider_completion_error", "Invoice recognition provider could not complete its result")
+            if data.get("error") or choice.get("error"):
+                raise ValueError("Invalid provider envelope")
+            message = choice.get("message")
+            refusal = message.get("refusal") if isinstance(message, dict) else None
+            if isinstance(refusal, str) and refusal.strip():
+                raise provider_error("provider_refused", "Invoice recognition provider refused to return a result")
+            if finish == "length":
+                raise provider_error("provider_truncated", "Invoice recognition provider reached its output limit",
+                                     error_type=_InvoiceVisionTruncated)
+            # Older adapters and test doubles omit the field. Do not accept any
+            # other explicit terminal status (for example, a tool call) as OCR.
+            text = message["content"]
+            if finish not in (None, "stop") or not isinstance(text, str):
                 raise ValueError("Invalid provider content")
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             raise provider_error("provider_invalid_envelope", "Invoice recognition provider returned no text") from None

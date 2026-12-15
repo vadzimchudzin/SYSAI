@@ -40,6 +40,9 @@ def test_failed_group_persists_safe_reason_then_clears_on_retry(tmp_path, net_on
     settings_store.set_many({"vision_model": "synthetic/vision"})
     _, agent_id, auth = _agent("qa-diagnostics", _department("Diagnostics Supply", "supply"))
     calls = 0
+    # Classification is one separate call. Only extraction errors retry automatically.
+    extraction_attempts = 2 if stage == "extraction" else 1
+    failed_batch_calls = 1 + extraction_attempts
     invoice = draft("DIAG")["draft"]
     items = invoice.pop("items")
     invoice.update(gross_mass="8.021499", gross_mass_unit="т", cargo_places="24",
@@ -53,7 +56,7 @@ def test_failed_group_persists_safe_reason_then_clears_on_retry(tmp_path, net_on
         calls += 1
         if calls == 1:
             return fake_provider_response(hosted_classification([("DIAG", [1, 0])]))
-        if calls > 2:
+        if calls > failed_batch_calls:
             return fake_provider_response(valid)
         if failure == "timeout":
             raise httpx.ReadTimeout(_SECRET)
@@ -102,10 +105,11 @@ def test_failed_group_persists_safe_reason_then_clears_on_retry(tmp_path, net_on
         assert diag.get("provider_status") == upstream_status
         assert set(diag) == {"stage", "reason", "explanation"} | ({"provider_status"} if upstream_status else set())
         assert _SECRET not in json.dumps([failed, card])
-        assert calls == 2
+        assert calls == failed_batch_calls
+        assert ("Автоматическая повторная попытка не помогла" in diag["explanation"]) == (extraction_attempts == 2)
     with SessionLocal() as session:
         rows = session.query(NetSpend).filter_by(agent_id=agent_id, skill="invoice-recognition").order_by(NetSpend.id).all()
-        assert [row.ok for row in rows] == [True, stage == "extraction"]
+        assert [row.ok for row in rows] == [True] + [stage == "extraction"] * extraction_attempts
         assert all(_SECRET not in row.error for row in rows)
 
     invoices._workspace.cache_clear()
@@ -124,7 +128,7 @@ def test_failed_group_persists_safe_reason_then_clears_on_retry(tmp_path, net_on
         assert final_card["draft"]["additional_requisites"] == "Пломба: № 005"
         assert final_card["draft"]["items"][0]["net_mass"] == "126"
         assert final_card["draft"]["items"][0]["packaging"] == "Коробка"
-        assert calls == 3
+        assert calls == failed_batch_calls + 1
 
 
 def test_unreadable_saved_original_does_not_call_provider(tmp_path):
@@ -150,13 +154,18 @@ def test_failed_retry_records_latest_reason_without_discarding_partial_draft(tmp
     items = header.pop("items")
     payload = {"draft": header, "pages": [{"page": 1, "text": "Header", "items": items},
                {"page": 2, "text": "Detail", "items": [], "printed_item_ordinals": [2]}]}
-    replies = iter([json.dumps(payload), _SECRET])
+    replies = [json.dumps(payload), _SECRET, _SECRET]
+    calls = []
 
     def classify(_):
         return manifest([[0, 1]])
 
+    def chat(*_, **__):
+        calls.append(None)
+        return replies[len(calls) - 1]
+
     def group_runner(pages):
-        return recognize_pages(pages, chat=lambda *_, **__: next(replies), model="synthetic")
+        return recognize_pages(pages, chat=chat, model="synthetic")
 
     def single(*_):
         pytest.fail("A multipart invoice should use the grouped extractor")
@@ -167,6 +176,7 @@ def test_failed_retry_records_latest_reason_without_discarding_partial_draft(tmp
         before, = wait(c, path, "failed")["groups"]
         assert before["error"] == "extraction_incomplete"
         assert before["error_diagnostic"]["reason"] == "incomplete_rows"
+        assert len(calls) == 1
         card_url = API + "/" + before["invoice_id"]
         card_before = c.get(card_url).raise_for_status().json()
         c.post(path + "/recognize", json=CONSENT).raise_for_status()
@@ -176,6 +186,8 @@ def test_failed_retry_records_latest_reason_without_discarding_partial_draft(tmp
         card_after = c.get(card_url).raise_for_status().json()
         assert card_after["ocr_diagnostic"] == after["error_diagnostic"]
         assert card_after["ocr_diagnostic"]["reason"] == "invalid_json"
+        assert "Автоматическая повторная попытка не помогла" in card_after["ocr_diagnostic"]["explanation"]
+        assert len(calls) == 3
         assert {k: v for k, v in card_before.items() if k != "ocr_diagnostic"} == {
             k: v for k, v in card_after.items() if k != "ocr_diagnostic"}
         assert _SECRET not in json.dumps([after, card_after])
