@@ -33,7 +33,7 @@ function flatten(tree) {
   return [tree, ...flatten(tree.children)];
 }
 const button = (view, text) => {
-  const node = flatten(view.panel).find(node => node.tag === 'button' && node.attrs.text === text);
+  const node = flatten(view.panel).find(node => node.tag === 'button' && (node.attrs['aria-label'] || node.attrs.text) === text);
   assert.ok(node, `Missing button ${text}`); return node.attrs;
 };
 const visible = (view, query) => flatten(view.panel).some(node => node.attrs?.text?.includes(query));
@@ -110,10 +110,11 @@ test('desktop groups automatically, reloads review, then retries only the saved 
   assert.ok(visible(reopened,'Распознаём документы'));
   await reopened.pollBatches();
   assert.ok(visible(reopened,'Карточек готово: 1 из 2'));
-  assert.equal(button(reopened,'Открыть накладную № 900').disabled,false);
-  await button(reopened,'Повторить обработку пакета').onclick();
+  assert.equal(button(reopened,'Накладная № 900').disabled,false);
+  await button(reopened,'Повторить обработку').onclick();
   await reopened.pollBatches();
-  assert.ok(visible(reopened,'Карточек готово: 2 из 2'));
+  assert.equal(flatten(reopened.panel).filter(node => node.attrs?.class === 'supply-result-card').length, 2);
+  assert.ok(!visible(reopened,'Карточек готово: 2 из 2'));
   assert.deepEqual(calls,['upload','consent','recognize','confirm','recognize','recognize']);
 });
 
@@ -186,7 +187,8 @@ test('declining consent keeps saved originals, and revocation during a resumed b
   const after = new SupplyView({api});
   t.after(() => after.clearDurable());
   await after.refresh();
-  assert.ok(visible(after,'Пакет aaaaaaaa'));
+  assert.ok(visible(after,'Фото сохранены'));
+  assert.ok(visible(after, `ID обработки: ${id}`));
   approve = true;
   await button(after,'Распознать сохранённые фото').onclick();
   assert.equal(uploads,1);
@@ -197,7 +199,7 @@ test('declining consent keeps saved originals, and revocation during a resumed b
   assert.equal(after.status,'failed');
   assert.equal(after.scope,null);
   assert.equal(after.durable.size,0);
-  assert.ok(!visible(after,'Пакет aaaaaaaa'));
+  assert.ok(!visible(after, `ID обработки: ${id}`));
 });
 
 test('unknown upload outcome retries the same logical drop with the same key and bytes', async t => {
@@ -222,15 +224,15 @@ test('unknown upload outcome retries the same logical drop with the same key and
   const view = new SupplyView({api});
   await view.refresh();
   await view.upload([photos[0]]);
-  assert.equal(button(view,'Загрузить фото').disabled,true);
+  assert.equal(button(view,'Загрузить фото без чата').disabled,true);
   await view.refresh();
-  assert.ok(visible(view,'Пакет aaaaaaaa'));
-  await button(view,'Повторить сохранение пакета').onclick();
+  assert.ok(visible(view,'Фото сохранены'));
+  await button(view,'Повторить сохранение фото').onclick();
   assert.equal(calls.length,2);
   assert.equal(calls[1].key,calls[0].key);
   assert.equal(calls[1].files,calls[0].files);
   assert.equal(accepted.size,1);
-  assert.equal(button(view,'Загрузить фото').disabled,false);
+  assert.equal(button(view,'Загрузить фото без чата').disabled,false);
   await view.upload([photos[0]]);
   assert.notEqual(calls[2].key,calls[1].key);
   assert.equal(accepted.size,2);

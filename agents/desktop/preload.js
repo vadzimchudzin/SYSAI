@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld('sysai', {
   info: () => call('app:info'),
   workspace: () => call('app:workspace'),
   supply: {
+    permissions: () => call('supply:permissions'),
+    setPermissions: (on) => call('supply:setPermissions', on),
     status: async () => {
       try { return await call('supply:status'); }
       catch (err) {
@@ -48,7 +50,8 @@ contextBridge.exposeInMainWorld('sysai', {
     save: (id, revision, draft) => call('supply:save', id, revision, draft),
     validate: (id) => call('supply:validate', id),
     approve: (id, revision, confirmed) => call('supply:approve', id, revision, confirmed),
-    export: (id, revision, format) => call('supply:export', id, revision, format),
+    export: (id, revision, format, scope) => call('supply:export', id, revision, format, scope),
+    exportBatch: (ids, format, scope) => call('supply:exportBatch', ids, format, scope),
   },
 
   ready: () => ipcRenderer.send('ui:ready'),

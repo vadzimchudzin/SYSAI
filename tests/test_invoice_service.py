@@ -146,6 +146,7 @@ def test_manual_review_confirmation_revision_and_both_generic_exports(tmp_path, 
     path, card = upload(c, photo)
     doc = card["id"]
     assert card["ocr_status"] == "unavailable"
+    assert c.get("/api/invoices").json()["invoices"] == [{"id": doc, "number": None, "review_status": "needs_review"}]
     assert c.post(path + "/recognize", json={"recognize": True}).status_code == 503
     assert c.get(f"{path}/export?revision=1&format=json").status_code == 409
     assert c.post(path + "/approve", json={"revision": 1, "confirmed": True}).status_code == 422
@@ -161,7 +162,8 @@ def test_manual_review_confirmation_revision_and_both_generic_exports(tmp_path, 
     assert c.post(path + "/approve", json={"revision": 2, "confirmed": False}).status_code == 422
     c = client(tmp_path)
     assert c.get(path).json()["draft"] == invoice
-    assert c.get("/api/invoices").json()["invoices"] == [{"id": doc, "number": "ТТН-42", "review_status": "needs_review"}]
+    assert c.get("/api/invoices").json()["invoices"] == [{"id": doc, "number": "ТТН-42", "review_status": "needs_review",
+                                                        "supplier": "=Testing supplier", "total": "10,50", "currency": "BYN"}]
     assert c.post(path + "/approve", json={"revision": 2, "confirmed": True}).json()["review_status"] == "approved"
     c = client(tmp_path)
     assert c.get(path).json()["review_status"] == "approved"

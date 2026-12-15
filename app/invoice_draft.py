@@ -307,21 +307,14 @@ def _csv_text(value: str | None) -> str:
     return value
 
 
-def export_csv(draft: ConfirmedDraft) -> str:
-    """One row per invoice line, repeated header fields, fixed column order.
-
-    Missing values are empty; a JSON cell lists relevant validation warnings.
-    Text with a formula prefix is apostrophe-escaped; verified numbers are not.
-    """
+def _export_rows(draft: ConfirmedDraft, escape_text):
     snapshot = json.loads(export_json(draft))
-    stream = io.StringIO(newline="")
-    writer = csv.writer(stream, quoting=csv.QUOTE_ALL, lineterminator="\r\n")
     # Preserve the original column positions, including issues. Append only
     # source columns present in this draft; old drafts retain their CSV layout.
     extra_header = [key for key in HEADER_METADATA_FIELDS if key in snapshot]
     extra_items = [key for key in ITEM_METADATA_FIELDS if any(key in row for row in snapshot["items"])]
-    writer.writerow(["schema_version", *_BASE_HEADER_FIELDS, *(f"item_{key}" for key in _BASE_ITEM_FIELDS), "issues",
-                     *extra_header, *(f"item_{key}" for key in extra_items)])
+    yield ["schema_version", *_BASE_HEADER_FIELDS, *(f"item_{key}" for key in _BASE_ITEM_FIELDS), "issues",
+                     *extra_header, *(f"item_{key}" for key in extra_items)]
     header_numeric = {"subtotal", "vat", "total"}
     item_numeric = header_numeric | {"quantity", "unit_price", "vat_rate"}
     by_line = [[] for _ in snapshot["items"]]
@@ -333,10 +326,50 @@ def export_csv(draft: ConfirmedDraft) -> str:
         else:
             invoice_issues.append(warning)
     for item, line_issues in zip(snapshot["items"], by_line):
-        writer.writerow([snapshot["schema_version"],
-                         *(snapshot[k] if k in header_numeric else _csv_text(snapshot[k]) for k in _BASE_HEADER_FIELDS),
-                         *(item[k] if k in item_numeric else _csv_text(item[k]) for k in _BASE_ITEM_FIELDS),
+        yield [snapshot["schema_version"],
+                         *(snapshot[k] if k in header_numeric else escape_text(snapshot[k]) for k in _BASE_HEADER_FIELDS),
+                         *(item[k] if k in item_numeric else escape_text(item[k]) for k in _BASE_ITEM_FIELDS),
                          json.dumps(invoice_issues + line_issues, ensure_ascii=False, separators=(",", ":")),
-                         *(snapshot.get(k) if k in _MEASURE_NUMBERS else _csv_text(snapshot.get(k)) for k in extra_header),
-                         *(item.get(k) if k in _MEASURE_NUMBERS else _csv_text(item.get(k)) for k in extra_items)])
+                         *(snapshot.get(k) if k in _MEASURE_NUMBERS else escape_text(snapshot.get(k)) for k in extra_header),
+                         *(item.get(k) if k in _MEASURE_NUMBERS else escape_text(item.get(k)) for k in extra_items)]
+
+
+def export_csv(draft: ConfirmedDraft) -> str:
+    """Fixed column order, with spreadsheet formula prefixes escaped."""
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream, quoting=csv.QUOTE_ALL, lineterminator="\r\n")
+    writer.writerows(_export_rows(draft, _csv_text))
+    return stream.getvalue()
+
+
+def export_xlsx(draft: ConfirmedDraft) -> bytes:
+    """Use explicit text cells to preserve decimals, leading zeros and raw labels."""
+    from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
+
+    workbook = Workbook(write_only=True)
+    sheet = workbook.create_sheet(title="Invoice")
+    sheet.freeze_panes = "A2"
+
+    invalid_xml = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F\uD800-\uDFFF\uFFFE\uFFFF]")
+
+    def excel_cell(value):
+        if value is None or type(value) is int:
+            return value
+        cell = WriteOnlyCell(sheet, value=value)
+        cell.data_type = "s"
+        return cell
+
+    # Validate before starting the streamed worksheet, so a rejected field
+    # cannot leave a partially written workbook.
+    rows = list(_export_rows(draft, lambda value: value))
+    for row in rows:
+        for value in row:
+            # Reject XML-invalid or too long values rather than silently truncating.
+            if isinstance(value, str) and (len(value) > 32767 or invalid_xml.search(value)):
+                raise ValueError("A field cannot be represented in Excel")
+    for row in rows:
+        sheet.append([excel_cell(value) for value in row])
+    stream = io.BytesIO()
+    workbook.save(stream)
     return stream.getvalue()

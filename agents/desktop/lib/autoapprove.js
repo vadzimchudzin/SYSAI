@@ -21,8 +21,8 @@ const PATCH_MOVE = /^\*\*\* Move (?:to|File):/m;
 class AutoApprove {
   // file — where the switch is kept; root — the folder of the projects; audit — the journal and the copies;
   // loadRules() → {rules} | {error} (lib/rules.js); guarded(path) → true for the places only SYSAI writes
-  constructor({ file, root, audit, loadRules, pathAllowed, guarded = () => false, log = () => {}, path = nodePath, now = () => Date.now() }) {
-    Object.assign(this, { file, audit, loadRules, pathAllowed, guarded, log, path, now });
+  constructor({ file, root, audit, loadRules, pathAllowed, flat = false, guarded = () => false, log = () => {}, path = nodePath, now = () => Date.now() }) {
+    Object.assign(this, { file, audit, loadRules, pathAllowed, flat, guarded, log, path, now });
     this.root = path.resolve(root);
     this.on = false;
     this.project = ''; // "" — every project folder; a name — only that project
@@ -104,29 +104,38 @@ class AutoApprove {
   }
 
   // Why this file is not edited without a question ("" — it may be).
-  _refuse(target, rules) {
+  _refuse(target, rules, write = true) {
     const P = this.path;
     const name = P.basename(target);
     if (name.includes(':')) return 'необычное имя файла';
     const rel = P.relative(this.root, target);
     if (!rel || rel.startsWith('..') || P.isAbsolute(rel)) return 'файл вне папки проектов';
     const parts = rel.split(/[\\/]+/).filter(Boolean);
-    if (parts.length < 2) return 'файл не в папке проекта';
+    if (!this.flat && parts.length < 2) return 'файл не в папке проекта';
     const low = parts.map((p) => p.toLowerCase());
     if (this.project && low[0] !== this.project.toLowerCase()) return `другой проект: без вопросов сейчас только «${this.project}»`;
-    if (PROTECTED.includes(low[1])) return `исходные материалы (${parts[1]}/) агент только читает`;
+    const protectedPart = this.flat ? 0 : 1;
+    if (write && PROTECTED.includes(low[protectedPart])) return `исходные материалы (${parts[protectedPart]}/) агент только читает`;
+    if (this.flat && parts.some((p) => /:|[. ]$|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(p))) return 'необычное имя файла';
     if (low.some((p) => SECRET_DIRS.has(p)) || SECRET_NAME.test(name)) return 'служебный файл или секрет';
-    if (!this.pathAllowed(rules, target, true)) return 'папка не открыта агенту на запись (SYSAI → Доступы → Папки)';
+    if (!this.pathAllowed(rules, target, write)) return `папка не открыта агенту на ${write ? 'запись' : 'чтение'} (SYSAI → Доступы → Папки)`;
     if (this.guarded(target)) return 'это место меняет только SYSAI';
     // a link or a junction inside the project must not lead out of the projects
     try {
       const root = fs.realpathSync.native(this.root);
       let near = P.dirname(target);
       while (!fs.existsSync(near) && P.dirname(near) !== near) near = P.dirname(near);
-      const real = fs.realpathSync.native(fs.existsSync(target) ? target : near);
+      const existing = fs.existsSync(target);
+      const real = fs.realpathSync.native(existing ? target : near);
       const back = P.relative(root, real);
-      if (back.startsWith('..') || P.isAbsolute(back)) return 'ссылка ведёт из папки проектов';
-      if (fs.existsSync(target) && !fs.statSync(target).isFile()) return 'это не файл';
+      if (back.startsWith('..') || P.isAbsolute(back)) return this.flat ? 'ссылка ведёт из рабочей папки' : 'ссылка ведёт из папки проектов';
+      if (this.flat && (root !== this.root || real !== (existing ? target : near) || !this.pathAllowed(rules, real, write) || this.guarded(real))) return 'фактический путь не разрешён';
+      if (fs.existsSync(target)) {
+        const stat = fs.statSync(target);
+        if (!stat.isFile()) return 'это не файл';
+        if (this.flat && stat.nlink !== 1) return 'это ссылка на файл';
+        if (this.flat && write && stat.size > MAX_TEXT) return 'большой файл (больше 1 МБ)';
+      }
     } catch {
       return 'папку проектов не удалось проверить';
     }

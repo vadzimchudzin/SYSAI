@@ -87,7 +87,14 @@ export class Composer {
       const items = requests.length ? requests.map((request, i) => ({
         label: request.querySelector('.q span')?.textContent || `Запрос ${i + 1}`, value: request,
       })) : [{ header: 'Нет запросов на разрешение в этом разговоре' }];
+      const mode = this.hooks.permissionMode?.();
+      if (mode?.available) items.unshift({
+        label: mode.on ? 'Выключить полный доступ' : 'Включить полный доступ по правилам', value: 'toggle-full-access',
+        sub: `Без подтверждения для разрешённых чтений и правок в ${mode.folder} и для команд из короткого списка профиля. Остальное по-прежнему требует ответа.`,
+      });
+      else items.push({ header: 'Полный доступ недоступен в текущем профиле' });
       openMenu(this.permissionBtn, items, { above: true, onPick: (request) => {
+        if (request === 'toggle-full-access') { this.hooks.setPermissionMode?.(!mode.on); return; }
         if (!(this.hooks.permissionRequests?.(this.conv) || []).includes(request)) return;
         request.scrollIntoView({ block: 'center' });
         request.querySelector('.opts button')?.focus({ preventScroll: true });
@@ -415,7 +422,8 @@ export class Composer {
     this.invoiceBtn.hidden = !supply;
     this.permissionBtn.hidden = !supply;
     const permissionCount = supply ? (this.hooks.permissionRequests?.(conv) || []).length : 0;
-    const permissionLabel = permissionCount ? `Разрешения · ${permissionCount}` : 'Разрешения';
+    const modeLabel = supply && this.hooks.permissionMode?.()?.on ? 'Полный доступ · по правилам' : 'Разрешения';
+    const permissionLabel = permissionCount ? `${modeLabel} · ${permissionCount}` : modeLabel;
     if ((!supply || permissionLabel !== this.permissionText.textContent) && menuOpenFor(this.permissionBtn)) closeMenu();
     this.permissionText.textContent = permissionLabel;
     this.sendBtn.classList.toggle('stop', running);

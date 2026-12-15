@@ -47,6 +47,7 @@ import tempfile
 from threading import BoundedSemaphore, Lock
 from typing import Callable
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -82,6 +83,12 @@ PHOTO_TYPES = {"JPEG": "image/jpeg", "PNG": "image/png"}
 GENERIC = "Generic invoice draft export — not a 1C import file"
 EXCHANGE_1C = "For 1C external processing — requires configuration; not a native import or .epf"
 EXPORT_FORMATS = ("json", "csv", "exchange1c")
+DOWNLOAD_FORMATS = (*EXPORT_FORMATS, "xlsx")
+BATCH_EXPORT_FORMATS = ("csv", "xlsx", "exchange1c")
+MAX_EXPORT_DOCUMENTS = 48
+MAX_EXPORT_INPUT_BYTES = 16 * 1024 * 1024
+MAX_EXPORT_ARCHIVE_BYTES = 8 * 1024 * 1024
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 PROTOCOL = "2025-03-26"
 
 
@@ -523,8 +530,24 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
     def read(folder):
         return json.loads(read_file(folder / "card.json"))
 
-    def write(folder, card, *claims):
-        write_file(folder / "card.json", encode(card), claims=claims, operation="write_card")
+    def write(folder, card, *claims, memory=()):
+        if memory and storage:
+            # A failed hosted save must not teach a selection.
+            storage.write(folder / "card.json", encode(card), claims=claims, operation="write_card", memory=memory)
+        else:
+            write_file(folder / "card.json", encode(card), claims=claims, operation="write_card")
+        if memory and not storage:
+            # Filesystem card is authoritative; publish memory only after the
+            # card was durable. Each memory entry is individually atomic.
+            for path, data in memory:
+                try:
+                    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    _write(path, data)
+                except OSError:
+                    # An optional memory-write failure must not turn a saved
+                    # human edit into a failed revision or suggest overwrites.
+                    return False
+        return True
 
     @contextmanager
     def locked(folder, *, nonblocking=False):
@@ -554,15 +577,68 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         validation = validate_current(card["draft"])
         return {"revision": card["revision"], **validation, **readiness(card, validation)}
 
-    def view(card):
+    def read_memory(paths):
+        try:
+            if storage:
+                contents = storage.read_catalog_memory(paths)
+            else:
+                contents = {}
+                for path in paths:
+                    try:
+                        contents[path] = read_file(path)
+                    except FileNotFoundError:
+                        pass
+        except (HTTPException, OSError):
+            return {}
+        result = {}
+        for path, payload in contents.items():
+            try:
+                result[path] = json.loads(payload)
+            except (ValueError, UnicodeError):
+                continue
+        return result
+
+    def catalog_matching(card):
+        # A derived read-only view of the current saved rows, not draft input.
+        # Recompute against the tenant's current catalog: a failed/cold load
+        # can recover on card reload without repeating paid recognition, and
+        # edited/reordered rows cannot inherit stale suggestions.
+        from .invoice_catalog_memory import memory_path, recalled_match, source_key
+
+        items = card["draft"]["items"]
+        if not items or card.get("ocr_suggestion") is None:
+            return {"status": "not_run", "rows": []}
+        try:
+            snapshot = reader.matching_catalog()
+        except HTTPException:
+            return {"status": "unavailable", "rows": []}
+        keys = [source_key(card["draft"], item) if not item.get("material_id") else None for item in items]
+        entries = read_memory({memory_path(root, key) for key in keys if key is not None})
+        rows = []
+        for line, (item, key) in enumerate(zip(items, keys), 1):
+            value = item.get("name")
+            query = "" if value is None else str(value)
+            memory = entries.get(memory_path(root, key)) if key is not None else None
+            match = recalled_match(snapshot, item, memory, card["id"]) if memory is not None else None
+            if match is None:
+                match = snapshot.invoice_row_match(query)
+            rows.append({"line": line, "query": query, **match})
+        return {"status": "ready", "rows": rows}
+
+    def visible_ocr_status(card):
         status = card["ocr_status"]
         active_mode = "openrouter" if ocr_sends_external else "local"
         run_mode = card.get("ocr_run_mode", "local")
         if status in {"unavailable", "ready"} or (ocr and run_mode != active_mode):
             status = "ready" if ocr else "unavailable"
+        return status
+
+    def view(card):
+        status = visible_ocr_status(card)
         validation = validate_current(card["draft"])
         return {**card, "pages": _pages(card), "ocr_status": status, "ocr_enabled": ocr is not None,
-                "ocr_mode": active_mode if ocr else None, "validation": validation,
+                "ocr_mode": ("openrouter" if ocr_sends_external else "local") if ocr else None,
+                "validation": validation, "catalog_matching": catalog_matching(card),
                 **({"ocr_unavailable_reason": ocr_unavailable_reason} if ocr_unavailable_reason else {}),
                 "catalog_configured": catalog is not None, **readiness(card, validation)}
 
@@ -619,8 +695,8 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
 
     def export(card, revision, fmt):
         require_revision(card, revision)
-        if fmt not in EXPORT_FORMATS:
-            raise HTTPException(422, "Export format must be json, csv or exchange1c")
+        if fmt not in DOWNLOAD_FORMATS:
+            raise HTTPException(422, "Export format must be json, csv, xlsx or exchange1c")
         if card["approved_revision"] != card["revision"]:
             raise HTTPException(409, "Approve this saved revision before exporting")
         validation = validate_current(card["draft"])
@@ -637,6 +713,13 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                 raise HTTPException(422, "This invoice does not meet the 1C processing package requirements.") from None
             return {"filename": f"invoice-{doc_id}-r{revision}-exchange1c.json", "format": fmt,
                     "media_type": "application/json", "description": EXCHANGE_1C, "content": content}
+        if fmt == "xlsx":
+            try:
+                content = draftlib.export_xlsx(draft)
+            except (ValueError, UnicodeError):
+                raise HTTPException(422, "A draft field cannot be represented in Excel. Try CSV instead.") from None
+            return {"filename": f"invoice-{card['id']}-generic.xlsx", "format": fmt,
+                    "media_type": XLSX_MEDIA_TYPE, "description": GENERIC, "content": content}
         mime = "application/json" if fmt == "json" else "text/csv"
         return {"filename": f"invoice-{card['id']}-generic.{fmt}", "format": fmt, "media_type": mime,
                 "description": GENERIC, "content": (draftlib.export_json(draft) if fmt == "json"
@@ -667,14 +750,18 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
             if re.fullmatch(DOC_ID, folder.name) and (folder / "card.json").is_file():
                 yield folder
 
-    def invoice_summary(folder):
+    def invoice_summary(folder, *, include_header=False):
         card = read(folder)
-        return {"id": card["id"], "review_status": review_status(card, validate_current(card["draft"])),
-                "number": card["draft"].get("number")}
+        draft = card["draft"]
+        summary = {"id": card["id"], "review_status": review_status(card, validate_current(draft)),
+                   "number": draft.get("number")}
+        if include_header:
+            summary.update({field: draft[field] for field in ("supplier", "total", "currency") if field in draft})
+        return summary
 
     @app.get("/api/invoices")
     def list_invoices():
-        return {"invoices": [invoice_summary(folder) for folder in invoice_folders()]}
+        return {"invoices": [invoice_summary(folder, include_header=True) for folder in invoice_folders()]}
 
     def list_mcp_drafts(after):
         result = []
@@ -1195,7 +1282,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                 raise HTTPException(503, ocr_unavailable_reason or "OCR unavailable. Enter fields manually.")
             was_incomplete = card.get("ocr_error") == "extraction_incomplete"
             if (not (require_draft and was_incomplete) and
-                    view(card)["ocr_status"] in (("draft_ready",) if require_draft else ("text_ready", "draft_ready", "empty"))):
+                    visible_ocr_status(card) in (("draft_ready",) if require_draft else ("text_ready", "draft_ready", "empty"))):
                 if require_draft and (card.get("ocr_recheck") or {}).get("status") == "attempting":
                     card["ocr_recheck"]["status"] = "interrupted"
                     write(folder, card, owner, parent_claim)
@@ -1280,6 +1367,7 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
         with locked(folder) as owner:
             card = read(folder)
             require_revision(card, body["revision"])
+            memory = ()
             if approving:
                 if body["confirmed"] is not True:
                     raise HTTPException(422, "Explicit human confirmation required")
@@ -1293,9 +1381,22 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                     raise HTTPException(409, "An approved invoice cannot be changed by this chat tool")
                 next_draft = _draft_fields(body["draft"])
                 check_matches_for_save(next_draft)
+                if not require_unapproved and any(row.get("material_status") == "confirmed" for row in next_draft["items"]):
+                    from .invoice_catalog_memory import confirmed_choices, memory_path
+
+                    try:
+                        snapshot = reader.matching_catalog()
+                    except HTTPException:
+                        pass  # Existing draft validation remains authoritative.
+                    else:
+                        choices = confirmed_choices(snapshot, card["draft"], next_draft, doc_id, card["revision"] + 1)
+                        memory = tuple((memory_path(root, key), encode(value)) for key, value in choices.items())
                 card.update(draft=next_draft, revision=card["revision"] + 1, approved_revision=None)
-            write(folder, card, owner)
-            return view(card)
+            stored = write(folder, card, owner, memory=memory)
+            result = view(card)
+            if not stored:
+                result["catalog_memory_warning"] = "selection_not_remembered"
+            return result
 
     @app.put("/api/invoices/{doc_id}")
     async def save(doc_id: str, request: Request):
@@ -1318,6 +1419,53 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                         headers={"Content-Disposition": f'attachment; filename="{file["filename"]}"',
                                  "X-Invoice-Export-Type": ("exchange1c-requires-setup" if format == "exchange1c"
                                                            else "generic-not-1c")})
+
+    def export_documents(payload):
+        if type(payload) is not dict or set(payload) != {"document_ids", "format"}:
+            raise HTTPException(422, "Expected document_ids and format")
+        ids, fmt = payload["document_ids"], payload["format"]
+        if (fmt not in BATCH_EXPORT_FORMATS or type(ids) is not list or not 1 <= len(ids) <= MAX_EXPORT_DOCUMENTS
+                or any(type(doc_id) is not str or not re.fullmatch(DOC_ID, doc_id) for doc_id in ids)
+                or len(set(ids)) != len(ids)):
+            raise HTTPException(422, "Select unique invoice IDs and a supported ZIP export format")
+        written, skipped, total = [], [], 0
+        stream = BytesIO()
+        with ZipFile(stream, "w", compression=ZIP_DEFLATED) as archive:
+            for doc_id in ids:
+                try:
+                    card = read(directory(doc_id))
+                    # Export only an approved saved snapshot, using the same gate as individual downloads.
+                    file = export(card, card["revision"], fmt)
+                except HTTPException as exc:
+                    if exc.status_code == 404:
+                        reason = "not_available"
+                    elif exc.status_code == 409:
+                        reason = "needs_review"
+                    elif exc.status_code == 422:
+                        reason = "exchange_requirements" if fmt == "exchange1c" else "excel_unsupported"
+                    else:
+                        raise
+                    skipped.append({"id": doc_id, "reason": reason})
+                    continue
+                data = file["content"]
+                if isinstance(data, str):
+                    data = data.encode("utf-8")
+                total += len(data)
+                if total > MAX_EXPORT_INPUT_BYTES:
+                    raise HTTPException(413, "ZIP export is too large. Export fewer invoices.")
+                archive.writestr(file["filename"], data)
+                if stream.tell() > MAX_EXPORT_ARCHIVE_BYTES:
+                    raise HTTPException(413, "ZIP export is too large. Export fewer invoices.")
+                written.append({"id": doc_id, "revision": card["revision"]})
+        if stream.tell() > MAX_EXPORT_ARCHIVE_BYTES:
+            raise HTTPException(413, "ZIP export is too large. Export fewer invoices.")
+        return {"exported": written, "skipped": skipped,
+                "archive_base64": base64.b64encode(stream.getvalue()).decode("ascii") if written else None}
+
+    @app.post("/api/invoices/exports")
+    async def download_documents(request: Request):
+        payload = await _json(request)
+        return await run_in_threadpool(export_documents, payload)
 
     async def lookup(query):
         from .invoice_catalog import search_candidates
@@ -1518,7 +1666,9 @@ class _CatalogReader:
         return "ready" if known else "checking"
 
     def _pending(self):
-        key = self._version()
+        return self._pending_version(self._version())
+
+    def _pending_version(self, key):
         if key is None:
             raise HTTPException(503, "Catalog unavailable. Configure the local catalog file.")
         future = self._warm(key)
@@ -1536,6 +1686,17 @@ class _CatalogReader:
         for _ in range(2):
             try:
                 return self._require(self._pending().result())[1]
+            except _CatalogChanged:
+                pass
+        raise HTTPException(503, "Catalog changed. Retry shortly.")
+
+    def matching_catalog(self):
+        for _ in range(2):
+            try:
+                version = self._version()
+                snapshot = self._require(self._pending_version(version).result())
+                if version == self._version():
+                    return snapshot[0]
             except _CatalogChanged:
                 pass
         raise HTTPException(503, "Catalog changed. Retry shortly.")

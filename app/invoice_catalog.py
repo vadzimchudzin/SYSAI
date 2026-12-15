@@ -4,9 +4,13 @@ The first row is the header; the active sheet is used unless sheet_name is given
 No source rows or manual decisions are written to disk. Pass manually reviewed
 code-to-bool decisions at import time; missing or ambiguous decisions are None.
 """
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 from decimal import Decimal
+from functools import cached_property, lru_cache
+from hashlib import sha256
+from heapq import nsmallest
+import json
 from pathlib import Path
 import re
 from types import MappingProxyType
@@ -108,6 +112,16 @@ class Catalog:
     code_status: Mapping[str, str]
     material_confirmations: Mapping[str, bool]
     _entries: tuple[_Entry, ...]
+    _exact: Mapping[str, tuple[int, ...]]
+    _families: Mapping[str, tuple[int, ...]]
+    _articles: tuple[str, ...]
+    _record_versions: tuple[str, ...]
+
+    @cached_property
+    def invoice_row_match(self):
+        # This cache belongs to one immutable workbook snapshot, so neither a
+        # replaced workbook nor a separate department reuses cached matches.
+        return lru_cache(maxsize=512)(lambda query: match_invoice_row(self, query))
 
 
 def load_catalog(
@@ -126,7 +140,7 @@ def load_catalog(
     if any(type(k) is not str or not k or k != k.strip() or type(v) is not bool
            for k, v in confirmations.items()):
         raise ValueError('material_confirmations must map nonempty stable code strings to booleans')
-    records, issues, count, statuses = _scan_catalog(path, sheet_name)
+    records, issues, count, statuses, versions = _scan_catalog(path, sheet_name, record_versions=True)
     vocabulary = {}
     entries = []
     for record in records:
@@ -138,13 +152,26 @@ def load_catalog(
             entries.append(_Entry(record, tuple(filter(None, (short, full))),
                                   short_words | full_words,
                                   short_dims | full_dims if short_dims and full_dims else short_dims or full_dims))
+    exact, families, articles = defaultdict(list), defaultdict(list), []
+    for i, record in enumerate(records):
+        article = _label_key(record.article)
+        articles.append(article)
+        for value in {_label_key(record.name), _label_key(record.full_name),
+                      _label_key(record.code), article} - {''}:
+            exact[value].append(i)
+        family = _family(record.name)
+        if family:
+            families[family].append(i)
     return Catalog(tuple(records), tuple(issues), count, MappingProxyType(statuses),
-                   MappingProxyType(confirmations), tuple(entries))
+                   MappingProxyType(confirmations), tuple(entries),
+                   MappingProxyType({key: tuple(indices) for key, indices in exact.items()}),
+                   MappingProxyType({key: tuple(indices) for key, indices in families.items()}),
+                   tuple(articles), tuple(versions))
 
 
 def catalog_import_summary(path: str | Path | BinaryIO) -> dict[str, int]:
     """Validate an upload without building a search index that will be discarded."""
-    records, issues, _, statuses = _scan_catalog(path, None)
+    records, issues, _, statuses, _ = _scan_catalog(path, None)
     if not any(statuses.get(record.code) != 'conflicting_code' for record in records):
         raise ValueError('No usable catalog records')
     return {'records': len(records), 'issues': len(issues)}
@@ -169,10 +196,21 @@ def _fingerprint(row, identifiers):
     return hash(_signature(row, identifiers))
 
 
-def _scan_catalog(path, sheet_name):
+def _record_version(row, header, identifiers):
+    # Fingerprint all populated columns, not only the search fields: a new
+    # technical attribute may invalidate a previous selection. Row/column
+    # reordering does not change the meaning of a record.
+    fields = sorted((header[i] or f'unnamed:{i}', 'identifier' if i in identifiers else type(cell.value).__name__,
+                     _text(cell, identifier=i in identifiers))
+                    for i, cell in enumerate(row) if cell.value not in (None, ''))
+    return sha256(json.dumps(fields, ensure_ascii=False).encode()).hexdigest()
+
+
+def _scan_catalog(path, sheet_name, *, record_versions=False):
     from openpyxl import load_workbook
 
     records = []
+    versions = []
     issues = []
     first_seen = {}
     repeats = {}
@@ -212,6 +250,8 @@ def _scan_catalog(path, sheet_name):
                 issues.append(ImportIssue('possible_group', code, (row_number,)))
             else:
                 records.append(CatalogRecord(**fields, source_row=row_number))
+                if record_versions:
+                    versions.append(_record_version(row, header, identifiers))
         # Hashes provide a cheap negative test only. Verify equal hashes
         # against the original values to keep exact duplicate semantics,
         # including collisions and changes in otherwise unused columns.
@@ -238,7 +278,7 @@ def _scan_catalog(path, sheet_name):
         status = 'conflicting_code' if differs else 'duplicate_code'
         statuses[code] = status
         issues.append(ImportIssue(status, code, tuple(numbers)))
-    return records, issues, count, statuses
+    return records, issues, count, statuses, versions
 
 
 def search_candidates(catalog: Catalog, query: str, limit: int = 4) -> list[dict]:
@@ -290,3 +330,108 @@ def search_candidates(catalog: Catalog, query: str, limit: int = 4) -> list[dict
                        'confirmed_material': (None if status == 'conflicting_code'
                                               else catalog.material_confirmations.get(record.code))})
     return result
+
+
+def _label_key(text: str) -> str:
+    # Preserve meaningful punctuation (e.g. АБ-12 versus АБ/12).
+    return ' '.join(_fold(text).split())
+
+
+# Lexical inflections, not inferred product categories. Everything else must
+# share its literal leading noun; when evidence is missing, abstain.
+_STAND_FORMS = frozenset({'стойка', 'стойки', 'стойку', 'стойке', 'стойкой',
+                          'стоек', 'стойкам', 'стойками', 'стойках'})
+_UNREADABLE = re.compile(r'\[(?:неразборчиво|unreadable)\]', re.IGNORECASE)
+_ARTICLE_FRAGMENT = re.compile(r'[^\W_]+(?:[-./_][^\W_]+)*')
+_FAMILY_HEAD = re.compile(r'^[^\W\d_]+(?=\s|$)')
+
+
+def _family(name: str) -> str:
+    head = _FAMILY_HEAD.match(_fold(name).lstrip())
+    if not head:
+        return ''
+    first = head[0]
+    if first in _STAND_FORMS:
+        return 'стойка'
+    # Shared leading descriptors (e.g. «металлическая») are not evidence
+    # of item type. Deliberately abstain rather than guess the head noun.
+    if first.endswith(('ая', 'яя', 'ое', 'ее', 'ые', 'ие', 'ный', 'ний', 'ский', 'овый', 'енный')):
+        return ''
+    return first
+
+
+def _candidate(catalog: Catalog, i: int, reasons: list[str]) -> dict:
+    record = catalog.records[i]
+    status = catalog.code_status.get(record.code, 'unique')
+    return {**asdict(record), 'code_status': status, 'reasons': reasons,
+            'confirmed_material': (None if status == 'conflicting_code'
+                                   else catalog.material_confirmations.get(record.code))}
+
+
+def match_invoice_row(catalog: Catalog, query: str) -> dict:
+    """Conservative, read-only invoice suggestions; never a material selection."""
+    key = _label_key(query)
+    if not key or not _TOKEN.search(key) or _UNREADABLE.search(query):
+        return {'status': 'no_match', 'candidates': []}
+
+    hits = {}
+    for i in catalog._exact.get(key, ()):
+        record = catalog.records[i]
+        # Identical duplicate rows with one code are one logical choice.
+        # Conflicting copies remain distinct evidence, even for one code.
+        identity = i if catalog.code_status.get(record.code) == 'conflicting_code' else record.code
+        hits.setdefault(identity, i)
+    if hits:
+        exact = (len(hits) == 1 and all(catalog.code_status.get(catalog.records[i].code) != 'conflicting_code'
+                                        for i in hits.values()))
+        candidates = []
+        for i in list(hits.values())[:4]:
+            record = catalog.records[i]
+            reasons = []
+            if _label_key(record.code) == key:
+                reasons.append('exact_code')
+            if catalog._articles[i] == key:
+                reasons.append('exact_article')
+            if key in (_label_key(record.name), _label_key(record.full_name)):
+                reasons.append('normalized_name_exact')
+            candidates.append(_candidate(catalog, i, reasons))
+        return {'status': 'exact' if exact else 'ambiguous', 'candidates': candidates}
+
+    family = _family(query)
+    indices = catalog._families.get(family, ())
+    if not indices:
+        return {'status': 'no_match', 'candidates': []}
+    _, words, dims = _features(query)
+    fragments = frozenset(_ARTICLE_FRAGMENT.findall(key))
+    query_words = words - {word for word in words if _family(word) == family}
+    seen = set()
+
+    def ranked():
+        for i in indices:
+            entry = catalog._entries[i]
+            record = entry.record
+            code_status = catalog.code_status.get(record.code)
+            if code_status == 'conflicting_code' or record.code in seen:
+                continue
+            seen.add(record.code)
+            article = catalog._articles[i]
+            article_match = article in fragments and any(char.isdigit() for char in article)
+            common_dims = dims & entry.dimensions
+            conflicts = {d for d in dims - entry.dimensions if any(k == d[0] for k, _ in entry.dimensions)}
+            characteristics = query_words & entry.words
+            rank = (len(conflicts), -article_match, -len(common_dims), -len(characteristics),
+                    abs(len(entry.words) - len(words)), i)
+            yield rank, i, article_match, common_dims, conflicts, characteristics
+
+    candidates = []
+    for _, i, article_match, common_dims, conflicts, characteristics in nsmallest(4, ranked()):
+        reasons = [f'shared_leading_name: {family}']
+        if article_match:
+            reasons.append('article_in_name')
+        reasons.extend(f'technical_dimension: {kind} {value}' for kind, value in sorted(common_dims))
+        if conflicts:
+            reasons.append('technical_dimension_conflict')
+        if characteristics:
+            reasons.append('normalized_name_tokens: ' + ', '.join(sorted(characteristics)))
+        candidates.append(_candidate(catalog, i, reasons))
+    return {'status': 'approximate' if candidates else 'no_match', 'candidates': candidates}

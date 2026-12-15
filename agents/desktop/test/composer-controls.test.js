@@ -90,3 +90,26 @@ test('Supply permissions reveal a live request without approving it or exposing 
   assert.equal(composer.permissionBtn.hidden, true);
   assert.equal(ui.menu, null);
 });
+
+test('Supply displays persisted Full access and keeps scoped permission requests in the same menu', async t => {
+  let on = false;
+  const values = [];
+  const { composer, ui } = await fixture(t, {
+    supply: () => true,
+    permissionMode: () => ({ available: true, on, folder: 'Documents/SYSAI Снабжение' }),
+    setPermissionMode: value => { values.push(value); on = value; },
+  });
+  composer.update();
+  composer.permissionBtn.events.click();
+  assert.equal(ui.menu.items[0].label, 'Включить полный доступ по правилам');
+  assert.match(ui.menu.items[0].sub, /разрешённых чтений и правок/);
+  ui.menu.onPick(ui.menu.items[0].value);
+  composer.update();
+  assert.equal(composer.permissionText.textContent, 'Полный доступ · по правилам');
+  composer.permissionBtn.events.click();
+  assert.equal(ui.menu.items[0].label, 'Выключить полный доступ');
+  ui.menu.onPick(ui.menu.items[0].value);
+  composer.update();
+  assert.equal(composer.permissionText.textContent, 'Разрешения');
+  assert.deepEqual(values, [true, false]);
+});

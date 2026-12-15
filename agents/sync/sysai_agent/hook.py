@@ -127,6 +127,43 @@ def _host(url: str) -> str:
     return (urlparse(str(url)).hostname or str(url))[:80]
 
 
+def own_spillover_read(rules: dict, target: str, profile_dir) -> bool:
+    """Read one Hermes result in this installed profile. Never grant search, write or a folder deny override."""
+    capability = rules.get("supply_local")
+    if not profile_dir or not isinstance(capability, dict) or capability.get("spillover_read") != "own-profile-v1":
+        return False
+    try:
+        profile = Path(profile_dir).absolute()
+        cache = profile / "cache" / "spillover"
+        entry = Path(target)
+        if not entry.is_absolute() or ".." in entry.parts:
+            return False
+        if entry.parent != cache or not re.fullmatch(r"[A-Za-z0-9_-]+\.txt", entry.name):
+            return False
+        for p in (profile, cache.parent, cache, entry):
+            if p.is_symlink() or (hasattr(p, "is_junction") and p.is_junction()):
+                return False
+        if entry.resolve(strict=True) != cache / entry.name or not entry.is_file() or entry.stat().st_nlink != 1:
+            return False
+        return R.path_allowed({"folders": {"read": [str(cache)], "deny": (rules.get("folders") or {}).get("deny", [])}}, entry)
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _v4a_paths(body: str) -> list[str]:
+    """Paths from Hermes V4A operation headers, including both sides of a move."""
+    fields = []
+    for line in body.split("\n"):
+        line = line.rstrip("\r")
+        edit = re.match(r"^\*\*\*\s*(?:Update|Add|Delete)\s+File:\s*(.+)$", line)
+        move = re.match(r"^\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)$", line)
+        if edit:
+            fields.append(edit.group(1).strip())
+        elif move:
+            fields.extend(part.strip() for part in move.groups())
+    return fields
+
+
 def check(rules: dict, tool: str, args, cwd: str = "", home: Path | None = None, profile_dir=None) -> str:
     """Why the call is refused ("" — allowed)."""
     args = args if isinstance(args, dict) else {}
@@ -147,7 +184,16 @@ def check(rules: dict, tool: str, args, cwd: str = "", home: Path | None = None,
     if tool in NEEDS_COMMANDS:
         return "" if commands.get("run") else "без «Команд на ПК» агенту это не разрешено (SYSAI → Доступы)"
     if tool in FILE_WRITE:
-        for path in _values(args, ("path",)):
+        targets = list(_values(args, ("path",)))
+        capability = rules.get("supply_local")
+        if tool == "patch" and isinstance(capability, dict) and capability.get("approval") == "documents-v2":
+            body = args.get("patch")
+            if isinstance(body, str) and body.strip():
+                bulk = _v4a_paths(body)
+                if not bulk or not all(bulk):
+                    return "не удалось определить файлы в пакете правок"
+                targets.extend(bulk)
+        for path in targets:
             target = full_path(path, cwd)
             if guarded_path(target, home, profile_dir):
                 return SETTINGS_NOTE
@@ -157,7 +203,7 @@ def check(rules: dict, tool: str, args, cwd: str = "", home: Path | None = None,
     if tool in FILE_READ:
         for path in list(_values(args, ("path",))) or ["."]:
             target = full_path(path, cwd)
-            if not R.path_allowed(rules, target):
+            if not R.path_allowed(rules, target) and not (tool == "read_file" and own_spillover_read(rules, target, profile_dir)):
                 return f"папка {target[:160]} агенту не разрешена (SYSAI → Доступы → Папки)"
         return ""
     if tool == "vision_analyze":

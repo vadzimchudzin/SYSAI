@@ -34,6 +34,7 @@ const shortcuts = require('./lib/shortcuts');
 const { Bridge } = require('./lib/bridge');
 const rules = require('./lib/rules');
 const { AutoApprove } = require('./lib/autoapprove');
+const { SupplyPermissions } = require('./lib/supply-permissions');
 const apps = require('./lib/apps');
 const updates = require('./lib/updates');
 const { Swarm, allowedOf: swarmAllowedOf, offText: swarmOffText } = require('./lib/swarm');
@@ -72,6 +73,9 @@ let acp = null;
 let generation = 0;
 let restarts = [];
 let acpInfo = { state: 'starting', message: '', generation: 0 };
+let supplyPermissions = null;
+const supplySessions = new Map();
+let supplyAcpOwner = null;
 let auto = null; // «правки без вопросов» (lib/autoapprove.js)
 const sessionCwd = new Map(); // sessionId → the folder the session was opened in
 const pending = new Map(); // questions of the agent waiting for the person: id → {id, method, params}
@@ -401,6 +405,7 @@ function startAcp() {
   delete env.NODE_OPTIONS;
   const client = new AcpClient({ command: hermes, args, env, cwd: os.homedir() });
   acp = client;
+  supplyAcpOwner = supplyPermissions.identity()?.key;
   setState({ state: 'starting', generation: gen, message: '', stderr: '', agentInfo: null });
   log(`запускаю ${hermes} ${args.join(' ')}`);
   client.on('notification', (n) => {
@@ -439,6 +444,7 @@ function onAcpExit(client, info, profile) {
   if (a2a && a2a.sid) a2a.endHelping('Hermes перезапустился — помощь продолжится, когда он поднимется').catch(() => {});
   for (const id of pending.keys()) send('acp:request-gone', { id, why: 'Агент перезапускается — вопрос снят' });
   pending.clear();
+  supplySessions.clear();
   const missing = /ENOENT/.test(info.error || '');
   const said = missing ? 'Hermes не найден' : info.error ? `Hermes не запустился: ${info.error}` : `Hermes остановился (код ${info.code ?? info.signal})`;
   const message = explain(info.stderr, said, profile);
@@ -466,6 +472,7 @@ function restartAcp() {
   acp = null;
   for (const id of pending.keys()) send('acp:request-gone', { id, why: 'Агент перезапускается — вопрос снят' });
   pending.clear();
+  supplySessions.clear();
   if (old) old.stop();
   startAcp();
   return true;
@@ -477,6 +484,7 @@ function projectsRoot() {
 }
 
 function startAuto() {
+  supplyPermissions = new SupplyPermissions({ home: HOME, desktop: DESK, documents: app.getPath('documents'), log });
   auto = new AutoApprove({
     file: path.join(DESK, 'autoapprove.json'), root: projectsRoot(), audit: path.join(DESK, 'audit'), log,
     loadRules: () => installedWorkspace(HOME) === 'plc' ? rules.load(HOME) : { error: 'Функции ПЛК недоступны этому агенту' }, pathAllowed: rules.pathAllowed,
@@ -504,7 +512,18 @@ function onAgentRequest(client, { id, method, params }) {
   if (a2a && a2a.sid && params && params.sessionId === a2a.sid) return answerHelper(client, id, method, params);
   if (method === 'session/request_permission' || method === 'elicitation/create') {
     if (method === 'session/request_permission') {
-      const why = autoAnswer(client, id, params || {});
+      const sid = params?.sessionId;
+      const owner = supplySessions.get(sid);
+      if (owner && owner === supplyPermissions.identity()?.key) {
+        try {
+          const optionId = supplyPermissions.option(params, sessionCwd.get(sid));
+          if (optionId) {
+            client.respond(id, { outcome: { outcome: 'selected', optionId } });
+            return;
+          }
+        } catch (err) { log('Снабжение: автоматический ответ не отправлен:', err.message); }
+      }
+      const why = installedWorkspace(HOME) === 'plc' ? autoAnswer(client, id, params || {}) : '';
       if (why === null) return; // answered here
       if (why) params = { ...params, _auto: why }; // the switch is on, but this one is asked: the card says why
     }
@@ -524,14 +543,20 @@ async function acpRequest(method, params) {
   if (!client || acpInfo.state !== 'ready') throw new Error('агент ещё не запущен');
   const p = params && typeof params === 'object' ? { ...params } : {};
   if (!SESSION_METHODS.has(method)) return client.request(method, p, { timeout: method === 'session/prompt' ? 0 : 120000 });
-  if (!p.cwd) p.cwd = os.homedir();
+  const activeSupply = supplyPermissions.identity()?.key;
+  const supplyOwner = activeSupply && activeSupply === supplyAcpOwner ? activeSupply : null;
+  if (!p.cwd) p.cwd = method === 'session/new' && supplyOwner && supplyPermissions.state().on
+    ? supplyPermissions.root : os.homedir();
   if (!Array.isArray(p.mcpServers)) {
     const server = windowServer();
     p.mcpServers = server ? [server] : [];
   }
   const keep = (res) => {
     const sid = (res && res.sessionId) || p.sessionId;
-    if (sid) sessionCwd.set(sid, p.cwd);
+    if (sid && acp === client) {
+      sessionCwd.set(sid, p.cwd);
+      if (supplyOwner) supplySessions.set(sid, supplyOwner);
+    }
     return res;
   };
   try {
@@ -1302,6 +1327,8 @@ function ipc() {
     }
     return [...await projects.attach(String(name || ''), fetched, String(role || '')), ...failed];
   });
+  handle('supply:permissions', () => supplyPermissions.state());
+  handle('supply:setPermissions', (on) => supplyPermissions.set(on));
   handle('auto:get', () => auto.state());
   handle('auto:set', (on, project) => {
     const state = auto.set(Boolean(on), String(project || ''));
