@@ -39,13 +39,22 @@ def test_vision_uses_cabinet_model_and_never_confirms_catalog_matches(monkeypatc
                for issue in result['validation']['issues'])
 
 
-@pytest.mark.parametrize('reply', ['not JSON', '[]', '{"text":"recognized","draft":null}',
-                                  '{"text":"recognized","draft":{},"warnings":[42]}'])
+@pytest.mark.parametrize('reply', ['not JSON', '[]', '{"text":"recognized","draft":null}'])
 def test_malformed_provider_response_is_not_a_reviewed_draft(monkeypatch, reply):
     monkeypatch.setattr(vision.settings_store, 'get', lambda _: 'test/configured-vision')
     monkeypatch.setattr(vision.llm, 'chat', lambda *args, **kwargs: reply)
     with pytest.raises(ValueError):
         vision.recognize(b'synthetic fixture', 'image/png')
+
+
+def test_odd_warning_types_are_salvaged_instead_of_failing_the_draft(monkeypatch):
+    reply = '{"text":"recognized","draft":{"items":[{"name":"Болт М16"}]},"warnings":[42]}'
+    monkeypatch.setattr(vision.settings_store, 'get', lambda _: 'test/configured-vision')
+    monkeypatch.setattr(vision.llm, 'chat', lambda *args, **kwargs: reply)
+    result = vision.recognize(b'synthetic fixture', 'image/png')
+    assert result['reviewed'] is False
+    assert result['draft']['items'][0]['name'] == 'Болт М16'
+    assert any('42' in str(warning) for warning in result['warnings'])
 
 
 def test_missing_vision_model_does_not_call_provider(monkeypatch):

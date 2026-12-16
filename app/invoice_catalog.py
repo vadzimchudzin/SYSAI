@@ -28,7 +28,9 @@ _NUM = r"[0-9]+(?:[.,][0-9]+)?"
 _CHAIN = rf"{_NUM}(?:\s*[xх×*]\s*{_NUM})*"
 _DIM = re.compile(
     rf"(?<![^\W_])(?:(?P<thread>[mм])\s*(?P<thread_size>{_CHAIN})|"
-    rf"(?P<diameter>[ø⌀ф])\s*(?P<diam_size>{_CHAIN})(?:\s*(?:мм|mm))?|"
+    rf"(?P<diameter>[ø⌀ф]\s*|[оo](?=\d))(?P<diam_size>{_CHAIN})(?:\s*(?:мм|mm))?|"
+    rf"(?P<length>l)\s*=?\s*(?P<length_size>{_NUM})(?:\s*(?P<length_unit>мм|mm|см|cm|м|m))?|"
+    rf"(?P<base>осн(?:ование|ования|\.)?)\s*(?P<base_size>{_NUM})(?:\s*(?:мм|mm))?|"
     rf"(?P<size>{_CHAIN})(?:\s*(?P<unit>мм|mm|см|cm|м|m|дюйм(?:а|ов)?|inch|\"))?)(?![^\W_])"
 )
 _TOKEN = re.compile(r"[^\W_]+")
@@ -43,18 +45,23 @@ def _features(text: str, vocabulary: dict[str, str] | None = None):
     dimensions = set()
 
     def extract(match):
-        raw = match['thread_size'] or match['diam_size'] or match['size']
-        unit = match['unit']
+        raw = (match['thread_size'] or match['diam_size'] or match['length_size'] or match['base_size']
+               or match['size'])
+        unit = match['length_unit'] if match['length'] else match['unit']
         parts = re.findall(_NUM, raw)
-        if not (unit or match['thread'] or match['diameter'] or len(parts) > 1):
+        if not (unit or match['thread'] or match['diameter'] or match['length'] or match['base'] or len(parts) > 1):
             return match[0]
-        kind = 'thread' if match['thread'] else 'diameter' if match['diameter'] else 'size'
+        kind = ('thread' if match['thread'] else 'diameter' if match['diameter']
+                else 'length' if match['length'] else 'base' if match['base'] else 'size')
         multiplier = {'см': 10, 'cm': 10, 'м': 1000, 'm': 1000,
                       'inch': Decimal('25.4'), '"': Decimal('25.4'),
                       'дюйм': Decimal('25.4'), 'дюйма': Decimal('25.4'),
                       'дюймов': Decimal('25.4')}.get(unit, 1)
-        values = tuple(format((Decimal(p.replace(',', '.')) * multiplier).normalize(), 'f') for p in parts)
-        dimensions.add((kind, '×'.join(values)))
+        values = [(Decimal(p.replace(',', '.')) * multiplier).normalize() for p in parts]
+        if kind == 'size':
+            # 50×100 and 100×50 describe one cross-section.
+            values.sort(reverse=True)
+        dimensions.add((kind, '×'.join(format(value, 'f') for value in values)))
         return ' '
 
     folded = _fold(text)
@@ -123,6 +130,11 @@ class Catalog:
         # replaced workbook nor a separate department reuses cached matches.
         return lru_cache(maxsize=512)(lambda query: match_invoice_row(self, query))
 
+    @cached_property
+    def _lexicon(self):
+        # Supplier articles, word stems and head nouns for invoice rows.
+        return _build_lexicon(self)
+
 
 def load_catalog(
     path: str | Path | BinaryIO, *, sheet_name: str | None = None,
@@ -162,11 +174,13 @@ def load_catalog(
         family = _family(record.name)
         if family:
             families[family].append(i)
-    return Catalog(tuple(records), tuple(issues), count, MappingProxyType(statuses),
-                   MappingProxyType(confirmations), tuple(entries),
-                   MappingProxyType({key: tuple(indices) for key, indices in exact.items()}),
-                   MappingProxyType({key: tuple(indices) for key, indices in families.items()}),
-                   tuple(articles), tuple(versions))
+    catalog = Catalog(tuple(records), tuple(issues), count, MappingProxyType(statuses),
+                      MappingProxyType(confirmations), tuple(entries),
+                      MappingProxyType({key: tuple(indices) for key, indices in exact.items()}),
+                      MappingProxyType({key: tuple(indices) for key, indices in families.items()}),
+                      tuple(articles), tuple(versions))
+    catalog._lexicon  # build while the workbook loads, not on the first card
+    return catalog
 
 
 def catalog_import_summary(path: str | Path | BinaryIO) -> dict[str, int]:
@@ -303,10 +317,10 @@ def search_candidates(catalog: Catalog, query: str, limit: int = 4) -> list[dict
         exact_article = bool(record.article) and identifier == _fold(record.article)
         exact_name = bool(name) and name in entry.names
         word_match = bool(words) and words <= entry.words
-        shared_dims = dims & entry.dimensions
-        incompatible = any(d not in entry.dimensions and any(k == d[0] for k, _ in entry.dimensions) for d in dims)
+        shared_dims, conflicts = _dims_match(dims, entry.dimensions)
+        incompatible = bool(conflicts)
         if not (exact_code or exact_article or (not incompatible and (
-            exact_name or word_match or (not words and dims and dims <= entry.dimensions)
+            exact_name or word_match or (not words and dims and shared_dims == dims)
         ))):
             continue
         if exact_code:
@@ -329,6 +343,15 @@ def search_candidates(catalog: Catalog, query: str, limit: int = 4) -> list[dict
         result.append({**asdict(record), 'code_status': status, 'reasons': reasons,
                        'confirmed_material': (None if status == 'conflicting_code'
                                               else catalog.material_confirmations.get(record.code))})
+    if not result:
+        # Inflected words («лотки»), leading descriptors or an article inside the
+        # name: offer the closest compatible items instead of an empty list.
+        for hit in _ranked(catalog, query):
+            if hit.conflicts:
+                continue
+            result.append(_candidate(catalog, hit.index, hit.reasons()))
+            if len(result) == min(4, limit):
+                break
     return result
 
 
@@ -338,26 +361,230 @@ def _label_key(text: str) -> str:
 
 
 # Lexical inflections, not inferred product categories. Everything else must
-# share its literal leading noun; when evidence is missing, abstain.
+# share its literal head noun; when evidence is missing, abstain.
 _STAND_FORMS = frozenset({'стойка', 'стойки', 'стойку', 'стойке', 'стойкой',
                           'стоек', 'стойкам', 'стойками', 'стойках'})
 _UNREADABLE = re.compile(r'\[(?:неразборчиво|unreadable)\]', re.IGNORECASE)
-_ARTICLE_FRAGMENT = re.compile(r'[^\W_]+(?:[-./_][^\W_]+)*')
-_FAMILY_HEAD = re.compile(r'^[^\W\d_]+(?=\s|$)')
+# Customs invoices append «Страна происхождения: …» to the item name.
+_ORIGIN_TAIL = re.compile(r'\s*[.,;]?\s*страна\s+про[ие]\w*\.?\s*:?.*$', re.IGNORECASE | re.DOTALL)
+_ARTICLE_TOKEN = re.compile(r'[^\W_]+(?:[-/][^\W_]+)*')
+# Cyrillic letters that are routinely typed or recognized instead of Latin ones.
+_LATIN_TWINS = str.maketrans('авекмнорстухі', 'abekmhopctyxi')
+_SIZE_LIKE = re.compile(r'(?:m|dn|l|d)?\d+(?:[x*]\d+)*(?:mm|cm|m)?')
+_STANDARD_PREFIXES = frozenset({'ip', 'dn', 'pn', 'aisi', 'din', 'iso', 'ral', 'awg', 'sdr', 'en'})
+_STOP_WORDS = frozenset({'для', 'под', 'без', 'при', 'над', 'или', 'тип', 'вид', 'арт'})
+_ADJECTIVE_ENDINGS = ('ая', 'яя', 'ое', 'ее', 'ые', 'ие', 'ый', 'ий', 'ой', 'ых', 'их',
+                      'ую', 'юю', 'ого', 'его', 'ому', 'ему', 'ыми', 'ими')
+_NOUN_EXCEPTIONS = ('ение', 'ание', 'тие', 'лие')  # «соединение», «покрытие», «изделие»
+_CASE_ENDINGS = ('ами', 'ями', 'ов', 'ев', 'ам', 'ям', 'ах', 'ях', 'ой', 'ей', 'ом', 'ем')
+_VOWELS = frozenset('аеиоуыэюяьй')
+_MAX_ARTICLE_ROWS = 8
+_MAX_PREFIX_ROWS = 50
+
+
+def _strip_origin(text: str) -> str:
+    return _ORIGIN_TAIL.sub('', text)
+
+
+def _stem(word: str) -> str:
+    for ending in _CASE_ENDINGS:
+        if word.endswith(ending) and len(word) - len(ending) >= 3:
+            word = word[:-len(ending)]
+            break
+    if len(word) > 3 and word[-1] in _VOWELS:
+        word = word[:-1]
+    if len(word) > 4 and word.endswith('ок'):
+        word = word[:-2] + 'к'
+    return word
+
+
+def _is_adjective(word: str) -> bool:
+    if len(word) <= 4 or not word.endswith(_ADJECTIVE_ENDINGS):
+        return False
+    if word.endswith('ой') and len(word) <= 5:
+        return False
+    return not (word.endswith(_NOUN_EXCEPTIONS) and not word.endswith('тние'))
 
 
 def _family(name: str) -> str:
-    head = _FAMILY_HEAD.match(_fold(name).lstrip())
-    if not head:
+    """Head noun of an item name: «Лестничный лоток» and «Лотки» share «лотк»."""
+    seen = 0
+    for token in _TOKEN.findall(_fold(_strip_origin(name))):
+        if seen == 3:
+            break
+        if not token.isalpha() or any('a' <= char <= 'z' for char in token):
+            continue  # article, size or Latin brand before the name
+        seen += 1
+        if token in _STAND_FORMS:
+            return 'стойка'
+        if len(token) < 3 or token in _STOP_WORDS or _is_adjective(token):
+            continue
+        return _stem(token)
+    return ''
+
+
+def _stems(text: str) -> set[str]:
+    return {_stem(token)[:6] for token in _TOKEN.findall(_fold(text))
+            if len(token) >= 3 and token.isalpha() and token not in _STOP_WORDS}
+
+
+def _article_tokens(text: str):
+    """Supplier articles inside free text: 35020, 6008-16L3, KIT6014-20A, CM120800HDZ."""
+    for raw in _ARTICLE_TOKEN.findall(_fold(text)):
+        token = raw.translate(_LATIN_TWINS)
+        compact = token.replace('-', '').replace('/', '')
+        if len(compact) < 5:
+            continue
+        if compact.isdigit():
+            yield token
+            continue
+        letters = [char for char in compact if not char.isdigit()]
+        if (not letters or len(letters) == len(compact) or
+                not all('a' <= char <= 'z' for char in letters) or _SIZE_LIKE.fullmatch(token)):
+            continue
+        if re.match(r'[a-z]*', token)[0] in _STANDARD_PREFIXES:
+            continue  # IP65, DN20, AISI304: standards, not supplier articles
+        yield token
+
+
+def _article_head(token: str) -> str:
+    head = re.split(r'[-/]', token, maxsplit=1)[0]
+    if head == token or len(head) < 5:
         return ''
-    first = head[0]
-    if first in _STAND_FORMS:
-        return 'стойка'
-    # Shared leading descriptors (e.g. «металлическая») are not evidence
-    # of item type. Deliberately abstain rather than guess the head noun.
-    if first.endswith(('ая', 'яя', 'ое', 'ее', 'ые', 'ие', 'ный', 'ний', 'ский', 'овый', 'енный')):
-        return ''
-    return first
+    if head.isdigit() or (any(char.isdigit() for char in head) and any(char.isalpha() for char in head)):
+        return head
+    return ''
+
+
+@dataclass(frozen=True)
+class _Lexicon:
+    articles: Mapping[str, tuple[int, ...]]
+    prefixes: Mapping[str, tuple[int, ...]]
+    stems: Mapping[str, tuple[int, ...]]
+    idf: Mapping[str, float]
+    entry_stems: tuple[frozenset[str], ...]
+    families: tuple[str, ...]
+
+
+def _build_lexicon(catalog: 'Catalog') -> _Lexicon:
+    from math import log
+
+    articles, prefixes, stems = defaultdict(set), defaultdict(set), defaultdict(set)
+    entry_stems = []
+    for i, record in enumerate(catalog.records):
+        text = ' '.join(filter(None, (record.name, record.full_name)))
+        for token in _article_tokens(f'{record.article} {text}'):
+            articles[token].add(i)
+            head = _article_head(token)
+            if head:
+                prefixes[head].add(i)
+        own = frozenset(_stems(text))
+        entry_stems.append(own)
+        for stem in own:
+            stems[stem].add(i)
+    families = [''] * len(catalog.records)
+    for family, indices in catalog._families.items():
+        for i in indices:
+            families[i] = family
+    total = len(catalog.records)
+    informative = max(total // 10, 3)
+    return _Lexicon(
+        {key: tuple(sorted(rows)) for key, rows in articles.items() if len(rows) <= _MAX_ARTICLE_ROWS},
+        {key: tuple(sorted(rows)) for key, rows in prefixes.items() if len(rows) <= _MAX_PREFIX_ROWS},
+        {key: tuple(sorted(rows)) for key, rows in stems.items() if len(rows) <= informative},
+        {key: log((total + 1) / len(rows)) for key, rows in stems.items() if len(rows) <= informative},
+        tuple(entry_stems), tuple(families))
+
+
+def _dims_match(query, entry):
+    """Shared and conflicting dimensions of one kind; 50×50 fits a 50 mm query."""
+    common, conflicts = set(), set()
+    for kind, value in query:
+        same = [other for other_kind, other in entry if other_kind == kind]
+        if not same:
+            continue
+        if value in same:
+            common.add((kind, value))
+            continue
+        if kind == 'size':
+            parts = Counter(value.split('×'))
+            if any(parts <= Counter(other.split('×')) or Counter(other.split('×')) <= parts for other in same):
+                common.add((kind, value))
+                continue
+        conflicts.add((kind, value))
+    return common, conflicts
+
+
+@dataclass(frozen=True, slots=True)
+class _Hit:
+    index: int
+    level: int  # 2: whole supplier article in the name, 1: article series (KIT6014-…)
+    family: str
+    common_dims: frozenset
+    conflicts: frozenset
+    words: tuple[str, ...]
+
+    def reasons(self, *, exact=False) -> list[str]:
+        reasons = ['exact_article'] if exact else (
+            ['article_in_name'] if self.level == 2 else ['article_series'] if self.level == 1 else [])
+        if self.family:
+            reasons.append(f'shared_leading_name: {self.family}')
+        reasons.extend(f'technical_dimension: {kind} {value}' for kind, value in sorted(self.common_dims))
+        if self.conflicts:
+            reasons.append('technical_dimension_conflict')
+        if self.words:
+            reasons.append('normalized_name_tokens: ' + ', '.join(self.words))
+        return reasons
+
+
+def _ranked(catalog: 'Catalog', query: str) -> list[_Hit]:
+    """All plausible items, best first, one per code; conflicting codes are skipped."""
+    lexicon = catalog._lexicon
+    text = _strip_origin(query) or query
+    family = _family(text)
+    _, words, dims = _features(text)
+    query_words = sorted({token for token in _TOKEN.findall(_fold(text))
+                          if len(token) >= 3 and token.isalpha() and token not in _STOP_WORDS})
+    query_stems = {_stem(word)[:6] for word in query_words}
+    levels = {}
+    for token in set(_article_tokens(text)):
+        for i in lexicon.articles.get(token, ()):
+            levels[i] = 2
+        head = _article_head(token)
+        for key in filter(None, (head, token)):
+            for i in (*lexicon.prefixes.get(key, ()), *(lexicon.articles.get(head, ()) if head else ())):
+                levels.setdefault(i, 1)
+    pool = set(levels)
+    if family:
+        pool.update(catalog._families.get(family, ()))
+    overlap = Counter(i for stem in query_stems for i in lexicon.stems.get(stem, ()))
+    pool.update(i for i, count in overlap.items() if count >= 2)
+
+    ranked = []
+    for i in pool:
+        record = catalog.records[i]
+        if catalog.code_status.get(record.code) == 'conflicting_code':
+            continue
+        entry = catalog._entries[i]
+        common_dims, conflicts = _dims_match(dims, entry.dimensions)
+        same_family = bool(family) and lexicon.families[i] == family
+        shared = query_stems & lexicon.entry_stems[i] & lexicon.idf.keys()
+        weight = sum(lexicon.idf[stem] for stem in shared)
+        level = levels.get(i, 0)
+        tier = (0 if same_family else 2) + bool(conflicts)
+        rank = (-level, tier, -len(common_dims), -len(shared), -weight,
+                abs(len(entry.words) - len(words)), i)
+        ranked.append((rank, _Hit(i, level, family if same_family else '', frozenset(common_dims),
+                                  frozenset(conflicts),
+                                  tuple(word for word in query_words if _stem(word)[:6] in shared))))
+    ranked.sort(key=lambda item: item[0])
+    seen, hits = set(), []
+    for _, hit in ranked:
+        code = catalog.records[hit.index].code
+        if code not in seen:
+            seen.add(code)
+            hits.append(hit)
+    return hits
 
 
 def _candidate(catalog: Catalog, i: int, reasons: list[str]) -> dict:
@@ -368,12 +595,7 @@ def _candidate(catalog: Catalog, i: int, reasons: list[str]) -> dict:
                                    else catalog.material_confirmations.get(record.code))}
 
 
-def match_invoice_row(catalog: Catalog, query: str) -> dict:
-    """Conservative, read-only invoice suggestions; never a material selection."""
-    key = _label_key(query)
-    if not key or not _TOKEN.search(key) or _UNREADABLE.search(query):
-        return {'status': 'no_match', 'candidates': []}
-
+def _exact_lookup(catalog: Catalog, key: str):
     hits = {}
     for i in catalog._exact.get(key, ()):
         record = catalog.records[i]
@@ -381,57 +603,52 @@ def match_invoice_row(catalog: Catalog, query: str) -> dict:
         # Conflicting copies remain distinct evidence, even for one code.
         identity = i if catalog.code_status.get(record.code) == 'conflicting_code' else record.code
         hits.setdefault(identity, i)
-    if hits:
-        exact = (len(hits) == 1 and all(catalog.code_status.get(catalog.records[i].code) != 'conflicting_code'
-                                        for i in hits.values()))
-        candidates = []
-        for i in list(hits.values())[:4]:
-            record = catalog.records[i]
-            reasons = []
-            if _label_key(record.code) == key:
-                reasons.append('exact_code')
-            if catalog._articles[i] == key:
-                reasons.append('exact_article')
-            if key in (_label_key(record.name), _label_key(record.full_name)):
-                reasons.append('normalized_name_exact')
-            candidates.append(_candidate(catalog, i, reasons))
-        return {'status': 'exact' if exact else 'ambiguous', 'candidates': candidates}
-
-    family = _family(query)
-    indices = catalog._families.get(family, ())
-    if not indices:
-        return {'status': 'no_match', 'candidates': []}
-    _, words, dims = _features(query)
-    fragments = frozenset(_ARTICLE_FRAGMENT.findall(key))
-    query_words = words - {word for word in words if _family(word) == family}
-    seen = set()
-
-    def ranked():
-        for i in indices:
-            entry = catalog._entries[i]
-            record = entry.record
-            code_status = catalog.code_status.get(record.code)
-            if code_status == 'conflicting_code' or record.code in seen:
-                continue
-            seen.add(record.code)
-            article = catalog._articles[i]
-            article_match = article in fragments and any(char.isdigit() for char in article)
-            common_dims = dims & entry.dimensions
-            conflicts = {d for d in dims - entry.dimensions if any(k == d[0] for k, _ in entry.dimensions)}
-            characteristics = query_words & entry.words
-            rank = (len(conflicts), -article_match, -len(common_dims), -len(characteristics),
-                    abs(len(entry.words) - len(words)), i)
-            yield rank, i, article_match, common_dims, conflicts, characteristics
-
+    if not hits:
+        return None
+    exact = (len(hits) == 1 and all(catalog.code_status.get(catalog.records[i].code) != 'conflicting_code'
+                                    for i in hits.values()))
     candidates = []
-    for _, i, article_match, common_dims, conflicts, characteristics in nsmallest(4, ranked()):
-        reasons = [f'shared_leading_name: {family}']
-        if article_match:
-            reasons.append('article_in_name')
-        reasons.extend(f'technical_dimension: {kind} {value}' for kind, value in sorted(common_dims))
-        if conflicts:
-            reasons.append('technical_dimension_conflict')
-        if characteristics:
-            reasons.append('normalized_name_tokens: ' + ', '.join(sorted(characteristics)))
+    for i in list(hits.values())[:4]:
+        record = catalog.records[i]
+        reasons = []
+        if _label_key(record.code) == key:
+            reasons.append('exact_code')
+        if catalog._articles[i] == key:
+            reasons.append('exact_article')
+        if key in (_label_key(record.name), _label_key(record.full_name)):
+            reasons.append('normalized_name_exact')
         candidates.append(_candidate(catalog, i, reasons))
+    return {'status': 'exact' if exact else 'ambiguous', 'candidates': candidates}
+
+
+# «Товар (продукция) согласно приложения на 2 листах» refers to the appendix, it is not a product.
+_SUMMARY_ROW = re.compile(r"\W*(?:(?:товары?|продукция)\W*(?:\((?:товары?|продукция)\)\W*)?)?"
+                          r"(?:согласно|по)\s+(?:приложени|перечн)")
+
+
+def match_invoice_row(catalog: Catalog, query: str) -> dict:
+    """Read-only invoice suggestions; never a material selection.
+
+    `exact` means one catalog item: the whole name, code or article matches, or
+    the supplier article printed in the row (35020, KIT6014-20A) is found in one
+    item of the same kind with compatible dimensions. Several such items are
+    `ambiguous`. Otherwise up to four closest items are `approximate`.
+    """
+    key = _label_key(query)
+    if not key or not _TOKEN.search(key) or _UNREADABLE.search(query) or _SUMMARY_ROW.match(_fold(query)):
+        return {'status': 'no_match', 'candidates': []}
+    for lookup in dict.fromkeys((key, _label_key(_strip_origin(query)))):
+        found = lookup and _exact_lookup(catalog, lookup)
+        if found:
+            return found
+
+    hits = _ranked(catalog, query)
+    family = _family(_strip_origin(query) or query)
+    lexicon = catalog._lexicon
+    proven = [hit for hit in hits if hit.level == 2 and not hit.conflicts and (
+        not family or not lexicon.families[hit.index] or hit.family)]
+    if proven:
+        return {'status': 'exact' if len(proven) == 1 else 'ambiguous',
+                'candidates': [_candidate(catalog, hit.index, hit.reasons(exact=True)) for hit in proven[:4]]}
+    candidates = [_candidate(catalog, hit.index, hit.reasons()) for hit in hits[:4]]
     return {'status': 'approximate' if candidates else 'no_match', 'candidates': candidates}

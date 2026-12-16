@@ -79,15 +79,16 @@ def test_valid_grouped_reply_does_not_retry():
     assert chat.call_count == 1
 
 
-def test_two_malformed_results_keep_final_diagnostic():
+def test_two_malformed_results_salvage_rows_for_review_instead_of_failing():
     bad = reply()
     bad["draft"]["items"] = []
     chat = Mock(return_value=json.dumps(bad))
-    with pytest.raises(vision.InvoiceDiagnosticError) as error:
-        vision.recognize_pages(PHOTOS, chat=chat, model=MODEL)
-    assert error.value.invoice_reason == "malformed_result"
-    assert error.value.invoice_recovery_attempted is True
+    result = vision.recognize_pages(PHOTOS, chat=chat, model=MODEL)
     assert chat.call_count == 2
+    assert result["reviewed"] is False
+    assert result["item_source_pages"] == [2, 3]
+    assert [row["name"] for row in result["draft"]["items"]] == ["Part A", "Part B"]
+    assert result["draft"]["total"] == "19,23"
 
 
 @pytest.mark.parametrize("error", [HTTPException(403), HTTPException(429), vision.llm.BudgetError("limit"),

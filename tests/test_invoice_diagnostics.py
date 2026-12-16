@@ -23,10 +23,6 @@ _SECRET = "PRIVATE-TEST-PROVIDER-ECHO-OR-INVOICE-TEXT"
     ("invalid_json", "extraction", "invalid_json", None),
     ("invalid_structure", "extraction", "invalid_draft", None),
     ("missing_pages", "extraction", "invalid_page_coverage", None),
-    ("misplaced_items", "extraction", "malformed_result", None),
-    ("malformed_page_rows", "extraction", "malformed_result", None),
-    ("float_mass", "extraction", "malformed_result", None),
-    ("nested_requisites", "extraction", "malformed_result", None),
 ])
 def test_failed_group_persists_safe_reason_then_clears_on_retry(tmp_path, net_on, monkeypatch,
                                                                failure, stage, reason, upstream_status):
@@ -74,14 +70,6 @@ def test_failed_group_persists_safe_reason_then_clears_on_retry(tmp_path, net_on
             return fake_provider_response({"draft": _SECRET})
         if failure == "missing_pages":
             return fake_provider_response({"draft": invoice, "pages": [{"page": 1, "text": _SECRET, "items": []}]})
-        if failure == "misplaced_items":
-            return fake_provider_response({**valid, "draft": {**invoice, "items": []}})
-        if failure == "malformed_page_rows":
-            return fake_provider_response({**valid, "pages": [valid["pages"][0], {**valid["pages"][1], "items": [_SECRET]}]})
-        if failure == "float_mass":
-            return fake_provider_response({**valid, "draft": {**invoice, "gross_mass": 8.021499}})
-        if failure == "nested_requisites":
-            return fake_provider_response({**valid, "draft": {**invoice, "additional_requisites": {"note": _SECRET}}})
         pytest.fail("Unexpected failure fixture")
 
     monkeypatch.setattr(gateway.httpx, "post", provider)
@@ -129,6 +117,50 @@ def test_failed_group_persists_safe_reason_then_clears_on_retry(tmp_path, net_on
         assert final_card["draft"]["items"][0]["net_mass"] == "126"
         assert final_card["draft"]["items"][0]["packaging"] == "Коробка"
         assert calls == failed_batch_calls + 1
+
+
+def test_repeatedly_malformed_answer_is_salvaged_into_a_reviewable_draft(tmp_path, net_on, monkeypatch):
+    """Misplaced rows, a bare-text row, a float mass and nested requisites must not fail the whole card."""
+    from app import config, settings_store
+    from app.main import app
+    from app.net import gateway, invoices
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    settings_store.set_many({"vision_model": "synthetic/vision"})
+    _, _, auth = _agent("qa-salvage", _department("Salvage Supply", "supply"))
+    invoice = draft("SALV")["draft"]
+    items = invoice.pop("items")
+    items[0].update(net_mass="126", net_mass_unit="кг")
+    crooked = {"draft": {**invoice, "items": [], "gross_mass": 8.021499, "gross_mass_unit": "т",
+                         "additional_requisites": {"note": "Пломба 005"}},
+               "pages": [{"page": 1, "text": "Header", "items": []},
+                         {"page": 2, "text": "Detail", "items": [*items, "Болт М16x50 оцинкованный"]}]}
+    calls = 0
+
+    def provider(_, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return fake_provider_response(hosted_classification([("SALV", [1, 0])]))
+        return fake_provider_response(crooked)
+
+    monkeypatch.setattr(gateway.httpx, "post", provider)
+    with TestClient(app) as c:
+        base = invoices.PREFIX + BATCHES
+        batch = c.post(base, files=files(photo("red"), photo("green")), headers=auth).raise_for_status().json()
+        path = base + "/" + batch["batch_id"]
+        c.post(path + "/recognize", json=CONSENT, headers=auth).raise_for_status()
+        done = wait(c, path, "completed", headers=auth)
+        group, = done["groups"]
+        assert group["error"] is None
+        card = c.get(invoices.PREFIX + API + "/" + group["invoice_id"], headers=auth).raise_for_status().json()
+        assert card["ocr_status"] == "draft_ready" and card["ocr_error"] is None
+        assert card["draft"]["gross_mass"] == "8.021499"
+        assert card["draft"]["additional_requisites"] == "note: Пломба 005"
+        names = [row["name"] for row in card["draft"]["items"]]
+        assert names[-1] == "Болт М16x50 оцинкованный" and len(names) == len(items) + 1
+        assert card["draft"]["items"][0]["net_mass"] == "126"
+        assert calls == 3  # classification + one automatic retry, then the salvage
 
 
 def test_unreadable_saved_original_does_not_call_provider(tmp_path):

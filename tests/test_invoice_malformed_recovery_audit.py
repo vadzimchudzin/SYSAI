@@ -88,7 +88,7 @@ def test_retry_uses_same_page_bytes_and_returns_only_new_unreviewed_result(origi
     ("truncated-first", None, 2),
     ("provider-failure-first", "extraction_failed", 1),
     ("provider-failure-after-malformed", "extraction_failed", 2),
-    ("repeat-malformed", "extraction_failed", 2),
+    ("repeat-malformed", None, 2),  # the final answer is salvaged for review, not discarded
     ("repeated-page", "extraction_failed", 2),
     ("relabeled-page", "extraction_failed", 2),
     ("known-copy-with-repeated-heading", None, 2),
@@ -192,8 +192,6 @@ def test_hosted_grouped_recovery_consent_gateway_and_persisted_card(
             assert card["ocr_suggestion"] is None
         if scenario in ("repeated-page", "relabeled-page", "omitted-page"):
             assert group["error_diagnostic"]["reason"] == "invalid_page_coverage"
-        if scenario == "repeat-malformed":
-            assert group["error_diagnostic"]["reason"] == "malformed_result"
         if scenario.startswith("provider-failure-"):
             assert group["error_diagnostic"]["reason"] == "provider_http_error"
         assert len(calls) == provider_attempts

@@ -4,7 +4,7 @@ from collections import Counter
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
-from app.invoice_catalog import load_catalog, match_invoice_row
+from app.invoice_catalog import load_catalog, match_invoice_row, search_candidates
 from app.invoice_service import create_app
 from test_invoice_batch_service import API, CONSENT, HEADERS, draft, manifest, photo, upload, wait
 
@@ -46,10 +46,57 @@ def test_exact_ambiguous_and_conservative_family_ranking(tmp_path):
     assert result('Стойки стальные 20 см') == ('approximate', ['B', 'C', 'A'])
     assert result('Стойки S-100 стальные') == ('approximate', ['A', 'B', 'C'])
     assert result('Стойки S-100 стальные 200 мм') == ('approximate', ['B', 'C', 'A'])
-    assert result('Муфта стальная 200 мм') == ('no_match', [])
-    assert result('Металлическая стойка') == ('no_match', [])  # unlike «металлическая муфта»
+    assert result('Муфта стальная 200 мм') == ('approximate', ['G'])  # «Металлическая муфта»
+    assert result('Металлическая стойка') == ('approximate', ['A', 'B', 'C'])  # head noun, not descriptor
+    assert result('Стойки S-100 стальные. Страна происхождения: Китай') == ('approximate', ['A', 'B', 'C'])
+    assert result('Шестерня стальная') == ('no_match', [])
     assert result('Арматура АБ-12')[0] == 'approximate'  # do not erase identifier punctuation
     assert result('[неразборчиво]') == ('no_match', [])
+
+
+SUPPLIER_ROWS = [
+    ('0000031798', 'Лоток 50×50 L3000 (35020)'),
+    ('0000031799', 'Лоток 100×50 L3000 (35021)'),
+    ('0000013920', 'Труба жесткая оцинкованная о16*1*3000мм (6008-16L3)'),
+    ('0000028480', 'Муфта металлорукав-коробка (KIT6014-2020)'),
+    ('0000028479', 'Муфта металлорукав-коробка (KIT6014-20A)'),
+    ('0000014911', 'KIT6014-1616 Муфта металлорукав-коробка'),
+    ('0000019460', 'Болт М16×50 оцинкованный'),
+    ('0000019461', 'Болт М12×40 оцинкованный'),
+    ('0000020001', 'Гайка М16 оцинкованная'),
+    ('0000020002', 'Шайба кузовная M8, горячеоцинкованная, арт. CM120800HDZ'),
+    ('0000031802', 'Крышка лотка осн. 50 L3000'),
+    ('0000031803', 'Крышка лотка осн.100 L3000'),
+]
+
+
+def test_supplier_article_inside_name(tmp_path):
+    """Supplier invoices lead with the article and trail «Страна происхождения»."""
+    path = tmp_path / 'catalog.xlsx'
+    workbook(path, [(code, code, name) for code, name in SUPPLIER_ROWS])
+    catalog = load_catalog(path)
+
+    def result(query):
+        match = match_invoice_row(catalog, query)
+        return match['status'], [row['code'][-5:] for row in match['candidates']], match['candidates']
+
+    status, codes, rows = result('35020 Лоток 50х50 L3000.')
+    assert (status, codes) == ('exact', ['31798'])
+    assert 'exact_article' in rows[0]['reasons']
+    assert result('6008-16L3 Труба жесткая оцинкованная #16x3000 мм. Страна происк.: Китай')[:2] == ('exact', ['13920'])
+    status, codes, rows = result('КiТ6014-25А Монтажный комплект муфта металлорукав-коробка DN 20.M25x1.5')
+    assert status == 'approximate' and sorted(codes) == ['14911', '28479', '28480']
+    assert all('article_series' in row['reasons'] for row in rows)
+    status, codes, _ = result('CMOS1650HDZ-88 Болт с полукруглой головкой и квадратным подголовком M16x50')
+    assert status == 'approximate' and codes[0] == '19460'
+    assert result('Лестничные лотки 100x50 L=3 м')[1][0] == '31799'
+    assert result('СМ120800HDZ Шайба кузовная')[:2] == ('exact', ['20002'])  # Cyrillic look-alikes
+    assert result('Гайки М16')[:2] == ('approximate', ['20001'])
+    assert result('Шестерня')[:2] == ('no_match', [])
+    assert result('35516 Крышка для лотка осн.50 L3000')[1][0] == '31802'
+    assert result('35517 Крышка для лотка осн. 100 L3000')[1][0] == '31803'
+    assert result('Товар (продукция) согласно приложения на 2 листах')[:2] == ('no_match', [])
+    assert [row['code'] for row in search_candidates(catalog, 'лотки 50х50')] == ['0000031798']
 
 
 def test_batch_matching_catalog_retry_and_review_edits_persist(tmp_path):
