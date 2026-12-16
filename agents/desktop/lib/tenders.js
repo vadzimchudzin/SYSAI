@@ -403,13 +403,20 @@ async function search({ dir, keywords, swarm = true, mode, fetchImpl, onProgress
   jobs.forEach((j) => { if (j.partial) errors[j.source] = `показано не всё: ${j.partial}`; });
   items = dedupe(items);
   // догрузка карточек: цены/срока нет в списке — берём из самой закупки
-  const need = items.filter((it) => !it.price || !it.deadline || !it.customer).slice(0, detailLimit);
+  // кэш карточек: цена/срок/заказчик уже загруженных закупок не запрашиваются второй раз
+  const cache = state.details || (state.details = {});
+  for (const it of items) { const c = cache[it.url]; if (c) { it.price ||= c.price || null; it.deadline ||= c.deadline || null; it.customer ||= c.customer || ''; } }
+  // весь поиск — не дольше ~2 минут: карточки, что не успели, догрузятся в следующий раз (список показан целиком)
+  const stopAt = started + (fetchImpl && fetchImpl.noGap ? Infinity : 110000);
+  const need = items.filter((it) => (!it.price || !it.deadline || !it.customer) && !cache[it.url]).slice(0, detailLimit);
   if (need.length) {
     let d = 0;
     progress({ stage: 'details', done: 0, total: need.length });
     await pool(need.map((it) => async () => {
+      if (Date.now() > stopAt) { progress({ stage: 'details', done: ++d, total: need.length }); return; }
       try {
-        const det = parseDetail(await fetchHtml(it.url, { fetchImpl }));
+        const det = parseDetail(await fetchHtml(it.url, { fetchImpl, waits: [] }));
+        cache[it.url] = { price: det.price || null, deadline: det.deadline || null, customer: det.customer || '' };
         it.price ||= det.price || null; it.deadline ||= det.deadline || null; it.customer ||= det.customer || '';
         if ((!it.title || it.title.length < 6) && det.title) it.title = det.title;
       } finally { progress({ stage: 'details', done: ++d, total: need.length }); }
@@ -427,6 +434,7 @@ async function search({ dir, keywords, swarm = true, mode, fetchImpl, onProgress
   }
   items.sort((a, b) => (b.fresh - a.fresh) || (Number(String(b.id).replace(/\D/g, '')) - Number(String(a.id).replace(/\D/g, ''))));
   if (dir) {
+    state.details = Object.fromEntries(Object.entries(state.details || {}).slice(-5000));
     const seen = Object.entries(state.seen).sort((a, b) => String(b[1]).localeCompare(String(a[1]))).slice(0, MAX_SEEN);
     state.seen = Object.fromEntries(seen);
     state.last = { at: now.toISOString(), keywords: words, swarm, total: items.length, fresh: fresh.size, errors, items };
