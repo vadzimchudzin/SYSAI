@@ -212,6 +212,10 @@ async function fetchHtml(url, { fetchImpl = globalThis.fetch, timeout = 25000 } 
     return html;
   } catch (err) {
     if (err.name === 'AbortError') throw new Error('площадка не ответила за 25 с');
+    if (!err.blocked && /fetch failed|ERR_|ECONN|ENOTFOUND|ETIMEDOUT|certificate/i.test(`${err.message} ${err.cause && (err.cause.code || err.cause.message) || ''}`)) {
+      const why = (err.cause && (err.cause.code || err.cause.message)) || err.message;
+      throw new Error(`нет связи с площадкой (${why}) — откройте сайт в браузере на этом ПК; если не открывается — нужен интернет/белорусский IP без VPN`);
+    }
     throw err;
   } finally { clearTimeout(timer); }
 }

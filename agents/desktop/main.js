@@ -5,7 +5,7 @@
 // ELECTRON_RUN_AS_NODE=1); on «Холст» (lib/canvas.js) the person and the agent edit a window of an EasyBuilder Pro
 // project together. Started by the synchronizer's launcher
 // (`sysai-agentw desktop` → `electron.exe <this folder>`); `--sysai-shortcuts` only writes the shortcuts and leaves.
-const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, powerMonitor, powerSaveBlocker, screen, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, net, powerMonitor, powerSaveBlocker, screen, session, shell } = require('electron');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const os = require('node:os');
@@ -1153,7 +1153,10 @@ function ipc() {
   handle('tenders:search', async (opts) => {
     if (tenderRun) return tenderRun; // второй клик, пока идёт поиск, — тот же поиск, а не второй параллельный
     const o = opts && typeof opts === 'object' ? opts : {};
-    tenderRun = tenders.search({ dir: DESK, keywords: o.keywords, swarm: o.swarm !== false, mode: o.mode,
+    // net.fetch — сетевой стек Chromium: сертификаты Windows (белорусские УЦ) и системный прокси/VPN, как в браузере;
+    // fetch из Node их не видит и падает с «fetch failed»
+    const fetchImpl = (url, init) => net.fetch(url, init).catch((err) => globalThis.fetch(url, init).catch(() => { throw err; }));
+    tenderRun = tenders.search({ dir: DESK, keywords: o.keywords, swarm: o.swarm !== false, mode: o.mode, fetchImpl,
       onProgress: (p) => { if (win && !win.isDestroyed()) win.webContents.send('tenders:progress', p); } });
     try { return await tenderRun; } finally { tenderRun = null; }
   });
