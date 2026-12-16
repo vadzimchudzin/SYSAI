@@ -1,6 +1,9 @@
 // Панель «Тендеры»: ключевые слова через *|, переключатель «Рой», кнопка «Найти тендеры» и список найденного.
 // Ищет главный процесс (icetrade.by, goszakupki.by открываются только с белорусских IP — ходит сам ПК).
 import { h, icon } from './dom.js';
+import { modelList, analyzePrompt } from './tenders-ai.mjs';
+
+export { modelList, analyzePrompt };
 
 const api = window.sysai;
 const MODES = { fast: 'Быстрая — только списки', normal: 'Обычная — до 15 карточек',
@@ -8,8 +11,10 @@ const MODES = { fast: 'Быстрая — только списки', normal: '�
 const SOURCE_CLASS = { icetrade: 'ice', goszakupki: 'gos' };
 
 export class TendersView {
-  constructor({ toast = () => {} } = {}) {
+  constructor({ toast = () => {}, models = () => [], analyze = null } = {}) {
     this.toast = toast;
+    this.models = models;
+    this.analyze = analyze;
     this.el = h('section', { class: 'pane-section tenders' });
     this.result = null;
     this.busy = false;
@@ -35,6 +40,16 @@ export class TendersView {
     this.modeSel.addEventListener('change', () => setMode(this.modeSel.value));
     this.swarmBox.addEventListener('change', () => setMode(this.swarmBox.checked ? 'swarm' : 'normal'));
     setMode(this.modeSel.value);
+    // ИИ-модель коммерческого отдела: ставится в разговоре агента перед отправкой сообщения (app.js → salesModel)
+    this.aiModel = ls('aiModel', '');
+    this.aiSel = h('select', { class: 'tenders-mode tenders-ai', title: 'Нейросеть, на которой работает агент коммерческого отдела' });
+    this.aiSel.addEventListener('change', () => {
+      this.aiModel = this.aiSel.value;
+      localStorage.setItem('sysai.tenders.aiModel', this.aiModel);
+      const name = this.aiSel.selectedOptions[0]?.textContent || this.aiModel;
+      this.toast(this.aiModel ? `ИИ-модель отдела: ${name} — со следующего сообщения агенту` : 'ИИ-модель отдела: как у агента по умолчанию', 'ok', 3500);
+    });
+    this.fillModels();
     this.btn = h('button', { class: 'btn primary', onclick: () => this.search() }, icon('search', 'sm'), h('span', { text: 'Найти тендеры' }));
     this.exportBtn = h('button', { class: 'btn outline', title: 'Выгрузить найденное (с учётом фильтров) в Excel', onclick: () => this.exportExcel() },
       icon('download', 'sm'), h('span', { text: 'Экспорт в Excel' }));
@@ -46,7 +61,11 @@ export class TendersView {
       h('label', { class: 'tenders-label', text: 'Сумма' }),
       h('div', { class: 'tenders-row' }, this.priceFrom, h('span', { text: '—' }), this.priceTo),
       h('label', { class: 'tenders-check' }, this.unpriced, h('span', { text: 'Показывать тендеры без указанной цены' })),
-      h('label', { class: 'tenders-label', text: 'Модель поиска' }), this.modeSel);
+      h('label', { class: 'tenders-label', text: 'Модель поиска — ИИ агента отдела' }), this.aiSel,
+      h('label', { class: 'tenders-label', text: 'Глубина поиска по площадкам' }), this.modeSel);
+    this.aiBtn = h('button', { class: 'btn outline', title: 'Отправить найденное агенту: какие тендеры брать, какие пропустить', onclick: () => this.analyzeVisible() },
+      icon('spark', 'sm'), h('span', { text: 'Разобрать с ИИ' }));
+    if (!this.analyze) this.aiBtn.hidden = true;
     this.el.append(
       h('div', { class: 'tenders-head' },
         h('h2', { text: 'Тендеры' }),
@@ -54,12 +73,43 @@ export class TendersView {
       this.profile,
       h('div', { class: 'tenders-acts' }, this.btn,
         h('label', { class: 'tenders-swarm', title: 'Рой: запросы по всем словам и площадкам идут параллельно, карточки догружаются пачкой — заметно быстрее' },
-          this.swarmBox, h('span', { text: 'Рой' })), h('span', { class: 'grow' }), this.exportBtn),
+          this.swarmBox, h('span', { text: 'Рой' })), h('span', { class: 'grow' }), this.aiBtn, this.exportBtn),
       this.status, this.list);
     if (api.tenders?.onProgress) api.tenders.onProgress((p) => { this.progress = p; this.drawStatus(); });
   }
 
+  // список моделей — из настроек разговора; пока разговора нет — последний известный (localStorage)
+  fillModels() {
+    let list = [];
+    try { list = modelList(this.models() || []); } catch { list = []; }
+    if (list.length) localStorage.setItem('sysai.tenders.aiModels', JSON.stringify(list));
+    else { try { list = JSON.parse(localStorage.getItem('sysai.tenders.aiModels') || '[]'); } catch { list = []; } }
+    const opts = [h('option', { value: '', text: 'По умолчанию — как у агента' })];
+    const groups = new Map();
+    for (const m of list) {
+      const o = h('option', { value: m.value, text: m.name });
+      if (!m.group) { opts.push(o); continue; }
+      if (!groups.has(m.group)) { const g = h('optgroup', { label: m.group }); groups.set(m.group, g); opts.push(g); }
+      groups.get(m.group).append(o);
+    }
+    if (this.aiModel && !list.some((m) => m.value === this.aiModel)) opts.push(h('option', { value: this.aiModel, text: `${this.aiModel} (нет в списке агента)` }));
+    this.aiSel.replaceChildren(...opts);
+    this.aiSel.value = this.aiModel;
+    return list;
+  }
+
+  model() { return this.aiModel; }
+
+  analyzeVisible() {
+    const items = this.visible();
+    if (!items.length) { this.toast('Нечего разбирать: сначала найдите тендеры', 'warn'); return; }
+    if (!this.analyze) return;
+    const kw = this.words.value.trim().slice(0, 300);
+    Promise.resolve(this.analyze(analyzePrompt(items, kw))).catch((err) => this.toast(err.message || String(err), 'err'));
+  }
+
   async start() {
+    this.fillModels();
     if (this.started) return;
     this.started = true;
     if (!api.tenders) { this.status.textContent = 'Поиск тендеров появится после обновления окна агента.'; return; }
@@ -109,7 +159,7 @@ export class TendersView {
       (!it.price ? (!lo && !hi) || this.unpriced.checked : (!lo || it.price.amount >= lo) && (!hi || it.price.amount <= hi)));
   }
 
-  openProfile() { this.profile.open = true; this.words.focus(); }
+  openProfile() { this.fillModels(); this.profile.open = true; this.words.focus(); }
 
   async exportExcel() {
     const items = this.visible();

@@ -818,6 +818,7 @@ async function sendOwned({ text, files }, conv, invoiceJob = null) {
       conv.modelApplied = ''; // новая сессия Hermes стоит на модели по умолчанию: уровень этапа ставится заново
     }
     await applyStageModel(conv);
+    await applySalesModel(conv);
     const wasDraft = conv.draft;
     // a big text file is named by its path, not linked: linked, its whole text would go into every next request
     const attached = files.length ? await api.fs.attachments(files) : { items: [], text: '' };
@@ -994,6 +995,42 @@ async function stageModel(conv) {
   const info = await api.projects.info(project.name).catch(() => null);
   const model = info && info.pipeline && info.pipeline.model;
   return model ? { model, plan: modelPlan({ config: conv.config, model, applied: conv.modelApplied || '' }) } : null;
+}
+
+// ИИ-модель коммерческого отдела (Тендеры → Профиль поиска): только в рабочей области sales, ставится перед сообщением
+function modelOptions() {
+  const has = (c) => c && (c.config || []).some((o) => o && o.id === MODEL_OPTION);
+  let conv = current();
+  if (!has(conv)) conv = [...S.convs.values()].find(has) || null;
+  const opt = conv && conv.config.find((o) => o.id === MODEL_OPTION);
+  return opt ? opt.options || [] : [];
+}
+
+async function applySalesModel(conv) {
+  if (S.info.workspace !== 'sales' || !pane || !pane.tenders) return;
+  if (conv.modelApplied) return; // разговор проекта: модель ведёт этап (applyStageModel)
+  const want = pane.tenders.model();
+  const opt = (conv.config || []).find((o) => o && o.id === MODEL_OPTION);
+  if (!want || !opt || opt.currentValue === want) return;
+  const known = (opt.options || []).flatMap((o) => (o && Array.isArray(o.options) ? o.options : [o])).some((o) => o && o.value === want);
+  if (!known) return;
+  try {
+    await requestConfig(conv, MODEL_OPTION, want);
+  } catch (err) {
+    conv.notice(`ИИ-модель коммерческого отдела не включилась: ${err.message}. Разговор идёт на прежней модели.`);
+  }
+}
+
+// «Разобрать с ИИ» в панели «Тендеры»: список найденного уходит агенту сообщением (занят — в очередь разговора)
+async function analyzeTenders(text) {
+  if (S.info.workspace !== 'sales') return false;
+  const conv = current();
+  if (conv && (conv.running || (conv.queue || []).length)) {
+    if (enqueue(conv, { text, files: [] })) { composer.update(); toast('Агент занят — разбор тендеров встал в очередь разговора', 'info', 3500); return true; }
+  }
+  const ok = await send({ text, files: [] });
+  if (ok === false) toast('Разбор не отправлен: агент не готов. Попробуйте ещё раз через минуту.', 'warn');
+  return ok;
 }
 
 async function applyStageModel(conv) {
@@ -1473,7 +1510,7 @@ class Pane {
     };
     this.supply.back = () => this.show('supplyQueue');
     this.signalCheck = new SignalCheckView();
-    this.tenders = new TendersView({ toast });
+    this.tenders = new TendersView({ toast, models: () => modelOptions(), analyze: (text) => analyzeTenders(text) });
     this.projects = new ProjectsView({ open: (p) => openPath(p), ask: (t, project) => askInProject(t, project), tell: (t, project) => tellProject(t, project),
       // проект удалён — его разговоры ушли вместе с ним (главный процесс их тоже убрал)
       deleted: (name) => {
