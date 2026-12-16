@@ -56,6 +56,7 @@ test('swarm search: both sites, duplicates collapsed, expired dropped, details f
     return { ok: true, status: 200, headers: { get: () => 'text/html; charset=utf-8' }, arrayBuffer: async () => new TextEncoder().encode(body).buffer };
   };
   t.saveKeywords(dir, 'насосы*|кабель');
+  fetchImpl.noGap = true;
   const r = await t.search({ dir, swarm: true, fetchImpl });
   const keys = r.items.map((i) => i.key).sort();
   assert.deepEqual(keys, ['goszakupki:tender-266519', 'icetrade:1427662']);
@@ -77,6 +78,7 @@ test('geo-blocked site is reported per source, the other still answers', async (
     const body = blocked ? '<h1>Доступ ограничен</h1>' : GOS_LIST;
     return { ok: !blocked, status: blocked ? 403 : 200, headers: { get: () => 'text/html' }, arrayBuffer: async () => new TextEncoder().encode(body).buffer };
   };
+  fetchImpl.noGap = true;
   const r = await t.search({ keywords: 'насосы', fetchImpl });
   assert.match(r.errors.icetrade, /белорусских IP/);
   assert.ok(r.items.every((i) => i.source === 'goszakupki'));

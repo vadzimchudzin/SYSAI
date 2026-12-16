@@ -192,7 +192,34 @@ function charsetOf(contentType, bytes) {
   const meta = /<meta[^>]+charset=["']?([\w-]+)/i.exec(head);
   return meta ? meta[1] : 'utf-8';
 }
-async function fetchHtml(url, { fetchImpl = globalThis.fetch, timeout = 25000 } = {}) {
+// Площадки закрывают IP за частые запросы («Доступ к странице был заблокирован», WAF): запросы к одному сайту идут
+// не чаще GAP мс, а на блокировку — пауза и повтор, а не сотня запросов подряд.
+const GAP = { normal: 1500, swarm: 700 };
+let gapMs = GAP.normal;
+const nextAt = {};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function polite(url) {
+  if (!gapMs) return;
+  let host = ''; try { host = new URL(url).host; } catch { /* */ }
+  const now = Date.now();
+  const at = Math.max(now, nextAt[host] || 0);
+  nextAt[host] = at + gapMs + Math.floor(Math.random() * gapMs / 2);
+  if (at > now) await sleep(at - now);
+}
+const WAF = /Доступ\s+к\s+странице\s+был\s+заблокирован|не\s+удовлетворяют\s+политике\s+безопасности/i;
+async function fetchHtml(url, opts = {}) {
+  const waits = opts.waits || [20000, 60000];
+  for (let i = 0; ; i++) {
+    try { await polite(url); return await fetchOnce(url, opts); }
+    catch (err) {
+      if (!err.waf || i >= waits.length || !gapMs) throw err;
+      const host = (() => { try { return new URL(url).host; } catch { return ''; } })();
+      nextAt[host] = Math.max(nextAt[host] || 0, Date.now() + waits[i]);
+      if (opts.onWait) try { opts.onWait(waits[i]); } catch { /* */ }
+    }
+  }
+}
+async function fetchOnce(url, { fetchImpl = globalThis.fetch, timeout = 25000 } = {}) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeout);
   try {
@@ -203,6 +230,11 @@ async function fetchHtml(url, { fetchImpl = globalThis.fetch, timeout = 25000 } 
     let html;
     try { html = new TextDecoder(charsetOf(res.headers.get('content-type'), bytes)).decode(bytes); }
     catch { html = new TextDecoder('utf-8').decode(bytes); }
+    if (WAF.test(html.slice(0, 30000))) {
+      const err = new Error('площадка временно заблокировала частые запросы с этого IP — подождите 15–30 минут и ищите без роя');
+      err.blocked = true; err.waf = true;
+      throw err;
+    }
     if (res.status === 403 || res.status === 451 || /Доступ\s+ограничен/i.test(html.slice(0, 20000))) {
       const err = new Error('доступ ограничен — площадка открывается только с белорусских IP (проверьте VPN/прокси на ПК)');
       err.blocked = true;
@@ -291,7 +323,7 @@ function dedupe(items) {
 
 // модели поиска: сколько запросов параллельно и сколько карточек закупок открывать за ценой/сроком
 // Ищем всё: все страницы списков и все карточки. Рой — только скорость: 8 параллельных запросов или один.
-const MODES = { normal: { label: 'Без роя — по одному запросу', limit: 1 }, swarm: { label: 'Рой — роевые агенты параллельно', limit: 8 } };
+const MODES = { normal: { label: 'Без роя — по одному запросу', limit: 1 }, swarm: { label: 'Рой — роевые агенты параллельно', limit: 3 } };
 const MAX_PAGES = 100;
 function pageUrl(source, url, n) {
   if (n <= 1) return url;
@@ -332,6 +364,7 @@ async function search({ dir, keywords, swarm = true, mode, fetchImpl, onProgress
   if (dir && keywords) { state.keywords = words; }
   const started = Date.now();
   const limit = m.limit;
+  gapMs = fetchImpl && fetchImpl.noGap ? 0 : (swarm ? GAP.swarm : GAP.normal);
   const progress = (p) => { try { onProgress && onProgress(p); } catch { /* окно закрыто — поиск идёт дальше */ } };
   const jobs = [];
   for (const kw of words) for (const source of Object.keys(SOURCES)) for (const url of searchUrls(source, kw)) jobs.push({ kw, source, url });
@@ -346,7 +379,7 @@ async function search({ dir, keywords, swarm = true, mode, fetchImpl, onProgress
       const seen = new Set(found.map((it) => it.url));
       for (let n = 2; found.length && n <= MAX_PAGES; n++) {
         let next;
-        try { next = parseList(j.source, await fetchHtml(pageUrl(j.source, j.url, n), { fetchImpl })); } catch { break; }
+        try { next = parseList(j.source, await fetchHtml(pageUrl(j.source, j.url, n), { fetchImpl })); } catch (e) { if (e.waf) j.partial = e.message; break; }
         const fresh = next.filter((it) => it.url && !seen.has(it.url));
         if (!fresh.length) break;
         fresh.forEach((it) => seen.add(it.url));
@@ -366,6 +399,8 @@ async function search({ dir, keywords, swarm = true, mode, fetchImpl, onProgress
   });
   // площадка ответила хотя бы на один запрос — частные ошибки не пугают человека
   for (const src of Object.keys(errors)) if (listed.some((r, i) => r.ok && jobs[i].source === src)) delete errors[src];
+  // площадка оборвала обход страниц блокировкой — человек должен знать, что показано не всё
+  jobs.forEach((j) => { if (j.partial) errors[j.source] = `показано не всё: ${j.partial}`; });
   items = dedupe(items);
   // догрузка карточек: цены/срока нет в списке — берём из самой закупки
   const need = items.filter((it) => !it.price || !it.deadline || !it.customer).slice(0, detailLimit);
