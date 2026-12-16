@@ -290,12 +290,13 @@ function dedupe(items) {
 }
 
 // модели поиска: сколько запросов параллельно и сколько карточек закупок открывать за ценой/сроком
-const MODES = {
-  fast: { label: 'Быстрая — только списки', limit: 4, details: 0 },
-  normal: { label: 'Обычная — до 15 карточек', limit: 2, details: 15 },
-  swarm: { label: 'Рой — параллельно, до 60 карточек', limit: 8, details: 60 },
-  deep: { label: 'Глубокая — рой, все карточки (до 200)', limit: 8, details: 200 },
-};
+// Ищем всё: все страницы списков и все карточки. Рой — только скорость: 8 параллельных запросов или один.
+const MODES = { normal: { label: 'Без роя — по одному запросу', limit: 1 }, swarm: { label: 'Рой — роевые агенты параллельно', limit: 8 } };
+const MAX_PAGES = 100;
+function pageUrl(source, url, n) {
+  if (n <= 1) return url;
+  return source === 'icetrade' ? `${url}&p=${n}` : `${url}&page=${n}`;
+}
 
 function filterPrice(items, from, to, keepUnpriced = true) {
   const lo = Number(from) > 0 ? Number(from) : null; const hi = Number(to) > 0 ? Number(to) : null;
@@ -323,8 +324,8 @@ function toExcel(items) {
 }
 
 async function search({ dir, keywords, swarm = true, mode, fetchImpl, onProgress, detailLimit, now = new Date() } = {}) {
-  const m = MODES[mode] || (swarm ? MODES.swarm : MODES.normal);
-  if (detailLimit == null) detailLimit = m.details;
+  const m = swarm ? MODES.swarm : MODES.normal;
+  if (detailLimit == null) detailLimit = Infinity;
   const state = dir ? loadState(dir) : { keywords: [], seen: {} };
   const words = splitKeywords(keywords && (Array.isArray(keywords) ? keywords.length : String(keywords).trim()) ? keywords : state.keywords);
   if (!words.length) throw new Error('Не заданы ключевые слова: впишите их в панели «Тендеры» через *|');
@@ -340,7 +341,17 @@ async function search({ dir, keywords, swarm = true, mode, fetchImpl, onProgress
     try {
       let found = parseList(j.source, await fetchHtml(j.url, { fetchImpl }));
       // фильтр «приём предложений не закончен» площадка могла не понять — повторяем без него, сроки отсеем сами
-      if (!found.length && /request_end_from=/.test(j.url)) found = parseList(j.source, await fetchHtml(j.url.replace(/&request_end_from=[^&]*/, ''), { fetchImpl }));
+      if (!found.length && /request_end_from=/.test(j.url)) { j.url = j.url.replace(/&request_end_from=[^&]*/, ''); found = parseList(j.source, await fetchHtml(j.url, { fetchImpl })); }
+      // все страницы: следующая, пока она приносит новые закупки
+      const seen = new Set(found.map((it) => it.url));
+      for (let n = 2; found.length && n <= MAX_PAGES; n++) {
+        let next;
+        try { next = parseList(j.source, await fetchHtml(pageUrl(j.source, j.url, n), { fetchImpl })); } catch { break; }
+        const fresh = next.filter((it) => it.url && !seen.has(it.url));
+        if (!fresh.length) break;
+        fresh.forEach((it) => seen.add(it.url));
+        found.push(...fresh);
+      }
       return found.map((it) => ({ ...it, keywords: [j.kw] }));
     }
     finally { progress({ stage: 'search', done: ++done, total: jobs.length }); }

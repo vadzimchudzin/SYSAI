@@ -1280,3 +1280,11 @@ html:not([data-theme="light"]) body.ws-sales {
 .tenders-acts .grow { flex: 1; }
 .tenders-note { color: var(--muted); font-size: 12px; }
 .sales-sidebar .nav-item { display: flex; align-items: center; gap: 8px; }
+/* «Профиль поиска»: свой шеврон вместо системного треугольника */
+.tenders-profile > summary { list-style: none; display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;
+  font-weight: 600; padding: 4px 0; }
+.tenders-profile > summary::-webkit-details-marker, .tenders-profile > summary::marker { display: none; content: ''; }
+.tenders-profile > summary::before { content: ''; width: 7px; height: 7px; border-right: 2px solid var(--soft); border-bottom: 2px solid var(--soft);
+  transform: rotate(-45deg); transition: transform .15s; margin-left: 2px; }
+.tenders-profile[open] > summary::before { transform: rotate(45deg); margin-top: -4px; }
+.tenders-profile > summary:hover::before { border-color: var(--text, #fff); }

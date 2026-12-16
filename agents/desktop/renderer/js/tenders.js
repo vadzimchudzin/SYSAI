@@ -32,14 +32,11 @@ export class TendersView {
     this.priceFrom = num('from', 'от, BYN'); this.priceTo = num('to', 'до, BYN');
     this.unpriced = h('input', { type: 'checkbox' }); this.unpriced.checked = ls('unpriced', '1') !== '0';
     this.unpriced.addEventListener('change', () => { localStorage.setItem('sysai.tenders.unpriced', this.unpriced.checked ? '1' : '0'); this.draw(); });
-    this.modeSel = h('select', { class: 'tenders-mode' }, ...Object.entries(MODES).map(([k, label]) => h('option', { value: k, text: label })));
-    this.modeSel.value = MODES[this.mode] ? this.mode : 'swarm';
+    // Рой — по желанию: включён — роевые агенты (8 параллельных) помогают, выключен — один, по очереди. Ищем всегда всё.
     this.swarmBox = h('input', { type: 'checkbox' });
-    const setMode = (m) => { this.mode = m; this.modeSel.value = m; this.swarmBox.checked = m === 'swarm' || m === 'deep';
-      localStorage.setItem('sysai.tenders.mode', m); };
-    this.modeSel.addEventListener('change', () => setMode(this.modeSel.value));
-    this.swarmBox.addEventListener('change', () => setMode(this.swarmBox.checked ? 'swarm' : 'normal'));
-    setMode(this.modeSel.value);
+    this.swarmBox.checked = this.mode !== 'normal';
+    this.swarmBox.addEventListener('change', () => { this.mode = this.swarmBox.checked ? 'swarm' : 'normal';
+      localStorage.setItem('sysai.tenders.mode', this.mode); });
     // ИИ-модель коммерческого отдела: ставится в разговоре агента перед отправкой сообщения (app.js → salesModel)
     this.aiModel = ls('aiModel', '');
     this.aiSel = h('select', { class: 'tenders-mode tenders-ai', title: 'Нейросеть, на которой работает агент коммерческого отдела' });
@@ -61,8 +58,7 @@ export class TendersView {
       h('label', { class: 'tenders-label', text: 'Сумма' }),
       h('div', { class: 'tenders-row' }, this.priceFrom, h('span', { text: '—' }), this.priceTo),
       h('label', { class: 'tenders-check' }, this.unpriced, h('span', { text: 'Показывать тендеры без указанной цены' })),
-      h('label', { class: 'tenders-label', text: 'Модель поиска — ИИ агента отдела' }), this.aiSel,
-      h('label', { class: 'tenders-label', text: 'Глубина поиска по площадкам' }), this.modeSel);
+      h('label', { class: 'tenders-label', text: 'Модель поиска — ИИ агента отдела' }), this.aiSel);
     this.aiBtn = h('button', { class: 'btn outline', title: 'Отправить найденное агенту: какие тендеры брать, какие пропустить', onclick: () => this.analyzeVisible() },
       icon('spark', 'sm'), h('span', { text: 'Разобрать с ИИ' }));
     if (!this.analyze) this.aiBtn.hidden = true;
@@ -72,7 +68,7 @@ export class TendersView {
         h('span', { class: 'tenders-src' }, h('span', { class: 'tsrc ice', text: 'icetrade.by' }), h('span', { class: 'tsrc gos', text: 'goszakupki.by' }))),
       this.profile,
       h('div', { class: 'tenders-acts' }, this.btn,
-        h('label', { class: 'tenders-swarm', title: 'Рой: запросы по всем словам и площадкам идут параллельно, карточки догружаются пачкой — заметно быстрее' },
+        h('label', { class: 'tenders-swarm', title: 'Рой: включён — роевые агенты параллельно обходят страницы и карточки (быстрее); выключен — по одному запросу. Ищется всё, что есть на площадках' },
           this.swarmBox, h('span', { text: 'Рой' })), h('span', { class: 'grow' }), this.aiBtn, this.exportBtn),
       this.status, this.list);
     if (api.tenders?.onProgress) api.tenders.onProgress((p) => { this.progress = p; this.drawStatus(); });
@@ -142,7 +138,7 @@ export class TendersView {
     this.btn.disabled = true;
     this.drawStatus();
     try {
-      this.result = await api.tenders.search({ keywords: this.words.value, mode: this.mode, swarm: this.mode === 'swarm' || this.mode === 'deep' });
+      this.result = await api.tenders.search({ keywords: this.words.value, swarm: this.swarmBox.checked });
     } catch (err) {
       this.result = { error: err.message || String(err), items: [] };
     } finally {
@@ -174,7 +170,7 @@ export class TendersView {
     const p = this.progress;
     const stage = !p ? 'Ищу…' : p.stage === 'details'
       ? `Догружаю цены и сроки из карточек: ${p.done} из ${p.total}` : `Запросы к площадкам: ${p.done} из ${p.total}`;
-    this.status.replaceChildren(h('span', { class: 'spinner sm' }), h('span', { text: ` ${stage}${this.mode === 'swarm' || this.mode === 'deep' ? ' · рой' : ''}` }));
+    this.status.replaceChildren(h('span', { class: 'spinner sm' }), h('span', { text: ` ${stage}${this.swarmBox.checked ? ' · рой' : ''}` }));
   }
 
   draw() {

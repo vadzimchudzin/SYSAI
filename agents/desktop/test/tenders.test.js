@@ -85,7 +85,7 @@ test('geo-blocked site is reported per source, the other still answers', async (
 
 test('search models, price filter and Excel export', () => {
   const t = require('../lib/tenders');
-  assert.deepEqual(Object.keys(t.MODES), ['fast', 'normal', 'swarm', 'deep']);
+  assert.deepEqual(Object.keys(t.MODES), ['normal', 'swarm']);
   const items = [{ source: 'icetrade', title: 'Насос <A&B>', price: { amount: 5000, currency: 'BYN' }, url: 'u1' },
     { source: 'goszakupki', title: 'Кабель', price: { amount: 50000 }, url: 'u2' }, { source: 'icetrade', title: 'Без цены', url: 'u3' }];
   assert.equal(t.filterPrice(items, 1000, 10000).length, 2);
