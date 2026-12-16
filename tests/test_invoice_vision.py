@@ -9,6 +9,8 @@ from app import invoice_vision as vision
 
 def test_vision_uses_cabinet_model_and_never_confirms_catalog_matches(monkeypatch):
     def setting(key):
+        if key == 'agents_models':
+            return {}
         assert key == 'vision_model'
         return '  test/configured-vision  '
 

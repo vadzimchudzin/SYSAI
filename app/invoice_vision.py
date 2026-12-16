@@ -12,6 +12,18 @@ from . import llm, settings_store
 from .invoice_diagnostics import InvoiceDiagnosticError
 from .invoice_draft import HEADER_FIELDS, ITEM_FIELDS, parse_decimal, validate_draft
 
+
+def selected_model() -> str:
+    """The sysai/vision model chosen in «Модели сети», else the vision_model setting."""
+    try:
+        tiers = settings_store.get("agents_models") or {}
+    except KeyError:
+        tiers = {}
+    chosen = str((tiers.get("vision") if isinstance(tiers, dict) else "") or "").strip()
+    if chosen.startswith("sysai/"):
+        chosen = ""
+    return chosen or str(settings_store.get("vision_model") or "").strip()
+
 _HEADER = ('"number":null,"date":null,"supplier":null,"supplier_tax_id":null,"currency":null,'
            '"subtotal":null,"vat":null,"total":null')
 _ROW = """{"name":null,"country":null,"code":null,"unit":null,"quantity":null,"unit_price":null,
@@ -175,7 +187,7 @@ def _page_transcript(page):
 
 def _extract(system, parts, *, chat, model=None, page_count=0):
     if model is None:
-        model = settings_store.get("vision_model")
+        model = selected_model()
     model = str(model or "").strip()
     if not model:
         raise RuntimeError("Выберите модель распознавания с поддержкой изображений в настройках SYSAI")
@@ -353,7 +365,7 @@ def recheck_pages(pages, result, *, chat=None, model=None):
     if len(diagnostics) > 65_536:
         return result
     if model is None:
-        model = settings_store.get("vision_model")
+        model = selected_model()
     model = str(model or "").strip()
     if not model or result.get("engine") != f"openrouter:{model}":
         return result

@@ -203,7 +203,7 @@ def classify_invoice_batch(pages, *, chat=None, model=None):
         submitted.add(i)
         parts.extend([{"type": "text", "text": f"Вход page_index={i}"}, invoice_vision._image(data, mime)])
     if model is None:
-        model = settings_store.get("vision_model")
+        model = invoice_vision.selected_model()
     model = str(model or "").strip()
     if not model:
         raise RuntimeError("Выберите модель распознавания с поддержкой изображений в настройках SYSAI")
