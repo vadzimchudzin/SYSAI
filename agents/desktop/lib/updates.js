@@ -106,7 +106,13 @@ async function check({ home, server, token, state, request, window = '' }) {
         why: `SYSAI даёт окно ${win.version}, открыто ${window}`, autoUpdate: win.auto_update !== false };
     }
   }
-  return { ...out, ok: true, offered, update: verdict.update, why: verdict.why, autoUpdate: offered.auto_update !== false };
+  // the synchronizer update brings the window too: say so, or the person sees only «0.4.22» and thinks the window is forgotten
+  let why = verdict.why;
+  if (verdict.update && window) {
+    const win = desktopOf(answer.body);
+    if (win.version && cmp(win.version, window) > 0) why += `; вместе с ним окно ${win.version} (открыто ${window})`;
+  }
+  return { ...out, ok: true, offered, update: verdict.update, why, autoUpdate: offered.auto_update !== false };
 }
 
 // «Установить»: the window asks the running loop to do it now (a «wake» file beside «stop», which core._wait watches).
