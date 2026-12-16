@@ -324,7 +324,7 @@ function dedupe(items) {
 // модели поиска: сколько запросов параллельно и сколько карточек закупок открывать за ценой/сроком
 // Ищем всё: все страницы списков и все карточки. Рой — только скорость: 8 параллельных запросов или один.
 const MODES = { normal: { label: 'Без роя — по одному запросу', limit: 1 }, swarm: { label: 'Рой — роевые агенты параллельно', limit: 3 } };
-const MAX_PAGES = 100;
+const MAX_PAGES = 2000;
 function pageUrl(source, url, n) {
   if (n <= 1) return url;
   return source === 'icetrade' ? `${url}&p=${n}` : `${url}&page=${n}`;
@@ -434,7 +434,7 @@ async function search({ dir, keywords, swarm = true, mode, fetchImpl, onProgress
   }
   items.sort((a, b) => (b.fresh - a.fresh) || (Number(String(b.id).replace(/\D/g, '')) - Number(String(a.id).replace(/\D/g, ''))));
   if (dir) {
-    state.details = Object.fromEntries(Object.entries(state.details || {}).slice(-5000));
+    state.details = Object.fromEntries(Object.entries(state.details || {}).slice(-60000));
     const seen = Object.entries(state.seen).sort((a, b) => String(b[1]).localeCompare(String(a[1]))).slice(0, MAX_SEEN);
     state.seen = Object.fromEntries(seen);
     state.last = { at: now.toISOString(), keywords: words, swarm, total: items.length, fresh: fresh.size, errors, items };
