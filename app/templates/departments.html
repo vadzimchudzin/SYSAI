@@ -7,6 +7,7 @@
     <option value="general"{% if mode == 'general' %} selected{% endif %}>Общая (без проектов и накладных)</option>
     <option value="plc"{% if mode == 'plc' %} selected{% endif %}>ПЛК: проекты и инженерные инструменты</option>
     <option value="supply"{% if mode == 'supply' %} selected{% endif %}>Снабжение: накладные</option>
+    <option value="sales"{% if mode == 'sales' %} selected{% endif %}>Коммерческий отдел: тендеры</option>
   </select><small class="muted">Определяет, какие инструменты агент покажет сотрудникам этого подразделения.</small></label>
 {% endmacro %}
 {% macro form(d) %}

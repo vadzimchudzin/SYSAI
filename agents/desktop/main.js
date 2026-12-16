@@ -1139,10 +1139,21 @@ function ipc() {
   });
   handle('tenders:setKeywords', (text) => tenders.saveKeywords(DESK, String(text || '')));
   handle('tenders:last', () => tenders.last(DESK));
+  handle('tenders:export', async (items) => {
+    const list = Array.isArray(items) ? items : [];
+    if (!list.length) throw new Error('Нечего выгружать: список тендеров пуст');
+    const day = new Date().toISOString().slice(0, 10);
+    const res = await dialog.showSaveDialog(win, { title: 'Сохранить тендеры в Excel',
+      defaultPath: path.join(app.getPath('documents'), `Тендеры ${day}.xls`), filters: [{ name: 'Excel', extensions: ['xls'] }] });
+    if (res.canceled || !res.filePath) return null;
+    fs.writeFileSync(res.filePath, tenders.toExcel(list), 'utf8');
+    shell.showItemInFolder(res.filePath);
+    return res.filePath;
+  });
   handle('tenders:search', async (opts) => {
     if (tenderRun) return tenderRun; // второй клик, пока идёт поиск, — тот же поиск, а не второй параллельный
     const o = opts && typeof opts === 'object' ? opts : {};
-    tenderRun = tenders.search({ dir: DESK, keywords: o.keywords, swarm: o.swarm !== false,
+    tenderRun = tenders.search({ dir: DESK, keywords: o.keywords, swarm: o.swarm !== false, mode: o.mode,
       onProgress: (p) => { if (win && !win.isDestroyed()) win.webContents.send('tenders:progress', p); } });
     try { return await tenderRun; } finally { tenderRun = null; }
   });

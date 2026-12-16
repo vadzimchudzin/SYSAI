@@ -754,7 +754,7 @@ function findTenders() {
 async function send({ text, files }, target = null, { auto = false, invoiceJob = null } = {}) {
   let conv = target || current();
   if (!auto && invoiceRequest(S.info.workspace, splitChips(text).text, files)) return sendInvoice(text, files, conv);
-  if (!auto && !(files && files.length) && tenderRequest(splitChips(text).text)) return findTenders();
+  if (!auto && S.info.workspace === 'sales' && !(files && files.length) && tenderRequest(splitChips(text).text)) return findTenders();
   if (conv && !auto) {
     // человек написал сам: счёт толчков и повторов заново, а отложенное «продолжу сам» снимается — он уже здесь
     conv.nudges = 0;
@@ -1526,6 +1526,8 @@ class Pane {
     for (const [key, tab] of Object.entries(this.tabs)) tab.hidden = !tabAllowed(this.workspace, key);
     $('nav-projects').hidden = this.workspace !== 'plc';
     if (this.supplySidebar) this.supplySidebar.hidden = this.workspace !== 'supply';
+    if (this.salesSidebar) this.salesSidebar.hidden = this.workspace !== 'sales';
+    document.body.classList.toggle('ws-sales', this.workspace === 'sales');
   }
 
   initPlcCanvas() {
@@ -1783,6 +1785,13 @@ function drawSidebar() {
     Object.entries(QUEUES).map(([key, label]) => h('button', { class: 'nav-item', type: 'button', text: label, dataset: { supplyQueue: key },
       onclick: () => { pane.supply.setQueue(key); pane.show('supplyQueue'); } })));
   $('nav-projects').after(pane.supplySidebar);
+  pane.salesSidebar = h('nav', { class: 'supply-sidebar sales-sidebar', 'aria-label': 'Коммерческий отдел' },
+    h('button', { class: 'nav-item', type: 'button', onclick: () => { pane.show('tenders'); pane.tenders.openProfile(); } },
+      icon('search'), h('span', { text: 'Профиль поиска' })),
+    h('button', { class: 'nav-item', type: 'button', onclick: () => findTenders() }, icon('spark'), h('span', { text: 'Найти новые тендеры' })),
+    h('button', { class: 'nav-item', type: 'button', onclick: () => { pane.show('tenders'); pane.tenders.exportExcel(); } },
+      icon('download'), h('span', { text: 'Экспорт в Excel' })));
+  pane.supplySidebar.after(pane.salesSidebar);
   pane.drawWorkspace();
   $('search-field').prepend(icon('search', 'sm'));
   $('search').addEventListener('input', debounce(drawSessions, 120));
@@ -1906,7 +1915,7 @@ function drawTop() {
   acts.replaceChildren(...[
     conv && !conv.empty ? h('button', { class: 'icon-btn', title: project ? `Сохранить разговор в проект «${project.name}» (_work/notes)`
       : 'Сохранить разговор файлом (Документы → SYSAI Разговоры)', onclick: () => exportConv() }, icon('download')) : null,
-    h('button', { class: `icon-btn${pane && pane.opened && pane.tab === 'tenders' ? ' on' : ''}`, title: 'Тендеры: icetrade.by и goszakupki.by',
+    S.info.workspace !== 'sales' ? null : h('button', { class: `icon-btn${pane && pane.opened && pane.tab === 'tenders' ? ' on' : ''}`, title: 'Тендеры: icetrade.by и goszakupki.by',
       onclick: () => pane.toggle('tenders') }, icon('search')),
     h('button', { class: `icon-btn${pane && pane.opened ? ' on' : ''}`, title: 'Файлы и просмотр (Ctrl+B)',
       onclick: () => pane.toggle() }, icon('panel')),

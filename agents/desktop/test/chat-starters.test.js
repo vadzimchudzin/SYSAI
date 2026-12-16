@@ -10,12 +10,14 @@ test('chat welcome starters follow the installed, capability-backed workspace', 
     agent: 'installed', department_id: 1, workspace: { mode, capabilities },
   });
   assert.deepEqual(titles(admitted('supply', ['invoices'])), [
-    'Что ты умеешь', 'Найти тендеры', 'Работа с накладной', 'Поиск по номенклатуре', 'Проверка накладной',
+    'Что ты умеешь', 'Работа с накладной', 'Поиск по номенклатуре', 'Проверка накладной',
   ]);
   assert.deepEqual(titles(admitted('plc', ['projects', 'plc'])), [
-    'Что ты умеешь', 'Найти тендеры', 'Проект ПЛК с нуля', 'Экраны EasyBuilder', 'Разбор готового проекта',
+    'Что ты умеешь', 'Проект ПЛК с нуля', 'Экраны EasyBuilder', 'Разбор готового проекта',
   ]);
   for (const mode of ['general', undefined, {}, 'OPO', admitted('plc', ['plc']), admitted('supply', [])]) {
-    assert.deepEqual(titles(mode), ['Что ты умеешь', 'Найти тендеры']);
+    assert.deepEqual(titles(mode), ['Что ты умеешь']);
   }
+  assert.deepEqual(titles(admitted('sales', ['tenders'])), ['Что ты умеешь', 'Найти тендеры']);
+  assert.deepEqual(titles(admitted('sales', [])), ['Что ты умеешь']);
 });

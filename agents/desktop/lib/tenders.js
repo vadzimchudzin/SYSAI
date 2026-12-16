@@ -285,13 +285,48 @@ function dedupe(items) {
   return out;
 }
 
-async function search({ dir, keywords, swarm = true, fetchImpl, onProgress, detailLimit = 60, now = new Date() } = {}) {
+// модели поиска: сколько запросов параллельно и сколько карточек закупок открывать за ценой/сроком
+const MODES = {
+  fast: { label: 'Быстрая — только списки', limit: 4, details: 0 },
+  normal: { label: 'Обычная — до 15 карточек', limit: 2, details: 15 },
+  swarm: { label: 'Рой — параллельно, до 60 карточек', limit: 8, details: 60 },
+  deep: { label: 'Глубокая — рой, все карточки (до 200)', limit: 8, details: 200 },
+};
+
+function filterPrice(items, from, to, keepUnpriced = true) {
+  const lo = Number(from) > 0 ? Number(from) : null; const hi = Number(to) > 0 ? Number(to) : null;
+  if (lo == null && hi == null) return items;
+  return items.filter((it) => !it.price ? keepUnpriced : (lo == null || it.price.amount >= lo) && (hi == null || it.price.amount <= hi));
+}
+
+const xmlEsc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+  .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
+// Excel 2003 XML (.xls): открывается Excel и LibreOffice без библиотек, кириллица и числа как есть
+function toExcel(items) {
+  const cell = (v, num) => num && Number.isFinite(v) ? `<Cell><Data ss:Type="Number">${v}</Data></Cell>`
+    : `<Cell><Data ss:Type="String">${xmlEsc(v)}</Data></Cell>`;
+  const head = ['Площадка', 'Номер', 'Название', 'Заказчик', 'Сумма', 'Валюта', 'Срок подачи', 'Статус', 'Ключевые слова', 'Новый', 'Ссылка', 'Также на'];
+  const rows = items.map((it) => `<Row>${[
+    cell(it.source === 'icetrade' ? 'icetrade.by' : 'goszakupki.by'), cell(it.number), cell(it.title), cell(it.customer),
+    cell(it.price ? it.price.amount : '', true), cell(it.price?.currency || ''), cell(it.deadline?.text || ''), cell(it.status),
+    cell((it.keywords || []).join(', ')), cell(it.fresh ? 'да' : ''), cell(it.url), cell((it.also || []).map((a) => a.url).join(' ')),
+  ].join('')}</Row>`);
+  return '<?xml version="1.0" encoding="UTF-8"?>\n<?mso-application progid="Excel.Sheet"?>\n' +
+    '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">' +
+    '<Styles><Style ss:ID="h"><Font ss:Bold="1"/></Style></Styles><Worksheet ss:Name="Тендеры"><Table>' +
+    `<Row>${head.map((t) => `<Cell ss:StyleID="h"><Data ss:Type="String">${t}</Data></Cell>`).join('')}</Row>` +
+    rows.join('') + '</Table></Worksheet></Workbook>';
+}
+
+async function search({ dir, keywords, swarm = true, mode, fetchImpl, onProgress, detailLimit, now = new Date() } = {}) {
+  const m = MODES[mode] || (swarm ? MODES.swarm : MODES.normal);
+  if (detailLimit == null) detailLimit = m.details;
   const state = dir ? loadState(dir) : { keywords: [], seen: {} };
   const words = splitKeywords(keywords && (Array.isArray(keywords) ? keywords.length : String(keywords).trim()) ? keywords : state.keywords);
   if (!words.length) throw new Error('Не заданы ключевые слова: впишите их в панели «Тендеры» через *|');
   if (dir && keywords) { state.keywords = words; }
   const started = Date.now();
-  const limit = swarm ? 8 : 1;
+  const limit = m.limit;
   const progress = (p) => { try { onProgress && onProgress(p); } catch { /* окно закрыто — поиск идёт дальше */ } };
   const jobs = [];
   for (const kw of words) for (const source of Object.keys(SOURCES)) for (const url of searchUrls(source, kw)) jobs.push({ kw, source, url });
@@ -318,7 +353,7 @@ async function search({ dir, keywords, swarm = true, fetchImpl, onProgress, deta
   for (const src of Object.keys(errors)) if (listed.some((r, i) => r.ok && jobs[i].source === src)) delete errors[src];
   items = dedupe(items);
   // догрузка карточек: цены/срока нет в списке — берём из самой закупки
-  const need = items.filter((it) => !it.price || !it.deadline || !it.customer).slice(0, swarm ? detailLimit : Math.min(detailLimit, 15));
+  const need = items.filter((it) => !it.price || !it.deadline || !it.customer).slice(0, detailLimit);
   if (need.length) {
     let d = 0;
     progress({ stage: 'details', done: 0, total: need.length });
@@ -353,4 +388,4 @@ async function search({ dir, keywords, swarm = true, fetchImpl, onProgress, deta
 
 function last(dir) { return loadState(dir).last; }
 
-module.exports = { search, last, loadState, saveKeywords, splitKeywords, joinKeywords, parseList, parseDetail, parsePrice, parseDate, dedupe, searchUrls, SOURCES };
+module.exports = { MODES, filterPrice, toExcel, search, last, loadState, saveKeywords, splitKeywords, joinKeywords, parseList, parseDetail, parsePrice, parseDate, dedupe, searchUrls, SOURCES };

@@ -1263,3 +1263,17 @@ html[data-theme="light"] .supply-result-card[data-marker="5"] { --document-marke
 .tender-cust { font-size: 12.5px; color: var(--muted); margin-top: 4px; }
 .tender-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); margin-top: 6px; }
 .tender-kw { font-style: italic; }
+
+/* Коммерческий отдел: синяя гамма вместо терракотовой */
+body.ws-sales { --clay: #5b8def; --clay2: #7aa4f5; --clay-bg: rgba(91,141,239,.13); --clay-line: rgba(91,141,239,.38);
+  --you-bg: rgba(91,141,239,.11); --you-line: rgba(91,141,239,.28); --on-clay: #0d1830; --accent: #5b8def; }
+html:not([data-theme="light"]) body.ws-sales {
+  --bg: #0f1218; --bg2: #141924; --card: #19202d; --card2: #202939; --line: #283246; --line2: #33405a; --menu-bg: #1b2231; --raise: #243049; }
+.tenders-profile { border: 1px solid var(--line); border-radius: var(--r); padding: 8px 12px 12px; background: var(--card); display: grid; gap: 6px; }
+.tenders-profile > summary { cursor: pointer; font-weight: 600; padding: 2px 0; }
+.tenders-row { display: flex; align-items: center; gap: 8px; }
+.tenders-num, .tenders-mode { flex: 1; min-width: 0; background: var(--bg2); color: var(--text); border: 1px solid var(--line2); border-radius: var(--r-sm); padding: 6px 8px; font: inherit; }
+.tenders-check { display: flex; gap: 6px; align-items: center; color: var(--soft); font-size: 13px; }
+.tenders-acts .grow { flex: 1; }
+.tenders-note { color: var(--muted); font-size: 12px; }
+.sales-sidebar .nav-item { display: flex; align-items: center; gap: 8px; }

@@ -2,6 +2,8 @@ import { normalizeWorkspace } from './workspace.mjs';
 
 const COMMON = [
   ['spark', 'Что ты умеешь', 'Инструменты, доступы и с чем я работаю', 'Что ты умеешь и какие инструменты тебе доступны?'],
+];
+const SALES = [
   ['search', 'Найти тендеры', 'icetrade.by и goszakupki.by по ключевым словам', 'Найди новые тендеры', 'tenders'],
 ];
 const PLC = [
@@ -19,6 +21,7 @@ export function chatStarters(installedWorkspace) {
   switch (normalizeWorkspace(installedWorkspace)) {
     case 'plc': return [...COMMON, ...PLC];
     case 'supply': return [...COMMON, ...SUPPLY];
+    case 'sales': return [...COMMON, ...SALES];
     default: return [...COMMON];
   }
 }

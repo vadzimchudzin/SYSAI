@@ -14,6 +14,8 @@ function workspaceFor(agent, doc) {
       !capabilities.includes('plc') && !capabilities.includes('projects')) return 'supply';
   if (mode === 'plc' && capabilities.includes('plc') && capabilities.includes('projects') &&
       !capabilities.includes('invoices')) return 'plc';
+  if (mode === 'sales' && capabilities.includes('tenders') && !capabilities.includes('invoices') &&
+      !capabilities.includes('plc')) return 'sales';
   return 'general';
 }
 
@@ -24,6 +26,7 @@ function installedWorkspace(home) {
 
 function requiredWorkspace(channel, args = []) {
   if (channel.startsWith('supply:')) return 'supply';
+  if (channel.startsWith('tenders:')) return 'sales';
   if (/^(projects:|canvas:|apps:|auto:)/.test(channel) ||
       (['conv:export', 'swarm:start'].includes(channel) && args[0]?.project)) return 'plc';
   return null;
@@ -35,8 +38,8 @@ function checkOperation(home, channel, args) {
 }
 
 function requireWorkspace(workspace, required) {
-  if (workspace !== required) throw new Error(required === 'supply'
-    ? 'Снабжение недоступно этому агенту' : 'Функции ПЛК недоступны этому агенту');
+  if (workspace !== required) throw new Error(required === 'supply' ? 'Снабжение недоступно этому агенту'
+    : required === 'sales' ? 'Тендеры доступны только коммерческому отделу' : 'Функции ПЛК недоступны этому агенту');
 }
 
 module.exports = { workspaceFor, installedWorkspace, requiredWorkspace, requireWorkspace, checkOperation };

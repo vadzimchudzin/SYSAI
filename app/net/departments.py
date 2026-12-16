@@ -7,7 +7,7 @@ from ..db import Department, SessionLocal, User, now
 _SUPPLY_ACRONYMS = {"омтс", "отмс", "omts", "otms"}
 _DASHES = str.maketrans({char: "-" for char in "‐‑‒–—―−"})
 
-CAPABILITIES = {"plc": ("projects", "plc"), "supply": ("invoices",), "general": ()}
+CAPABILITIES = {"plc": ("projects", "plc"), "supply": ("invoices",), "sales": ("tenders",), "general": ()}
 
 
 def _workspace(mode):
@@ -62,6 +62,8 @@ def workspace_for_name(name):
         return _workspace("plc")
     if name in _SUPPLY_ACRONYMS | {"отдел мтс", "снабжение", "отдел снабжения", "отдел материально-технического снабжения", "закупки", "отдел закупок", "supply", "procurement"}:
         return _workspace("supply")
+    if name in {"коммерческий отдел", "коммерческий", "отдел продаж", "продажи", "коммерция", "sales", "commercial"}:
+        return _workspace("sales")
     return _workspace("general")
 
 

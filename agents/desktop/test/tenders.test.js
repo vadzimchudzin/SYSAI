@@ -82,3 +82,14 @@ test('geo-blocked site is reported per source, the other still answers', async (
   assert.ok(r.items.every((i) => i.source === 'goszakupki'));
   assert.ok(r.items.length >= 1);
 });
+
+test('search models, price filter and Excel export', () => {
+  const t = require('../lib/tenders');
+  assert.deepEqual(Object.keys(t.MODES), ['fast', 'normal', 'swarm', 'deep']);
+  const items = [{ source: 'icetrade', title: 'Насос <A&B>', price: { amount: 5000, currency: 'BYN' }, url: 'u1' },
+    { source: 'goszakupki', title: 'Кабель', price: { amount: 50000 }, url: 'u2' }, { source: 'icetrade', title: 'Без цены', url: 'u3' }];
+  assert.equal(t.filterPrice(items, 1000, 10000).length, 2);
+  assert.equal(t.filterPrice(items, 1000, 10000, false).length, 1);
+  const x = t.toExcel(items);
+  assert.match(x, /<Workbook/); assert.match(x, /Насос &lt;A&amp;B&gt;/); assert.match(x, /ss:Type="Number">50000</);
+});
