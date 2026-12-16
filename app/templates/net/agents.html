@@ -107,14 +107,14 @@
 </section>
 {% if can_create %}
 <section class="card"><h2>Новый агент</h2>
-  <p class="small muted">Выберите отдел и профиль «Снабжение», чтобы настроить рабочую область с накладными для сотрудников этого отдела. Отдельно настраивать рабочую область не нужно.</p>
+  <p class="small muted">Выберите отдел и профиль «Снабжение» (накладные) или «Коммерческий отдел» (тендеры), чтобы настроить рабочую область для сотрудников этого отдела. Отдельно настраивать рабочую область не нужно.</p>
   <form method="post" action="/agents/create" class="net-form">
     <label class="f">Человек (аккаунт SYSAI) <select name="user_id" required>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if me and u.username == me.username }}>{{ u.name }} ({{ u.username }})</option>{% endfor %}</select></label>
     <label class="f">Отдел <select name="department_id"><option value="">—</option>{% for d in departments %}<option value="{{ d.id }}">{{ d.name }}</option>{% endfor %}</select></label>
     <label class="f">Имя агента <input name="name" placeholder="opo-ivanov" pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="64"><small class="muted">пусто — из отдела и логина</small></label>
     <label class="f">Обвязка <select name="harness">{% for k, v in harnesses.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label>
     <label class="f">Сотрудник (Telegram для сообщений агента) <select name="employee_id"><option value="">—</option>{% for e in employees %}<option value="{{ e.id }}">{{ e.name }}{{ '' if e.telegram else ' (без Telegram)' }}</option>{% endfor %}</select></label>
-    <label class="f">Профиль доступа <select name="profile"><option value="">по отделу (opo- → «Инженер ОПО»)</option>{% for p in profiles %}<option value="{{ p.code }}">{{ p.name }}</option>{% endfor %}</select></label>
+    <label class="f">Профиль доступа <select name="profile"><option value="">по отделу (ОПО → «Инженер ОПО», снабжение → «Снабжение», коммерческий → «Коммерческий отдел», остальные → «Наблюдатель»)</option>{% for p in profiles %}<option value="{{ p.code }}">{{ p.name }}</option>{% endfor %}</select></label>
     <div class="wide"><button class="btn primary">Создать агента</button></div>
   </form>
 </section>

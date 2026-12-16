@@ -247,7 +247,7 @@ def agents_create(request: Request, user_id: str = Form(""), name: str = Form(""
                               profile if boss else "", by=me["username"], self_service=not boss)
     except agents.AgentError as exc:
         return _back("/agents", error=str(exc))
-    if boss and profile == "supply" and agent.department_id:
+    if boss and profile in ("supply", "sales") and agent.department_id:
         with SessionLocal() as s:
             affected = departments.apply_workspace_profile(s, agent.department_id, profile)
             s.commit()

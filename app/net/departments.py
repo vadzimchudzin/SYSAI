@@ -49,7 +49,7 @@ def workspace(department):
 
 
 def default_profile(mode):
-    return {"plc": "opo-engineer", "supply": "supply"}.get(mode, "viewer")
+    return {"plc": "opo-engineer", "supply": "supply", "sales": "sales"}.get(mode, "viewer")
 
 
 def workspace_for_name(name):
@@ -87,12 +87,13 @@ def retire_department_access(session, department_id, *, deleted=False):
 
 
 def apply_workspace_profile(session, department_id, profile_code):
-    """A superuser choosing Supply for a department makes that its canonical workspace."""
-    if profile_code != "supply":
+    """A superuser choosing Supply or Sales for a department makes that its canonical workspace."""
+    mode = {"supply": "supply", "sales": "sales"}.get(profile_code)
+    if mode is None:
         return []
     from .models import NetAgent
     department = active(session, department_id)
-    if department is None or department.agent_workspace == "supply":
+    if department is None or department.agent_workspace == mode:
         return []
-    department.agent_workspace = "supply"
+    department.agent_workspace = mode
     return [aid for aid, in session.query(NetAgent.id).filter_by(department_id=department.id)]

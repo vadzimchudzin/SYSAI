@@ -393,3 +393,38 @@ def test_invoice_chat_tool_follows_canonical_department_without_inline_credentia
         assert access.SUPPLY_INVOICE_MCP not in doc["harness_config"]["mcp_servers"]
         assert "Не подтверждай" not in doc["soul"]
     assert access._supply_invoice_mcp(departments.workspace_for_name("ОМТС"), "") is None
+
+
+def test_sales_department_gets_its_own_profile_with_internet_and_admin_can_select_it(client, net_on):
+    from app.net.models import NetAccessProfile
+
+    with SessionLocal() as db:
+        sales, other = Department(name="Коммерческий отдел"), Department(name="QA Tenders")
+        db.add_all([sales, other])
+        db.commit()
+        sales_id, other_id = sales.id, other.id
+    names = {p["code"]: p["name"] for p in access.profiles()}
+    assert names["sales"] == "Коммерческий отдел"
+    seller = _employee("qa-seller", sales_id)
+    agent = agents.create(seller, "qa-seller")
+    doc = access.document(agent.id)["doc"]
+    assert doc["workspace"] == {"mode": "sales", "capabilities": ["tenders"]}
+    assert doc["profile"]["code"] == "sales"
+    assert doc["rules"]["internet"]["mode"] == "all"
+    assert doc["rules"]["data"]["projects"] == "none"
+    assert "plc-kit" not in doc["rules"]["mcp"] and doc["rules"]["plc"]["hosts"] == []
+    assert "Excel" in doc["rules"]["programs"] and "supply_local" not in doc["rules"]
+
+    manager = _employee("qa-tenders-manager", other_id)
+    configured = agents.create(manager, "qa-tenders-manager")
+    assert access.document(configured.id)["doc"]["workspace"]["mode"] == "general"
+    with SessionLocal() as db:
+        sales_profile = db.query(NetAccessProfile.id).filter_by(code="sales").scalar()
+    saved = client.post(f"/agents/{configured.id}/access", data={"department_id": other_id, "profile_id": sales_profile},
+                        follow_redirects=False)
+    assert saved.status_code == 303
+    with SessionLocal() as db:
+        assert db.get(Department, other_id).agent_workspace == "sales"
+    doc = access.document(configured.id)["doc"]
+    assert doc["profile"]["code"] == "sales" and doc["workspace"]["mode"] == "sales"
+    assert doc["rules"]["internet"]["mode"] == "all"

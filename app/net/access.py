@@ -158,6 +158,12 @@ _SUPPLY.update(
     files={"read": [FILES_COMMON, FILES_OWN], "write": [FILES_COMMON, FILES_OWN]},
     edits={"auto": "off"},
 )
+# Коммерческий отдел: тендеры (поиск идёт с ПК — нужен интернет), Excel и Word для расчётов и писем; без проектов
+# ПЛК, базы ТО, тегов и накладных снабжения.
+_SALES = copy.deepcopy(_SUPPLY)
+_SALES["programs"] = ["Excel", "Word", "Acrobat Reader"]
+_SALES["data"].update(projects="none", to_base="none", tags="none", questions=False)
+_SALES["internet"] = {"mode": "all", "sites": []}
 
 # The profiles of the department the shipped tools are made for: a tool added to hub/seed is theirs without anyone
 # writing its name into «Доступы».
@@ -198,6 +204,7 @@ _BUILTIN = (
     ("to", "ТО", "Технический отдел: база чертежей и ответы на вопросы ОПО.", _TO),
     ("viewer", "Наблюдатель", "Только смотреть: без команд на ПК, интернета и записи.", _VIEWER),
     ("supply", "Снабжение", "Накладные, интернет и рабочие инструменты без проектов ПЛК.", _SUPPLY),
+    ("sales", "Коммерческий отдел", "Тендеры (icetrade.by, goszakupki.by), интернет, Excel и Word — без проектов ПЛК и накладных.", _SALES),
 )
 BUILTIN = tuple((code, name, description, builtin_rules(code, rules)) for code, name, description, rules in _BUILTIN)
 
@@ -938,16 +945,16 @@ def document(agent_id: int, server: str = "", session=None) -> dict:
         base = normalize(profile.rules) if profile else normalize(EMPTY)
         rules = cap_by_person(merge(base, row.overrides if row else {}), user.role if user else "user",
                               dept.name if dept else "")
-        if workspace["mode"] == "supply" or (user and user.role != "superuser" and workspace["mode"] != "plc"):
+        if workspace["mode"] in ("supply", "sales") or (user and user.role != "superuser" and workspace["mode"] != "plc"):
             # OPO profiles are not transferable even if a stale profile survives a move or administrator edit.
             if profile_info["code"] in SEED_TOOL_PROFILES:
-                rules = cap_by_person(normalize(_SUPPLY if workspace["mode"] == "supply" else _VIEWER),
-                                      user.role if user else "user", dept.name if dept else "")
+                fallback = {"supply": _SUPPLY, "sales": _SALES}.get(workspace["mode"], _VIEWER)
+                rules = cap_by_person(normalize(fallback), user.role if user else "user", dept.name if dept else "")
             rules["plc"]["hosts"] = []
             from . import hub_bundles
             for tool in set(seed_tools()) | set(hub_bundles.BUNDLES) | {"cad"}:
                 rules["mcp"].pop(tool, None)
-            if workspace["mode"] == "supply":
+            if workspace["mode"] in ("supply", "sales"):
                 rules["data"].update(projects="none", to_base="none", tags="none", questions=False)
                 rules["files"] = cap_by_person(rules, "user", dept.name if dept else "")["files"]
                 rules["skills"]["departments"] = [dept.name] if dept and "*" in rules["skills"]["departments"] else [
@@ -955,7 +962,7 @@ def document(agent_id: int, server: str = "", session=None) -> dict:
                 blocked_programs = set(hub_bundles.BUNDLES) | {"ecostruxure machine expert", "autocad", "oda file converter"}
                 rules["programs"] = [p for p in rules["programs"] if p.lower() not in blocked_programs and p != "*"]
                 rules["edits"]["auto"] = "off"
-                if agent.harness == "hermes" and user and dept:
+                if workspace["mode"] == "supply" and agent.harness == "hermes" and user and dept:
                     # Local confirmations only. Never consumed by server authorization.
                     rules["supply_local"] = {
                         "approval": "documents-v2", "spillover_read": "own-profile-v1",
