@@ -54,6 +54,15 @@ contextBridge.exposeInMainWorld('sysai', {
     exportBatch: (ids, format, scope) => call('supply:exportBatch', ids, format, scope),
   },
 
+  // поиск тендеров (icetrade.by, goszakupki.by) — сеть только из главного процесса
+  tenders: {
+    keywords: () => call('tenders:keywords'),
+    setKeywords: (text) => call('tenders:setKeywords', text),
+    last: () => call('tenders:last'),
+    search: (opts) => call('tenders:search', opts),
+    onProgress: on('tenders:progress'),
+  },
+
   ready: () => ipcRenderer.send('ui:ready'),
   // пока агент работает, ПК не засыпает; проснулся — окно продолжает оборванный сном разговор
   busy: (on) => call('app:busy', Boolean(on)),

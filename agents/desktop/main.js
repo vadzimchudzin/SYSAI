@@ -28,6 +28,7 @@ const plcGates = require('./lib/plc-gates');
 const { registerPlcProjectHandlers } = require('./lib/plc-project-ipc');
 const { registerPlcIntakeHandlers } = require('./lib/plc-intake');
 const { registerSupplyHandlers } = require('./lib/supply-ipc');
+const tenders = require('./lib/tenders');
 const { registeredInvoiceService, registeredApiConfig } = require('./lib/supply-registration');
 const { Projects, prompts: projectPrompts, STAGES: projectStages, UNIT_STAGES: projectUnitStages } = require('./lib/projects');
 const shortcuts = require('./lib/shortcuts');
@@ -1129,6 +1130,21 @@ function ipc() {
       });
       return confirm.response === 1 ? res.filePaths[0] : null;
     },
+  });
+  // «Тендеры»: icetrade.by и goszakupki.by открываются только с белорусских IP — ищет сам ПК, не сервер
+  let tenderRun = null;
+  handle('tenders:keywords', () => {
+    const st = tenders.loadState(DESK);
+    return { keywords: st.keywords, text: tenders.joinKeywords(st.keywords) };
+  });
+  handle('tenders:setKeywords', (text) => tenders.saveKeywords(DESK, String(text || '')));
+  handle('tenders:last', () => tenders.last(DESK));
+  handle('tenders:search', async (opts) => {
+    if (tenderRun) return tenderRun; // второй клик, пока идёт поиск, — тот же поиск, а не второй параллельный
+    const o = opts && typeof opts === 'object' ? opts : {};
+    tenderRun = tenders.search({ dir: DESK, keywords: o.keywords, swarm: o.swarm !== false,
+      onProgress: (p) => { if (win && !win.isDestroyed()) win.webContents.send('tenders:progress', p); } });
+    try { return await tenderRun; } finally { tenderRun = null; }
   });
   // окно говорит, идёт ли ход агента: пока идёт — ПК не засыпает
   handle('app:busy', (on) => (awake ? awake.set('turn', Boolean(on)) : false));

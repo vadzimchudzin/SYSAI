@@ -11,6 +11,7 @@ import { SupplyView, incompleteExtractionWarning } from './supply.js';
 import { QUEUES } from './supply-model.mjs';
 import { chatStarters } from './chat-starters.mjs';
 import { normalizeWorkspace, defaultTab, tabAllowed } from './workspace.mjs';
+import { TendersView, tenderRequest } from './tenders.js';
 import { compileCards, compiledAnswer, traceSeen } from './decisions.mjs';
 import { SignalCheckView } from './signalcheck.js';
 import { CanvasView, isProject } from './canvas.js';
@@ -740,9 +741,20 @@ async function sendInvoice(text, files, conv) {
   return true;
 }
 
+// «Найди новые тендеры» — не ход агента: панель «Тендеры» справа сама ищет на icetrade.by и goszakupki.by
+function findTenders() {
+  pane.show('tenders');
+  pane.tenders.search().then((r) => {
+    if (!r || r.error) return;
+    toast(r.total ? `Тендеры: найдено ${r.total}${r.fresh ? `, новых ${r.fresh}` : ''} — список справа` : 'Тендеры: по ключевым словам ничего действующего', r.total ? 'ok' : 'info', 4000);
+  }).catch((err) => toast(err.message, 'err'));
+  return true;
+}
+
 async function send({ text, files }, target = null, { auto = false, invoiceJob = null } = {}) {
   let conv = target || current();
   if (!auto && invoiceRequest(S.info.workspace, splitChips(text).text, files)) return sendInvoice(text, files, conv);
+  if (!auto && !(files && files.length) && tenderRequest(splitChips(text).text)) return findTenders();
   if (conv && !auto) {
     // человек написал сам: счёт толчков и повторов заново, а отложенное «продолжу сам» снимается — он уже здесь
     conv.nudges = 0;
@@ -1461,6 +1473,7 @@ class Pane {
     };
     this.supply.back = () => this.show('supplyQueue');
     this.signalCheck = new SignalCheckView();
+    this.tenders = new TendersView({ toast });
     this.projects = new ProjectsView({ open: (p) => openPath(p), ask: (t, project) => askInProject(t, project), tell: (t, project) => tellProject(t, project),
       // проект удалён — его разговоры ушли вместе с ним (главный процесс их тоже убрал)
       deleted: (name) => {
@@ -1486,10 +1499,10 @@ class Pane {
         toast(`Хранилище: у файла или папки нажмите «В материалы проекта «${project.name}»» — они скопируются в проект.`, 'info', 7000);
       } });
     this.sections = { preview: this.preview, canvas: this.canvas, files: this.explorer, storage: this.storage,
-      projects: this.projects, signalcheck: this.signalCheck };
+      projects: this.projects, signalcheck: this.signalCheck, tenders: this.tenders };
     this.tabs = {};
     for (const [key, label, ico] of [['preview', 'Просмотр', 'eye'], ['canvas', 'Холст', 'canvas'], ['files', 'Файлы', 'monitor'],
-      ['storage', 'Хранилище', 'cloud'], ['projects', 'Проекты', 'folder'], ['signalcheck', 'Проверка связи', 'panel']]) {
+      ['storage', 'Хранилище', 'cloud'], ['tenders', 'Тендеры', 'search'], ['projects', 'Проекты', 'folder'], ['signalcheck', 'Проверка связи', 'panel']]) {
       const shortLabel = key === 'signalcheck' ? 'Связь' : label;
       this.tabs[key] = h('button', { class: 'tab', title: label, 'aria-label': label, onclick: () => this.show(key) }, icon(ico, 'sm'), h('span', { text: shortLabel }));
     }
@@ -1552,6 +1565,7 @@ class Pane {
     if (tab === 'canvas') this.canvas.start();
     if (tab === 'projects') this.projects.start();
     if (tab === 'signalcheck') this.signalCheck.start();
+    if (tab === 'tenders') this.tenders.start();
     if (!this.opened) {
       this.opened = true;
       this.el.hidden = false;
@@ -1892,6 +1906,8 @@ function drawTop() {
   acts.replaceChildren(...[
     conv && !conv.empty ? h('button', { class: 'icon-btn', title: project ? `Сохранить разговор в проект «${project.name}» (_work/notes)`
       : 'Сохранить разговор файлом (Документы → SYSAI Разговоры)', onclick: () => exportConv() }, icon('download')) : null,
+    h('button', { class: `icon-btn${pane && pane.opened && pane.tab === 'tenders' ? ' on' : ''}`, title: 'Тендеры: icetrade.by и goszakupki.by',
+      onclick: () => pane.toggle('tenders') }, icon('search')),
     h('button', { class: `icon-btn${pane && pane.opened ? ' on' : ''}`, title: 'Файлы и просмотр (Ctrl+B)',
       onclick: () => pane.toggle() }, icon('panel')),
   ].filter(Boolean));
@@ -1925,8 +1941,8 @@ function emptyState() {
     h('h1', {}, 'Агент ', h('span', { class: 's', text: 'SYS' }), h('span', { class: 'a', text: 'AI' })),
     h('p', { class: 'hero-lead', text: `${name ? `${name}, чем` : 'Чем'} помочь? Работаю на этом компьютере: файлы, программы, Хранилище SYSAI.` }),
     who ? h('div', { class: 'hero-who' }, h('span', { class: 'dot ready' }), h('span', { text: who })) : null,
-    h('div', { class: 'suggest' }, chatStarters(S.info.workspace).map(([ico, title, sub, prompt]) =>
-      h('button', { class: 'sug', onclick: () => composer.chip(title, prompt) },
+    h('div', { class: 'suggest' }, chatStarters(S.info.workspace).map(([ico, title, sub, prompt, action]) =>
+      h('button', { class: 'sug', onclick: () => action === 'tenders' ? findTenders() : composer.chip(title, prompt) },
         h('span', { class: 'sug-ico' }, icon(ico, 'sm')),
         h('span', { class: 'sug-txt' }, h('b', { text: title }), h('small', { text: sub }))))));
 }

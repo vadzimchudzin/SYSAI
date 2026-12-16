@@ -1226,3 +1226,40 @@ html[data-theme="light"] .supply-result-card[data-marker="5"] { --document-marke
 .supply-export-batch { padding: 12px 0; }
 .supply-export-batch h3, .supply-export-skipped ul { margin: 0; }
 .supply-export-skipped ul { padding-inline-start: 1.25em; }
+
+/* Тендеры: icetrade.by — синий, goszakupki.by — красный */
+.tenders { gap: 10px; padding: 14px; overflow: auto; scrollbar-gutter: stable; }
+.tenders-head { display: flex; align-items: center; gap: 10px; }
+.tenders-head h2 { margin: 0; font-size: 15px; }
+.tenders-src { display: inline-flex; gap: 6px; margin-left: auto; }
+.tenders-label { font-size: 12px; color: var(--muted); }
+.tenders-words { width: 100%; box-sizing: border-box; resize: vertical; min-height: 54px; padding: 8px 10px; border-radius: 8px;
+  border: 1px solid var(--line2); background: rgba(240,238,230,.04); color: inherit; font: inherit; font-size: 13px; }
+.tenders-words:focus { outline: none; border-color: #4a8fe7; }
+.tenders-acts { display: flex; align-items: center; gap: 12px; }
+.tenders-swarm { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; user-select: none; }
+.tenders-status { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--muted); }
+.tenders-status > .spinner, .tenders-status .spinner { display: inline-block; vertical-align: -2px; }
+.tenders-sum { display: flex; align-items: center; gap: 10px; }
+.tenders-sum .btn { margin-left: auto; }
+.tenders-err { color: var(--red); font-size: 12.5px; }
+.tenders-empty { color: var(--muted); font-size: 13px; padding: 16px 0; }
+.tenders-list { display: flex; flex-direction: column; gap: 8px; }
+.tsrc { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; letter-spacing: .01em; color: #fff; text-decoration: none; white-space: nowrap; }
+.tsrc.ice { background: #2f6fd6; }
+.tsrc.gos { background: #d23b3b; }
+.tsrc.also { opacity: .75; }
+.tender { padding: 10px 12px; border-radius: 10px; background: rgba(240,238,230,.04); border: 1px solid var(--line); border-left: 3px solid transparent; }
+.tender.ice { border-left-color: #2f6fd6; }
+.tender.gos { border-left-color: #d23b3b; }
+.tender.fresh { background: rgba(240,238,230,.07); }
+.tender-top { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.tender-top .grow { flex: 1; }
+.tender-new { font-size: 11px; color: var(--gold); font-weight: 600; }
+.tender-price { font-weight: 700; font-size: 13.5px; white-space: nowrap; }
+.tender-price.none { font-weight: 400; color: var(--muted); font-size: 12px; }
+.tender-title { display: block; color: inherit; text-decoration: none; font-size: 13.5px; line-height: 1.35; font-weight: 500; }
+.tender-title:hover { text-decoration: underline; }
+.tender-cust { font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+.tender-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); margin-top: 6px; }
+.tender-kw { font-style: italic; }
