@@ -194,7 +194,7 @@ function charsetOf(contentType, bytes) {
 }
 // Площадки закрывают IP за частые запросы («Доступ к странице был заблокирован», WAF): запросы к одному сайту идут
 // не чаще GAP мс, а на блокировку — пауза и повтор, а не сотня запросов подряд.
-const GAP = { normal: 4000, swarm: 2000 };
+const GAP = { normal: 1000, swarm: 400 };
 let gapMs = GAP.normal;
 const nextAt = {};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -208,7 +208,7 @@ async function polite(url) {
 }
 const WAF = /Доступ\s+к\s+странице\s+был\s+заблокирован|не\s+удовлетворяют\s+политике\s+безопасности/i;
 async function fetchHtml(url, opts = {}) {
-  const waits = opts.waits || [60000, 180000];
+  const waits = opts.waits || [30000, 90000];
   for (let i = 0; ; i++) {
     try { await polite(url); return await fetchOnce(url, opts); }
     catch (err) {
@@ -323,7 +323,7 @@ function dedupe(items) {
 
 // модели поиска: сколько запросов параллельно и сколько карточек закупок открывать за ценой/сроком
 // Ищем всё: все страницы списков и все карточки. Рой — только скорость: 8 параллельных запросов или один.
-const MODES = { normal: { label: 'Без роя — по одному запросу', limit: 1 }, swarm: { label: 'Рой — роевые агенты параллельно', limit: 2 } };
+const MODES = { normal: { label: 'Без роя — по одному запросу', limit: 1 }, swarm: { label: 'Рой — роевые агенты параллельно', limit: 3 } };
 const MAX_PAGES = 100;
 function pageUrl(source, url, n) {
   if (n <= 1) return url;
@@ -407,7 +407,7 @@ async function search({ dir, keywords, swarm = true, mode, fetchImpl, onProgress
   const cache = state.details || (state.details = {});
   for (const it of items) { const c = cache[it.url]; if (c) { it.price ||= c.price || null; it.deadline ||= c.deadline || null; it.customer ||= c.customer || ''; } }
   // весь поиск — не дольше ~2 минут: карточки, что не успели, догрузятся в следующий раз (список показан целиком)
-  const stopAt = started + (fetchImpl && fetchImpl.noGap ? Infinity : 110000);
+  const stopAt = Infinity; // грузим все карточки
   const need = items.filter((it) => (!it.price || !it.deadline || !it.customer) && !cache[it.url]).slice(0, detailLimit);
   if (need.length) {
     let d = 0;
@@ -415,7 +415,7 @@ async function search({ dir, keywords, swarm = true, mode, fetchImpl, onProgress
     await pool(need.map((it) => async () => {
       if (Date.now() > stopAt) { progress({ stage: 'details', done: ++d, total: need.length }); return; }
       try {
-        const det = parseDetail(await fetchHtml(it.url, { fetchImpl, waits: [] }));
+        const det = parseDetail(await fetchHtml(it.url, { fetchImpl }));
         cache[it.url] = { price: det.price || null, deadline: det.deadline || null, customer: det.customer || '' };
         it.price ||= det.price || null; it.deadline ||= det.deadline || null; it.customer ||= det.customer || '';
         if ((!it.title || it.title.length < 6) && det.title) it.title = det.title;
