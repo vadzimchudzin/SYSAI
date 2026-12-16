@@ -1153,9 +1153,10 @@ function ipc() {
   handle('tenders:search', async (opts) => {
     if (tenderRun) return tenderRun; // второй клик, пока идёт поиск, — тот же поиск, а не второй параллельный
     const o = opts && typeof opts === 'object' ? opts : {};
+    // своя сессия: у сессии окна вся сеть закрыта guard() (иначе net::ERR_BLOCKED_BY_CLIENT)
     // net.fetch — сетевой стек Chromium: сертификаты Windows (белорусские УЦ) и системный прокси/VPN, как в браузере;
     // fetch из Node их не видит и падает с «fetch failed»
-    const fetchImpl = (url, init) => net.fetch(url, init).catch((err) => globalThis.fetch(url, init).catch(() => { throw err; }));
+    const fetchImpl = (url, init) => session.fromPartition('sysai-tenders').fetch(url, init).catch((err) => globalThis.fetch(url, init).catch(() => { throw err; }));
     tenderRun = tenders.search({ dir: DESK, keywords: o.keywords, swarm: o.swarm !== false, mode: o.mode, fetchImpl,
       onProgress: (p) => { if (win && !win.isDestroyed()) win.webContents.send('tenders:progress', p); } });
     try { return await tenderRun; } finally { tenderRun = null; }
