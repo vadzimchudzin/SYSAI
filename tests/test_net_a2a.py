@@ -338,6 +338,112 @@ def test_page_scheme_and_rights(team, client):
     assert client.get("/agents/a2a/live").json()["missions"] == []
 
 
+def _link_photo(member, name):
+    from app.db import Employee
+    from app.net.models import NetAgent
+    with SessionLocal() as s:
+        employee = Employee(name=name, photo_key=f"avatars/private-{member['id']}.jpg")
+        s.add(employee)
+        s.flush()
+        s.get(NetAgent, member["id"]).employee_id = employee.id
+        s.commit()
+        return employee.id
+
+
+def test_owner_photos_only_for_visible_agents_not_cross_department_mission_nodes(team, client):
+    from app.db import Employee
+    from app.net import a2a
+    irina = _link_photo(team["irina"], "Ирина Ковалёва")
+    sergey = _link_photo(team["sergey"], "Сергей Белый")
+    a2a.ask_help(team["vadim"]["ctx"], "Общая работа", count=4, anywhere=True)
+    viewer = {"id": team["vadim"]["user_id"], "role": "user"}
+
+    def photos(board):
+        return {p["agent_id"]: p["photo"] for group in board["groups"].values() for p in group if p.get("photo")}
+
+    board = a2a.board(viewer)
+    assert any(n["agent_id"] == team["sergey"]["id"] for n in board["missions"][0]["nodes"])
+    visible = photos(board)
+    assert set(visible) == {team["irina"]["id"]}
+    assert visible[team["irina"]["id"]].startswith(f"/avatars/employee/{irina}?v=")
+    assert f"/avatars/employee/{sergey}?" not in str(board) and "avatars/private-" not in str(board)
+    admin = client.get("/agents/a2a/live").json()
+    assert photos(admin)[team["sergey"]["id"]].startswith(f"/avatars/employee/{sergey}?v=")
+    with SessionLocal() as s:
+        s.get(Employee, irina).photo_key = "avatars/replaced.jpg"
+        s.commit()
+    assert photos(a2a.board(viewer))[team["irina"]["id"]] != visible[team["irina"]["id"]]
+    with SessionLocal() as s:
+        s.get(Employee, irina).photo_key = ""
+        s.commit()
+    assert not photos(a2a.board(viewer))
+
+
+def test_tender_marker_uses_the_authorized_workspace_not_names(team, client):
+    from app.net import a2a
+    seller = team["sergey"]
+    with SessionLocal() as s:
+        # An explicit workspace wins over both a misleading department name and the agent's opo- prefix.
+        other = s.get(Department, team["vadim"]["ctx"].department_id)
+        other.name, other.agent_workspace = "Коммерческий отдел", "general"
+        s.get(Department, seller["ctx"].department_id).agent_workspace = "sales"
+        s.commit()
+
+    def marked(board):
+        return {p["agent_id"] for group in board["groups"].values() for p in group if p.get("tenders")}
+
+    assert marked(client.get("/agents/a2a/live").json()) == {seller["id"]}
+    assert marked(a2a.board({"id": seller["user_id"], "role": "user"})) == {seller["id"]}
+    outsider = a2a.board({"id": team["vadim"]["user_id"], "role": "user"})
+    assert not marked(outsider) and "СМР" not in outsider["groups"]
+    with SessionLocal() as s:
+        # The admin still sees an obsolete registration after a transfer, but it no longer has access.
+        s.get(User, seller["user_id"]).department_id = team["vadim"]["ctx"].department_id
+        s.commit()
+    assert not marked(client.get("/agents/a2a/live").json())
+
+
+def test_tender_agent_on_the_map_and_in_the_inspector(team, client):
+    pw = pytest.importorskip("playwright.sync_api")
+    eid = _link_photo(team["sergey"], "Сергей Белый")
+    _link_photo(team["irina"], "Ирина Ковалёва")
+    with SessionLocal() as s:
+        s.get(Department, team["sergey"]["ctx"].department_id).name = "Отдел продаж"
+        s.commit()
+
+    def dispatch(route):
+        if not route.request.url.startswith("http://testserver/"):
+            return route.abort()
+        if route.request.url.startswith(f"http://testserver/avatars/employee/{eid}?v="):
+            return route.fulfill(content_type="image/svg+xml", body='<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>')
+        if "/avatars/employee/" in route.request.url:
+            return route.fulfill(status=404)
+        response = client.get(route.request.url)
+        route.fulfill(status=response.status_code, body=response.content, content_type=response.headers.get("content-type"))
+
+    with pw.sync_playwright() as runtime:
+        try:
+            browser = runtime.chromium.launch()
+        except pw.Error as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Playwright Chromium is not installed")
+            raise
+        page = browser.new_page(reduced_motion="reduce")
+        page.route("**/*", dispatch)
+        page.goto("http://testserver/agents/a2a")
+        seller = page.locator(f'.a2a-agent[data-agent="{team["sergey"]["id"]}"]')
+        assert "Коммерческий отдел · Тендеры" in seller.get_attribute("aria-label")
+        assert page.locator(".a2a-agent .tenders").all_text_contents() == ["Тендеры"]
+        pw.expect(seller.locator(".a2a-ava img")).to_have_js_property("naturalWidth", 20)
+        broken = page.locator(f'.a2a-agent[data-agent="{team["irina"]["id"]}"] .a2a-ava')
+        pw.expect(broken).to_have_text("И")
+        pw.expect(broken.locator("img")).to_have_count(0)
+        seller.press("Enter")
+        pw.expect(page.locator("#a2a-inspector .tenders")).to_have_text("Тендеры")
+        pw.expect(page.locator("#a2a-inspector .a2a-ava img")).to_have_js_property("naturalWidth", 20)
+        browser.close()
+
+
 # ----------------------------------------------------------------------------- review of PR #57: regressions
 def test_caller_without_department_needs_approval_for_anyone(team):
     """A caller without a department used to invite agents of every department directly (anywhere=true)."""

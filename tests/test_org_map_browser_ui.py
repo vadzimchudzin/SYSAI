@@ -64,6 +64,33 @@ def load(page, expect):
     expect(page.locator('#org-map-canvas')).to_have_class(re.compile('is-ready'))
 
 
+def test_employee_photo_in_map_search_inspector_and_failed_load(map_browser):
+    page, _, expect = map_browser
+    with SessionLocal() as db:
+        person = db.query(Employee).filter_by(name='Анна Орлова').one()
+        person.photo_key = 'avatars/private.png'
+        db.commit()
+        eid = person.id
+
+    page.route('**/avatars/employee/**', lambda route: route.fulfill(
+        content_type='image/svg+xml', body='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>'))
+    load(page, expect)
+    node = page.locator(f'[data-node-key="employee:{eid}"] .org-map-person-avatar')
+    image = node.locator('img')
+    expect(image).to_be_visible()
+    url = image.get_attribute('src')
+    expect(image).to_have_js_property('naturalWidth', 16)
+    query = page.get_by_role('searchbox', name='Поиск по карте')
+    query.fill('Анна Орлова')
+    expect(page.locator('#org-map-search-results img')).to_have_attribute('src', url)
+    query.press('Enter')
+    inspector = page.locator('#org-inspector .org-map-person-avatar')
+    expect(inspector.locator('img')).to_have_attribute('src', url)
+    inspector.locator('img').evaluate("img => { img.src = 'data:image/png,invalid'; }")
+    expect(inspector.locator('img')).to_have_count(0)
+    expect(inspector).to_have_text('АО')
+
+
 def test_org_map_search_inspector_and_controls(map_browser):
     page, _, expect = map_browser
     load(page, expect)

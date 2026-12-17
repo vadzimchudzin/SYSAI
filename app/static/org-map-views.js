@@ -1,7 +1,7 @@
 /* SYSAI · organisation map: HTML views of the inspector panel (employee, department, company). */
 window.SysaiOrgMapViews = function (ctx) {
   'use strict';
-  const { esc, initials, deptById, deptAccent, accentOf, nodeByKey, nodeTitle, membersOf, data, root, ICON_X, ICON_CROWN } = ctx;
+  const { esc, avatar, deptById, deptAccent, accentOf, nodeByKey, nodeTitle, membersOf, data, root, ICON_X, ICON_CROWN } = ctx;
   const levelLabel = { full: 'Полный доступ', reviewer: 'Проверяющий', observer: 'Наблюдатель', director: 'Директор' };
   const relationPicker = `<form class="org-insp-add" data-map-relation-picker>
     <div class="row2"><select name="source" required aria-label="От какого блока провести связь"><option value="">От какого блока провести связь?</option></select></div>
@@ -35,7 +35,7 @@ window.SysaiOrgMapViews = function (ctx) {
     }).join('');
     return `<header class="org-insp-head">
         <button type="button" class="org-insp-close" aria-label="Закрыть">×</button>
-        <div class="org-insp-id"><span class="org-map-person-avatar">${esc(initials(emp.name))}</span>
+        <div class="org-insp-id"><span class="org-map-person-avatar">${avatar(emp)}</span>
           <div><span class="org-map-node-kicker">Сотрудник</span><h3>${esc(emp.name)}</h3><p>${esc(emp.position || 'Должность не указана')}</p></div></div>
         <div class="org-insp-badges">${badges.join('')}</div>
       </header>
@@ -73,7 +73,7 @@ window.SysaiOrgMapViews = function (ctx) {
     const rows = members.map(e => {
       const m = e.memberships.find(x => x.department_id === dep.id);
       return `<div class="org-insp-row" data-member="${e.id}">
-        <span class="ava">${esc(initials(e.name))}</span>
+        <span class="ava">${avatar(e)}</span>
         <div class="main"><button type="button" class="link" data-open-emp="${e.id}">${esc(e.name)}</button>
           <input data-role value="${esc(m.role)}" placeholder="${esc(e.position || 'Роль в отделе')}" maxlength="200" aria-label="Роль в подразделении"></div>
         <button type="button" class="org-icon-btn${m.is_primary ? ' is-on' : ''}" data-toggle-head title="${m.is_primary ? 'Снять с руководства' : 'Назначить руководителем'}">★</button>
@@ -93,7 +93,7 @@ window.SysaiOrgMapViews = function (ctx) {
           <div class="org-insp-list">${rows || '<div class="org-insp-empty">В подразделении пока никого нет.</div>'}</div>
           ${dep.active ? `<div class="org-insp-add">
             <input type="search" data-pick-search placeholder="Добавить из справочника — начните вводить имя" aria-label="Поиск сотрудника">
-            <div class="org-insp-pick" data-pick>${available.slice(0, 60).map(e => `<button type="button" data-pick-emp="${e.id}" style="--accent:${accentOf(nodeByKey.get('employee:' + e.id))}"><span class="ava">${esc(initials(e.name))}</span>${esc(e.name)}<small>${esc(e.position)}</small></button>`).join('') || '<div class="org-insp-empty">Все сотрудники уже в составе.</div>'}</div>
+            <div class="org-insp-pick" data-pick>${available.slice(0, 60).map(e => `<button type="button" data-pick-emp="${e.id}" style="--accent:${accentOf(nodeByKey.get('employee:' + e.id))}"><span class="ava">${avatar(e)}</span>${esc(e.name)}<small>${esc(e.position)}</small></button>`).join('') || '<div class="org-insp-empty">Все сотрудники уже в составе.</div>'}</div>
             <button type="button" class="btn sm" data-create-employee-for="${dep.id}">＋ Новый сотрудник в «${esc(dep.name)}»</button>
           </div>` : '<p class="org-insp-note">Чтобы менять состав, активируйте подразделение.</p>'}
         </section>
@@ -123,7 +123,7 @@ window.SysaiOrgMapViews = function (ctx) {
         <section class="org-insp-section"><h4>Подразделения <span>${data.departments.length}</span></h4><div class="org-insp-list">
           ${data.departments.map(d => `<div class="org-insp-row" style="--accent:${deptAccent(d.id)}"><span class="dot"></span><div class="main"><button type="button" class="link" data-open-dept="${d.id}">${esc(d.name)}</button><small>${membersOf(d.id).length} в составе${d.active ? '' : ' · неактивно'}</small></div></div>`).join('') || '<div class="org-insp-empty">Подразделений пока нет.</div>'}
         </div><div class="org-insp-actions" style="margin-top:10px"><button type="button" class="btn sm" data-create-department-here>＋ Подразделение</button></div></section>
-        ${free.length ? `<section class="org-insp-section"><h4>Без подразделения <span>${free.length}</span></h4><div class="org-insp-list">${free.map(e => `<div class="org-insp-row"><span class="ava">${esc(initials(e.name))}</span><div class="main"><button type="button" class="link" data-open-emp="${e.id}">${esc(e.name)}</button><small>${esc(e.position || 'Должность не указана')}</small></div></div>`).join('')}</div><p class="org-insp-note" style="margin-top:9px">Перетащите карточку на отдел или откройте сотрудника и добавьте подразделение.</p></section>` : ''}
+        ${free.length ? `<section class="org-insp-section"><h4>Без подразделения <span>${free.length}</span></h4><div class="org-insp-list">${free.map(e => `<div class="org-insp-row"><span class="ava">${avatar(e)}</span><div class="main"><button type="button" class="link" data-open-emp="${e.id}">${esc(e.name)}</button><small>${esc(e.position || 'Должность не указана')}</small></div></div>`).join('')}</div><p class="org-insp-note" style="margin-top:9px">Перетащите карточку на отдел или откройте сотрудника и добавьте подразделение.</p></section>` : ''}
       </div>`;
   }
   return { employeeHtml, departmentHtml, companyHtml };

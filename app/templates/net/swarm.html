@@ -1,4 +1,5 @@
 {% extends "base.html" %}{% block title %}Рой агентов — SYSAI{% endblock %}
+{% from "_employee_avatar.html" import inline_photo %}
 {% block head %}<link rel="stylesheet" href="{{ asset('net.css') }}">{% endblock %}
 {% block body %}
 <div class="page-h"><div><h1>{{ section }}</h1>
@@ -25,7 +26,7 @@
     <a class="hx {{ 'on' if c.swarm.on else 'off' }}{{ ' picked' if chosen and chosen.id == c.id }}" href="/agents/swarm?pick={{ c.id }}#pick" data-agent="{{ c.id }}" data-live="{{ 1 if c.live else 0 }}"
       title="Рой: {{ c.user_name }} · {{ 'компьютер на связи' if c.live else 'компьютер не на связи' }}"{% if chosen and chosen.id == c.id %} aria-current="true"{% endif %}>
       <i class="live-dot{{ '' if c.live else ' away' }}" aria-hidden="true"></i>
-      <b>{{ c.user_name }}</b><span class="small">{{ c.name }}</span>
+      <b>{{ inline_photo(c.employee_photo) }}{{ c.user_name }}</b><span class="small">{{ c.name }}</span>
       <span class="hx-mini" aria-hidden="true">{% for i in range([c.swarm.cells, 16]|min) %}<i class="{{ 'run' if c.swarm.on and i < c.swarm.at else ('on' if c.swarm.on else '') }}"></i>{% endfor %}</span>
       <span class="hx-st">{% if c.swarm.on %}{{ c.swarm.cells }} сот · {{ c.swarm.at }} разом{% else %}выключен{% endif %}</span>
     </a>
@@ -37,7 +38,7 @@
 
 {% if chosen %}{% set sw = chosen.swarm %}
 <section class="card combs" id="pick">
-  <h2>{{ chosen.user_name }} — {{ chosen.name }}</h2>
+  <h2>{{ inline_photo(chosen.employee_photo) }}{{ chosen.user_name }} — {{ chosen.name }}</h2>
   <form method="post" action="/agents/swarm/{{ chosen.id }}" class="comb-wrap" data-comb>
     <div class="comb" aria-hidden="true">
       {% for i in range(limits[1]) %}<span class="cell{{ ' run' if sw.on and i < sw.at else (' on' if sw.on and i < sw.cells else '') }}"></span>{% endfor %}

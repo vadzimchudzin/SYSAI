@@ -1,4 +1,5 @@
 {# Who was at the meeting (participants.py): voices get names only from them, the protocol says «Присутствовали». #}
+{% from "_employee_avatar.html" import inline_photo %}
 {% set pp = attendance %}
 <section class="card meeting-people" id="meeting-participants" aria-labelledby="meeting-participants-title">
   <div class="people-head">
@@ -8,7 +9,7 @@
   {% if people_msg %}<div class="people-msg" role="status">{{ people_msg }}</div>{% endif %}
   {% if pp.set and pp.count %}
   <ul class="people-list" aria-label="Кто был на встрече">
-    {% for p in pp.people %}<li>{{ p.name }}{% if p.position %} <span class="muted">· {{ p.position }}</span>{% endif %}{% if not p.active %} <span class="muted">· не работает</span>{% endif %}</li>{% endfor %}
+    {% for p in pp.people %}<li>{{ inline_photo(employee_photos.get(p.id)) }}{{ p.name }}{% if p.position %} <span class="muted">· {{ p.position }}</span>{% endif %}{% if not p.active %} <span class="muted">· не работает</span>{% endif %}</li>{% endfor %}
     {% for g in pp.guests %}<li class="guest">{{ g }} <span class="muted">· гость</span></li>{% endfor %}
   </ul>
   {% elif pp.set %}<p class="small muted">В списке никого нет.</p>
@@ -17,7 +18,7 @@
     <summary>{{ 'Изменить список' if pp.set else 'Отметить участников' }}</summary>
     <form method="post" action="/meetings/{{ m.id }}/participants" class="people-form">
       {% if employees %}<fieldset class="people-pick"><legend class="small muted">Сотрудники</legend>
-        {% for e in employees %}<label class="chip"><input type="checkbox" name="ids" value="{{ e.id }}"{{ ' checked' if e.id in pp.ids }}>{{ e.name }}{% if e.position %} <span class="muted">· {{ e.position }}</span>{% endif %}</label>{% endfor %}
+        {% for e in employees %}<label class="chip"><input type="checkbox" name="ids" value="{{ e.id }}"{{ ' checked' if e.id in pp.ids }}>{{ inline_photo(employee_photos.get(e.id)) }}{{ e.name }}{% if e.position %} <span class="muted">· {{ e.position }}</span>{% endif %}</label>{% endfor %}
       </fieldset>{% endif %}
       <label class="f">Гости — каждый с новой строки
         <textarea name="guests" rows="2" maxlength="4000" placeholder="Иван Петров, подрядчик">{{ pp.guests|join('\n') }}</textarea></label>

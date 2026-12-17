@@ -1,0 +1,9 @@
+{# Keep the initials in place while the photo loads and if storage is unavailable. #}
+{% macro avatar(photo, initials) -%}
+  {{ initials }}{% if photo %}<img class="employee-photo" src="{{ photo }}" alt="" loading="lazy" draggable="false" onerror="this.remove()">{% endif %}
+{%- endmacro %}
+
+{# No permanent slot in running text: keep the name intact even on a failed load. #}
+{% macro inline_photo(photo) -%}
+  {%- if photo -%}<img class="inline-person-photo" src="{{ photo }}" alt="" loading="lazy" onerror="this.remove()">{%- endif -%}
+{%- endmacro %}

@@ -19,6 +19,7 @@ function on(channel) {
 
 contextBridge.exposeInMainWorld('sysai', {
   info: () => call('app:info'),
+  employeePhoto: (version) => call('app:employeePhoto', version),
   workspace: () => call('app:workspace'),
   supply: {
     permissions: () => call('supply:permissions'),
@@ -59,7 +60,7 @@ contextBridge.exposeInMainWorld('sysai', {
     keywords: () => call('tenders:keywords'),
     setKeywords: (text) => call('tenders:setKeywords', text),
     last: () => call('tenders:last'),
-    exportExcel: (items) => call('tenders:export', items),
+    exportExcel: (items, info) => call('tenders:export', items, info),
     search: (opts) => call('tenders:search', opts),
     onProgress: on('tenders:progress'),
   },

@@ -1,4 +1,5 @@
 {% extends "base.html" %}{% block title %}Подразделения — SYSAI{% endblock %}
+{% from "_employee_avatar.html" import avatar %}
 {% macro initials(name) %}{% set parts = (name or '').replace('-', ' ').split() %}{% if not parts %}С{% elif parts|length == 1 %}{{ parts[0][:2]|upper }}{% else %}{{ (parts[0][:1] ~ parts[1][:1])|upper }}{% endif %}{% endmacro %}
 {% macro plural(n, one, few, many) %}{{ one if n % 10 == 1 and n % 100 != 11 else (few if n % 10 in [2,3,4] and n % 100 not in [12,13,14] else many) }}{% endmacro %}
 {% macro workspace_select(mode, department_id=none) %}
@@ -104,7 +105,7 @@
    data-map-node data-node-kind="employee" data-node-key="employee:{{ member.id }}"
    data-employee-id="{{ member.id }}"{% if member.manager_summary %} data-head="1"{% endif %}{% if not member.department_ids %} data-unassigned="1"{% endif %} draggable="false"
    href="/employees?edit={{ member.id }}" title="{{ member.name }}{% if member.position %} — {{ member.position }}{% endif %}{% if member.role_summary %} · {{ member.role_summary }}{% endif %}">
-  <span class="org-map-person-avatar" aria-hidden="true">{{ initials(member.name) }}</span>
+  <span class="org-map-person-avatar" aria-hidden="true">{{ avatar(member.photo, initials(member.name)) }}</span>
   <span class="org-map-person-copy">
     <strong>{{ member.name }}</strong>
     <small>{{ member.position or 'Должность не указана' }}</small>
@@ -276,7 +277,7 @@
   {%- set payload_emps = [] -%}
   {%- for me in map_employees -%}{%- set e = orm_emps.get(me.id) -%}{%- set ms = memberships_by_emp.get(me.id, []) -%}
     {%- set _ = payload_emps.append({
-      'id': me.id, 'name': me.name, 'position': me.position, 'access_level': me.access_level,
+      'id': me.id, 'name': me.name, 'photo': me.photo, 'position': me.position, 'access_level': me.access_level,
       'editable': e is not none, 'map_x': me.map_x, 'map_y': me.map_y,
       'aliases': (e.aliases or '') if e else '', 'competencies': (e.competencies or '') if e else '',
       'responsibilities': (e.responsibilities or '') if e else '', 'context': (e.context or '') if e else '',
@@ -401,6 +402,7 @@
       <div class="department-members-list">
         {% for membership in d.memberships|sort(attribute="is_primary", reverse=true) %}
         <div class="department-person">
+          <span class="org-roster-avatar" aria-hidden="true">{{ avatar(employee_photo(membership.employee), initials(membership.employee.name)) }}</span>
           <div class="department-person-main">
             <div class="department-person-name"><b>{% if membership.is_primary %}<span class="manager-star" title="Начальник подразделения">★</span> {% endif %}{{ membership.employee.name }}</b>{% if membership.employee.position %}<span class="muted small">{{ membership.employee.position }}</span>{% endif %}</div>
             {% if membership.role %}<div class="small">{{ membership.role }}</div>{% endif %}

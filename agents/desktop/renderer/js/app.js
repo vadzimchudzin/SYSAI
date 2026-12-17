@@ -742,10 +742,12 @@ async function sendInvoice(text, files, conv) {
 }
 
 // «Найди новые тендеры» — не ход агента: панель «Тендеры» справа сама ищет на icetrade.by и goszakupki.by
-function findTenders() {
+function findTenders(keywords) {
+  if (pane.tenders.busy) { toast('Поиск уже идёт. Дождитесь результата перед новым запросом.', 'warn'); return false; }
   pane.show('tenders');
-  pane.tenders.search().then((r) => {
-    if (!r || r.error) return;
+  pane.tenders.search(keywords).then((r) => {
+    if (!r || r.error || S.info.workspace !== 'sales') return;
+    if (Object.keys(r.errors || {}).length) return toast('Поиск неполный — подробности справа', 'warn', 5000);
     toast(r.total ? `Тендеры: найдено ${r.total}${r.fresh ? `, новых ${r.fresh}` : ''} — список справа` : 'Тендеры: по ключевым словам ничего действующего', r.total ? 'ok' : 'info', 4000);
   }).catch((err) => toast(err.message, 'err'));
   return true;
@@ -754,7 +756,10 @@ function findTenders() {
 async function send({ text, files }, target = null, { auto = false, invoiceJob = null } = {}) {
   let conv = target || current();
   if (!auto && invoiceRequest(S.info.workspace, splitChips(text).text, files)) return sendInvoice(text, files, conv);
-  if (!auto && S.info.workspace === 'sales' && !(files && files.length) && tenderRequest(splitChips(text).text)) return findTenders();
+  if (!auto && S.info.workspace === 'sales' && !files?.length) {
+    const request = tenderRequest(splitChips(text).text);
+    if (request) return findTenders(request.keywords);
+  }
   if (conv && !auto) {
     // человек написал сам: счёт толчков и повторов заново, а отложенное «продолжу сам» снимается — он уже здесь
     conv.nudges = 0;
@@ -1808,6 +1813,35 @@ async function pollJob() {
   }
 }
 
+let profilePhoto = null;
+let photoPending = false;
+function profileAvatar(small = false) {
+  if (profilePhoto) return h('img', { class: small ? 'hero-photo' : 'avatar', src: profilePhoto.src, alt: '' });
+  return small ? h('span', { class: 'dot ready' })
+    : h('span', { class: 'avatar', text: initials(S.info.person, S.info.agent) });
+}
+
+async function refreshPhoto() {
+  if (!api.employeePhoto || !S.info.connected || photoPending) return;
+  photoPending = true;
+  try {
+    const next = await api.employeePhoto(profilePhoto?.version);
+    if (next?.unchanged || (!next && !profilePhoto)) return;
+    if (next) {
+      const image = new Image();
+      image.src = next.src;
+      await image.decode();
+    }
+    profilePhoto = next;
+  } catch {
+    profilePhoto = null;
+  } finally {
+    photoPending = false;
+  }
+  document.querySelector('#side-foot .avatar')?.replaceWith(profileAvatar());
+  document.querySelector('.hero-who')?.firstElementChild?.replaceWith(profileAvatar(true));
+}
+
 function drawSidebar() {
   const nc = $('new-chat');
   nc.replaceChildren(icon('plus'), h('span', { text: 'Новый разговор' }), h('kbd', { text: 'Ctrl N' }));
@@ -1864,7 +1898,7 @@ function drawSidebar() {
     else if (v === 'home') api.shell.open(S.info.home).catch((e) => toast(e.message, 'err'));
   } });
   });
-  $('side-foot').replaceChildren(h('span', { class: 'avatar', text: initials(S.info.person, S.info.agent) }),
+  $('side-foot').replaceChildren(profileAvatar(),
     h('div', { class: 'who' }, h('b', { text: S.info.person || S.info.agent || 'Агент SYSAI' }),
       h('span', { text: S.info.agent ? `агент ${S.info.agent}` : 'компьютер не подключён' })), more);
   drawUpdate();
@@ -1986,7 +2020,7 @@ function emptyState() {
     h('span', { class: 'tile hero-tile' }, h('i'), h('i'), h('i')),
     h('h1', {}, 'Агент ', h('span', { class: 's', text: 'SYS' }), h('span', { class: 'a', text: 'AI' })),
     h('p', { class: 'hero-lead', text: `${name ? `${name}, чем` : 'Чем'} помочь? Работаю на этом компьютере: файлы, программы, Хранилище SYSAI.` }),
-    who ? h('div', { class: 'hero-who' }, h('span', { class: 'dot ready' }), h('span', { text: who })) : null,
+    who ? h('div', { class: 'hero-who' }, profileAvatar(true), h('span', { text: who })) : null,
     h('div', { class: 'suggest' }, chatStarters(S.info.workspace).map(([ico, title, sub, prompt, action]) =>
       h('button', { class: 'sug', onclick: () => action === 'tenders' ? findTenders() : composer.chip(title, prompt) },
         h('span', { class: 'sug-ico' }, icon(ico, 'sm')),
@@ -2253,6 +2287,8 @@ async function main() {
   $('composer-wrap').append(composer.el);
   pane = new Pane();
   drawSidebar();
+  refreshPhoto();
+  setInterval(refreshPhoto, 5 * 60 * 1000);
   drawTop();
   wire();
   team = initTeam(api);
@@ -2268,7 +2304,7 @@ async function main() {
   swarmPanel.init().then(() => refreshSwarm()).catch(() => composer.updateSwarm({ on: false }));
   // Синхронизатор принёс новый документ доступов (администратор включил соты): переспрашиваем разрешение сейчас,
   // а не только при запуске окна — иначе значок сот не появлялся до перезапуска.
-  if (api.updates.onAccess) api.updates.onAccess(() => { refreshSwarm(); refreshWorkspace(); });
+  if (api.updates.onAccess) api.updates.onAccess(() => { refreshSwarm(); refreshWorkspace(); refreshPhoto(); });
   api.auto.onToggle(() => { if (S.info.workspace === 'plc') setAuto(!S.auto.on); });
   api.win.onShow(({ path, line }) => openPath(path, line));
   api.win.onNotice(({ text, kind }) => {

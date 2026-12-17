@@ -11,20 +11,24 @@ const SOURCES = {
   goszakupki: { label: 'goszakupki.by', base: 'https://goszakupki.by' },
 };
 const LINKS = {
-  icetrade: /(?:https?:\/\/(?:www\.)?icetrade\.by)?\/tenders\/[a-z]+\/view\/(\d+)/i,
-  goszakupki: /(?:https?:\/\/(?:www\.)?goszakupki\.by)?\/(tender|other|auction|marketing|request)\/(?:view|revision)\/(\d+)/i,
+  icetrade: /^\/tenders\/[\w-]+\/view\/(\d+)\/?$/i,
+  goszakupki: /^\/(tender|other|auction|marketing|request)\/(?:view|revision)\/(\d+)\/?$/i,
 };
 const MAX_SEEN = 5000;
 
 // ── ключевые слова ───────────────────────────────────────────────────────────
 function splitKeywords(text) {
-  const list = Array.isArray(text) ? text : String(text || '').split(/\*\||\|\*|[|*;\n\r]+/);
+  // Запятая между цифрами — часть числа (например, «кабель 2,5 мм»).
+  const list = (Array.isArray(text) ? text : [text])
+    .flatMap(value => String(value ?? '').split(/[|*;~\n\r]+|(?<!\d),|,(?!\d)/));
   const out = [];
+  const seen = new Set();
   for (const raw of list) {
-    const k = String(raw || '').replace(/\s+/g, ' ').trim();
-    if (k && !out.some((x) => x.toLowerCase() === k.toLowerCase())) out.push(k);
+    const k = raw.replace(/\s+/g, ' ').trim();
+    const key = k.toLowerCase();
+    if (k && !seen.has(key)) { seen.add(key); out.push(k); }
   }
-  return out.slice(0, 50);
+  return out;
 }
 const joinKeywords = (list) => splitKeywords(list).join('*|');
 
@@ -54,7 +58,7 @@ function decodeEntities(s) {
   return String(s || '').replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
     if (e[0] === '#') {
       const n = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
-      return Number.isFinite(n) ? String.fromCodePoint(n) : m;
+      return n <= 0x10ffff ? String.fromCodePoint(n) : m;
     }
     const v = ENT[e.toLowerCase()];
     return v === undefined ? m : v;
@@ -98,42 +102,63 @@ function parseDate(s) {
   const m = String(s || '').match(DATE);
   if (!m) return null;
   const [, d, mo, y, hh, mm] = m;
+  if (+mo < 1 || +mo > 12 || +d < 1 || +d > new Date(Date.UTC(+y, +mo, 0)).getUTCDate() || +hh > 23 || +mm > 59) return null;
   return { text: `${d}.${mo}.${y}${hh ? ` ${hh.padStart(2, '0')}:${mm}` : ''}`, iso: `${y}-${mo}-${d}${hh ? `T${hh.padStart(2, '0')}:${mm}` : ''}` };
 }
 const ORG = /(ОАО|ЗАО|ООО|ОДО|ЧУП|ЧТУП|РУП|КУП|КУПП|УП|ГУ|ГП|ГУО|ГПО|СООО|ИООО|ИП|ПУП|ОАО|учреждени|предприяти|завод|комбинат|управлени|исполнительн|министерств|комитет|холдинг|компани|объединени|больниц|поликлиник|университет|колледж|«|")/i;
 
 function anchors(html) {
   const out = [];
-  const re = /<a\b[^>]*?href\s*=\s*(["'])(.*?)\1[^>]*>([\s\S]*?)<\/a>/gi;
+  const re = /<a\b[^>]*?\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/gi;
   let m;
-  while ((m = re.exec(html))) out.push({ raw: m[0], href: decodeEntities(m[2]), inner: m[3] });
+  while ((m = re.exec(html))) out.push({ raw: m[0], href: decodeEntities(m[1] || m[2] || m[3]), inner: m[4] });
   return out;
 }
 
-function absolute(source, href) {
-  const h = decodeEntities(href);
-  return /^https?:/i.test(h) ? h.replace(/^http:/i, 'https:') : `${SOURCES[source].base}${h.startsWith('/') ? '' : '/'}${h}`;
+function tenderLink(source, href) {
+  let url;
+  try { url = new URL(href, SOURCES[source].base); } catch { return null; }
+  if (!/^https?:$/.test(url.protocol) || url.host.replace(/^www\./, '') !== SOURCES[source].label ||
+      url.username || url.password) return null;
+  const m = url.pathname.match(LINKS[source]);
+  if (!m) return null;
+  url.protocol = 'https:';
+  return { source, id: source === 'goszakupki' ? `${m[1].toLowerCase()}-${m[2]}` : m[1], url: url.href };
 }
 
-// Строки таблицы результатов: в строке — ссылка на закупку; остальное раскладываем по смыслу ячеек.
+const END_LABEL = /окончани|до какого|предложени[яй]\s+до|срок\s+подачи|при[её]м\S*\s+до/i;
+const OTHER_DATE = /публикац|опубликован|размещен|начал|вскрыти|подведени|проведени|обновлен/i;
+function endDate(value) {
+  // В интервале «с … по …» важна вторая дата.
+  return parseDate(value.match(new RegExp(DATE.source, 'g'))?.at(-1));
+}
+
+// В выдаче встречаются одновременно таблица, отдельные карточки и ссылки-дубли.
 function parseList(source, html) {
-  const re = LINKS[source];
   const found = new Map();
-  const add = (item) => { if (item && item.id && !found.has(item.id)) found.set(item.id, item); };
+  const links = (fragment) => anchors(fragment).map((a) => ({ ...a, link: tenderLink(source, a.href) })).filter((a) => a.link);
+  let headers = [];
   for (const row of rows(html)) {
-    const a = anchors(row).find((x) => re.test(x.href));
-    if (!a) continue;
-    const link = a.href.match(re);
-    const id = source === 'goszakupki' ? `${link[1]}-${link[2]}` : link[1];
     const cs = cells(row);
-    const titleCell = cs.find((c) => c.html.includes(a.raw)) || null;
-    let title = text(a.inner);
-    if (title.length < 6 && titleCell) title = titleCell.text;
-    const rest = cs.filter((c) => c !== titleCell);
-    let price = null; let deadline = null; let customer = ''; let number = ''; let status = '';
-    for (const c of rest) {
+    const rowLinks = links(row);
+    if (!rowLinks.length) {
+      if (cs.some((c) => c.tag === 'th')) headers = cs.map((c) => c.text);
+      continue;
+    }
+    const a = rowLinks.find((x) => text(x.inner).length >= 6) || rowLinks[0];
+    const titleCell = cs.find((c) => c.html.includes(a.raw));
+    const title = text(a.inner) || titleCell?.text || '';
+    let price = null; let deadline = null; let candidate = null; let customer = ''; let number = ''; let status = '';
+    for (const [i, c] of cs.entries()) {
+      if (c === titleCell) continue;
+      const label = headers.length === cs.length ? headers[i] : '';
+      const date = endDate(c.text);
+      if (date) {
+        if (END_LABEL.test(label || c.text)) deadline = date;
+        else if (!OTHER_DATE.test(label || c.text)) candidate = date;
+        continue;
+      }
       if (!price) { const p = parsePrice(c.text); if (p) { price = p; continue; } }
-      if (!deadline) { const d = parseDate(c.text); if (d) { deadline = d; continue; } }
       if (!number && /^(?:auc|№)?\s*[\w-]*\d{4,}[\w/-]*$/i.test(c.text) && c.text.length < 30) { number = c.text.replace(/^№\s*/, ''); continue; }
       if (!customer && c.text.length > 4 && ORG.test(c.text) && !/^\d/.test(c.text)) { customer = c.text; continue; }
       if (!status && /(приём|прием|подач|заверш|отмен|рассмотр|состоял|объявлен|продлен|активн)/i.test(c.text) && c.text.length < 60) status = c.text;
@@ -143,17 +168,16 @@ function parseList(source, html) {
       if (extra.length > 4 && ORG.test(extra)) customer = extra;
     }
     if (!price && titleCell) price = parsePrice(titleCell.text);
-    add({ source, id, url: absolute(source, a.href), title: title.slice(0, 400), customer: customer.slice(0, 300), price, deadline, number, status });
+    const item = { ...a.link, title: title.slice(0, 400), customer: customer.slice(0, 300), price, deadline: deadline || candidate, number, status };
+    const prev = found.get(item.id);
+    if (prev) enrich(prev, item);
+    else found.set(item.id, item);
   }
-  // таблицы нет (вёрстка другая) — берём просто ссылки, цену и срок догрузим из карточек
-  if (!found.size) {
-    for (const a of anchors(html)) {
-      const link = a.href.match(re);
-      const title = text(a.inner);
-      if (!link || title.length < 6) continue;
-      const id = source === 'goszakupki' ? `${link[1]}-${link[2]}` : link[1];
-      add({ source, id, url: absolute(source, a.href), title: title.slice(0, 400), customer: '', price: null, deadline: null, number: '', status: '' });
-    }
+  for (const { inner, link } of links(html)) {
+    const title = text(inner).slice(0, 400);
+    const prev = found.get(link.id);
+    if (!prev) found.set(link.id, { ...link, title, customer: '', price: null, deadline: null, number: '', status: '' });
+    else if (prev.title.length < 6 && title.length > prev.title.length) prev.title = title;
   }
   return [...found.values()];
 }
@@ -172,7 +196,7 @@ function parseDetail(html) {
   for (const [label, value] of pairs) {
     if (!value) continue;
     if (!out.price && /стоимост|цена/i.test(label)) out.price = parsePrice(value);
-    if (!out.deadline && /(окончани|до какого|предложени[яй]\s+до|срок\s+подачи)/i.test(label)) out.deadline = parseDate(value);
+    if (!out.deadline && END_LABEL.test(label)) out.deadline = endDate(value);
     if (!out.customer && /(заказчик|организатор|наименование\s+организации)/i.test(label) && !/(адрес|телефон|e-?mail|унп|контакт|фамили)/i.test(label)) out.customer = value.slice(0, 300);
     if (!out.title && /(предмет\s+закупки|краткое\s+описание|наименование\s+(закупки|процедуры|предмета))/i.test(label)) out.title = value.slice(0, 400);
   }
@@ -195,10 +219,9 @@ function charsetOf(contentType, bytes) {
 // Площадки закрывают IP за частые запросы («Доступ к странице был заблокирован», WAF): запросы к одному сайту идут
 // не чаще GAP мс, а на блокировку — пауза и повтор, а не сотня запросов подряд.
 const GAP = { normal: 1000, swarm: 400 };
-let gapMs = GAP.normal;
 const nextAt = {};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function polite(url) {
+async function polite(url, gapMs) {
   if (!gapMs) return;
   let host = ''; try { host = new URL(url).host; } catch { /* */ }
   const now = Date.now();
@@ -210,9 +233,9 @@ const WAF = /Доступ\s+к\s+странице\s+был\s+заблокиро�
 async function fetchHtml(url, opts = {}) {
   const waits = opts.waits || [30000, 90000];
   for (let i = 0; ; i++) {
-    try { await polite(url); return await fetchOnce(url, opts); }
+    try { await polite(url, opts.gapMs); opts.onRequest(); return await fetchOnce(url, opts); }
     catch (err) {
-      if (!err.waf || i >= waits.length || !gapMs) throw err;
+      if (!err.waf || i >= waits.length || !opts.gapMs) throw err;
       const host = (() => { try { return new URL(url).host; } catch { return ''; } })();
       nextAt[host] = Math.max(nextAt[host] || 0, Date.now() + waits[i]);
       if (opts.onWait) try { opts.onWait(waits[i]); } catch { /* */ }
@@ -241,6 +264,9 @@ async function fetchOnce(url, { fetchImpl = globalThis.fetch, timeout = 25000 } 
       throw err;
     }
     if (!res.ok) throw new Error(`ответ ${res.status}`);
+    if (/title[^>]*>\s*(?:captcha|just a moment|проверка браузера)|подтвердите, что вы не робот/i.test(html)) {
+      throw new Error('площадка запросила проверку в браузере');
+    }
     return html;
   } catch (err) {
     if (err.name === 'AbortError') throw new Error('площадка не ответила за 25 с');
@@ -252,17 +278,17 @@ async function fetchOnce(url, { fetchImpl = globalThis.fetch, timeout = 25000 } 
   } finally { clearTimeout(timer); }
 }
 
-function today() {
-  const d = new Date();
-  return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`;
+// Обе площадки показывают сроки по минскому времени (UTC+3), а не в часовом поясе ПК.
+function today(now) {
+  return new Date(now.getTime() + 3 * 3600000).toISOString().slice(0, 10).split('-').reverse().join('.');
 }
-function searchUrls(source, keyword) {
+function searchUrls(source, keyword, now = new Date()) {
   const q = encodeURIComponent(keyword);
   if (source === 'icetrade') {
     const types = ['Trade', 'eTrade', 'socialOrder', 'singleSource', 'Auction', 'Request', 'contractingTrades', 'negotiations', 'Other']
       .map((t) => `t%5B${t}%5D=1`).join('&');
     return [`https://icetrade.by/search/auctions?search_text=${q}&zakup_type%5B1%5D=1&zakup_type%5B2%5D=1&${types}` +
-      `&request_end_from=${today()}&sort=num%3Adesc&sbm=1&onPage=100`];
+      `&request_end_from=${today(now)}&sort=num%3Adesc&sbm=1&onPage=100`];
   }
   return [
     `https://goszakupki.by/tenders/posted?TendersSearch%5Btext%5D=${q}&per-page=50`,
@@ -284,45 +310,56 @@ async function pool(tasks, limit) {
 }
 
 const norm = (s) => String(s || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/g, ' ').trim();
-function stillOpen(item, now = new Date()) {
-  if (!item.deadline || !item.deadline.iso) return true;
-  const end = new Date(item.deadline.iso.length > 10 ? item.deadline.iso : `${item.deadline.iso}T23:59`);
-  return Number.isNaN(end.getTime()) || end >= now;
+function stillOpen(item, now) {
+  const iso = item.deadline?.iso;
+  if (!iso) return true;
+  return Date.parse(`${iso.length > 10 ? iso : iso + 'T23:59:59.999'}+03:00`) >= now.getTime();
 }
 
-// Один и тот же тендер — по площадке+номеру, и между площадками/ключевыми словами — по названию и цене.
-function dedupe(items) {
-  const byKey = new Map();
-  const byText = new Map();
-  // ключи «того же тендера»: название+цена+заказчик; заказчик+точная цена+дата окончания (между площадками названия разные)
-  const twins = (it) => {
-    const out = [];
-    if (norm(it.title).length > 15) out.push(`t|${norm(it.title).slice(0, 160)}|${it.price ? Math.round(it.price.amount) : ''}|${norm(it.customer).slice(0, 60)}`);
-    if (it.price && norm(it.customer).length > 4 && it.deadline) out.push(`c|${norm(it.customer).slice(0, 80)}|${it.price.amount.toFixed(2)}|${it.deadline.iso.slice(0, 10)}`);
-    return out;
-  };
-  const out = [];
+const itemKey = (it) => `${it.source}:${it.id}`;
+function enrich(prev, item) {
+  for (const field of ['price', 'customer', 'number', 'status']) prev[field] ||= item[field];
+  if (!prev.title || (prev.title.length < 6 && item.title?.length > prev.title.length)) prev.title = item.title;
+  if (item.deadline && (!prev.deadline || item.deadline.iso > prev.deadline.iso)) prev.deadline = item.deadline;
+  for (const kw of item.keywords || []) if (!prev.keywords.includes(kw)) prev.keywords.push(kw);
+}
+
+// Собираем повторные выдачи одного ID до загрузки карточек. Разные ID одной площадки не склеиваем.
+function byId(items) {
+  const unique = new Map();
   for (const it of items) {
-    const key = `${it.source}:${it.id}`;
-    const prev = byKey.get(key) || twins(it).map((k) => byText.get(k)).find(Boolean);
-    if (prev) {
-      for (const k of it.keywords || []) if (!prev.keywords.includes(k)) prev.keywords.push(k);
-      prev.price ||= it.price; prev.deadline ||= it.deadline; prev.customer ||= it.customer;
-      if (`${prev.source}:${prev.id}` !== key && !(prev.also || []).some((x) => x.url === it.url)) (prev.also ||= []).push({ source: it.source, url: it.url });
-      byKey.set(key, prev);
-      for (const k of twins(prev)) if (!byText.has(k)) byText.set(k, prev);
-      continue;
-    }
-    const copy = { ...it, keywords: [...(it.keywords || [])] };
-    byKey.set(key, copy);
-    for (const k of twins(copy)) byText.set(k, copy);
-    out.push(copy);
+    const key = itemKey(it);
+    if (unique.has(key)) enrich(unique.get(key), it);
+    else unique.set(key, { ...it, keywords: [...(it.keywords || [])] });
   }
-  return out;
+  return [...unique.values()];
 }
 
-// модели поиска: сколько запросов параллельно и сколько карточек закупок открывать за ценой/сроком
-// Ищем всё: все страницы списков и все карточки. Рой — только скорость: 8 параллельных запросов или один.
+function dedupe(items) {
+  const unique = byId(items);
+  const groups = new Map();
+  for (const it of unique) {
+    const customer = norm(it.customer);
+    // «Поставка насосов центробежных» и «Насосы центробежные» — один предмет.
+    const title = norm(it.title).replace(/^(поставка|закупка) /, '').replace(/([а-я]{4,})(ов|ы|ые|ых)(?= |$)/g, '$1');
+    if (title.length < 10 || customer.length < 5 || !it.price?.amount || !it.price.currency || !it.deadline?.iso) continue;
+    const key = [title, customer, it.price.amount, it.price.currency, it.deadline.iso.slice(0, 10)].join('|');
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(it);
+  }
+  const merged = new Set();
+  for (const group of groups.values()) {
+    if (group.length !== 2) continue; // несколько похожих лотов — соответствие неоднозначно
+    const [a, b] = group;
+    if (a.source === b.source || (a.deadline.iso.length > 10 && b.deadline.iso.length > 10 && a.deadline.iso !== b.deadline.iso)) continue;
+    enrich(a, b);
+    a.also = [...(a.also || []), { source: b.source, url: b.url }];
+    merged.add(b);
+  }
+  return unique.filter((it) => !merged.has(it));
+}
+
+// Рой влияет только на параллелизм, но не на полноту выдачи.
 const MODES = { normal: { label: 'Без роя — по одному запросу', limit: 1 }, swarm: { label: 'Рой — роевые агенты параллельно', limit: 3 } };
 const MAX_PAGES = 2000;
 function pageUrl(source, url, n) {
@@ -332,116 +369,137 @@ function pageUrl(source, url, n) {
 
 function filterPrice(items, from, to, keepUnpriced = true) {
   const lo = Number(from) > 0 ? Number(from) : null; const hi = Number(to) > 0 ? Number(to) : null;
-  if (lo == null && hi == null) return items;
+  if (lo == null && hi == null && keepUnpriced) return items;
   return items.filter((it) => !it.price ? keepUnpriced : (lo == null || it.price.amount >= lo) && (hi == null || it.price.amount <= hi));
 }
 
-const xmlEsc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
-  .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
-// Excel 2003 XML (.xls): открывается Excel и LibreOffice без библиотек, кириллица и числа как есть
-function toExcel(items) {
-  const cell = (v, num) => num && Number.isFinite(v) ? `<Cell><Data ss:Type="Number">${v}</Data></Cell>`
-    : `<Cell><Data ss:Type="String">${xmlEsc(v)}</Data></Cell>`;
-  const head = ['Площадка', 'Номер', 'Название', 'Заказчик', 'Сумма', 'Валюта', 'Срок подачи', 'Статус', 'Ключевые слова', 'Новый', 'Ссылка', 'Также на'];
-  const rows = items.map((it) => `<Row>${[
-    cell(it.source === 'icetrade' ? 'icetrade.by' : 'goszakupki.by'), cell(it.number), cell(it.title), cell(it.customer),
-    cell(it.price ? it.price.amount : '', true), cell(it.price?.currency || ''), cell(it.deadline?.text || ''), cell(it.status),
-    cell((it.keywords || []).join(', ')), cell(it.fresh ? 'да' : ''), cell(it.url), cell((it.also || []).map((a) => a.url).join(' ')),
-  ].join('')}</Row>`);
-  return '<?xml version="1.0" encoding="UTF-8"?>\n<?mso-application progid="Excel.Sheet"?>\n' +
-    '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">' +
-    '<Styles><Style ss:ID="h"><Font ss:Bold="1"/></Style></Styles><Worksheet ss:Name="Тендеры"><Table>' +
-    `<Row>${head.map((t) => `<Cell ss:StyleID="h"><Data ss:Type="String">${t}</Data></Cell>`).join('')}</Row>` +
-    rows.join('') + '</Table></Worksheet></Workbook>';
+const { toExcel } = require('./tenders-xlsx');
+
+// Не превращаем страницу входа или новую разметку в успешный отчёт «0 закупок».
+const EMPTY_LIST = /ничего не найден|не найден[оыа]? (?:ни одн|запис|закуп|тендер|результат|данн)|(?:запис|закуп|тендер|результат|данн)\S* (?:не найден|отсутству|нет)|нет (?:запис|закуп|тендер|результат|данн)|(?:найдено|всего)(?: [а-яё]+)?\s*:?\s*0\b|no (?:results|records|data)/i;
+
+// Номер из навигации позволяет дойти до следующей страницы даже через пустую
+// или повторную. Ссылки не запрашиваем напрямую: сохраняем фильтры и адрес площадки.
+function lastPageHint(source, url, html) {
+  const base = new URL(url);
+  let last = 1;
+  for (const a of anchors(html)) {
+    let link;
+    try { link = new URL(a.href, base); } catch { continue; }
+    if (link.origin !== base.origin || link.pathname !== base.pathname) continue;
+    const n = Number(link.searchParams.get(source === 'icetrade' ? 'p' : 'page'));
+    if (Number.isSafeInteger(n) && n > last) last = n;
+  }
+  return last;
 }
 
-async function search({ dir, keywords, swarm = true, mode, fetchImpl, onProgress, detailLimit, now = new Date() } = {}) {
-  const m = swarm ? MODES.swarm : MODES.normal;
-  if (detailLimit == null) detailLimit = Infinity;
+async function search({ dir, keywords, keepProfile = false, swarm = true, fetchImpl, onProgress, detailLimit = Infinity, now = new Date() } = {}) {
   const state = dir ? loadState(dir) : { keywords: [], seen: {} };
   const words = splitKeywords(keywords && (Array.isArray(keywords) ? keywords.length : String(keywords).trim()) ? keywords : state.keywords);
-  if (!words.length) throw new Error('Не заданы ключевые слова: впишите их в панели «Тендеры» через *|');
-  if (dir && keywords) { state.keywords = words; }
+  if (!words.length) throw new Error('Не заданы ключевые слова. Введите их в панели «Тендеры» через запятую или по одному на строку.');
   const started = Date.now();
-  const limit = m.limit;
-  gapMs = fetchImpl && fetchImpl.noGap ? 0 : (swarm ? GAP.swarm : GAP.normal);
-  const progress = (p) => { try { onProgress && onProgress(p); } catch { /* окно закрыто — поиск идёт дальше */ } };
-  const jobs = [];
-  for (const kw of words) for (const source of Object.keys(SOURCES)) for (const url of searchUrls(source, kw)) jobs.push({ kw, source, url });
-  let done = 0;
-  progress({ stage: 'search', done, total: jobs.length });
-  const listed = await pool(jobs.map((j) => async () => {
-    try {
-      let found = parseList(j.source, await fetchHtml(j.url, { fetchImpl }));
-      // фильтр «приём предложений не закончен» площадка могла не понять — повторяем без него, сроки отсеем сами
-      if (!found.length && /request_end_from=/.test(j.url)) { j.url = j.url.replace(/&request_end_from=[^&]*/, ''); found = parseList(j.source, await fetchHtml(j.url, { fetchImpl })); }
-      // все страницы: следующая, пока она приносит новые закупки
-      const seen = new Set(found.map((it) => it.url));
-      for (let n = 2; found.length && n <= MAX_PAGES; n++) {
-        let next;
-        try { next = parseList(j.source, await fetchHtml(pageUrl(j.source, j.url, n), { fetchImpl })); } catch (e) { if (e.waf) j.partial = e.message; break; }
-        const fresh = next.filter((it) => it.url && !seen.has(it.url));
-        if (!fresh.length) break;
-        fresh.forEach((it) => seen.add(it.url));
-        found.push(...fresh);
-      }
-      return found.map((it) => ({ ...it, keywords: [j.kw] }));
-    }
-    finally { progress({ stage: 'search', done: ++done, total: jobs.length }); }
-  }), limit);
-  const errors = {};
-  let items = [];
-  listed.forEach((r, i) => {
-    if (r.ok) { items.push(...r.value); return; }
-    const src = jobs[i].source;
-    const msg = r.error.message || String(r.error);
-    if (!errors[src] || r.error.blocked) errors[src] = msg;
-  });
-  // площадка ответила хотя бы на один запрос — частные ошибки не пугают человека
-  for (const src of Object.keys(errors)) if (listed.some((r, i) => r.ok && jobs[i].source === src)) delete errors[src];
-  // площадка оборвала обход страниц блокировкой — человек должен знать, что показано не всё
-  jobs.forEach((j) => { if (j.partial) errors[j.source] = `показано не всё: ${j.partial}`; });
-  items = dedupe(items);
-  // догрузка карточек: цены/срока нет в списке — берём из самой закупки
-  // кэш карточек: цена/срок/заказчик уже загруженных закупок не запрашиваются второй раз
-  const cache = state.details || (state.details = {});
-  for (const it of items) { const c = cache[it.url]; if (c) { it.price ||= c.price || null; it.deadline ||= c.deadline || null; it.customer ||= c.customer || ''; } }
-  // весь поиск — не дольше ~2 минут: карточки, что не успели, догрузятся в следующий раз (список показан целиком)
-  const stopAt = Infinity; // грузим все карточки
-  const need = items.filter((it) => (!it.price || !it.deadline || !it.customer) && !cache[it.url]).slice(0, detailLimit);
-  if (need.length) {
-    let d = 0;
-    progress({ stage: 'details', done: 0, total: need.length });
-    await pool(need.map((it) => async () => {
-      if (Date.now() > stopAt) { progress({ stage: 'details', done: ++d, total: need.length }); return; }
-      try {
-        const det = parseDetail(await fetchHtml(it.url, { fetchImpl }));
-        cache[it.url] = { price: det.price || null, deadline: det.deadline || null, customer: det.customer || '' };
-        it.price ||= det.price || null; it.deadline ||= det.deadline || null; it.customer ||= det.customer || '';
-        if ((!it.title || it.title.length < 6) && det.title) it.title = det.title;
-      } finally { progress({ stage: 'details', done: ++d, total: need.length }); }
-    }), limit);
-    items = dedupe(items);
+  const limit = (swarm ? MODES.swarm : MODES.normal).limit;
+  let requests = 0;
+  const opts = { fetchImpl, gapMs: fetchImpl?.noGap ? 0 : (swarm ? GAP.swarm : GAP.normal), onRequest: () => { requests++; } };
+  const progress = (p) => { try { onProgress?.(p); } catch { /* окно закрыто — поиск идёт дальше */ } };
+  const issues = new Map();
+  function warn(source, context, error) {
+    if (!issues.has(source)) issues.set(source, []);
+    issues.get(source).push(`${context}: ${error.message || error}`);
   }
-  items = items.filter((it) => stillOpen(it, now));
-  const fresh = new Set();
+
+  const jobs = [];
+  for (const kw of words) for (const source of Object.keys(SOURCES)) for (const url of searchUrls(source, kw, now)) jobs.push({ kw, source, url });
+  let done = 0;
+  const listed = await pool(jobs.map(({ kw, source, url }) => async () => {
+    const found = new Map();
+    let page = 1; let last = 1;
+    const report = () => progress({ stage: 'search', done, total: jobs.length, source, keyword: kw, page });
+    try {
+      for (; page <= MAX_PAGES; page++) {
+        report();
+        try {
+          let html = await fetchHtml(pageUrl(source, url, page), opts);
+          let batch = parseList(source, html);
+          if (page === 1 && !batch.length && /request_end_from=/.test(url) && lastPageHint(source, url, html) === 1) {
+            url = url.replace(/&request_end_from=[^&]*/, '');
+            html = await fetchHtml(url, opts);
+            batch = parseList(source, html);
+          }
+          last = Math.max(last, lastPageHint(source, url, html));
+          if (page === 1 && !batch.length && !EMPTY_LIST.test(text(html))) {
+            warn(source, `«${kw}», стр. 1`, new Error('не удалось распознать выдачу площадки — проверьте страницу в браузере'));
+          }
+          const size = found.size;
+          for (const it of batch) {
+            if (found.has(it.id)) enrich(found.get(it.id), it);
+            else found.set(it.id, { ...it, keywords: [kw], page });
+          }
+          if (found.size === size && page >= last) break;
+          if (page === MAX_PAGES) {
+            warn(source, `«${kw}»`, new Error(`достигнут предел в ${MAX_PAGES} страниц`));
+            break;
+          }
+        } catch (error) {
+          warn(source, `«${kw}», стр. ${page}`, error);
+          if (error.blocked || page >= last) break;
+        }
+      }
+      return [...found.values()];
+    } finally { done++; report(); }
+  }), limit);
+
+  let items = byId(listed.flatMap((r, i) => {
+    if (r.ok) return r.value;
+    warn(jobs[i].source, `«${jobs[i].kw}»`, r.error);
+    return [];
+  }));
+  // Не берём даты из старого снимка: заказчик мог продлить подачу предложений.
+  const need = items.filter((it) => !it.price || !it.deadline || !it.customer || !it.title).slice(0, detailLimit);
+  let completed = 0;
+  const details = await pool(need.map((it) => async () => {
+    const report = () => progress({ stage: 'details', done: completed, total: need.length, source: it.source, keyword: it.keywords[0], page: it.page });
+    report();
+    try {
+      const det = parseDetail(await fetchHtml(it.url, opts));
+      it.price ||= det.price || null;
+      it.customer ||= det.customer || '';
+      if (det.deadline) it.deadline = det.deadline;
+      if ((!it.title || it.title.length < 6) && det.title) it.title = det.title;
+    } finally { completed++; report(); }
+  }), limit);
+  details.forEach((r, i) => {
+    if (!r.ok) warn(need[i].source, `карточка ${need[i].id}`, r.error);
+  });
+
+  // Закрытый лот с другой площадки не должен скрыть ещё активную закупку.
+  items = dedupe(items.filter((it) => stillOpen(it, now)));
+  const errors = {};
+  for (const [source, messages] of issues) {
+    const prefix = items.some((it) => it.source === source || it.also?.some((a) => a.source === source)) ? 'показано не всё: ' : '';
+    errors[source] = prefix + messages.slice(0, 3).join('; ') + (messages.length > 3 ? ` (ещё ${messages.length - 3})` : '');
+  }
+  const at = now.toISOString();
+  let fresh = 0;
   for (const it of items) {
-    const key = `${it.source}:${it.id}`;
-    it.key = key;
+    delete it.page;
+    it.key = itemKey(it);
     it.label = SOURCES[it.source].label;
-    it.fresh = !state.seen[key];
-    if (it.fresh) { state.seen[key] = now.toISOString(); fresh.add(key); }
+    const keys = [it.key, ...(it.also || []).map((a) => itemKey(tenderLink(a.source, a.url)))];
+    it.fresh = !keys.some((key) => state.seen[key]);
+    if (it.fresh) fresh++;
+    for (const key of keys) state.seen[key] = at;
   }
   items.sort((a, b) => (b.fresh - a.fresh) || (Number(String(b.id).replace(/\D/g, '')) - Number(String(a.id).replace(/\D/g, ''))));
-  if (dir) {
-    state.details = Object.fromEntries(Object.entries(state.details || {}).slice(-60000));
-    const seen = Object.entries(state.seen).sort((a, b) => String(b[1]).localeCompare(String(a[1]))).slice(0, MAX_SEEN);
-    state.seen = Object.fromEntries(seen);
-    state.last = { at: now.toISOString(), keywords: words, swarm, total: items.length, fresh: fresh.size, errors, items };
+  const result = { at, keywords: words, swarm, total: items.length, fresh, errors, items, ms: Date.now() - started, requests };
+  // Пустая выдача при сбоях — не доказательство, что тендеров нет.
+  if (dir && (items.length || !issues.size)) {
+    if (!keepProfile) state.keywords = words;
+    state.seen = Object.fromEntries(Object.entries(state.seen).sort((a, b) => String(b[1]).localeCompare(String(a[1]))).slice(0, MAX_SEEN));
+    state.last = result;
     saveState(dir, state);
   }
-  return { at: now.toISOString(), keywords: words, swarm, items, total: items.length, fresh: fresh.size, errors, ms: Date.now() - started,
-    requests: jobs.length + need.length };
+  return result;
 }
 
 function last(dir) { return loadState(dir).last; }

@@ -187,7 +187,6 @@
 
 /* the employee's photo (kept in S3): the circle, and a menu that opens on hover or focus */
 .emp-photo { position: relative; flex: none; }
-.emp-ava-img { object-fit: cover; padding: 0; background: var(--line, #333); }
 .emp-photo-menu { position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; min-width: 170px; display: grid; gap: 2px;
   padding: 6px; border-radius: 12px; background: var(--card, #1b1b1f); border: 1px solid var(--line, #2a2a30);
   box-shadow: 0 12px 30px rgb(0 0 0 / .28); opacity: 0; visibility: hidden; transform: translateY(-4px);

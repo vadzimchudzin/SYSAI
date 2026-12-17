@@ -15,7 +15,7 @@ import re
 
 from sqlalchemy import func, update
 
-from .. import settings_store
+from .. import avatars, settings_store
 from ..db import Department, Employee, SessionLocal, User, now
 from . import departments
 from . import journal as net_journal
@@ -1405,12 +1405,23 @@ def board(user: dict) -> dict:
     boss = user.get("role") == "superuser"
     with SessionLocal() as s:
         seen_agents, mine_depts = visible_agents(s, user)
-        depts = {d.id: d.name for d in s.query(Department).all()}
+        depts = {d.id: d for d in s.query(Department)}
+        # A joint mission can name helpers outside the viewer's department. Only the visible roster gets photos.
+        owners = {a.employee_id for a in seen_agents if a.employee_id}
+        employees = {e.id: e for e in s.query(Employee).filter(
+            Employee.id.in_(owners), Employee.active.is_(True))} if owners else {}
         people = []
         for a in seen_agents:
             v = persona_view(s, a, stamp)
+            v["photo"] = avatars.employee_url(employees.get(a.employee_id))
             v["mine"] = a.user_id == user.get("id")
-            v["department"] = depts.get(a.department_id, "без отдела")
+            dept = depts.get(a.department_id)
+            v["department"] = dept.name if dept else "без отдела"
+            # Show the capability, not a claim that a local search is running. A boss can see stale registrations.
+            workspace = departments.workspace(dept)
+            if (workspace["mode"] == "sales" and "tenders" in workspace["capabilities"]
+                    and departments.permits(s, s.get(User, a.user_id), a)):
+                v["tenders"] = True
             people.append(v)
         s.commit()  # the personas created for the view
         visible = {a.id for a in seen_agents}
@@ -1429,9 +1440,10 @@ def board(user: dict) -> dict:
             for m in s.query(NetA2AMember).filter(NetA2AMember.state == "approval").order_by(NetA2AMember.id):
                 mission = s.get(NetA2AMission, m.mission_id)
                 if mission.status == "open":
+                    dept = depts.get(s.get(NetAgent, m.agent_id).department_id)
                     approvals.append({"member_id": m.id, "mission": mission.title, "name": _name_of(s, m.agent_id),
                                       "by": _name_of(s, s.get(NetA2AMember, m.parent_id).agent_id) if m.parent_id else "",
-                                      "department": depts.get(s.get(NetAgent, m.agent_id).department_id, "")})
+                                      "department": dept.name if dept else ""})
         groups = {}
         for p in people:
             groups.setdefault(p["department"], []).append(p)

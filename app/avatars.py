@@ -83,6 +83,17 @@ def url(key: str, expires: int = 3600) -> str:
     return storage.download_url(key, expires=expires) if key and storage.configured() else ""
 
 
+def photo_version(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def employee_url(employee) -> str:
+    """Stable until the photo changes. Never put storage keys or signed links in page data."""
+    if not employee or not employee.photo_key:
+        return ""
+    return f"/avatars/employee/{employee.id}?v={photo_version(employee.photo_key)}"
+
+
 def ai_key() -> str:
     return str(settings_store.get("ai_photo_key") or "")
 

@@ -11,6 +11,7 @@ const agent = 'fixture-agent';
 const workspaces = {
   plc: { mode: 'plc', capabilities: ['projects', 'plc'] },
   supply: { mode: 'supply', capabilities: ['invoices'] },
+  sales: { mode: 'sales', capabilities: ['tenders'] },
   general: { mode: 'general', capabilities: [] },
 };
 const doc = (workspace) => ({ agent, department_id: 42, workspace, profile: { code: 'opo-engineer' } });
@@ -18,6 +19,7 @@ const doc = (workspace) => ({ agent, department_id: 42, workspace, profile: { co
 test('signed workspace is explicit, exclusive, and does not default to legacy profiles', () => {
   for (const [mode, workspace] of Object.entries(workspaces)) assert.equal(workspaceFor(agent, doc(workspace)), mode);
   for (const malformed of [null, 'supply', {}, { mode: 'supply', capabilities: ['plc'] },
+    { mode: 'sales', capabilities: ['projects', 'tenders'] }, { mode: 'sales', capabilities: ['invoices', 'tenders'] },
     { mode: 'supply', capabilities: ['invoices', 'projects'] }, { mode: 'plc', capabilities: ['plc'] }]) {
     assert.equal(workspaceFor(agent, doc(malformed)), 'general');
   }
@@ -61,6 +63,7 @@ test('installation uses matched and synchronized snapshot, not desktop config; r
 
 test('department IPC preflight preserves common chat, export and Swarm settings', () => {
   for (const [target, channel, args] of [
+    ['sales', 'tenders:search'], ['sales', 'tenders:last'], ['sales', 'tenders:export'], ['sales', 'tenders:setKeywords'],
     ['supply', 'supply:status'], ['supply', 'supply:export'], ['supply', 'supply:recognize'],
     ['plc', 'projects:list'], ['plc', 'projects:confirm-build'], ['plc', 'projects:open-controller'],
     ['plc', 'canvas:pointer'], ['plc', 'canvas:open'], ['plc', 'apps:open'], ['plc', 'auto:set'],
@@ -70,7 +73,7 @@ test('department IPC preflight preserves common chat, export and Swarm settings'
     assert.equal(required, target);
     for (const mode of Object.keys(workspaces)) {
       if (mode === target) assert.doesNotThrow(() => requireWorkspace(mode, required));
-      else assert.throws(() => requireWorkspace(mode, required), /недоступн/);
+      else assert.throws(() => requireWorkspace(mode, required), /недоступн|только коммерческому/);
     }
   }
   for (const shared of ['acp:request', 'chats:list', 'chats:write', 'conv:export', 'storage:list', 'swarm:prefs', 'swarm:allowed', 'swarm:start']) {
@@ -85,6 +88,7 @@ test('renderer permits only workspace tabs plus common tools, including settings
     for (const shared of ['preview', 'files', 'storage', 'settings']) assert.ok(tabAllowed(mode, shared));
     for (const plc of ['projects', 'canvas', 'signalcheck']) assert.equal(tabAllowed(mode, plc), mode === 'plc');
     for (const supply of ['supplyQueue', 'supplyOriginal', 'supplyCard', 'supplyCanvas']) assert.equal(tabAllowed(mode, supply), mode === 'supply');
+    assert.equal(tabAllowed(mode, 'tenders'), mode === 'sales');
     assert.equal(tabAllowed(mode, 'supplyUnknown'), false);
     assert.ok(tabAllowed(mode, defaultTab(mode)));
   }
