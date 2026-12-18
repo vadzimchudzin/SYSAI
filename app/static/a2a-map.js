@@ -23,6 +23,14 @@
   const ME = meta.me || {};
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   const initials = (name) => String(name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]).join('').toUpperCase();
+  function avatar(name, photo, large = false) {
+    const image = photo ? `<img src="${esc(photo)}" alt="" draggable="false">` : '';
+    return `<span class="a2a-ava${large ? ' lg' : ''}" aria-hidden="true">${esc(initials(name))}${image}</span>`;
+  }
+  // The map and the inspector are both rebuilt live. Leave the initials if a photo is no longer available.
+  document.addEventListener('error', (e) => {
+    if (e.target.matches?.('.a2a-ava img')) e.target.remove();
+  }, true);
   const KIND_RU = { ask: 'запрос помощи', invite: 'приглашение', join: 'подключение', decline: 'отказ', assign: 'поручение', report: 'отчёт',
     note: 'заметка', ask_status: 'запрос статуса', recalled: 'отозван', left: 'выход', leave: 'выход', leader: 'ведущий', done: 'завершено',
     stop: 'остановка', approval: 'одобрение', approved: 'одобрено' };
@@ -212,6 +220,10 @@
   /* ---------------- the HTML layer: the names ---------------- */
   const STATE_CLS = { leader: 'lead', working: 'work', invited: 'invited', approval: 'approval', recalled: 'gone', left: 'gone', released: 'gone' };
   const STATE_RGB = { lead: [255, 255, 255], work: [52, 199, 89], invited: [255, 255, 255], approval: [255, 159, 10], free: [52, 199, 89] };
+  const SALES_RGB = [91, 141, 239];
+  const TENDERS_LABEL = 'Коммерческий отдел · Тендеры';
+  const agentLabel = (p, doing) => `${p.name}${p.tenders ? ' · ' + TENDERS_LABEL : ''}: ${doing}`;
+  const agentBadges = (p) => p && p.tenders ? [['tenders', 'Тендеры']] : [];
 
   function personLine(p) {
     if (!p) return '';
@@ -263,8 +275,9 @@
       <div class="a2a-doing" data-doing title="${esc(p.doing)}">${esc(p.doing)}</div>
     </div>`;
     }
-    return `<div class="a2a-agent is-${cls}${lead ? ' is-leader' : ''}${sw.on ? ' is-swarm' : ''}" data-agent="${id}" ${key} style="left:${at.x - 130}px;top:${at.y - 18}px" tabindex="0" role="button" aria-label="${esc(p.name)}: ${esc(doing)}">
-      <div class="a2a-name"><b>${esc(p.name)}</b></div>
+    const badge = p.tenders ? `<em class="a2a-k tenders" title="${TENDERS_LABEL}">Тендеры</em>` : '';
+    return `<div class="a2a-agent is-${cls}${lead ? ' is-leader' : ''}${sw.on ? ' is-swarm' : ''}" data-agent="${id}" ${key} style="left:${at.x - 130}px;top:${at.y - 18}px" tabindex="0" role="button" aria-label="${esc(agentLabel(p, doing))}">
+      <div class="a2a-name">${avatar(p.name, p.photo)}<b>${esc(p.name)}</b>${badge}</div>
       <div class="a2a-sub">${esc(p.department || '')}${p.person ? ' · ' + esc(p.person) : ''}</div>
       <div class="a2a-doing" data-doing title="${esc(doing)}">${esc(doing)}</div>${extra ? `<div class="a2a-ks">${extra}</div>` : ''}
     </div>`;
@@ -552,7 +565,7 @@
       dot(n.x, n.y, r, c, lit ? 0.95 : 0.3);
     }
 
-    // 5. the agents: a white point with a soft glow, the state as a thin ring, a beat when it exchanges
+    // 5. the agents: a point with a soft glow, the state as a thin ring, a beat when it exchanges
     for (const id of m.order) {
       const at = lay.agents.get(id); if (!at) continue;
       const lit = !focused || (litAgents && litAgents.has(id));
@@ -561,8 +574,9 @@
       const gone = ['gone', 'off', 'nolend'].includes(cls);
       const dim = lit ? (gone ? 0.5 : 1) : 0.3;
       const beat = decay(agentPulse.get(id), t);
-      glow(at.x, at.y, 16 + beat * 10, [255, 255, 255], (0.22 + beat * 0.35) * dim * (p && p.window ? 1 : 0.6));
-      dot(at.x, at.y, 3.2, [255, 255, 255], dim);
+      const accent = p && p.tenders ? SALES_RGB : [255, 255, 255];
+      glow(at.x, at.y, 16 + beat * 10, accent, (0.22 + beat * 0.35) * dim * (p && p.window ? 1 : 0.6));
+      dot(at.x, at.y, 3.2, accent, dim);
       const sc = STATE_RGB[cls];
       if (sc && cls !== 'free') {
         if (cls === 'invited') { ctx.setLineDash([2 * px, 2.5 * px]); }
@@ -847,7 +861,7 @@
         return `<div class="org-insp-row">${icon(n.group)}<div class="main"><b>${esc(p.name || l.a)}</b>
           <small>${l.role ? esc(l.role) + ' · ' : ''}${l.w} ${plural(l.w, 'обращение', 'обращения', 'обращений')}${l.live ? ' · идёт сейчас' : l.last ? ' · последнее в ' + esc(clock(l.last).slice(0, 5)) : ''}</small></div></div>`;
       }).join('')}</div>` : '<div class="org-insp-empty">За сутки обращений не было</div>';
-      html = head(n.name, `${g.name || ''}${n.hint && n.hint !== n.name ? ' · ' + n.hint : ''}`, [[n.live ? 'ok' : '', n.live ? 'обмен идёт сейчас' : 'нет обмена'], ['', `${n.w} за ${(board.flows || {}).hours || 24} ч`]], css(n.group))
+      html = head(n.name, `${g.name || ''}${n.hint && n.hint !== n.name ? ' · ' + n.hint : ''}`, [[n.live ? 'ok' : '', n.live ? 'обмен идёт сейчас' : 'нет обмена'], ['', `${n.w} за ${(board.flows || {}).hours || 24} ч`]], { color: css(n.group) })
         + `<div class="org-insp-body"><section class="org-insp-section"><h4>Кто обращается <span>за сутки</span></h4>${rows}</section></div>`;
     } else if (sel.kind === 'agent') {
       const p = who.get(Number(sel.id));
@@ -861,21 +875,21 @@
         markSelected(); focus(pinned());
         return;
       }
-      html = head(p.name, `${p.agent} · ${p.person} · ${p.department}`, [p.free ? ['ok', 'свободен'] : ['', p.why]])
+      html = head(p.name, `${p.agent} · ${p.person} · ${p.department}`, [...agentBadges(p), p.free ? ['ok', 'свободен'] : ['', p.why]], { photo: p.photo })
         + `<div class="org-insp-body">${agentSky(p.agent_id)}${personSection(p)}</div>`;
     } else {
       const m = missionOf(sel.mission || sel.id);
       if (!m) return close();
       const n = sel.kind === 'member' ? (m.nodes || []).find((x) => x.id === Number(sel.id)) : (m.nodes || []).find((x) => x.state === 'leader');
       const p = n ? who.get(n.agent_id) : null;
-      const badges = [];
+      const badges = agentBadges(p);
       if (n) badges.push([n.state === 'working' ? 'ok' : '', n.state_ru]);
       if (n && n.swarm) badges.push(['', 'рой включён']);
       badges.push(['', `работа: ${m.status === 'open' ? 'идёт' : m.status === 'done' ? 'завершена' : 'остановлена'}`]);
       const recall = n && p && canManage(p) && ['working', 'invited'].includes(n.state)
         ? `<form method="post" action="/agents/a2a/recall/${n.agent_id}"><button class="btn sm">Отозвать агента</button></form>` : '';
       const stop = ME.boss && m.status === 'open' ? `<form method="post" action="/agents/a2a/stop/${m.id}"><button class="btn sm ghost">Остановить работу</button></form>` : '';
-      html = head(n ? n.name : m.title, n ? `${n.agent}${p ? ' · ' + p.person : ''}` : '', badges)
+      html = head(n ? n.name : m.title, n ? `${n.agent}${p ? ' · ' + p.person : ''}` : '', badges, { photo: p?.photo })
         + `<div class="org-insp-body">
         <section class="org-insp-section"><h4>Совместная работа <span>${esc(m.department)}</span></h4><div class="a2a-mtitle">${esc(m.title)}</div>${m.goal ? `<p class="org-insp-note">${esc(m.goal)}</p>` : ''}${m.summary ? `<p class="a2a-summary">${esc(m.summary)}</p>` : ''}</section>
         ${n && n.doing ? `<section class="org-insp-section"><h4>Что делает</h4><div class="a2a-log">${esc(n.doing)}</div></section>` : ''}
@@ -894,9 +908,9 @@
     focus(pinned());
   }
 
-  function head(title, sub, badges, color) {
+  function head(title, sub, badges, { color, photo } = {}) {
     return `<div class="org-insp-head" style="--accent:${color || '#f5f5f5'}"><button type="button" class="org-insp-close" aria-label="Закрыть">×</button>
-      <div class="org-insp-id"><span class="a2a-ava lg">${esc(initials(title))}</span><div><span class="org-map-node-kicker">A2A</span><h3>${esc(title)}</h3><p>${esc(sub)}</p></div></div>
+      <div class="org-insp-id">${avatar(title, photo, true)}<div><span class="org-map-node-kicker">A2A</span><h3>${esc(title)}</h3><p>${esc(sub)}</p></div></div>
       <div class="org-insp-badges">${badges.filter((b) => b[1]).map(([c, t]) => `<span class="org-insp-badge ${c}">${esc(t)}</span>`).join('')}</div></div>`;
   }
 
@@ -991,7 +1005,11 @@
           const el = canvas.querySelector(`.a2a-agent[data-agent="${id}"] [data-doing]`);
           const mm = scene && scene.m.member.get(id);
           const last = logs.get(id).find((f) => !STREAM.has(f.group));
-          if (el && last && !(mm && mm.node.doing)) { el.textContent = last.text; el.title = last.text; }
+          if (el && last && !(mm && mm.node.doing)) {
+            el.textContent = last.text; el.title = last.text;
+            const p = scene && scene.m.who.get(id);
+            if (p && p.tenders) el.closest('.a2a-agent').setAttribute('aria-label', agentLabel(p, last.text));
+          }
         }
       }
       if (seenItems.size > 4000) { const keep = [...seenItems].slice(-1500); seenItems.clear(); keep.forEach((k) => seenItems.add(k)); }

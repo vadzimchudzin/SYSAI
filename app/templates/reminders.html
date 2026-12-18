@@ -1,4 +1,5 @@
 {% extends "base.html" %}{% block title %}Напоминания — SYSAI{% endblock %}
+{% from "_employee_avatar.html" import avatar %}
 {% macro form(a) %}
 <form method="post" action="/reminders" class="rm-form" id="rm-form{{ a.id if a else 0 }}">
   <input type="hidden" name="id" value="{{ a.id if a else 0 }}">
@@ -23,7 +24,7 @@
     <div class="people">{% for e in employees %}
       <label class="person {{ '' if e.reachable else 'off' }}" title="{{ 'нет Telegram-контакта: написать нельзя' if not e.reachable }}">
         <input type="checkbox" name="recipients" value="{{ e.id }}" {{ 'checked' if a and e.id in a.recipient_ids }} {{ 'disabled' if not e.reachable }}>
-        <span class="av">{{ e.initials }}</span><span class="who"><b>{{ e.name }}</b><small>{{ e.position or '' }}{% if not e.reachable %}{{ ' · ' if e.position }}нет Telegram{% endif %}</small></span>
+        <span class="av" aria-hidden="true">{{ avatar(e.photo, e.initials) }}</span><span class="who"><b>{{ e.name }}</b><small>{{ e.position or '' }}{% if not e.reachable %}{{ ' · ' if e.position }}нет Telegram{% endif %}</small></span>
       </label>{% endfor %}
     </div>
   </div>
@@ -44,7 +45,7 @@
         <h3>{{ a.title }}</h3>
         {% if a.once %}<div class="days ro"><span class="day on once">{{ a.once }}</span></div>
         {% else %}<div class="days ro">{% for d in a.days %}<span class="day {{ 'on' if d.on }}">{{ d.name }}</span>{% endfor %}</div>{% endif %}
-        <div class="avatars">{% for p in a.people[:7] %}<span class="av {{ '' if p.reachable else 'off' }}" title="{{ p.name }}{{ ' (нет Telegram)' if not p.reachable }}">{{ p.initials }}</span>{% endfor %}{% if a.people|length > 7 %}<span class="av more">+{{ a.people|length - 7 }}</span>{% endif %}<span class="small muted">{{ a.people|length }} чел.</span></div>
+        <div class="avatars">{% for p in a.people[:7] %}<span class="av {{ '' if p.reachable else 'off' }}" title="{{ p.name }}{{ ' (нет Telegram)' if not p.reachable }}">{{ avatar(p.photo, p.initials) }}</span>{% endfor %}{% if a.people|length > 7 %}<span class="av more">+{{ a.people|length - 7 }}</span>{% endif %}<span class="small muted">{{ a.people|length }} чел.</span></div>
         {% if a.details %}<p class="small soft">{{ a.details }}</p>{% endif %}
         <p class="small muted">{{ a.next }}</p>
         {% if a.by_director %}<p class="small"><span class="pill amber">Директор уже напомнил: {{ a.by_director|join(', ') }}</span></p>{% endif %}

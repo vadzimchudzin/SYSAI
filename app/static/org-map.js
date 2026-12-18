@@ -158,6 +158,11 @@
     return parts.length === 1 ? parts[0].slice(0, 2).toUpperCase() : (parts[0][0] + parts[1][0]).toUpperCase();
   };
 
+  const avatar = ({ name, photo }) => {
+    const fallback = esc(initials(name));
+    return photo ? `${fallback}<img class="employee-photo" src="${esc(photo)}" alt="" loading="lazy" draggable="false" onerror="this.remove()">` : fallback;
+  };
+
   /* ---------------- tree model (built on the server, see app/org_tree.py) ---------------- */
   const parentOf = new Map(), linkOf = new Map(), childrenOf = new Map();
   tree.nodes.forEach(n => {
@@ -996,7 +1001,7 @@
     if (!node) return;
     currentInspect = { kind, id };
     inspector.style.setProperty('--accent', kind === 'company' ? '#d98e8a' : accentOf(node));
-    views = views || window.SysaiOrgMapViews({ esc, initials, deptById, deptAccent, accentOf, nodeByKey, nodeTitle, membersOf, data, root, ICON_X, ICON_CROWN });
+    views = views || window.SysaiOrgMapViews({ esc, avatar, deptById, deptAccent, accentOf, nodeByKey, nodeTitle, membersOf, data, root, ICON_X, ICON_CROWN });
     inspector.innerHTML = kind === 'employee' ? views.employeeHtml(empById.get(id), node) : kind === 'department' ? views.departmentHtml(deptById.get(id)) : views.companyHtml();
     inspector.hidden = false;
     selectNode(select || key);
@@ -1121,7 +1126,7 @@
       const render = q => {
         const needle = q.trim().toLowerCase();
         const list = all.filter(e => !needle || `${e.name} ${e.position} ${e.aliases}`.toLowerCase().includes(needle)).slice(0, 60);
-        pick.innerHTML = list.map(e => `<button type="button" data-pick-emp="${e.id}" style="--accent:${accentOf(nodeByKey.get('employee:' + e.id))}"><span class="ava">${esc(initials(e.name))}</span>${esc(e.name)}<small>${esc(e.position)}</small></button>`).join('') || '<div class="org-insp-empty">Никого не нашлось — создайте нового сотрудника.</div>';
+        pick.innerHTML = list.map(e => `<button type="button" data-pick-emp="${e.id}" style="--accent:${accentOf(nodeByKey.get('employee:' + e.id))}"><span class="ava">${avatar(e)}</span>${esc(e.name)}<small>${esc(e.position)}</small></button>`).join('') || '<div class="org-insp-empty">Никого не нашлось — создайте нового сотрудника.</div>';
       };
       search.addEventListener('input', () => render(search.value));
       pick.addEventListener('click', async event => {
@@ -1163,10 +1168,10 @@
     const needle = q.trim().toLowerCase();
     if (!needle) return [];
     const out = [], scope = searchScope?.value;
-    if (scope !== 'employees') data.departments.forEach(d => { if (d.name.toLowerCase().includes(needle)) out.push({ kind: 'department', id: d.id, title: d.name, sub: `${membersOf(d.id).length} в составе`, accent: deptAccent(d.id), ini: initials(d.name) }); });
+    if (scope !== 'employees') data.departments.forEach(d => { if (d.name.toLowerCase().includes(needle)) out.push({ kind: 'department', id: d.id, title: d.name, sub: `${membersOf(d.id).length} в составе`, accent: deptAccent(d.id), avatar: esc(initials(d.name)) }); });
     if (scope !== 'departments') data.employees.forEach(e => {
       if (`${e.name} ${e.position} ${e.aliases}`.toLowerCase().includes(needle)) {
-        out.push({ kind: 'employee', id: e.id, title: e.name, sub: e.position || e.memberships.map(m => deptById.get(m.department_id)?.name).join(', '), accent: accentOf(nodeByKey.get(`employee:${e.id}`)), ini: initials(e.name) });
+        out.push({ kind: 'employee', id: e.id, title: e.name, sub: e.position || e.memberships.map(m => deptById.get(m.department_id)?.name).join(', '), accent: accentOf(nodeByKey.get(`employee:${e.id}`)), avatar: avatar(e) });
       }
     });
     return out.slice(0, 12);
@@ -1176,7 +1181,7 @@
     if (!searchInput.value.trim()) { searchResults.hidden = true; return; }
     searchResults.hidden = false;
     searchIndex = Math.min(searchIndex, items.length - 1);
-    searchResults.innerHTML = items.map((it, i) => `<button type="button" class="${i === searchIndex ? 'is-active' : ''}" data-kind="${it.kind}" data-id="${it.id}" style="--accent:${it.accent}"><i class="${it.kind === 'department' ? 'is-dept' : ''}">${esc(it.ini)}</i><span>${esc(it.title)}<small>${esc(it.sub)}</small></span></button>`).join('') || '<div class="empty">Ничего не найдено</div>';
+    searchResults.innerHTML = items.map((it, i) => `<button type="button" class="${i === searchIndex ? 'is-active' : ''}" data-kind="${it.kind}" data-id="${it.id}" style="--accent:${it.accent}"><i class="${it.kind === 'department' ? 'is-dept' : ''}">${it.avatar}</i><span>${esc(it.title)}<small>${esc(it.sub)}</small></span></button>`).join('') || '<div class="empty">Ничего не найдено</div>';
   }
   function chooseSearch(btn) {
     if (!btn) return;

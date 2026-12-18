@@ -1,4 +1,5 @@
 {% extends 'base.html' %}
+{% from "_employee_avatar.html" import inline_photo %}
 {% block title %}Самостоятельная работа Сияй — SYSAI{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ asset('ai.css') }}"><link rel="stylesheet" href="{{ asset('ai_autonomy.css') }}">{% endblock %}
 {% block body %}
@@ -38,7 +39,7 @@
     <div class="autonomy-people">
     {% for p in people %}{% set pref = proactive.preferences.get(p.id|string, {}) %}
       <div class="autonomy-person" data-person-name="{{ p.name|lower }}">
-        <label class="autonomy-person-choice"><input type="checkbox" name="eligible_employee_ids" value="{{ p.id }}"{% if p.id in proactive.eligible_employee_ids %} checked{% endif %}><span><b>{{ p.name }}</b><small>Разрешить личную инициативу</small></span></label>
+        <label class="autonomy-person-choice"><input type="checkbox" name="eligible_employee_ids" value="{{ p.id }}"{% if p.id in proactive.eligible_employee_ids %} checked{% endif %}><span><b>{{ inline_photo(p.photo) }}{{ p.name }}</b><small>Разрешить личную инициативу</small></span></label>
         <label class="autonomy-person-optout"><input type="checkbox" name="opt_out_{{ p.id }}" value="1"{% if pref.get('opt_out') %} checked{% endif %}><span>Не писать первой</span></label>
         <label class="autonomy-person-style" for="style-{{ p.id }}"><span>Манера общения</span><select id="style-{{ p.id }}" name="style_{{ p.id }}">{% for k,l in [('neutral','По ситуации'),('warm','Тепло'),('formal','Официально')] %}<option value="{{ k }}"{% if pref.get('style','neutral') == k %} selected{% endif %}>{{ l }}</option>{% endfor %}</select></label>
       </div>

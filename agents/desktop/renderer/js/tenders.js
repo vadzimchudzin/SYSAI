@@ -1,14 +1,20 @@
-// Панель «Тендеры»: ключевые слова через *|, переключатель «Рой», кнопка «Найти тендеры» и список найденного.
+// Панель «Тендеры»: профиль поиска, переключатель «Рой», кнопка «Найти тендеры» и список найденного.
 // Ищет главный процесс (icetrade.by, goszakupki.by открываются только с белорусских IP — ходит сам ПК).
 import { h, icon } from './dom.js';
-import { modelList, analyzePrompt } from './tenders-ai.mjs';
+import { modelList, analyzePrompt, tenderRequest, visibleTenders } from './tenders-ai.mjs';
 
-export { modelList, analyzePrompt };
+export { modelList, analyzePrompt, tenderRequest };
 
 const api = window.sysai;
-const MODES = { fast: 'Быстрая — только списки', normal: 'Обычная — до 15 карточек',
-  swarm: 'Рой — параллельно, до 60 карточек', deep: 'Глубокая — рой, все карточки (до 200)' };
-const SOURCE_CLASS = { icetrade: 'ice', goszakupki: 'gos' };
+const keywordExample = 'насосы, задвижки ~ кабель 2,5 мм; щит управления';
+
+function sourceBadge(source, url, label) {
+  return h(url ? 'a' : 'span', { class: 'tsrc', 'data-source': source, href: url, text: label || `${source}.by` });
+}
+
+function freshBadge() {
+  return h('b', { class: 'tender-new', text: 'Новый' });
+}
 
 export class TendersView {
   constructor({ toast = () => {}, models = () => [], analyze = null } = {}) {
@@ -18,21 +24,20 @@ export class TendersView {
     this.el = h('section', { class: 'pane-section tenders' });
     this.result = null;
     this.busy = false;
-    this.progress = null;
-    this.started = false;
+    this.loading = null;
     const ls = (k, d) => localStorage.getItem(`sysai.tenders.${k}`) ?? d;
     this.mode = ls('mode', localStorage.getItem('sysai.tenders.swarm') === '0' ? 'normal' : 'swarm');
     this.onlyFresh = false;
     this.words = h('textarea', { class: 'tenders-words', rows: '3', spellcheck: 'false',
-      placeholder: 'насосы*|задвижки*|кабель силовой*|щит управления' });
+      placeholder: keywordExample });
     this.words.addEventListener('change', () => this.saveWords());
     this.words.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); this.search(); } });
     const num = (k, ph) => { const el = h('input', { type: 'number', min: '0', step: '1000', class: 'tenders-num', placeholder: ph });
       el.value = ls(k, ''); el.addEventListener('input', () => { localStorage.setItem(`sysai.tenders.${k}`, el.value); this.draw(); }); return el; };
-    this.priceFrom = num('from', 'от, BYN'); this.priceTo = num('to', 'до, BYN');
+    this.priceFrom = num('from', 'от'); this.priceTo = num('to', 'до');
     this.unpriced = h('input', { type: 'checkbox' }); this.unpriced.checked = ls('unpriced', '1') !== '0';
     this.unpriced.addEventListener('change', () => { localStorage.setItem('sysai.tenders.unpriced', this.unpriced.checked ? '1' : '0'); this.draw(); });
-    // Рой — по желанию: включён — роевые агенты (8 параллельных) помогают, выключен — один, по очереди. Ищем всегда всё.
+    // Рой меняет параллелизм, а не число результатов.
     this.swarmBox = h('input', { type: 'checkbox' });
     this.swarmBox.checked = this.mode !== 'normal';
     this.swarmBox.addEventListener('change', () => { this.mode = this.swarmBox.checked ? 'swarm' : 'normal';
@@ -51,27 +56,28 @@ export class TendersView {
     this.exportBtn = h('button', { class: 'btn outline', title: 'Выгрузить найденное (с учётом фильтров) в Excel', onclick: () => this.exportExcel() },
       icon('download', 'sm'), h('span', { text: 'Экспорт в Excel' }));
     this.status = h('div', { class: 'tenders-status' });
-    this.list = h('div', { class: 'tenders-list' });
+    this.list = h('div', { class: 'tenders-list', tabindex: 0, role: 'region', 'aria-label': 'Результаты поиска' });
     this.profile = h('details', { class: 'tenders-profile', open: '' },
       h('summary', { text: 'Профиль поиска' }),
-      h('label', { class: 'tenders-label', text: 'Ключевые слова — через *|' }), this.words,
-      h('label', { class: 'tenders-label', text: 'Сумма' }),
+      h('label', { class: 'tenders-label', text: 'Ключевые слова — по одному на строку или через запятую, «;», «~», «*|»' }), this.words,
+      h('label', { class: 'tenders-label', text: 'Сумма в валюте закупки' }),
       h('div', { class: 'tenders-row' }, this.priceFrom, h('span', { text: '—' }), this.priceTo),
       h('label', { class: 'tenders-check' }, this.unpriced, h('span', { text: 'Показывать тендеры без указанной цены' })),
       h('label', { class: 'tenders-label', text: 'Модель поиска — ИИ агента отдела' }), this.aiSel);
     this.aiBtn = h('button', { class: 'btn outline', title: 'Отправить найденное агенту: какие тендеры брать, какие пропустить', onclick: () => this.analyzeVisible() },
       icon('spark', 'sm'), h('span', { text: 'Разобрать с ИИ' }));
     if (!this.analyze) this.aiBtn.hidden = true;
+    this.batch = h('select', { class: 'tenders-mode', hidden: true, 'aria-label': 'Тендеры для разбора с ИИ' });
     this.el.append(
       h('div', { class: 'tenders-head' },
         h('h2', { text: 'Тендеры' }),
-        h('span', { class: 'tenders-src' }, h('span', { class: 'tsrc ice', text: 'icetrade.by' }), h('span', { class: 'tsrc gos', text: 'goszakupki.by' }))),
+        h('span', { class: 'tenders-src' }, sourceBadge('icetrade'), sourceBadge('goszakupki'))),
       this.profile,
       h('div', { class: 'tenders-acts' }, this.btn,
-        h('label', { class: 'tenders-swarm', title: 'Рой: включён — роевые агенты параллельно обходят страницы и карточки (быстрее); выключен — по одному запросу. Ищется всё, что есть на площадках' },
+        h('label', { class: 'tenders-swarm', title: 'Рой: включён — роевые агенты параллельно обходят страницы и карточки (быстрее); выключен — по одному запросу. Проверяются обе площадки' },
           this.swarmBox, h('span', { text: 'Рой' })), h('span', { class: 'grow' }), this.aiBtn, this.exportBtn),
-      this.status, this.list);
-    if (api.tenders?.onProgress) api.tenders.onProgress((p) => { this.progress = p; this.drawStatus(); });
+      this.batch, this.status, this.list);
+    if (api.tenders?.onProgress) api.tenders.onProgress((p) => { if (this.busy) this.drawStatus(p); });
   }
 
   // список моделей — из настроек разговора; пока разговора нет — последний известный (localStorage)
@@ -100,125 +106,207 @@ export class TendersView {
     const items = this.visible();
     if (!items.length) { this.toast('Нечего разбирать: сначала найдите тендеры', 'warn'); return; }
     if (!this.analyze) return;
-    const kw = this.words.value.trim().slice(0, 300);
-    Promise.resolve(this.analyze(analyzePrompt(items, kw))).catch((err) => this.toast(err.message || String(err), 'err'));
+    const kw = this.result.keywords?.join(', ') || this.words.value.trim();
+    const offset = Number(this.batch.value) || 0;
+    Promise.resolve(this.analyze(analyzePrompt(items.slice(offset, offset + 30), kw))).catch((err) => this.toast(err.message || String(err), 'err'));
   }
 
-  async start() {
+  start() {
     this.fillModels();
-    if (this.started) return;
-    this.started = true;
-    if (!api.tenders) { this.status.textContent = 'Поиск тендеров появится после обновления окна агента.'; return; }
-    try {
-      const k = await api.tenders.keywords();
-      if (!this.words.value.trim()) this.words.value = k.text || '';
-      const last = await api.tenders.last();
-      if (last && !this.result) { this.result = last; this.draw(); }
-    } catch (err) { this.status.textContent = err.message; }
+    // Открытие вкладки и первый клик из чата должны дождаться одного чтения профиля.
+    if (!this.loading) this.loading = this.load().catch((err) => {
+      this.loading = null;
+      this.status.textContent = err.message;
+    });
+    return this.loading;
+  }
+
+  async load() {
+    if (!api.tenders) throw new Error('Поиск тендеров появится после обновления окна агента.');
+    const [k, last] = await Promise.all([api.tenders.keywords(), api.tenders.last()]);
+    if (!this.words.value.trim()) this.words.value = k.text || '';
+    if (last && !this.result) { this.result = last; this.draw(); }
   }
 
   async saveWords() {
-    if (!api.tenders) return;
-    try { const r = await api.tenders.setKeywords(this.words.value); this.words.value = r.text; }
-    catch (err) { this.toast(err.message, 'err'); }
+    if (!api.tenders || this.busy) return;
+    const text = this.words.value;
+    try {
+      const r = await api.tenders.setKeywords(text);
+      if (!this.busy && this.words.value === text) this.words.value = r.text;
+    } catch (err) { this.toast(err.message, 'err'); }
   }
 
-  async search() {
-    if (!api.tenders) { this.toast('Поиск тендеров появится после обновления окна агента.', 'warn'); return; }
-    if (this.busy) return;
+  async search(keywords) {
     await this.start();
-    if (!this.words.value.trim()) {
-      this.words.focus();
-      this.status.textContent = 'Впишите ключевые слова через *| — например: насосы*|задвижки*|кабель';
+    if (!api.tenders || this.busy) return;
+    const query = keywords || this.words.value;
+    if (!query.trim()) {
+      this.openProfile();
+      this.status.textContent = 'Впишите ключевые слова, например: ' + keywordExample;
       return;
     }
-    await this.saveWords();
     this.busy = true;
-    this.progress = null;
-    this.btn.disabled = true;
-    this.drawStatus();
+    const controls = [this.words, this.swarmBox, this.priceFrom, this.priceTo, this.unpriced, this.btn, this.aiBtn, this.exportBtn];
+    controls.forEach(el => { el.disabled = true; });
+    this.profile.open = false;
+    this.onlyFresh = false;
+    this.list.replaceChildren();
+    this.batch.hidden = true;
+    this.el.scrollTop = 0;
+    this.beginProgress();
     try {
-      this.result = await api.tenders.search({ keywords: this.words.value, swarm: this.swarmBox.checked });
+      const next = await api.tenders.search({ keywords: query, swarm: this.swarmBox.checked, keepProfile: Boolean(keywords) });
+      if (next.items.length || !Object.keys(next.errors || {}).length || !this.result?.items?.length) this.result = next;
+      else this.failure = Object.values(next.errors).join(' · ');
+      return next;
     } catch (err) {
-      this.result = { error: err.message || String(err), items: [] };
+      this.failure = err.message || String(err);
     } finally {
+      clearInterval(this.clock);
+      this.live.remove();
       this.busy = false;
-      this.btn.disabled = false;
+      controls.forEach(el => { el.disabled = false; });
+      this.draw();
     }
-    this.draw();
-    return this.result;
+  }
+
+  beginProgress() {
+    this.failure = '';
+    const start = Date.now();
+    const line = () => h('span', { class: 'tender-live' },
+      h('span', { class: 'tender-motion', 'aria-hidden': 'true' }, icon('search'), icon('fileText'), icon('sheet')),
+      h('em', { text: 'Ищу тендеры' }), h('time', { text: '0:00' }));
+    this.live = line();
+    document.getElementById('composer-wrap')?.before(this.live);
+    this.indicator = line();
+    this.log = h('div', { class: 'tender-log' });
+    this.status.replaceChildren(this.indicator, this.log);
+    this.clock = setInterval(() => {
+      const s = Math.floor((Date.now() - start) / 1000);
+      for (const el of [this.live, this.indicator]) el.querySelector('time').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    }, 1000);
+  }
+
+  drawStatus(p) {
+    const stage = p.stage === 'details' ? 'Проверяю карточки' : 'Ищу на площадках';
+    for (const el of [this.live, this.indicator]) el.querySelector('em').textContent = `${stage} · ${p.done}/${p.total}`;
+    if (!p.source) return;
+    const detail = [p.keyword, p.page && `стр. ${p.page}`].filter(Boolean).join(' · ');
+    const line = h('div', {}, sourceBadge(p.source), detail ? ` · ${detail}` : '');
+    if (this.log.lastChild?.textContent === line.textContent) return;
+    this.log.append(line);
+    if (this.log.childElementCount > 3) this.log.firstChild.remove();
   }
 
   visible() {
-    const lo = Number(this.priceFrom.value) || 0; const hi = Number(this.priceTo.value) || 0;
-    return (this.result?.items || []).filter((it) => (!this.onlyFresh || it.fresh) &&
-      (!it.price ? (!lo && !hi) || this.unpriced.checked : (!lo || it.price.amount >= lo) && (!hi || it.price.amount <= hi)));
+    return visibleTenders(this.result?.items || [], { from: this.priceFrom.value, to: this.priceTo.value,
+      unpriced: this.unpriced.checked, onlyFresh: this.onlyFresh });
   }
 
   openProfile() { this.fillModels(); this.profile.open = true; this.words.focus(); }
 
   async exportExcel() {
+    await this.start();
+    if (this.busy) { this.toast('Поиск ещё идёт', 'warn'); return; }
     const items = this.visible();
-    if (!items.length) { this.toast('Нечего выгружать: сначала найдите тендеры', 'warn'); return; }
-    if (!api.tenders?.exportExcel) { this.toast('Экспорт появится после обновления окна агента.', 'warn'); return; }
-    try { const file = await api.tenders.exportExcel(JSON.parse(JSON.stringify(items)));
-      if (file) this.toast(`Сохранено: ${file}`, 'ok'); } catch (err) { this.toast(err.message || String(err), 'err'); }
-  }
-
-  drawStatus() {
-    if (!this.busy) return;
-    const p = this.progress;
-    const stage = !p ? 'Ищу…' : p.stage === 'details'
-      ? `Догружаю цены и сроки из карточек: ${p.done} из ${p.total}` : `Запросы к площадкам: ${p.done} из ${p.total}`;
-    this.status.replaceChildren(h('span', { class: 'spinner sm' }), h('span', { text: ` ${stage}${this.swarmBox.checked ? ' · рой' : ''}` }));
+    if (!items.length) { this.toast('Нет тендеров для выгрузки. Проверьте фильтры и поиск.', 'warn'); return; }
+    try {
+      const file = await api.tenders.exportExcel(items, { at: this.result.at, total: this.result.total,
+        partial: Boolean(Object.keys(this.result.errors || {}).length), previous: Boolean(this.failure) });
+      if (file) this.toast(`Сохранено: ${file}`, 'ok');
+    } catch (err) { this.toast(err.message || String(err), 'err'); }
   }
 
   draw() {
+    if (this.busy) return;
     const r = this.result;
+    const warning = this.failure ? h('div', { class: 'tenders-err', role: 'alert',
+      text: `Поиск не завершён: ${this.failure}${r ? ' Показана предыдущая выдача.' : ''}` }) : null;
+    this.status.replaceChildren(...(warning ? [warning] : []));
     if (!r) return;
-    if (r.error) { this.status.replaceChildren(h('span', { class: 'tenders-err', text: r.error })); this.list.replaceChildren(); return; }
-    const errs = Object.entries(r.errors || {}).map(([src, msg]) => h('div', { class: 'tenders-err' },
-      h('span', { class: `tsrc ${SOURCE_CLASS[src] || ''}`, text: src === 'icetrade' ? 'icetrade.by' : 'goszakupki.by' }), h('span', { text: ` ${msg}` })));
+    const items = this.visible();
+    const errors = Object.entries(r.errors || {});
+    if (errors.length) this.status.append(h('div', { class: 'tenders-err', role: 'alert' },
+      h('strong', { text: 'Неполная выдача' }), errors.map(([src, msg]) => h('div', { text: `${src}.by · ${msg}` }))));
     const when = r.at ? new Date(r.at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
-    const sec = r.ms ? ` за ${Math.max(1, Math.round(r.ms / 1000))} с` : '';
     const freshBtn = r.fresh && r.fresh < r.total ? h('button', { class: `btn sm ${this.onlyFresh ? 'primary' : 'outline'}`,
       text: this.onlyFresh ? 'Показать все' : 'Только новые', onclick: () => { this.onlyFresh = !this.onlyFresh; this.draw(); } }) : null;
-    this.status.replaceChildren(h('div', { class: 'tenders-sum' },
-      h('span', { text: `Найдено ${r.total || 0}${r.fresh ? `, новых ${r.fresh}` : ''}${sec}${when ? ` · ${when}` : ''}` }), freshBtn), ...errs);
-    const items = this.visible();
-    const hidden = (r.items || []).length - items.length;
-    if (hidden > 0 && !this.onlyFresh) this.status.append(h('div', { class: 'tenders-note', text: `Фильтр по сумме скрыл ${hidden}` }));
+    this.status.append(h('div', { class: 'tenders-sum' },
+      h('span', { text: [when, r.keywords?.join(', ')].filter(Boolean).join(' · ') }), freshBtn),
+      h('div', { class: 'tender-metrics' }, [['Найдено', r.items.length], ['Новые', r.fresh || 0], ['В таблице', items.length]]
+        .map(([name, value]) => h('div', {}, h('strong', { text: value }), name))));
+    this.batch.hidden = !this.analyze || items.length <= 30;
+    this.batch.replaceChildren(...Array.from({ length: Math.ceil(items.length / 30) }, (_, i) =>
+      h('option', { value: i * 30, text: `Для разбора с ИИ: ${i * 30 + 1}–${Math.min((i + 1) * 30, items.length)} из ${items.length}` })));
+    if (items.length < r.items.length) this.status.append(h('button', { class: 'btn outline sm',
+      text: `Сбросить фильтры · скрыто ${r.items.length - items.length}`, onclick: () => {
+        this.onlyFresh = false;
+        this.priceFrom.value = this.priceTo.value = '';
+        this.unpriced.checked = true;
+        for (const key of ['from', 'to', 'unpriced']) localStorage.removeItem(`sysai.tenders.${key}`);
+        this.draw();
+      } }));
+    this.list.scrollTop = 0;
     if (!items.length) {
-      this.list.replaceChildren(h('div', { class: 'tenders-empty', text: Object.keys(r.errors || {}).length
-        ? 'Площадки не ответили — см. сообщение выше.' : 'По этим словам действующих тендеров нет. Попробуйте другие слова или формы слова (насос / насосы).' }));
+      this.list.replaceChildren(h('div', { class: 'tenders-empty', text: r.items.length ? 'По фильтрам нет совпадений.'
+        : errors.length ? 'Проверьте площадки и повторите поиск.' : 'По этим словам действующих тендеров нет. Попробуйте другую форму слова.' }));
       return;
     }
-    this.list.replaceChildren(...items.map((it) => card(it)));
+    const body = h('tbody');
+    const table = h('table', { class: 'tender-table', 'aria-label': 'Тендеры' },
+      h('thead', {}, h('tr', {}, ['Закупка / заказчик', 'Сумма', 'Подать до'].map(text => h('th', { scope: 'col', text })))), body);
+    this.list.replaceChildren(table);
+    // В DOM — порциями, фильтры и Excel всегда работают со всей выборкой.
+    let offset = 0;
+    const more = h('button', { class: 'btn outline', onclick: append });
+    const list = this.list;
+    function append() {
+      const stop = Math.min(offset + 100, items.length);
+      for (; offset < stop; offset++) {
+        const i = offset, it = items[i];
+        body.append(h('tr', {},
+          h('td', {}, h('button', { class: 'tender-title', onclick: () => details(items, i), text: it.title || it.number || it.url }),
+            h('small', { text: it.customer || 'Заказчик не указан' }),
+            sourceBadge(it.source, it.url, it.label), it.fresh ? freshBadge() : null),
+          h('td', { text: it.price?.text || '—' }), h('td', { text: it.deadline?.text || '—' })));
+      }
+      if (offset < items.length) { more.textContent = `Показать ещё · осталось ${items.length - offset}`; list.append(more); }
+      else more.remove();
+    }
+    append();
   }
 }
 
-function card(it) {
-  const cls = SOURCE_CLASS[it.source] || '';
-  return h('article', { class: `tender ${cls}${it.fresh ? ' fresh' : ''}` },
-    h('div', { class: 'tender-top' },
-      h('span', { class: `tsrc ${cls}`, text: it.label || it.source }),
-      ...(it.also || []).map((a) => h('a', { class: `tsrc ${SOURCE_CLASS[a.source] || ''} also`, href: a.url, title: 'Тот же тендер на другой площадке',
-        text: a.source === 'icetrade' ? 'icetrade.by' : 'goszakupki.by' })),
-      it.fresh ? h('span', { class: 'tender-new', text: 'новый' }) : null,
-      h('span', { class: 'grow' }),
-      h('span', { class: `tender-price${it.price ? '' : ' none'}`, text: it.price ? it.price.text : 'цена не указана' })),
-    h('a', { class: 'tender-title', href: it.url, title: 'Открыть на площадке', text: it.title || it.url }),
-    it.customer ? h('div', { class: 'tender-cust', text: it.customer }) : null,
-    h('div', { class: 'tender-meta' },
-      it.deadline ? h('span', { text: `Предложения до ${it.deadline.text}` }) : null,
-      it.number ? h('span', { text: `№ ${it.number}` }) : null,
-      it.status ? h('span', { text: it.status }) : null,
-      (it.keywords || []).length ? h('span', { class: 'tender-kw', text: it.keywords.join(', ') }) : null));
-}
-
-// «найди (новые) тендеры», «поиск тендеров», «покажи тендеры» — открыть панель и запустить поиск
-export function tenderRequest(text) {
-  const t = String(text || '').toLowerCase().replace(/ё/g, 'е').trim();
-  if (!t || t.length > 160) return false;
-  return /(найд|найт|ищи|поищ|поиск|покаж|провер|обнов|подбер)\S*\s+(?:\S+\s+){0,3}тендер/.test(t) || /^тендер\S*[\s!.?]*$/.test(t);
+function details(items, index) {
+  const dialog = h('dialog', { class: 'tender-dialog', 'aria-labelledby': 'tender-subject' });
+  const close = h('button', { class: 'icon-btn', 'aria-label': 'Закрыть', onclick: () => dialog.close() }, icon('x'));
+  const prev = h('button', { class: 'icon-btn', 'aria-label': 'Предыдущий', onclick: () => show(index - 1) }, icon('chevL'));
+  const next = h('button', { class: 'icon-btn', 'aria-label': 'Следующий', onclick: () => show(index + 1) }, icon('chevR'));
+  const count = h('span'), content = h('section', { class: 'selectable' });
+  dialog.append(h('header', {}, prev, count, next, close), content);
+  function show(i) {
+    if (!items[i]) return;
+    index = i;
+    const it = items[i];
+    prev.disabled = !i; next.disabled = i === items.length - 1;
+    count.textContent = `${i + 1} из ${items.length}`;
+    dialog.dataset.source = it.source;
+    content.replaceChildren(h('h2', { id: 'tender-subject', text: it.title || it.number || it.url }),
+      h('dl', {}, [['Сумма', it.price?.text], ['Подать до', it.deadline?.text], ['Заказчик', it.customer],
+        ['Номер', it.number || it.id], ['Статус', it.status], ['Слова', it.keywords?.join(', ')]]
+        .map(([key, value]) => [h('dt', { text: key }), h('dd', { text: value || '—' })])),
+      ...[it, ...(it.also || [])].map(a => sourceBadge(a.source, a.url, `${a.source}.by ↗`)),
+      it.fresh ? freshBadge() : null);
+    content.scrollTop = 0;
+  }
+  dialog.addEventListener('keydown', e => {
+    if (e.key === 'ArrowLeft') show(index - 1);
+    if (e.key === 'ArrowRight') show(index + 1);
+  });
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  // Ссылки обрабатывает штатный обработчик панели.
+  document.querySelector('.tenders').append(dialog);
+  show(index);
+  dialog.showModal();
 }

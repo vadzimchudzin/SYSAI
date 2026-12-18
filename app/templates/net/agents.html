@@ -1,4 +1,5 @@
 {% extends "base.html" %}{% from "_icons.html" import icon %}{% block title %}{{ 'Агенты' if boss else 'Агент отдела' }} — SYSAI{% endblock %}
+{% from "_employee_avatar.html" import inline_photo %}
 {% from "net/_workspace.html" import workspace_summary, invoice_onboarding %}
 {% block head %}<link rel="stylesheet" href="{{ asset('net.css') }}">{% endblock %}
 {% block body %}
@@ -83,7 +84,7 @@
     <tr onclick="location.href='/agents/{{ a.id }}'">
       <td class="ag-check" onclick="event.stopPropagation()"><input type="checkbox" name="ids" value="{{ a.id }}" aria-label="Отметить {{ a.name }}"></td>
       <td><a href="/agents/{{ a.id }}"><b>{{ a.name }}</b></a><div class="small muted">{{ a.harness }}{% if a.department %} · {{ a.department }}{% endif %}</div></td>
-      <td>{{ a.user_name }}<div class="small muted">{{ a.user }}</div></td>
+      <td>{{ inline_photo(a.employee_photo) }}{{ a.user_name }}<div class="small muted">{{ a.user }}</div></td>
       <td><span class="pill {{ a.status_ru[1] }}">{{ a.status_ru[0] }}</span>{% if a.last_error %}<div class="small net-err" title="{{ a.last_error }}">есть ошибка</div>{% endif %}</td>
       <td>{{ a.host or '—' }}</td>
       <td class="small">{% if sv or dv %}<div {% if sv and sv != sync_version %}class="net-err" title="SYSAI отдаёт {{ sync_version }}"{% endif %}>синхр. {{ sv or '—' }}</div><div {% if dv and dv != desktop_version %}class="net-err" title="SYSAI отдаёт {{ desktop_version }}"{% endif %}>окно {{ dv or '—' }}</div>{% if old %}<span class="pill amber" title="последняя версия — {{ sync_version }}">обновляется</span>{% endif %}{% else %}<span class="muted">не сообщает</span>{% endif %}</td>

@@ -21,6 +21,14 @@ test('keywords split on *| and friends, without duplicates', () => {
   assert.equal(t.joinKeywords(['a', 'b']), 'a*|b');
 });
 
+test('mixed keyword separators work inside array entries and text, except commas between digits', () => {
+  const entries = [' Щит  управления,кабель 3х2,5 ~ ПЛК; 10', '20\r\nщит управления|*насос*|ПЛК', '~~,;*|\rклапан\nдатчик'];
+  const words = ['Щит управления', 'кабель 3х2,5', 'ПЛК', '10', '20', 'насос', 'клапан', 'датчик'];
+  assert.deepEqual(t.splitKeywords(entries), words);
+  assert.deepEqual(t.splitKeywords(entries.join(', ')), words);
+  assert.deepEqual(t.splitKeywords(t.joinKeywords(entries)), words);
+});
+
 test('icetrade list rows give title, customer, price and deadline', () => {
   const items = t.parseList('icetrade', ICE_LIST);
   assert.equal(items.length, 2);
@@ -93,5 +101,5 @@ test('search models, price filter and Excel export', () => {
   assert.equal(t.filterPrice(items, 1000, 10000).length, 2);
   assert.equal(t.filterPrice(items, 1000, 10000, false).length, 1);
   const x = t.toExcel(items);
-  assert.match(x, /<Workbook/); assert.match(x, /Насос &lt;A&amp;B&gt;/); assert.match(x, /ss:Type="Number">50000</);
+  assert.ok(Buffer.isBuffer(x)); assert.equal(x.readUInt32LE(), 0x04034b50); // XLSX, содержимое проверяет openpyxl
 });

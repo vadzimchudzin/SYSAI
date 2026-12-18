@@ -7,6 +7,7 @@ import re
 import secrets
 from dataclasses import dataclass, field
 
+from .. import avatars
 from ..db import Department, Employee, SessionLocal, User, now
 from . import departments, journal
 from .models import (NetAccessProfile, NetAgent, NetAgentAccess, NetAgentToken, NetDebug, NetEvent, NetHubPick,
@@ -400,6 +401,9 @@ def listing(user: dict | None = None) -> list:
                 q = q.filter(NetAgent.user_id == account.id, NetAgent.department_id == department.id)
         agents = q.order_by(NetAgent.name).all()
         users = {u.id: u for u in s.query(User).filter(User.id.in_([a.user_id for a in agents] or [0]))}
+        linked = {a.employee_id for a in agents if a.employee_id}
+        photos = {e.id: avatars.employee_url(e) for e in s.query(Employee).filter(
+            Employee.id.in_(linked), Employee.active.is_(True))} if linked else {}
         depts = {d.id: d.name for d in s.query(Department).all()}
         out = []
         for a in agents:
@@ -408,6 +412,7 @@ def listing(user: dict | None = None) -> list:
             u = users.get(a.user_id)
             out.append({"id": a.id, "name": a.name, "status": a.status, "status_ru": STATUS_RU.get(a.status, (a.status, "gray")),
                         "user": u.username if u else "—", "user_name": (u.display_name or u.username) if u else "—",
+                        "employee_photo": photos.get(a.employee_id, ""),
                         "department": depts.get(a.department_id, ""), "harness": HARNESSES.get(a.harness, a.harness),
                         "host": a.host, "versions": a.versions or {}, "last_seen_at": a.last_seen_at,
                         "last_error": a.last_error, "profile": doc["profile"]["name"], "rev": doc["rev"],

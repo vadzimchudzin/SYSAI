@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
-from .. import config, settings_store, storage
+from .. import avatars, config, settings_store, storage
 from ..db import Department, Employee, SessionLocal, User
 from . import a2a, access, agents, departments, desktop, memory, enabled, files, gateway, hub, hub_bundles, installer, invoices, journal, live, mcp, pictures, plc_library, soul, spend, trace
 from .models import NetAccessProfile, NetAgent, NetAgentToken, NetSkill
@@ -1412,6 +1412,29 @@ def api_skill_zip(request: Request, part: str, name: str, version: str):
     blob, sha = found
     return Response(blob, media_type="application/zip", headers={"X-SHA256": sha,
                                                                  "Content-Disposition": f'attachment; filename="{name}-{version}.zip"'})
+
+
+@router.get("/agents/api/employee-photo")
+def api_employee_photo(request: Request):
+    """The window has no panel login. Only the employee linked to this agent, never a caller-supplied id."""
+    ctx, error = _agent_ctx(request)
+    if error is not None:
+        return error
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    with SessionLocal() as s:
+        employee = s.get(Employee, ctx.employee_id) if ctx.employee_id else None
+        if not employee or not employee.active or not employee.photo_key:
+            return Response(status_code=204, headers=headers)
+        key = employee.photo_key
+        headers["ETag"] = f'"{avatars.photo_version(key)}"'
+    if request.headers.get("if-none-match") == headers["ETag"]:
+        return Response(status_code=304, headers=headers)
+    try:
+        data = storage.get_bytes(key, limit=avatars.MAX_BYTES + 1)
+        kind = avatars.check(data)
+    except (storage.StorageError, avatars.AvatarError):
+        return Response(status_code=503, headers=headers)
+    return Response(data, media_type=avatars.KINDS[kind][0], headers=headers)
 
 
 @router.post("/agents/api/a2a/{action}")

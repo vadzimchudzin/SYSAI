@@ -15,7 +15,7 @@ function workspaceFor(agent, doc) {
   if (mode === 'plc' && capabilities.includes('plc') && capabilities.includes('projects') &&
       !capabilities.includes('invoices')) return 'plc';
   if (mode === 'sales' && capabilities.includes('tenders') && !capabilities.includes('invoices') &&
-      !capabilities.includes('plc')) return 'sales';
+      !capabilities.includes('plc') && !capabilities.includes('projects')) return 'sales';
   return 'general';
 }
 

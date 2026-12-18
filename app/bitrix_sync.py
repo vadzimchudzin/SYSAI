@@ -16,7 +16,7 @@ import time
 
 from sqlalchemy import or_
 
-from . import bitrix, config, entities, reminders, settings_store
+from . import avatars, bitrix, config, entities, reminders, settings_store
 from .db import BitrixLink, Employee, Entity, SessionLocal, Task, now
 
 log = logging.getLogger("sysai.bitrix_sync")
@@ -950,7 +950,7 @@ def status() -> dict:
         state["linked_tasks"] = s.query(BitrixLink).filter_by(kind="task", state="ok").count()
         state["linked_cards"] = s.query(BitrixLink).filter_by(kind="company", state="ok").count()
         people = s.query(Employee).filter(Employee.active.is_(True)).order_by(Employee.name).all()
-        state["people"] = [{"id": e.id, "name": e.name, "bitrix": e.bitrix_user_id or "", "email": e.email or ""}
+        state["people"] = [{"id": e.id, "name": e.name, "photo": avatars.employee_url(e), "bitrix": e.bitrix_user_id or "", "email": e.email or ""}
                            for e in people]
     state["users"] = settings_store.get("bitrix_users") or []
     return state

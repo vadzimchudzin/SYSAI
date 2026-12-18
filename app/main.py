@@ -52,6 +52,7 @@ app = FastAPI(title="SYSAI", lifespan=lifespan)
 app.add_middleware(SessionMiddleware, secret_key=config.SECRET_KEY, max_age=14 * 86400)
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 tpl = Jinja2Templates(directory=BASE / "templates")
+tpl.env.globals.update(employee_photo=avatars.employee_url)
 tpl.env.globals.update(mmss=mmss, fmt=deadlines.fmt, priority=render.PRIORITY, config=config, group_transcript=group_transcript)
 
 STATUS = {"queued": ("В очереди", "gray"), "transcribing": ("Расшифровка", "blue"), "analyzing": ("Анализ", "blue"),
@@ -657,6 +658,7 @@ def meeting_view(request: Request, mid: int, voice_msg: str = "", voice_enroll: 
                 edits=edits, seg_msg=SEGMENT_MESSAGES.get(seg, ""), local_time=userbot.local_time,
                 reference=reference, reference_admin=reference_admin, ref_msg=REFERENCE_MESSAGES.get(ref, ""),
                 pct=diarization_eval.pct, label_list=diarization_eval.label_list,
+                employee_photos={e.id: avatars.employee_url(e) for e in employees if e.photo_key},
                 attendance=present, participant_ids=present["ids"], alert_hint=hint,
                 people_msg=PARTICIPANT_MESSAGES.get(people, ""), diarization_note=_diarization_note(m),
                 relabel=relabel_view, recognition_note=_recognition_note(m))
@@ -1584,7 +1586,7 @@ def memory_view(request: Request, q: str = "", msg: str = ""):
         counts = dict(s.query(Note.employee_id, func.count(Note.id)).filter(Note.archived.is_(False),
                                                                             Note.employee_id.isnot(None))
                       .group_by(Note.employee_id).all())
-        staff = [{"id": e.id, "name": e.name, "position": e.position or "", "notes": counts.get(e.id, 0),
+        staff = [{"id": e.id, "name": e.name, "position": e.position or "", "photo": avatars.employee_url(e), "notes": counts.get(e.id, 0),
                   "style": bool(getattr(e, "communication_style", ""))}
                  for e in s.query(Employee).filter(Employee.active.is_(True)).order_by(Employee.name)]
         results = []
@@ -1692,7 +1694,7 @@ def memory_person(request: Request, eid: int):
         dialogs = dialog_memory.view(s, chats)
         metric_chats, metrics_ambiguous = _metric_chat_keys(s, eid, chats)
         metrics = communication_metrics.for_employee(s, eid, metric_chats)
-        card = {"id": e.id, "name": e.name, "aliases": e.aliases or "", "position": e.position or "",
+        card = {"id": e.id, "name": e.name, "photo": avatars.employee_url(e), "aliases": e.aliases or "", "position": e.position or "",
                 "departments": [f"{m.department.name}" + (f" — {m.role}" if m.role else "") for m in e.department_memberships
                                 if m.department is not None],
                 "responsibilities": e.responsibilities or "", "competencies": e.competencies or "",
@@ -1880,7 +1882,7 @@ CHECK_MESSAGES = {"started": "Прогон начался: модели отве
 def _telegram_people() -> list:
     """People who can get a message from the assistant (they have Telegram)."""
     with SessionLocal() as s:
-        return [{"id": e.id, "name": e.name, "position": e.position or ""} for e in
+        return [{"id": e.id, "name": e.name, "photo": avatars.employee_url(e), "position": e.position or ""} for e in
                 s.query(Employee).filter(Employee.active.is_(True)).order_by(Employee.name)
                 if (e.telegram_chat_id or "").strip()]
 
@@ -4525,6 +4527,7 @@ def departments_view(request: Request, edit: int = 0, msg: str = "",
             ]
             map_employees.append({
                 "id": employee.id, "name": employee.name, "position": employee.position or "",
+                "photo": avatars.employee_url(employee),
                 "map_x": employee.map_x, "map_y": employee.map_y,
                 "access_level": access_levels.get(employee.id, "employee"),
                 "is_director": director is not None and employee.id == director.id,
@@ -5661,7 +5664,7 @@ def siyai_autonomy_view(request: Request, msg: str = '', error: str = ''):
     token = request.session.setdefault('siyai_outreach_csrf', secrets.token_urlsafe(32))
     with SessionLocal() as s:
         _lock_profile_settings(s)
-        people = [{'id': e.id, 'name': e.name} for e in s.query(Employee).filter_by(active=True).order_by(Employee.name)]
+        people = [{'id': e.id, 'name': e.name, 'photo': avatars.employee_url(e)} for e in s.query(Employee).filter_by(active=True).order_by(Employee.name)]
         row = s.get(siyai_proactive.ProactiveSettings, 1)
         pro = siyai_proactive.clean(row.values if row else None)
         story_config = _outreach_story_config(s)

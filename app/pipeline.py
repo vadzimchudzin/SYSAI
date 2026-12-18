@@ -391,7 +391,7 @@ def review_plan(meeting, settings: dict) -> dict:
             unassigned.append({"title": task.title, "said": task.assignee_name or "не назначен"})
         else:
             person = people.setdefault(task.assignee_id, {
-                "name": task.assignee.name, "reachable": bool(task.assignee.telegram_chat_id), "tasks": []})
+                "id": task.assignee_id, "name": task.assignee.name, "reachable": bool(task.assignee.telegram_chat_id), "tasks": []})
             person["tasks"].append({"title": task.title,
                                     "deadline": deadlines.fmt(task.deadline) if task.deadline else "без срока"})
     return {"reviewers": [str(x) for x in settings.get("approver_chat_ids") or []],

@@ -12,7 +12,7 @@ import datetime as dt
 import logging
 import threading
 
-from . import reminders, settings_store, userbot, voice
+from . import avatars, reminders, settings_store, userbot, voice
 from .db import Employee, MeetingAlert, SessionLocal, now
 
 log = logging.getLogger("sysai.meeting_alerts")
@@ -443,7 +443,7 @@ def view(alert, people: dict, local_now) -> dict:
             "once": alert.once_date.strftime("%d.%m.%Y") if alert.once_date else "",
             "once_iso": alert.once_date.isoformat() if alert.once_date else "",
             "weekdays": list(alert.weekdays or []),
-            "people": [{"name": p["name"], "initials": _initials(p["name"]), "reachable": p["reachable"]} for p in names],
+            "people": names,
             "recipient_ids": [i for i in (alert.recipients or [])],
             "silent": [p["name"] for p in names if not p["reachable"]],
             "by_director": [people[i]["name"] for i in skipped_ids if i in people and i in (alert.recipients or [])],
@@ -455,7 +455,7 @@ def page_data(edit_id: int = 0) -> dict:
     with SessionLocal() as s:
         staff = s.query(Employee).filter(Employee.active.is_(True)).order_by(Employee.name).all()
         people = {e.id: {"id": e.id, "name": e.name, "position": e.position or "", "initials": _initials(e.name),
-                         "reachable": reminders.reachable(e)} for e in staff}
+                         "photo": avatars.employee_url(e), "reachable": reminders.reachable(e)} for e in staff}
         alerts = [view(a, people, local_now) for a in s.query(MeetingAlert).order_by(MeetingAlert.meet_time, MeetingAlert.id).all()]
     return {"alerts": alerts, "employees": list(people.values()),
             "edit": next((a for a in alerts if a["id"] == edit_id), None),

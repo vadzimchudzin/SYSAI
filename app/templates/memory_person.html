@@ -1,7 +1,8 @@
 {% extends "base.html" %}{% block title %}{{ card.name }} — Память{% endblock %}
+{% from "_employee_avatar.html" import inline_photo %}
 {% block body %}
 <p class="small"><a href="/memory">← Память</a></p>
-<h1>{{ card.name }}</h1>
+<h1>{{ inline_photo(card.photo) }}{{ card.name }}</h1>
 <p class="muted">{{ card.position }}{% if card.departments %} · {{ card.departments|join(', ') }}{% endif %}{% if card.aliases %} · также: {{ card.aliases }}{% endif %}{% if card.telegram %} · {{ card.telegram }}{% endif %}</p>
 {% if request.query_params.get('saved') %}<div class="card small">Сохранено.</div>{% endif %}
 <section class="card"><h2>Карточка</h2>

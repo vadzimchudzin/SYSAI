@@ -1,9 +1,10 @@
 {% extends "base.html" %}{% from "net/_trace.html" import run_head %}{% block title %}{{ a.name }} — агенты — SYSAI{% endblock %}
+{% from "_employee_avatar.html" import inline_photo %}
 {% from "net/_workspace.html" import workspace_summary, invoice_onboarding %}
 {% block head %}<link rel="stylesheet" href="{{ asset('net.css') }}">{% endblock %}
 {% block body %}
 <div class="page-h"><div><h1>{{ a.name }}</h1>
-  <p><span class="pill {{ a.status_ru[1] }}">{{ a.status_ru[0] }}</span> {{ a.harness }} · {{ a.user_name }} ({{ a.user }}){% if a.department %} · {{ a.department }}{% endif %}</p></div>
+  <p><span class="pill {{ a.status_ru[1] }}">{{ a.status_ru[0] }}</span> {{ a.harness }} · {{ inline_photo(a.employee_photo) }}{{ a.user_name }} ({{ a.user }}){% if a.department %} · {{ a.department }}{% endif %}</p></div>
   <div class="actions"><a class="btn" href="/agents">← {{ 'Агенты' if boss else 'Агент отдела' }}</a></div></div>
 {% if msg %}<div class="card note" role="status">{{ msg }}</div>{% endif %}
 {% if error %}<div class="card note warn" role="alert">{{ error }}</div>{% endif %}

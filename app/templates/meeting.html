@@ -1,4 +1,5 @@
 {% extends "base.html" %}{% from "_icons.html" import icon %}{% block title %}{{ m.title or 'Совещание' }} — SYSAI{% endblock %}
+{% from "_employee_avatar.html" import inline_photo %}
 {% block body %}
 {% if plan %}<section class="card"><h2>Что уйдёт после подтверждения</h2>
   {% if quiet_at %}<div class="warn small">Сейчас тихие часы: сообщения людям уйдут после {{ quiet_at }}.</div>{% endif %}
@@ -6,7 +7,7 @@
     {% if plan.reviewers %}<li>Проверяющим ({{ plan.reviewers|length }}): черновик и PDF, без кнопок.</li>{% endif %}
     {% if plan.groups %}<li>В группу ({{ plan.groups|length }}): итог и PDF.</li>{% endif %}
     {% if not plan.send_tasks %}<li class="small">Задачи исполнителям не уйдут: отправка исполнителям выключена в настройках.</li>{% endif %}
-    {% for p in plan.people %}<li><b>{{ p.name }}</b>: задач {{ p.tasks|length }}{% if p.tasks %} ({% for t in p.tasks %}{{ t.title }}{% if not loop.last %}; {% endif %}{% endfor %}){% endif %}.
+    {% for p in plan.people %}<li><b>{{ inline_photo(employee_photos.get(p.id)) }}{{ p.name }}</b>: задач {{ p.tasks|length }}{% if p.tasks %} ({% for t in p.tasks %}{{ t.title }}{% if not loop.last %}; {% endif %}{% endfor %}){% endif %}.
       {% if not p.reachable %}<span class="warn small">Нет Telegram, задачи не уйдут.</span>{% elif plan.send_tasks %}Получит сообщение со своими задачами.{% endif %}</li>{% endfor %}
     {% for t in plan.assistant %}<li>Берёт на себя ассистент: {{ t.title }}. Сделает после подтверждения и пришлёт проверяющему.</li>{% endfor %}
     {% for t in plan.unassigned %}<li class="warn small">Без исполнителя: {{ t.title }} (прозвучало: {{ t.said }}). Назначьте выше или отдайте ассистенту.</li>{% endfor %}
@@ -125,13 +126,13 @@
   <p class="small muted">История отдельная для каждого сотрудника. Новые сообщения и обращения обновляются автоматически, пока вы не редактируете форму.</p>
   {% for issue in m.escalations %}<div class="topic">
     {% set person = employees|selectattr('telegram_chat_id','equalto',issue.chat_id)|first %}
-    <div class="row between"><b>Вопрос секретарю · {{ person.name if person else issue.chat_id }}</b><span class="pill {{ 'amber' if issue.status == 'open' else 'green' }}">{{ 'Открыт' if issue.status == 'open' else 'Закрыт' }}</span></div>
+    <div class="row between"><b>Вопрос секретарю · {{ inline_photo(employee_photo(person)) if person }}{{ person.name if person else issue.chat_id }}</b><span class="pill {{ 'amber' if issue.status == 'open' else 'green' }}">{{ 'Открыт' if issue.status == 'open' else 'Закрыт' }}</span></div>
     <p>{{ issue.reason }}</p>
     {% if issue.status == 'open' %}<form method="post" action="/meetings/{{ m.id }}/escalations/{{ issue.id }}/resolve"><button class="btn sm">Отметить решённым</button></form>{% endif %}
   </div>{% endfor %}
   {% for messages in m.dialogue|groupby('chat_id') %}
   {% set person = employees|selectattr('telegram_chat_id','equalto',messages.grouper)|first %}
-  <details id="dialogue-{{ messages.grouper }}" style="margin-top:12px"><summary><b>{{ person.name if person else messages.grouper }}</b> · {{ messages.list|length }} сообщений</summary>
+  <details id="dialogue-{{ messages.grouper }}" style="margin-top:12px"><summary><b>{{ inline_photo(employee_photo(person)) if person }}{{ person.name if person else messages.grouper }}</b> · {{ messages.list|length }} сообщений</summary>
     {% for msg in messages.list %}<div class="topic">
       <div class="small muted">{{ 'Сотрудник' if msg.role == 'user' else 'SYSAI' }} · {{ msg.created_at.strftime('%d.%m %H:%M') }} · {{ {'pending':'В очереди','processing':'Обрабатывается','done':'Обработано','sent':'Доставлено','error':'Ошибка'}.get(msg.status,msg.status) }}</div>
       <p style="white-space:pre-wrap">{{ msg.text }}</p>{% if msg.error %}<p class="warn small">{{ msg.error }}</p>{% endif %}
@@ -185,12 +186,12 @@
           <select id="assignee-{{ t.id }}" name="assignee_{{ t.id }}"><option value="">— не назначен —</option>
             {% for e in employees %}<option value="{{ e.id }}" {{ 'selected' if t.assignee_id == e.id }}>{{ e.name }}{% if e.position %} · {{ e.position }}{% endif %}</option>{% endfor %}</select>
           {% else %}<span class="tk-label">Исполнитель</span>
-          <div class="tk-value">{% if t.assignee %}{{ t.assignee.name }}{% elif t.executor == 'assistant' %}Ассистент{% else %}<span class="muted">не назначен</span>{% endif %}</div>
+          <div class="tk-value">{% if t.assignee %}{{ inline_photo(employee_photo(t.assignee)) }}{{ t.assignee.name }}{% elif t.executor == 'assistant' %}Ассистент{% else %}<span class="muted">не назначен</span>{% endif %}</div>
           {% if t.assignee and t.assignee.position %}<div class="tk-note">{{ t.assignee.position }}</div>{% endif %}{% endif %}
         </div>
         {% if t.routing_note %}<div class="tk-note">Назначение: {{ t.routing_note }}</div>{% endif %}
-        {% if t.executor == 'assistant' and t.counterparts %}<div class="tk-note">План ассистента: {% for c in t.counterparts %}{{ {'source':'взять у','recipient':'написать/передать','target':'связаться с'}.get(c.role, '') }} {{ c.name }}{{ '; ' if not loop.last }}{% endfor %}</div>{% endif %}
-        {% if t.executor == 'assistant' %}<div class="tk-note tk-soft">Берёт на себя ассистент{% if t.target_employee_id %}: напишет {{ t.target_employee.name if t.target_employee else t.target_employee_name }}{% elif t.target_employee_name %}: адресат не определён («{{ t.target_employee_name }}»){% endif %}{% if t.status == 'assistant_done' %}: сделано{% elif t.status == 'assistant_failed' %}: не удалось{% elif t.status in ('assistant_running','assistant_message_sending') %}: выполняется{% elif t.status == 'assistant_message_uncertain' %}: проверьте доставку в чате перед повтором{% endif %}</div>
+        {% if t.executor == 'assistant' and t.counterparts %}<div class="tk-note">План ассистента: {% for c in t.counterparts %}{{ {'source':'взять у','recipient':'написать/передать','target':'связаться с'}.get(c.role, '') }} {{ inline_photo(employee_photos.get(c.employee_id)) }}{{ c.name }}{{ '; ' if not loop.last }}{% endfor %}</div>{% endif %}
+        {% if t.executor == 'assistant' %}<div class="tk-note tk-soft">Берёт на себя ассистент{% if t.target_employee_id %}: напишет {{ inline_photo(employee_photos.get(t.target_employee_id)) }}{{ t.target_employee.name if t.target_employee else t.target_employee_name }}{% elif t.target_employee_name %}: адресат не определён («{{ t.target_employee_name }}»){% endif %}{% if t.status == 'assistant_done' %}: сделано{% elif t.status == 'assistant_failed' %}: не удалось{% elif t.status in ('assistant_running','assistant_message_sending') %}: выполняется{% elif t.status == 'assistant_message_uncertain' %}: проверьте доставку в чате перед повтором{% endif %}</div>
         {% elif not t.assignee_id and t.assignee_name %}<div class="tk-note warn">Прозвучало «{{ t.assignee_name }}» — нет в справочнике</div>{% endif %}
         {% if t.assignee and not t.assignee.telegram_chat_id %}<div class="tk-note warn">Нет Telegram</div>{% endif %}
         <div class="tk-two">

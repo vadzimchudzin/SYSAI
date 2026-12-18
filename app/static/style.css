@@ -512,6 +512,9 @@ button.linkish { background: none; border: 0; color: var(--clay); padding: 0; cu
 .day input:checked + span, span.day.on { background: var(--clay-bg); border-color: var(--clay); color: var(--text); }
 .day.once { padding: 5px 12px; border-color: var(--sblue); color: var(--blue); background: var(--sblue-bg); }
 .days.ro .day { cursor: default; }
+/* Keep each avatar's existing dimensions and initials underneath the optional image. */
+:is(span, i):has(> .employee-photo) { position: relative; }
+.employee-photo { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; object-fit: cover; background: var(--card); pointer-events: none; }
 .avatars { display: flex; align-items: center; gap: 0; margin: 10px 0 2px; }
 .rm-card .av, .person .av { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 700; background: var(--clay-bg); color: var(--clay); border: 2px solid var(--card); flex: none; }
 .rm-card .av { margin-left: -6px; } .rm-card .avatars .av:first-child { margin-left: 0; } .rm-card .avatars .small { margin-left: 10px; }
@@ -1415,7 +1418,6 @@ label.check:hover > input[type=checkbox]:not(:checked) { border-color: var(--cla
 .org-member-row { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 6px 2px; border-bottom: 1px solid var(--line); }
 .org-member-row:last-child { border-bottom: 0; }
 .org-member-row.is-off { opacity: .5; }
-.org-member-dot { width: 5px; height: 5px; flex: 0 0 5px; border-radius: 50%; background: var(--green); }
 .org-member-main { display: grid; min-width: 0; flex: 1; gap: 2px; }
 .org-member-main b { font-size: 10px; overflow-wrap: anywhere; }
 .org-member-main small { color: var(--muted); font-size: 9px; overflow-wrap: anywhere; }
@@ -1575,3 +1577,4 @@ body.org-layout .org-page-head p { max-width: 900px; }
   .org-manager-grid, .org-director-departments, .org-unassigned-grid { grid-template-columns: minmax(0, 1fr); }
   .org-manager-branch { width: 100%; }
 }
+.inline-person-photo { width: 1.45em; height: 1.45em; border-radius: 50%; vertical-align: middle; object-fit: cover; margin-right: .4em; }

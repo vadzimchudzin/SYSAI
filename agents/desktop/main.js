@@ -29,6 +29,7 @@ const { registerPlcProjectHandlers } = require('./lib/plc-project-ipc');
 const { registerPlcIntakeHandlers } = require('./lib/plc-intake');
 const { registerSupplyHandlers } = require('./lib/supply-ipc');
 const tenders = require('./lib/tenders');
+const { employeePhoto } = require('./lib/employee-photo');
 const { registeredInvoiceService, registeredApiConfig } = require('./lib/supply-registration');
 const { Projects, prompts: projectPrompts, STAGES: projectStages, UNIT_STAGES: projectUnitStages } = require('./lib/projects');
 const shortcuts = require('./lib/shortcuts');
@@ -1139,14 +1140,14 @@ function ipc() {
   });
   handle('tenders:setKeywords', (text) => tenders.saveKeywords(DESK, String(text || '')));
   handle('tenders:last', () => tenders.last(DESK));
-  handle('tenders:export', async (items) => {
+  handle('tenders:export', async (items, info) => {
     const list = Array.isArray(items) ? items : [];
     if (!list.length) throw new Error('Нечего выгружать: список тендеров пуст');
     const day = new Date().toISOString().slice(0, 10);
     const res = await dialog.showSaveDialog(win, { title: 'Сохранить тендеры в Excel',
-      defaultPath: path.join(app.getPath('documents'), `Тендеры ${day}.xls`), filters: [{ name: 'Excel', extensions: ['xls'] }] });
+      defaultPath: path.join(app.getPath('documents'), `Тендеры ${day}.xlsx`), filters: [{ name: 'Excel', extensions: ['xlsx'] }] });
     if (res.canceled || !res.filePath) return null;
-    fs.writeFileSync(res.filePath, tenders.toExcel(list), 'utf8');
+    fs.writeFileSync(res.filePath, tenders.toExcel(list, info));
     shell.showItemInFolder(res.filePath);
     return res.filePath;
   });
@@ -1157,7 +1158,7 @@ function ipc() {
     // net.fetch — сетевой стек Chromium: сертификаты Windows (белорусские УЦ) и системный прокси/VPN, как в браузере;
     // fetch из Node их не видит и падает с «fetch failed»
     const fetchImpl = (url, init) => session.fromPartition('sysai-tenders').fetch(url, init).catch((err) => globalThis.fetch(url, init).catch(() => { throw err; }));
-    tenderRun = tenders.search({ dir: DESK, keywords: o.keywords, swarm: o.swarm !== false, mode: o.mode, fetchImpl,
+    tenderRun = tenders.search({ dir: DESK, keywords: o.keywords, swarm: o.swarm !== false, keepProfile: o.keepProfile === true, fetchImpl,
       onProgress: (p) => { if (win && !win.isDestroyed()) win.webContents.send('tenders:progress', p); } });
     try { return await tenderRun; } finally { tenderRun = null; }
   });
@@ -1168,6 +1169,7 @@ function ipc() {
   handle('a2a:recall', (why) => (a2a ? a2a.recall(String(why || 'хозяин написал агенту')) : false));
   handle('a2a:owner', (busy) => { if (a2a) { a2a.ownerActive(); if (busy != null) a2a.setOwnerBusy(Boolean(busy)); } return true; });
   handle('app:workspace', () => installedWorkspace(HOME));
+  handle('app:employeePhoto', async (version) => employeePhoto(await registeredApiConfig(HOME), version));
   handle('app:info', () => {
     const cfg = config.load(HOME);
     const got = relaunch.installed(HOME);

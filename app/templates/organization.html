@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_employee_avatar.html" import avatar %}
 {% block title %}Оргструктура — SYSAI{% endblock %}
 
 {% macro department_node(d, heads) %}
@@ -14,7 +15,7 @@
     </header>
     {% if d.description %}<p class="org-dept-description">{{ d.description }}</p>{% endif %}
     <div class="org-head-dropzone {{ 'has-head' if head else '' }}" {% if d.active %}data-drop-head="{{ d.id }}"{% endif %} {% if head and d.active %}draggable="true" data-org-draggable="true" data-employee-id="{{ head.employee_id }}" data-source-department-id="{{ d.id }}"{% endif %}>
-      <span class="org-head-avatar" aria-hidden="true">{% if head %}{{ head.employee.name[:1]|upper }}{% else %}＋{% endif %}</span>
+      <span class="org-head-avatar" aria-hidden="true">{% if head %}{{ avatar(employee_photo(head.employee), head.employee.name[:1]|upper) }}{% else %}＋{% endif %}</span>
       <span class="org-head-copy">
         <small>РУКОВОДИТЕЛЬ</small>
         {% if head %}<b>{{ head.employee.name }}</b><span>{{ head.role or head.employee.position or 'Руководитель подразделения' }}</span>
@@ -30,7 +31,7 @@
           {% if membership.employee and (not head or membership.employee_id != head.employee_id) %}
             {% set visible_count.value = visible_count.value + 1 %}
             <div class="org-member-row {{ 'is-off' if not membership.employee.active else '' }}" draggable="true" data-org-draggable="true" data-employee-id="{{ membership.employee_id }}" data-source-department-id="{{ d.id }}" title="Перетащите в другой отдел, чтобы перенести сотрудника">
-              <span class="org-member-dot" aria-hidden="true"></span>
+              <span class="org-head-avatar" aria-hidden="true">{{ avatar(employee_photo(membership.employee), membership.employee.name[:1]|upper) }}</span>
               <span class="org-member-main">
                 <b>{{ membership.employee.name }}</b>
                 {% if membership.role %}<small>{{ membership.role }}</small>
@@ -87,7 +88,7 @@
                data-employee-name="{{ e.name|lower }}"
                data-employee-position="{{ e.position|lower }}">
         <span class="org-roster-grip" aria-hidden="true">⠿</span>
-        <span class="org-roster-avatar">{{ e.name[:1]|upper }}</span>
+        <span class="org-roster-avatar" aria-hidden="true">{{ avatar(employee_photo(e), e.name[:1]|upper) }}</span>
         <span class="org-roster-copy"><b>{{ e.name }}</b><small>{{ e.position or 'Должность не указана' }}</small><em>{% if e.department_memberships %}В {{ e.department_memberships|length }} отделах{% else %}Не распределён{% endif %}</em></span>
       </article>
       {% endfor %}
@@ -123,7 +124,7 @@
             <div class="org-director-node" data-employee-id="{{ director.id }}">
               <div class="org-director-badge">ДИРЕКТОР</div>
               <div class="org-director-content">
-                <span class="org-director-avatar">{{ director.name[:1]|upper }}</span>
+                <span class="org-director-avatar" aria-hidden="true">{{ avatar(employee_photo(director), director.name[:1]|upper) }}</span>
                 <span><b>{{ director.name }}</b><small>{{ director.position or 'Руководитель организации' }}</small></span>
               </div>
               <a href="/employees?edit={{ director.id }}">Карточка сотрудника ↗</a>
