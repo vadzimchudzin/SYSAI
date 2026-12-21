@@ -378,6 +378,8 @@ def test_invoice_chat_tool_follows_canonical_department_without_inline_credentia
     assert "Не подтверждай" in guidance
     assert all(name in guidance for name in ("SYSAI_INVOICE_BATCH_ID", "SYSAI_INVOICE_DOCUMENT_ID",
                                              "batch_read", "catalog_status", "draft_catalog_match", "draft_edit"))
+    assert "mcp__supply_invoices__draft_catalog_match" in guidance and "tool_search" in guidance
+    assert "не запускай код или терминал" in guidance and "к системному администратору" in guidance
     assert access.document(agent.id, "https://other.example.test")["rev"] != before["rev"]
 
     # Even an explicitly assigned Supply profile cannot offer invoice chat tools outside the Supply department.
