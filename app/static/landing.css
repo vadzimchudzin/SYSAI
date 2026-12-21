@@ -282,6 +282,33 @@
 .l-step:nth-child(4) li.on::before{background:var(--lx-blue)}
 .landing .l-foot{position:relative;z-index:2;margin-top:130px}
 
+/* ---------- department agents: four cards on the grid, a tone square each, how to get one underneath ---------- */
+.l-agents{position:relative;z-index:2;width:var(--wrap);margin:150px auto 0}
+.l-how,.l-agents{scroll-margin-top:40px}
+.l-sub{max-width:34em;margin:16px auto 0;font-size:15px;line-height:1.55;color:var(--muted);text-wrap:balance}
+.l-ags{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--gut)}
+.l-ag{position:relative;display:flex;flex-direction:column;padding:22px 22px 16px;border-radius:14px;
+  background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.012));box-shadow:inset 0 0 0 1px var(--hair);transition:box-shadow .3s}
+.l-ag:hover{box-shadow:inset 0 0 0 1px var(--hair2)}
+.l-ag-k{display:flex;align-items:center;gap:9px;margin:0;font:400 11.5px/1 var(--mono);color:var(--muted)}
+.l-ag-k .lx-sq{--sq:var(--tone)}
+.l-ag h3{margin:18px 0 8px;font:600 21px/1.2 var(--sans);letter-spacing:-.025em;color:var(--ink)}
+.l-ag>p:not(.l-ag-k){margin:0;font-size:14px;line-height:1.55;color:var(--muted);text-wrap:pretty}
+.l-ag ul{margin:auto 0 0;padding:18px 0 0;list-style:none}
+.l-ag li{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--hair);font-size:13px;color:var(--soft)}
+.l-ag li::before{content:"";width:4px;height:4px;flex:none;background:var(--tone);opacity:.75}
+.l-ag-how{display:flex;flex-wrap:wrap;justify-content:center;gap:10px 30px;margin:34px 0 0;padding:0;list-style:none;font-size:13.5px;color:var(--soft)}
+.l-ag-how li{display:inline-flex;align-items:center;gap:10px}
+.l-ag-how b{font:500 12px/1 var(--mono);color:var(--lx-coral)}
+
+/* ---------- the closing call: one line, the same two buttons as the hero ---------- */
+.l-end{position:relative;z-index:2;width:var(--wrap);margin:150px auto 0;padding:72px 0 0;text-align:center;border-top:1px solid var(--hair);
+  background:radial-gradient(46% 150px at 50% 0,rgba(255,238,228,.055),transparent)}
+.l-end h2{margin:14px 0 0;font:600 clamp(26px,2.9vw,38px)/1.1 var(--sans);letter-spacing:-.035em;color:var(--ink);text-wrap:balance}
+.l-end>p:not(.l-kick){max-width:32em;margin:14px auto 0;font-size:15px;line-height:1.55;color:var(--muted);text-wrap:balance}
+.l-end .l-cta{margin:30px auto 0;animation:none}
+.landing .l-end+.l-foot{margin-top:110px}
+
 /* ---------- narrow: one column, the bottom of the scheme hangs on a rail on the left ---------- */
 @media (min-width:1120px) and (max-width:1279px){
   .lx-models{margin-right:14px}.lx-side{padding-left:14px}
@@ -316,6 +343,7 @@
   .l-steps-line i{top:0;left:-4px;width:9px;height:36px;background:linear-gradient(180deg,transparent,var(--lx-coral) 45%,var(--lx-blue) 70%,transparent);animation-name:l-run-v}
   @keyframes l-run-v{0%{top:-36px;opacity:0}8%{opacity:.9}92%{opacity:.9}100%{top:100%;opacity:0}}
   .l-step::before{top:4px;left:-30px}
+  .l-ags{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media (max-width:640px){
   .landing .l-top{padding:16px 0}
@@ -340,6 +368,15 @@
   .lx-mem,.lx-herm,.lx-out{margin-left:28px}
   .lx-node{gap:12px}
   .l-steps{margin-top:120px}
+  .l-agents{margin-top:120px}
+  .l-sub{font-size:14.5px}
+  .l-ags{grid-template-columns:minmax(0,1fr);gap:14px}
+  .l-ag{padding:20px 18px 12px}
+  .l-ag h3{margin-top:14px;font-size:19px}
+  .l-ag ul{padding-top:14px}
+  .l-ag-how{flex-direction:column;align-items:center;gap:10px;margin-top:28px}
+  .l-end{margin-top:120px;padding-top:56px}
+  .l-end>p:not(.l-kick){font-size:14.5px}
 }
 @media (max-width:400px){.lx-ah small{display:none}}
 @media (prefers-reduced-motion:reduce){

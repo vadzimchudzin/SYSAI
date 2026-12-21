@@ -5,19 +5,19 @@
 <link rel="stylesheet" href="{{ asset('landing.css') }}">
 <script>document.documentElement.classList.add('js')</script>
 <title>SYSAI: протоколы совещаний и задачи</title>
-<meta name="description" content="SYSAI превращает запись совещания в протокол, задачи и рассылку: ИИ-агенты, Telegram, Битрикс24, руководителю на проверку."></head>
+<meta name="description" content="SYSAI превращает запись совещания в протокол, задачи и рассылку, а у каждого отдела есть свой ИИ-агент: тендеры, накладные, программы ПЛК. Telegram, Битрикс24, руководителю на проверку."></head>
 <body class="l-body">
 {% include "_landing_sprite.html" %}
 <div class="landing">
   <div class="l-bg" id="l-bg" aria-hidden="true"><i class="l-bg-d"></i><i class="l-bg-i"></i></div>
   <header class="l-top">
     <a class="l-logo" href="/" aria-label="SYSAI">{{ wordmark("lw") }}</a>
-    <nav><a href="#how" class="l-link hide-m">Как это работает</a>
+    <nav><a href="#how" class="l-link hide-m">Как это работает</a><a href="#agents" class="l-link hide-m">Агенты отделов</a>
       {% if authed %}<a class="l-btn sm pri" href="/app">Открыть кабинет</a>{% else %}<a class="l-btn sm" href="/login">Войти</a>{% endif %}</nav>
   </header>
 
   <main class="l-hero">
-    <a class="l-news" href="#how"><span class="l-news-tag">Новое</span><span>ИИ-агенты сами уточняют сроки<span class="hide-s"> в&nbsp;Telegram</span> и&nbsp;ставят задачи в&nbsp;Битрикс24</span><svg class="lx-i" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+    <a class="l-news" href="#agents"><span class="l-news-tag">Новое</span><span>Агент <span class="hide-s">для </span>отдела<span class="hide-s"> на&nbsp;Windows</span>: тендеры, накладные, ПЛК</span><svg class="lx-i" aria-hidden="true"><use href="#i-arrow"/></svg></a>
 
     <div class="wm-wrap">
       <div class="wm">{% include "_wordmark_hero.html" %}</div>
@@ -186,6 +186,49 @@
       <ul><li>Резюме</li><li>Решения и задачи</li><li>Риски и сроки</li><li>PDF и DOCX</li></ul></div>
     <div class="l-step lx-rv"><span class="l-step-n">03</span><h3>Рассылка</h3><p>Каждый получает своё. Ассистент сам уточняет сроки и&nbsp;напоминает.</p>
       <ul><li>Telegram лично</li><li>Битрикс24</li><li>Календарь</li><li>Напоминания</li></ul></div>
+  </section>
+
+  <section class="l-agents" id="agents">
+    <div class="l-sh lx-rv"><p class="l-kick">Агент SYSAI для Windows · Сияй в&nbsp;Telegram</p><h2>Свой ИИ-агент у&nbsp;каждого отдела</h2>
+      <p class="l-sub">Администратор назначает отделу рабочую область. Сотрудник ставит приложение из&nbsp;кабинета и&nbsp;видит только инструменты своей работы.</p></div>
+    <div class="l-ags">
+      <article class="l-ag lx-rv" style="--tone:var(--lx-coral)">
+        <p class="l-ag-k"><i class="lx-sq"></i>Коммерческий отдел</p>
+        <h3>Тендеры</h3>
+        <p>Ищет закупки по&nbsp;ключевым словам на&nbsp;icetrade.by и&nbsp;goszakupki.by: проходит все страницы и&nbsp;карточки.</p>
+        <ul><li>Поиск по&nbsp;словам</li><li>Фильтр по&nbsp;цене</li><li>Выгрузка в&nbsp;Excel</li></ul>
+      </article>
+      <article class="l-ag lx-rv" style="--tone:var(--lx-blue)">
+        <p class="l-ag-k"><i class="lx-sq"></i>Снабжение</p>
+        <h3>Накладные</h3>
+        <p>Пачка фото ТТН и&nbsp;ТН: агент разложит снимки по&nbsp;документам, распознает строки и&nbsp;сверит их с&nbsp;номенклатурой.</p>
+        <ul><li>Проверка сумм</li><li>Подтверждение человеком</li><li>Файл для загрузки в&nbsp;1С</li></ul>
+      </article>
+      <article class="l-ag lx-rv" style="--tone:var(--lx-amber)">
+        <p class="l-ag-k"><i class="lx-sq"></i>Инженеры</p>
+        <h3>Агент ОПО</h3>
+        <p>По&nbsp;ТЗ и&nbsp;схемам в&nbsp;PDF собирает спецификацию, программу ПЛК, экраны панели и&nbsp;документацию.</p>
+        <ul><li>Machine Expert, Haiwell</li><li>Weintek, ONI</li><li>OPC UA, только чтение</li></ul>
+      </article>
+      <article class="l-ag lx-rv" style="--tone:var(--lx-violet)">
+        <p class="l-ag-k"><i class="lx-sq"></i>Вся компания</p>
+        <h3>Сияй</h3>
+        <p>ИИ-сотрудница пишет в&nbsp;Telegram от&nbsp;аккаунта компании. Помнит переписку, ставит сроки и&nbsp;напоминает.</p>
+        <ul><li>Понимает голосовые</li><li>Документы по&nbsp;шаблонам Word</li><li>С&nbsp;одобрения руководителя</li></ul>
+      </article>
+    </div>
+    <ol class="l-ag-how lx-rv" aria-label="Как получить агента">
+      <li><b>01</b>Заявка с&nbsp;указанием отдела</li><li><b>02</b>Администратор одобряет</li><li><b>03</b>«Мой агент» → «Установить»</li>
+    </ol>
+  </section>
+
+  <section class="l-end lx-rv" id="start">
+    <p class="l-kick">{% if authed %}Кабинет SYSAI{% else %}Доступ по&nbsp;заявке{% endif %}</p>
+    <h2>Начните с&nbsp;одной записи совещания</h2>
+    {% if authed %}<p>Загрузите запись в&nbsp;кабинете или установите агента своего отдела в&nbsp;разделе «Мой агент».</p>
+    <div class="l-cta"><a class="l-btn lg pri" href="/app">Открыть кабинет<svg class="lx-i" aria-hidden="true"><use href="#i-arrow"/></svg></a></div>
+    {% else %}<p>Оставьте заявку и&nbsp;укажите отдел. Когда администратор её одобрит, загрузите первую запись и&nbsp;установите агента.</p>
+    <div class="l-cta"><a class="l-btn lg pri" href="/register">Оставить заявку<svg class="lx-i" aria-hidden="true"><use href="#i-arrow"/></svg></a><a class="l-btn lg" href="/login">Войти в кабинет</a></div>{% endif %}
   </section>
   {% include "_legal_footer.html" %}
 </div>
