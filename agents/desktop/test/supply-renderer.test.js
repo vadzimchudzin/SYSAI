@@ -572,7 +572,13 @@ test('catalog evidence remains a suggestion and stale row edits cannot inherit i
   assert.match(rendered(view.catalogRowStatus(row,0)),/Из прошлого выбора · не выбрано/);
   assert.match(rendered(view.candidate(remembered, () => {}, 'remembered')),/Ранее выбранный код/);
   card.catalog_matching.rows[0] = {...exact,status:'approximate'};
-  assert.match(rendered(view.catalogRowStatus(row,0)),/Нужен выбор/);
+  const pick = view.catalogRowStatus(row,0);
+  assert.match(rendered(pick),/Нужен выбор/);
+  assert.equal(pick.tag,'button');
+  let opened = null; view.open = section => { opened = section; };
+  pick.attrs.onclick();
+  assert.equal(view.rowIndex,0);
+  assert.equal(opened,'items');
   assert.equal(Object.hasOwn(row,'material_status'),false);
 });
 

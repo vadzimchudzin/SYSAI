@@ -9,10 +9,11 @@ Set INVOICE_CATALOG to a local .xlsx catalog file (requires openpyxl). Instead o
 INVOICE_TOKEN to a strong random secret (browser Basic user: invoice; MCP:
 Bearer token). Use HTTPS outside loopback. One token is one private workspace,
 not a multi-tenant login system. Install Pillow for validated photo uploads.
-Set INVOICE_OCR_ENABLED=1 to enable the configured OpenRouter vision adapter.
-Uploading never calls a model. OpenRouter recognition requires separate consent
-for that photo and INVOICE_SETTINGS_DATABASE_URL (read-only). Set
-INVOICE_OCR_MODE=local instead to use Tesseract (text only, no network).
+With INVOICE_SETTINGS_DATABASE_URL (read-only SYSAI settings) recognition is
+on automatically: it uses the cabinet's OpenRouter key and vision_model, with
+no enable flag or mode choice. Uploading never calls a model; OpenRouter
+recognition requires separate consent for that photo. Set
+INVOICE_OCR_MODE=local only for the offline Tesseract fallback (text only, no network).
 An initial model proposal can become a saved, unconfirmed draft. Human review
 and confirmation are required before download. PDFs and HEIC are unsupported.
 
@@ -1781,18 +1782,18 @@ def _configured_vision(url, api_key, *, grouped=False, classify=False):
 
 def create_from_env():
     mode = os.getenv("INVOICE_OCR_MODE", "").strip().lower()
+    settings_url = os.getenv("INVOICE_SETTINGS_DATABASE_URL", "").strip()
     if not mode:
-        mode = ("openrouter" if os.getenv("INVOICE_OCR_ENABLED") == "1"
+        mode = ("openrouter" if settings_url
                 else "local" if os.getenv("INVOICE_LOCAL_OCR") == "1" else "off")
     if mode not in {"off", "openrouter", "local"}:
         raise ValueError("INVOICE_OCR_MODE must be off, openrouter, or local")
     ocr = ocr_pages = classify_batch = None
     if mode == "openrouter":
-        url = os.getenv("INVOICE_SETTINGS_DATABASE_URL", "").strip()
         key = os.getenv("OPENROUTER_API_KEY", "").strip()
-        ocr = _configured_vision(url, key)
-        ocr_pages = _configured_vision(url, key, grouped=True)
-        classify_batch = _configured_vision(url, key, classify=True)
+        ocr = _configured_vision(settings_url, key)
+        ocr_pages = _configured_vision(settings_url, key, grouped=True)
+        classify_batch = _configured_vision(settings_url, key, classify=True)
     elif mode == "local":
         from .invoice_ocr import recognize
         ocr = recognize

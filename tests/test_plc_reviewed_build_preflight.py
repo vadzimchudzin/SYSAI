@@ -1,4 +1,5 @@
 """Offline tests of failure atomicity at the reviewed native build boundary."""
+import importlib.util
 import json
 from pathlib import Path
 
@@ -130,9 +131,23 @@ def test_legacy_map_filter_is_unchanged(tmp_path):
         plcgen.load_reviewed_io_map(tmp_path)
 
 
+_KIT_SERVER = None
+
+
+def _kit_server():
+    global _KIT_SERVER
+    if _KIT_SERVER is None:
+        path = Path(__file__).resolve().parents[1] / 'hub' / 'seed' / 'plc-kit' / 'server.py'
+        spec = importlib.util.spec_from_file_location('plc_kit_server_for_build_preflight', path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _KIT_SERVER = module
+    return _KIT_SERVER
+
+
 @pytest.mark.parametrize('defect', ['absent_map', 'empty_map', 'bad_row', 'detached', 'metadata_removed'])
 def test_public_build_rejects_before_opening_native_destination(tmp_path, defect):
-    import server
+    server = _kit_server()
 
     _source(tmp_path)
     folder = tmp_path / 'source' / 'UnitA'

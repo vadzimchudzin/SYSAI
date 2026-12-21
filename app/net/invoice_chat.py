@@ -28,11 +28,11 @@ def _patch_schema(fields):
 
 _LINE = {"document_id": _ID, "revision": _POSITIVE, "line_number": _POSITIVE}
 _CHAT_TOOLS = [
-    {"name": "batch_read", "description": "Read recognition status, grouping decisions and generated document IDs for a batch ID supplied by the attachment bridge. Does not start OCR.",
+    {"name": "batch_read", "description": "Read recognition status, grouping decisions, generated document IDs and catalog status for a batch ID supplied by the attachment bridge. Does not start OCR. Use groups[].document_id with draft_read to get the revision and line numbers.",
      "inputSchema": _schema({"batch_id": _ID})},
-    {"name": "catalog_status", "description": "Check whether the current Supply department has a usable catalog workbook.",
+    {"name": "catalog_status", "description": "Check whether the current Supply department has a usable local catalog workbook. Call it yourself; never ask the user whether a catalog exists.",
      "inputSchema": _schema({})},
-    {"name": "draft_catalog_match", "description": "Look up catalog candidates from a saved line in the current draft revision. Always ask the user to choose in the invoice card; never confirm goods codes from chat.",
+    {"name": "draft_catalog_match", "description": "Look up up to four catalog candidates for a saved line in the current draft revision. Call it yourself for every unmatched line using document_id from batch_read or draft_list and revision and line_number from draft_read; never ask the user for document IDs, line numbers or permission to match. Always ask the user to choose in the invoice card; never confirm goods codes from chat.",
      "inputSchema": _schema(_LINE)},
     {"name": "draft_edit", "description": "Apply only explicit user corrections to existing unapproved invoice fields. No line creation, catalog selection or approval. Read the card first, then use the returned revision for subsequent edits.",
      "inputSchema": {"type": "object", "required": list(_DOCUMENT), "additionalProperties": False,
@@ -101,6 +101,7 @@ async def _run(client, name, args, catalog_exists):
         batch = await _get(client, f"/api/invoices/batches/{args['batch_id']}")
         for group in batch.get("groups", []):
             group["document_id"] = group.get("invoice_id")
+        batch["catalog"] = await _run(client, "catalog_status", {}, catalog_exists)
         return batch
     if name == "catalog_status":
         status = await _get(client, "/api/status")

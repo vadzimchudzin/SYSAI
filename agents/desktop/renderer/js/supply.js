@@ -1189,7 +1189,10 @@ export class SupplyView {
     const suggestion = catalogSuggestionFor(this.card, row, index);
     const state = selected ? 'approved' : suggestion?.status || 'review';
     const labels = {exact:'Точное · не выбрано', remembered:'Из прошлого выбора · не выбрано', approximate:'Нужен выбор', ambiguous:'Нужен выбор', no_match:'Нет совпадения', review:'Не выбрано'};
-    return h('span', {class:'supply-result-status', dataset:{state}, text:selected || labels[state]});
+    if (selected) return h('span', {class:'supply-result-status', dataset:{state}, text:selected});
+    return h('button', {type:'button', class:'supply-result-status supply-status-pick', dataset:{state}, text:labels[state] || labels.review,
+      title:'Открыть позицию и выбрать код из каталога', 'aria-label':`Открыть позицию ${index + 1} и выбрать код из каталога`,
+      onclick: () => { this.rowIndex = index; this.open('items'); }});
   }
 
   importCatalog() {

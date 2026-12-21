@@ -274,7 +274,7 @@ def test_binding_kit_uses_hub_installed_sibling(client, pc, tmp_path):
 
 
 def test_reviewed_plc_bundles_upgrade_installed_tools(client, pc, monkeypatch):
-    versions = {"plc-mechanisms": ("1.0.0", "1.1.0"), "plc-kit": ("2.21.0", "2.22.0")}
+    versions = {"plc-mechanisms": ("1.0.0", "1.1.0"), "plc-kit": ("2.22.0", "2.23.5")}
     package = hub_bundles.package
 
     def previous_release(name):

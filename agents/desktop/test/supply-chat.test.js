@@ -57,6 +57,7 @@ test('invoice routing requires Supply, an attachment and an explicit processing 
   assert.equal(invoicePhotoSelection([...files, 'manual.pdf']), false);
   assert.equal(invoicePhotoSelection(Array(21).fill(files[0])), false);
   assert.match(batchPromptContext(batchId), /batch_read.*draft_read.*catalog_status.*draft_catalog_match/);
+  assert.match(batchPromptContext(batchId), /не спрашивай у пользователя ID документа, номер строки/);
   assert.equal(batchPromptContext('/tmp/private'), '');
 });
 

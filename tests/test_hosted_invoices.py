@@ -528,6 +528,9 @@ def test_supply_chat_batch_card_edits_and_read_only_catalog(tmp_path, net_on, mo
                              json={"jsonrpc": "2.0", "id": "list", "method": "tools/list"})
         names = {tool["name"] for tool in listed.json()["result"]["tools"]}
         assert {"batch_read", "catalog_status", "draft_catalog_match", "draft_edit", "draft_read", "draft_validate"} <= names
+        tools = {tool["name"]: tool for tool in listed.json()["result"]["tools"]}
+        assert "never ask the user for document IDs" in tools["draft_catalog_match"]["description"]
+        assert "never ask the user whether a catalog exists" in tools["catalog_status"]["description"]
         assert not names.intersection({"batch_recognize", "draft_approve", "draft_catalog_select"})
         forbidden_origin = {**auth, "Origin": "https://other.example.test"}
         assert _call(client, forbidden_origin, "catalog_status").status_code == 403
@@ -536,7 +539,9 @@ def test_supply_chat_batch_card_edits_and_read_only_catalog(tmp_path, net_on, mo
         batch_path = BASE + "/api/invoices/batches"
         batch_id = client.post(batch_path, headers=auth, files={"pages": ("synthetic.png", _photo(), "image/png")}
                                ).raise_for_status().json()["batch_id"]
-        assert value("batch_read", batch_id=batch_id)["status"] == "uploaded"
+        uploaded = value("batch_read", batch_id=batch_id)
+        assert uploaded["status"] == "uploaded"
+        assert uploaded["catalog"] == {"catalog_loaded": False, "status": "missing"}
         assert result("batch_read", other, batch_id=batch_id)["isError"]
         assert _call(client, auth, "batch_read", batch_id="../../api/catalog").json()["error"]["code"] == -32602
         recognize_path = f"{batch_path}/{batch_id}/recognize"

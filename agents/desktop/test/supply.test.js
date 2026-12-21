@@ -34,6 +34,7 @@ test('up to four catalog options and no automatic selection; question context ha
   const context = questionContext(id, 'items', 0);
   assert.match(context, /Снабжение.*Позиции, позиция 1/);
   assert.match(context, new RegExp(id));
+  assert.match(context, /не спрашивай у пользователя ID документа, номер строки/);
   assert.doesNotMatch(context, /Private invoice text/);
   assert.doesNotMatch(questionContext('private text','__proto__'), /private text/);
 });

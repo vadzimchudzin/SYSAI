@@ -65,4 +65,5 @@ def test_family_bundle_contains_only_runtime_not_operator_artifacts(tmp_path, mo
         (root / name).write_text('not for distribution')
     monkeypatch.setattr(hub_bundles, 'ROOT', tmp_path)
     files = hub.read_zip(hub_bundles.package(root.name)['blob'])
-    assert set(files) == set(hub_bundles._MECHANISM_FILES[root.name] + hub_bundles._PLC_LIBRARY_RUNTIME)
+    assert set(files) == set(hub_bundles._MECHANISM_FILES[root.name] + hub_bundles._PLC_LIBRARY_RUNTIME
+                             + ("implementation_plan.py",) + hub_bundles._EXECUTABLE_CONTRACT_RUNTIME)

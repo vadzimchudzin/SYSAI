@@ -370,6 +370,8 @@ def test_invoice_chat_tool_follows_canonical_department_without_inline_credentia
                    "headers": {"Authorization": "Bearer ${SYSAI_AGENT_TOKEN}",
                                "User-Agent": "sysai-agent/0.4 (+https://github.com/vadzimchudzin/SYSAI)"}}
     guidance = before["soul"].split("## Накладные отдела снабжения", 1)[1]
+    assert "Никогда не проси пользователя назвать ID" in guidance
+    assert "возьми document_id из" in guidance and "draft_read" in guidance
     formats = re.search(r"загрузить фото \(([^)]*)\)", guidance)
     assert formats and set(formats[1].split(", ")) == set(PHOTO_TYPES) == {"JPEG", "PNG"}
     assert "PDF" not in guidance

@@ -417,11 +417,17 @@ def _finish_processing(meeting_id, audio_path, settings):
     # Originals remain on DATA_DIR's persistent disk until the report is committed.
     # Missing/undeletable originals after that point do not invalidate a saved report.
     if audio_path:
+        path = pathlib.Path(audio_path)
+        removed = False
         try:
-            pathlib.Path(audio_path).unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
+            removed = True
         except OSError:
-            log.warning("Cannot remove processed audio for meeting %s", meeting_id)
-        else:
+            if path.exists():
+                log.warning("Cannot remove processed audio for meeting %s", meeting_id)
+            else:
+                removed = True
+        if removed:
             _set(meeting_id, audio_path="")
     if settings["approval_required"]:
         request_approval(meeting_id)

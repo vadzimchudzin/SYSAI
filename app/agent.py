@@ -205,7 +205,6 @@ def handle_incoming(msg: dict) -> None:
 
 
 # ----------------------------------------------------------------------------- bursts: an album or a few quick messages
-BURST_QUIET = 2.5   # seconds without a new message from this person before answering
 BURST_MAX = 15.0    # but never wait longer than this after the first one
 BURST_WINDOW = 60   # messages further apart than this are separate conversations
 _BURSTS: dict = {}  # chat -> (timer, first_at)

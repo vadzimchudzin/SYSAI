@@ -79,7 +79,7 @@ def test_files_received_in_prompt_context():
 
 def test_schedule_waits_for_quiet_then_answers_once(monkeypatch):
     import time
-    monkeypatch.setattr(agent, "BURST_QUIET", 0.3)
+    monkeypatch.setattr(agent.ai_runtime, "current", lambda: {"burst_delay_ms": 300})
     submitted = []
     monkeypatch.setattr(agent.POOL, "submit", lambda fn, rid: submitted.append(rid))
     first = row("666", "раз")
@@ -96,7 +96,7 @@ def test_schedule_waits_for_quiet_then_answers_once(monkeypatch):
 
 def test_schedule_never_waits_longer_than_max(monkeypatch):
     import time
-    monkeypatch.setattr(agent, "BURST_QUIET", 5)
+    monkeypatch.setattr(agent.ai_runtime, "current", lambda: {"burst_delay_ms": 5000})
     monkeypatch.setattr(agent, "BURST_MAX", 0.2)
     submitted = []
     monkeypatch.setattr(agent.POOL, "submit", lambda fn, rid: submitted.append(rid))

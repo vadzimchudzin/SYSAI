@@ -40,23 +40,20 @@ your secret manager. The UI uses HTTP Basic (user `invoice`, password the token)
 MCP uses that token as a Bearer credential. Use TLS off loopback. The token
 protects one shared workspace; there are no separate user roles or tenants.
 
-## Recognition modes
+## Recognition
 
-- **Default: off.** Upload and review work without recognition. Manually enter
-  fields and line items in the review card.
-- **Configured OpenRouter mode:** set `INVOICE_OCR_ENABLED=1` (or
-  `INVOICE_OCR_MODE=openrouter`) and `INVOICE_SETTINGS_DATABASE_URL`.
-  Recognition uses `vision_model` from the existing SYSAI settings, not a
-  hard-coded model. Use a read-only PostgreSQL account with the permissions
-  needed for settings and budget reads, or a read-only SQLite URI such as
-  `sqlite:///file:/absolute/path/to/sysai.db?mode=ro&uri=true`. Provide
-  `OPENROUTER_API_KEY` if the existing settings do not provide the key. The
-  isolated worker reads the existing settings/budget but does not write usage
-  records into SYSAI. Use a provider-side spend limit for this prototype.
-- **Local alternative:** set `INVOICE_OCR_MODE=local` and install Tesseract
-  with `rus` and `eng` language data (e.g. `tesseract-ocr-rus` and
-  `tesseract-ocr-eng` on Debian). Local recognition returns unreviewed text and
-  confidence warnings, not structured fields, and sends nothing off-machine.
+Recognition is on by default and takes the OpenRouter key and `vision_model`
+straight from the SYSAI cabinet settings — there is no enable flag or mode
+switch. Point the service at the cabinet settings with
+`INVOICE_SETTINGS_DATABASE_URL` (a read-only PostgreSQL account or a read-only
+SQLite URI such as `sqlite:///file:/absolute/path/to/sysai.db?mode=ro&uri=true`).
+`OPENROUTER_API_KEY` is only a fallback when the settings do not hold the key.
+The isolated worker reads the existing settings and budget but does not write
+usage records into SYSAI; use a provider-side spend limit. Without any SYSAI
+settings source the workspace still opens and lets you enter fields manually.
+`INVOICE_OCR_MODE=local` is an optional offline fallback: install Tesseract
+with `rus` and `eng` language data; it returns unreviewed text only and sends
+nothing off-machine.
 
 Uploading alone never calls either recognizer. In OpenRouter mode the operator
 must explicitly consent to sending the photos being recognized to OpenRouter.

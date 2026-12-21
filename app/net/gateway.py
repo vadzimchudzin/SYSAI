@@ -37,12 +37,12 @@ TIERS = access.TIERS
 # was shut down on 23.10.2026, gpt-5 goes on 11.12.2026, gpt-4.1-mini on 14.01.2027.
 DEFAULT_MODELS = {"cheap": "google/gemini-2.5-flash-lite", "mid": "google/gemini-3.5-flash-lite",
                   "strong": "google/gemini-3.8-flash", "vision": ""}
-VISION_DEFAULT = "google/gemini-3.5-flash"
+VISION_DEFAULT = "google/gemini-3.8-flash"
 # the spare model of each tier: another provider, about the same price and strength, pictures too
 EMBED_DEFAULT = "openai/text-embedding-3-small"  # the memory (Hindsight) turns facts into vectors with it
 EMBED_INPUTS = 256                               # texts in one request at most
 DEFAULT_FALLBACK = {"cheap": "openai/gpt-6-luna", "mid": "anthropic/claude-haiku-5.5", "strong": "openai/gpt-6.1-terra",
-                    "vision": "openai/gpt-6-luna"}
+                    "vision": "openai/gpt-6.1-terra"}
 RETRY_ON = (404, 408, 429, 500, 502, 503, 504)  # OpenRouter failed the model: the spare one may answer
 DROP = ("models", "route", "user", "sysai")  # no way around the tier: no own model lists or routing
 JEV_ROUTER = "typesafe/jev-router"
