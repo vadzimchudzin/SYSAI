@@ -61,6 +61,10 @@ PUBLIC_URL = (os.getenv("PUBLIC_URL") or os.getenv("RENDER_EXTERNAL_URL") or
 
 BITRIX_WEBHOOK_URL = os.getenv("BITRIX_WEBHOOK_URL", "").rstrip("/")
 
+# 1C:Enterprise HTTP service (/hs/sysai) for catalog sync and invoice handoff; see integrations/1c/README.md.
+ONE_C_URL = os.getenv("SYSAI_1C_URL", "").strip()
+ONE_C_TOKEN = os.getenv("SYSAI_1C_TOKEN", "").strip()
+
 NOTION_CLIENT_ID = os.getenv("NOTION_CLIENT_ID", "").strip()
 NOTION_CLIENT_SECRET = os.getenv("NOTION_CLIENT_SECRET", "").strip()
 NOTION_REDIRECT_URI = os.getenv("NOTION_REDIRECT_URI", "").strip().rstrip("/")
@@ -147,6 +151,14 @@ def telegram_token() -> str:
 
 def bitrix_url() -> str:
     return (_panel("bitrix_webhook_url") or BITRIX_WEBHOOK_URL).rstrip("/")
+
+
+def one_c_url() -> str:
+    return _panel("one_c_url") or ONE_C_URL
+
+
+def one_c_token() -> str:
+    return _panel("one_c_token") or ONE_C_TOKEN
 
 
 def llm_enabled() -> bool:

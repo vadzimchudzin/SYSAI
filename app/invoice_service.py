@@ -46,6 +46,7 @@ import subprocess
 import sys
 import tempfile
 from threading import BoundedSemaphore, Lock
+import time
 from typing import Callable
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -58,7 +59,7 @@ from python_multipart import MultipartParser
 from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import parse_options_header
 
-from . import invoice_diagnostics, invoice_draft as draftlib
+from . import config, invoice_diagnostics, invoice_draft as draftlib, one_c_connector
 from .invoice_diagnostics import InvoiceDiagnosticError
 from .invoice_exchange import export_exchange
 
@@ -472,7 +473,8 @@ def create_app(*, storage_dir: str | Path, catalog_path: str | Path | None,
                ocr_sends_external: bool = False,
                ocr_pages: Callable[[list[tuple[bytes, str]]], dict] | None = None,
                classify_batch: Callable[[list[tuple[bytes, str]]], dict] | None = None,
-               recheck_pages: Callable[[list[tuple[bytes, str]], dict], dict] | None = None) -> FastAPI:
+               recheck_pages: Callable[[list[tuple[bytes, str]], dict], dict] | None = None,
+               one_c: one_c_connector.OneCSettings | Callable[[], one_c_connector.OneCSettings] | None = None) -> FastAPI:
     """Build the app with an explicit storage directory; OCR is off unless injected."""
     root = Path(storage_dir).resolve()
     repo = Path(__file__).resolve().parents[1]
@@ -480,12 +482,12 @@ def create_app(*, storage_dir: str | Path, catalog_path: str | Path | None,
         raise ValueError("Use a dedicated invoice storage directory outside the repository")
     return _create_workspace(storage_dir=root, catalog_path=catalog_path, token=token, local_dev=local_dev,
                              ocr=ocr, ocr_sends_external=ocr_sends_external, ocr_pages=ocr_pages,
-                             classify_batch=classify_batch, recheck_pages=recheck_pages)
+                             classify_batch=classify_batch, recheck_pages=recheck_pages, one_c=one_c)
 
 
 def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False, ocr=None,
                       ocr_sends_external=False, hosted_guard=None, ocr_pages=None, ocr_unavailable_reason=None,
-                      classify_batch=None, recheck_pages=None, storage=None, catalog_reader=None):
+                      classify_batch=None, recheck_pages=None, storage=None, catalog_reader=None, one_c=None):
     if storage is None:
         root = Path(storage_dir).resolve()
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -574,6 +576,34 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                 raise HTTPException(409, "Invoice is busy. Try again after the current operation finishes.") from None
             yield
 
+    def one_c_settings():
+        if one_c is not None:
+            value = one_c() if callable(one_c) else one_c
+            if isinstance(value, one_c_connector.OneCSettings):
+                return value
+        try:
+            url = one_c_connector.normalize_base_url(config.one_c_url())
+        except ValueError:
+            url = ""
+        return one_c_connector.OneCSettings(url=url, token=(config.one_c_token() or "").strip())
+
+    def one_c_http_error(error):
+        if error.code == "not_configured":
+            return HTTPException(503, error.message)
+        if error.code == "unreachable":
+            return HTTPException(504, error.message)
+        return HTTPException(502, error.message)
+
+    def record_one_c(doc_id, result):
+        try:
+            folder = directory(doc_id)
+            with locked(folder, nonblocking=True) as owner:
+                card = read(folder)
+                card["exchange_1c"] = result
+                write(folder, card, owner)
+        except HTTPException:
+            pass  # The send result still travels back in the HTTP response.
+
     def review_status(card, validation):
         approved = card["approved_revision"] == card["revision"]
         blocking = any(issue["severity"] == "error" for issue in validation["issues"])
@@ -655,11 +685,14 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
     def view(card):
         status = visible_ocr_status(card)
         validation = validate_current(card["draft"])
+        settings_1c = one_c_settings()
         return {**card, "pages": _pages(card), "ocr_status": status, "ocr_enabled": ocr is not None,
                 "ocr_mode": ("openrouter" if ocr_sends_external else "local") if ocr else None,
                 "validation": validation, "catalog_matching": catalog_matching(card),
                 **({"ocr_unavailable_reason": ocr_unavailable_reason} if ocr_unavailable_reason else {}),
-                "catalog_configured": catalog is not None, **readiness(card, validation)}
+                "catalog_configured": catalog is not None,
+                "one_c": {"configured": settings_1c.configured, "url": settings_1c.url},
+                **readiness(card, validation)}
 
     def require_revision(card, revision):
         if type(revision) is not int or revision != card["revision"]:
@@ -1438,6 +1471,72 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
                         headers={"Content-Disposition": f'attachment; filename="{file["filename"]}"',
                                  "X-Invoice-Export-Type": ("exchange1c-requires-setup" if format == "exchange1c"
                                                            else "generic-not-1c")})
+
+    def send_to_one_c(doc_id, payload):
+        if type(payload) is not dict or set(payload) != {"revision"} or type(payload["revision"]) is not int:
+            raise HTTPException(422, "Expected revision")
+        folder = directory(doc_id)
+        card = read(folder)
+        # Same gate as the exchange1c download: only an approved saved revision with confirmed codes.
+        file = export(card, payload["revision"], "exchange1c")
+        try:
+            envelope = json.loads(file["content"])
+        except (TypeError, ValueError):
+            raise HTTPException(503, "Не удалось собрать пакет для 1С") from None
+        exchange_id = envelope.get("exchange_id") if isinstance(envelope, dict) else None
+        try:
+            sent = one_c_connector.send_invoice(envelope, settings=one_c_settings())
+        except one_c_connector.OneCError as exc:
+            record_one_c(doc_id, {"status": "failed", "exchange_id": exchange_id, "revision": payload["revision"],
+                                  "code": exc.code, "message": exc.message, "at": int(time.time())})
+            raise one_c_http_error(exc) from None
+        result = {"status": sent["status"], "exchange_id": exchange_id, "revision": payload["revision"],
+                  "document": sent["document"], "message": sent.get("message", ""), "at": int(time.time())}
+        record_one_c(doc_id, result)
+        viewed = view(read(folder))
+        viewed["exchange_1c"] = result
+        return viewed
+
+    @app.post("/api/invoices/{doc_id}/send-1c")
+    async def send_one_c(doc_id: str, request: Request):
+        return await run_in_threadpool(send_to_one_c, doc_id, await _json(request))
+
+    def sync_catalog_from_one_c():
+        if catalog is None:
+            raise HTTPException(503, "Каталог не настроен")
+        settings = one_c_settings()
+        try:
+            items = one_c_connector.fetch_catalog(settings=settings)
+        except one_c_connector.OneCError as exc:
+            raise one_c_http_error(exc) from None
+        try:
+            data = one_c_connector.catalog_to_xlsx(items)
+        except Exception:
+            raise HTTPException(503, "Не удалось собрать XLSX каталога из ответа 1С") from None
+        if len(data) > one_c_connector.MAX_CATALOG_XLSX_BYTES:
+            raise HTTPException(413, "Каталог 1С слишком большой")
+        from .invoice_catalog import catalog_import_summary
+        from .net.invoices import _bounded_xlsx
+
+        try:
+            _bounded_xlsx(data)
+            summary = catalog_import_summary(BytesIO(data))
+        except Exception:
+            raise HTTPException(422, "Каталог из 1С не читается как XLSX") from None
+        try:
+            if storage:
+                key = storage.write(storage.catalog, data, operation="write_catalog", validated_catalog=True)
+            else:
+                key = _write(catalog, data, identity=reader is not None)
+        except OSError:
+            raise HTTPException(503, "Catalog storage unavailable") from None
+        reader.published(key)
+        return {"status": "ok", "items": len(items), "summary": summary,
+                "one_c": {"configured": settings.configured, "url": settings.url}}
+
+    @app.post("/api/catalog/1c")
+    async def sync_catalog_one_c():
+        return await run_in_threadpool(sync_catalog_from_one_c)
 
     def export_documents(payload):
         if type(payload) is not dict or set(payload) != {"document_ids", "format"}:

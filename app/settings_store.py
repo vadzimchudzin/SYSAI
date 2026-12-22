@@ -174,6 +174,8 @@ DEFAULTS = {
     "openrouter_api_key": "",
     "telegram_bot_token": "",
     "bitrix_webhook_url": "",
+    "one_c_url": "",               # 1C:Enterprise base address, e.g. http://server/base
+    "one_c_token": "",             # shared token of the 1C HTTP service /hs/sysai
     "notion_parent_id": "",
     "ticnote_enabled": False,      # TicNote mode: device recordings are picked up automatically
     "ticnote_appkey": "",          # TicNote AppKey (tnovs_sk_... / tncn_sk_...)
@@ -254,7 +256,7 @@ def adopt_sound_engine() -> bool:
         return moved
 
 
-SECRET_KEYS = ("openrouter_api_key", "telegram_bot_token", "bitrix_webhook_url", "ticnote_appkey")
+SECRET_KEYS = ("openrouter_api_key", "telegram_bot_token", "bitrix_webhook_url", "ticnote_appkey", "one_c_token")
 # Never sent to the browser (sealed Telegram account data).
 HIDDEN_KEYS = ("userbot_api_id", "userbot_api_hash", "userbot_session", "userbot_phone", "userbot_pending", "userbot_me",
                "mail_password", "calendar_ics_url", "calendar_salt", "gdrive_key",

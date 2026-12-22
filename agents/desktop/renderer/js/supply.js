@@ -1302,6 +1302,45 @@ export class SupplyView {
     });
   }
 
+  syncCatalogOneC() {
+    if (this.status !== 'connected' || !this.api?.syncCatalogOneC) return;
+    return this.run(async () => {
+      const result = await this.api.syncCatalogOneC();
+      this.catalogLoaded = true; this.catalogPending = false;
+      this.message = `Каталог загружен из 1С. Позиций: ${result.items}.`;
+      if (this.card && this.dirty) {
+        this.catalogChoices = new WeakMap();
+        this.card = { ...this.card, catalog_configured: true, catalog_matching: null, exchange1c_ready: false };
+        this.message += ' Сверьте коды в несохранённом черновике с новым каталогом.';
+      } else if (this.card) {
+        try { await this.validate(); }
+        catch { this.message += ' Статус открытой накладной нужно проверить заново.'; }
+      }
+    });
+  }
+
+  sendOneC() {
+    const card = this.card, scope = this.scope;
+    if (!card || this.busy || scope !== this.scope || this.dirty || !approved(card) ||
+        card.exchange1c_ready !== true || card.one_c?.configured !== true || !this.api?.sendOneC) return;
+    return this.run(async () => {
+      const { id, revision } = card;
+      let result;
+      try { result = await this.api.sendOneC(id, revision, scope); }
+      catch (error) {
+        if (scope !== this.scope || card !== this.card) return;
+        try { await this.validate(); } catch { /* validate clears stale approval on failure. */ }
+        throw error;
+      }
+      if (scope !== this.scope || card !== this.card) return;
+      if (result?.id) this.setCard(result);
+      const exchange = result?.exchange_1c;
+      const number = exchange?.document?.number;
+      this.message = number ? `Накладная отправлена в 1С, документ № ${number}.`
+        : exchange?.status === 'exists' ? 'Накладная уже есть в 1С.' : 'Накладная отправлена в 1С.';
+    });
+  }
+
   catalogPane(unavailable) {
     const cannotSearch = unavailable || this.busy || (this.catalogLoaded === false && !this.catalogPending);
     const heading = h('h3', { text: this.catalogPending ? 'Каталог проверяется' : this.catalogLoaded === true ? 'Каталог отдела загружен' : this.catalogLoaded === false ? 'Каталог отдела ещё не загружен' : 'Каталог отдела' });
@@ -1309,8 +1348,10 @@ export class SupplyView {
     const results = h('div', { class: 'supply-candidates', role: 'status' });
     return h('div', { class: 'supply-queue' }, h('div', { class: 'supply-surface supply-onboarding' },
       heading,
-      text('Выберите файл Excel (.xlsx, до 8 МБ) с кодами и наименованиями. Новый файл заменит каталог для отдела.'),
-      btn(this.catalogLoaded === true || this.catalogPending ? 'Заменить каталог XLSX' : 'Загрузить каталог XLSX', () => this.importCatalog(), unavailable || this.busy || !this.api?.importCatalog, 'primary')),
+      text('Выберите файл Excel (.xlsx, до 8 МБ) с кодами и наименованиями. Новый файл заменит каталог для отдела. Если 1С подключена в настройках, каталог можно загрузить прямо из неё.'),
+      h('div', { class: 'supply-actions' },
+        btn(this.catalogLoaded === true || this.catalogPending ? 'Заменить каталог XLSX' : 'Загрузить каталог XLSX', () => this.importCatalog(), unavailable || this.busy || !this.api?.importCatalog, 'primary'),
+        btn('Загрузить каталог из 1С', () => this.syncCatalogOneC(), unavailable || this.busy || !this.api?.syncCatalogOneC, 'outline'))),
       query,
       btn('Найти', async () => {
         if (!query.value.trim()) { results.replaceChildren(text('Введите запрос.')); return; }
@@ -1652,7 +1693,13 @@ export class SupplyView {
     const card = this.card, scope = this.scope;
     const format = this.exportFormat();
     const formats = this.exportFormats();
-    const exchangeHelp = 'Пакет JSON для настроенной внешней обработки. Ничего не загружается автоматически в 1С.';
+    const exchangeHelp = 'Пакет JSON для настроенной внешней обработки или прямая отправка в 1С, если она подключена в настройках.';
+    const oneC = card?.one_c || {};
+    const sent = card?.exchange_1c;
+    const sentNote = sent ? (sent.status === 'failed'
+      ? `Прошлая отправка в 1С не удалась: ${sent.message || sent.code || 'ошибка'}.`
+      : `Отправлено в 1С${sent.document?.number ? `, документ № ${sent.document.number}` : ''}.`) : '';
+    const oneCReason = oneC.configured !== true ? 'Чтобы отправлять накладные в 1С, укажите адрес и токен в настройках.' : '';
     const reason = this.dirty ? 'Сохраните исправления и подтвердите новую версию.' :
       this.pending(card?.id) ? 'Дождитесь завершения распознавания.' :
       !approved(card) ? 'Сверьте сохранённую версию с оригиналом и подтвердите её перед экспортом.' :
@@ -1661,6 +1708,11 @@ export class SupplyView {
         'Сервис не подтвердил готовность пакета для 1С.') : '';
     return h('div', {class: 'supply-export-controls'},
       reason && text(reason),
+      sentNote && text(sentNote),
+      oneCReason && text(oneCReason),
+      btn(sent && sent.status !== 'failed' ? 'Отправить в 1С повторно' : 'Отправить в 1С', () => this.sendOneC(),
+        this.busy || !card || this.dirty || scope !== this.scope || !approved(card) ||
+        card.exchange1c_ready !== true || oneC.configured !== true || !this.api?.sendOneC, 'primary'),
       format && btn(`Экспорт: ${formats[format]}`, () => this.downloadExport(format, card, scope),
         this.busy || !this.canDownloadExport(card, format), 'primary'),
       h('div', {class: 'supply-export-formats'}, scope ? this.exportFormatPicker(scope, format) :

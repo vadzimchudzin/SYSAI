@@ -195,7 +195,7 @@ async def hosted_invoices(scope, receive, send):
         await send({"type": "websocket.close", "code": 1008})
         return
     path = get_route_path(scope)
-    if not (path in {"/mcp", "/api/catalog", "/api/invoices", "/api/status"} or
+    if not (path in {"/mcp", "/api/catalog", "/api/catalog/1c", "/api/invoices", "/api/status"} or
             path.startswith("/api/invoices/")):
         await JSONResponse({"detail": "Not found"}, 404, headers=_UNCACHED)(scope, receive, send)
         return

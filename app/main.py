@@ -3259,7 +3259,7 @@ def settings_view(request: Request, msg: str = ""):
     masked = {k: bool(st.get(k)) for k in settings_store.SECRET_KEYS}
     env = {"openrouter_api_key": bool(config.OPENROUTER_API_KEY),
            "telegram_bot_token": bool(config.TELEGRAM_BOT_TOKEN), "bitrix_webhook_url": bool(config.BITRIX_WEBHOOK_URL),
-           "ticnote_appkey": bool(config.TICNOTE_APPKEY)}
+           "ticnote_appkey": bool(config.TICNOTE_APPKEY), "one_c_token": bool(config.ONE_C_TOKEN)}
     for k in settings_store.SECRET_KEYS + settings_store.HIDDEN_KEYS:
         st.pop(k, None)  # secrets never go back to the browser, only a mask
     ai = bool(st.get("ai_employee"))
@@ -3535,6 +3535,12 @@ async def settings_save(request: Request):
             if not 0 <= hour <= 23:
                 raise HTTPException(400, "Тихие часы: целые часы от 0 до 23")
             updates[k] = hour
+    if "one_c_url" in f:
+        from .one_c_connector import normalize_base_url
+        try:
+            updates["one_c_url"] = normalize_base_url(str(f.get("one_c_url") or ""))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
     if "notion_parent_id" in f:
         raw_parent = str(f.get("notion_parent_id") or "").strip()
         normalized_parent = notion.normalise_parent_setting(raw_parent) if raw_parent else ""

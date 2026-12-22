@@ -26,7 +26,7 @@
 <div class="page-h"><div><h1>Настройки</h1><p>Всё, что настраивается один раз. Расходы и лимиты на ИИ — на странице <a href="/agents/spend">«Расходы»</a>.</p></div></div>
 {% if msg %}<div class="card note" role="status">{{ msg }}</div>{% endif %}
 <nav class="settings-toc" aria-label="Разделы настроек">
-  <a href="#g-main" class="on">Основное</a>{% if ai %}<a href="#g-siyai">ИИ-сотрудник</a>{% endif %}<a href="#g-digest">Сводка</a><a href="#g-meetings">Совещания</a><a href="#g-company">Компания</a><a href="#g-agents">Сеть агентов</a><a href="#g-elsewhere">Другие страницы</a>
+  <a href="#g-main" class="on">Основное</a>{% if ai %}<a href="#g-siyai">ИИ-сотрудник</a>{% endif %}<a href="#g-digest">Сводка</a><a href="#g-meetings">Совещания</a><a href="#g-company">Компания</a><a href="#g-agents">Сеть агентов</a><a href="#g-one-c">1С</a><a href="#g-elsewhere">Другие страницы</a>
 </nav>
 <script src="{{ asset('settings-toc.js') }}" defer></script>
 <form method="post" action="/settings" class="setup simple-settings">
@@ -254,6 +254,16 @@
     {{ switch('agents_on', 'Сеть агентов', 'Включено: агенты подключаются к SYSAI, получают доступы и навыки, ходят к нейронкам через SYSAI.') }}
     {{ switch('agents_auto_update', 'Обновлять агентов на ПК сами', 'Включено: синхронизатор на ПК ставит новую версию из SYSAI сам — только ту, что подписал SYSAI. Выключено — обновление повторным запуском установщика.') }}
     {{ switch('opo_on', 'ОПО: проекты ПЛК', 'От чертежей ТО до проекта Machine Expert. В разработке.') }}
+  </section>
+  </div>
+  <div class="settings-group" id="g-one-c">
+    <div class="settings-group-h"><h2>1С</h2><p>Коннектор к 1С: каталог и передача накладных через HTTP-сервис <code>hs/sysai</code>.</p></div>
+  <section class="card setup-step" id="one-c">
+    <h2>Подключение к 1С</h2>
+    <p class="small muted">Адрес базы 1С, опубликованной на веб-сервере с HTTP-сервисом <code>hs/sysai</code>, и общий токен коннектора. Тот же токен должен быть задан в модуле HTTP-сервиса 1С.</p>
+    <label class="f">Адрес 1С <input name="one_c_url" value="{{ s.one_c_url }}" placeholder="http://сервер/база" inputmode="url" autocomplete="off"></label>
+    {% if s.one_c_url and not masked.one_c_token and not env.one_c_token %}<p class="small muted">Токен ещё не задан.</p>{% endif %}
+    {{ credential('one_c_token', 'Токен коннектора 1С', 'длинная случайная строка') }}
   </section>
   </div>
   <div class="row sticky center"><button type="submit" class="btn primary">Сохранить настройки</button></div>

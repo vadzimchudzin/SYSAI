@@ -128,6 +128,13 @@ small, .muted { color: var(--muted); font-size: .84rem; }
 <p class="muted">Отдельный пакет JSON для внешней обработки. Готового файла обработки (.epf) нет. Нужны сборка и настройка под вашу конфигурацию 1С. Скачивание пакета ничего не записывает в 1С.</p>
 <button type="button" id="exchange1c" aria-describedby="exchange1cStatus">Скачать пакет для обработки 1С (.json)</button>
 <p id="exchange1cStatus" class="muted">Нужен подтверждённый черновик с выбранным действующим кодом каталога для каждой позиции.</p>
+<h3>Коннектор 1С</h3>
+<p class="muted">Отправка создаёт документ в 1С по подтверждённой версии. Каталог загружается из базы 1С целиком.</p>
+<div class="row">
+<button type="button" id="send1c" disabled aria-describedby="send1cStatus">Отправить в 1С</button>
+<button type="button" id="syncCatalog1c" disabled>Загрузить каталог из 1С</button>
+</div>
+<p id="send1cStatus" class="muted"></p>
 </section>
 </div>
 </fieldset>
@@ -196,6 +203,14 @@ function refreshButtons() {
   $('json').disabled = $('csv').disabled = dirty || active.validation_stale || active.review_status !== 'approved';
   $('exchange1c').disabled = dirty || active.validation_stale || !active.exchange1c_ready;
   $('exchange1cStatus').hidden = !$('exchange1c').disabled;
+  const oneC = Boolean(active.one_c?.configured);
+  $('send1c').disabled = dirty || active.validation_stale || !active.exchange1c_ready || !oneC;
+  $('syncCatalog1c').disabled = !oneC || dirty;
+  const sent = active.exchange_1c;
+  $('send1cStatus').textContent = !oneC ? 'Подключение к 1С не настроено: укажите адрес и токен в настройках.' :
+    sent?.status === 'failed' ? `1С не приняла накладную (версия ${sent.revision}): ${sent.message || sent.code || 'ошибка'}` :
+      sent?.document ? `Отправлено в 1С: ${sent.document.number || 'без номера'} · версия ${sent.revision}` :
+        'Нужна подтверждённая версия с кодами каталога по всем позициям и настроенное подключение 1С.';
 }
 function changed() { dirty = true; renderIssues([]); refreshButtons(); }
 function input(parent, label, obj, key, onChange = changed) {
@@ -402,6 +417,17 @@ for (const format of ['json','csv','exchange1c']) $(format).addEventListener('cl
   link.download = filename || (format === 'exchange1c' ? `invoice-${active.id}-r${active.revision}-exchange1c.json` : `invoice-${active.id}-generic.${format}`);
   link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
   message(format === 'exchange1c' ? 'Пакет подготовлен. Для работы с ним нужна настроенная внешняя обработка 1С.' : 'Файл подготовлен. Это обычный экспорт, не импорт в 1С.');
+}));
+$('send1c').addEventListener('click', () => action(async () => {
+  if (!window.confirm(`Отправить подтверждённую версию ${active.revision} в 1С? В 1С будет создан документ.`)) return;
+  display(await json(endpoint('/send-1c'), 'POST', {revision:active.revision}));
+  message(`Версия ${active.revision} отправлена в 1С: документ ${active.exchange_1c?.document?.number || ''}.`);
+}));
+$('syncCatalog1c').addEventListener('click', () => action(async () => {
+  if (!window.confirm('Заменить текущий каталог выгрузкой из 1С? Сверка кодов в накладных изменится.')) return;
+  const result = await json('/api/catalog/1c', 'POST');
+  display(await json(endpoint()));
+  message(`Каталог загружен из 1С: позиций ${result.items}.`);
 }));
 window.addEventListener('beforeunload', event => { if (dirty) { event.preventDefault(); event.returnValue = ''; } });
 action(refreshList);

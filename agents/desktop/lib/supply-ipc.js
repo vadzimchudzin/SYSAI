@@ -208,6 +208,14 @@ function createClient(service, fetcher = globalThis.fetch) {
         if ([404,405].includes(response.status)) throw new Error('Сервис пока не поддерживает выгрузку ZIP. Выгрузите накладные по одной.');
         if (response.status === 413) throw new Error('Архив слишком большой. Сузьте список или выгрузите накладные по одной.');
       }
+      if (path.endsWith('/send-1c')) {
+        if (response.status === 409) throw new Error('Карточка изменилась или в 1С уже есть другая ревизия накладной. Обновите карточку и сверьте документ.');
+        if (response.status === 422) throw new Error('1С отклонила накладную. Проверьте поля и коды каталога.');
+        if ([502, 504].includes(response.status)) throw new Error('Сервис 1С временно недоступен или отклонил токен. Проверьте настройки 1С.');
+      }
+      if (path === '/api/catalog/1c' && [502, 504].includes(response.status)) {
+        throw new Error('Не удалось получить каталог из 1С. Проверьте адрес, токен и сервис 1С.');
+      }
       throw new Error(errors[response.status] || `Сервис накладных вернул ошибку (${response.status}).`);
     }
     let buffer;
@@ -345,6 +353,21 @@ function createClient(service, fetcher = globalThis.fetch) {
       return request(`${docPath(id)}/export?revision=${revision(rev)}&format=${format}`, 'GET', undefined, undefined, [format === 'csv' ? 'text/csv' : format === 'xlsx' ? XLSX : 'application/json'],
         30000, {scope});
     },
+    sendOneC: (id, rev, scope) => {
+      if (typeof scope !== 'string' || !scope) throw new Error(SCOPE_CHANGED);
+      return request(`${docPath(id)}/send-1c`, 'POST', {revision: revision(rev)}, undefined, false, 60000, {scope, metadata: result => {
+        if (!Number.isSafeInteger(result?.revision) || !result?.exchange_1c?.status) {
+          throw new Error('Сервис не подтвердил отправку в 1С. Проверьте карточку перед повтором.');
+        }
+        return result;
+      }});
+    },
+    syncCatalogOneC: () => request('/api/catalog/1c', 'POST', undefined, undefined, false, 180000, {metadata: result => {
+      if (!Number.isSafeInteger(result?.items) || result.items < 0 || !result?.summary) {
+        throw new Error('Сервис не подтвердил загрузку каталога из 1С. Проверьте каталог перед повтором.');
+      }
+      return result;
+    }}),
   };
 }
 function registerSupplyHandlers(handle, options) {

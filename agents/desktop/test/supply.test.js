@@ -83,10 +83,34 @@ test('adapter uses only narrow standalone invoice routes and preserves revision 
   assert.equal(calls.length, 10);
 });
 
+test('1C connector calls use confirmed revision, scope and strict metadata checks', async () => {
+  const calls = [];
+  const scoped = {configured: () => true, resolve: async () => ({base, token: 'fixture-token', current: () => true, consentScope: 'scope-1'})};
+  const client = createClient(scoped, async (url, options) => {
+    calls.push({url:new URL(url), ...options});
+    if (url.endsWith('/send-1c')) return json({revision: 4, exchange_1c: {status: 'created', exchange_id: 'e1'}});
+    return json({status: 'ok', items: 12, summary: {records: 12}});
+  });
+  const sent = await client.sendOneC(id, 4, 'scope-1');
+  assert.equal(sent.exchange_1c.status, 'created');
+  const synced = await client.syncCatalogOneC();
+  assert.equal(synced.items, 12);
+  assert.deepEqual(calls.map(x => [x.method, x.url.pathname]), [
+    ['POST', `/api/invoices/${id}/send-1c`], ['POST', '/api/catalog/1c']
+  ]);
+  assert.deepEqual(JSON.parse(calls[0].body), {revision: 4});
+  assert.throws(() => client.sendOneC(id, 4, ''));
+  assert.throws(() => client.sendOneC(id, 0, 'scope-1'));
+  const badSend = createClient(scoped, async () => json({revision: 4}));
+  await assert.rejects(badSend.sendOneC(id, 4, 'scope-1'), /не подтвердил отправку/);
+  const badSync = createClient(scoped, async () => json({items: 'x'}));
+  await assert.rejects(badSync.syncCatalogOneC(), /не подтвердил загрузку/);
+});
+
 test('preparation exposes no generic request and redacts service error bodies', async () => {
   const handlers = new Map();
   registerSupplyHandlers((key, fn) => handlers.set(key, fn), {service, fetcher: async () => json({detail:'internal secret'},409)});
-  assert.deepEqual([...handlers.keys()], ['batchList','batchGet','batchUpload','batchUploadPaths','batchRecognize','batchConfirm','batchOriginal','status','readiness','list','card','original','upload','uploadMany','recognize','catalog','save','validate','approve','exportBatch','export','importCatalog'].map(x => `supply:${x}`));
+  assert.deepEqual([...handlers.keys()], ['batchList','batchGet','batchUpload','batchUploadPaths','batchRecognize','batchConfirm','batchOriginal','status','readiness','list','card','original','upload','uploadMany','recognize','catalog','save','validate','approve','exportBatch','export','sendOneC','syncCatalogOneC','importCatalog'].map(x => `supply:${x}`));
   await assert.rejects(handlers.get('supply:card')(id), error => /Карточка изменилась/.test(error.message) && !/secret/.test(error.message));
   const odd = createClient(service, async () => new Response('<svg/>', {headers:{'Content-Type':'image/svg+xml'}}));
   await assert.rejects(odd.original(id), /Неожиданный формат/);

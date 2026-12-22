@@ -53,6 +53,8 @@ contextBridge.exposeInMainWorld('sysai', {
     approve: (id, revision, confirmed) => call('supply:approve', id, revision, confirmed),
     export: (id, revision, format, scope) => call('supply:export', id, revision, format, scope),
     exportBatch: (ids, format, scope) => call('supply:exportBatch', ids, format, scope),
+    sendOneC: (id, revision, scope) => call('supply:sendOneC', id, revision, scope),
+    syncCatalogOneC: () => call('supply:syncCatalogOneC'),
   },
 
   // поиск тендеров (icetrade.by, goszakupki.by) — сеть только из главного процесса
