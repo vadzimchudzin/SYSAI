@@ -275,6 +275,7 @@ def sync_once(home: Path | None = None, transport=None, restart: bool = True) ->
     if acp_patch_changed or report["changed"] or (report["hub"] or {}).get("changed") or (report["hub"] or {}).get("removed"):
         state["restart_pending"] = True
     state["synced_at"] = now()
+    state["versions"] = versions(home)  # the agent window reads what this computer runs to decide «есть обновление»
     state["error"] = "; ".join(report["errors"])[:2000]
     # mcpwrap reads state.json when Hermes starts a local MCP process. Persist the verified Hub tool records before
     # restarting the gateway; otherwise the wrapper can still see the previous state and exit as «not connected».
@@ -300,6 +301,7 @@ def sync_once(home: Path | None = None, transport=None, restart: bool = True) ->
 def pulse(home: Path, client: Client, state: dict, error: str | None = None) -> dict:
     data = {"access_rev": state.get("access_rev", ""), "versions": versions(home), "host": platform.node(),
             "hub": hubsync.summary(state), "error": state.get("error", "") if error is None else error}
+    state["versions"] = data["versions"]
     answer = client.json("POST", "/agents/api/heartbeat", data)
     state["pulse_at"] = now()
     # The offers come with every pulse, so a new build is seen within one pulse instead of the hourly full

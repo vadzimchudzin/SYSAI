@@ -206,6 +206,16 @@ def test_sync_applies_only_its_keys_and_keeps_the_persons(pc, monkeypatch):
     assert status["hermes"]["hook"] is True
 
 
+def test_state_carries_the_installed_version_for_the_window_update_banner(pc):
+    core.sync_once(pc["home"], transport=pc["send"])
+    state = json.loads((pc["home"] / "state.json").read_text(encoding="utf-8"))
+    assert state["versions"]["sysai-agent"] == SYNC_VERSION
+    state.pop("versions")
+    client, _ = core.client_for(pc["home"], core.load_agent(pc["home"]), pc["send"])
+    core.pulse(pc["home"], client, state)
+    assert state["versions"]["sysai-agent"] == SYNC_VERSION
+
+
 def test_nothing_is_applied_when_the_signature_does_not_match(pc):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
