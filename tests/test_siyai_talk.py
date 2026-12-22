@@ -230,3 +230,12 @@ def test_long_reply_and_confirmation_fit_telegram_without_loss():
         parts = ai_talk.split_reply(text, enabled=False)
         assert ''.join(parts) == text.strip()
         assert all(len(p.encode('utf-16-le')) // 2 <= 3800 for p in parts)
+
+
+def test_by_default_an_employee_who_writes_on_a_day_off_is_answered():
+    """«Сияй не отвечает в выходные»: without a saved choice only the night holds an answer to an employee."""
+    settings_store.set_many({"quiet_from_hour": 21, "quiet_to_hour": 9, "quiet_days": [5, 6], "ai_talk": {}})
+    saturday = dt.datetime(2026, 12, 5, 12, 0, tzinfo=dt.timezone.utc)
+    assert ai_talk.current()["others"] == "night"
+    assert ai_talk.wait_until({"employee_id": 3}, saturday) is None
+    assert ai_talk.wait_until({"employee_id": 3}, NIGHT) is not None
