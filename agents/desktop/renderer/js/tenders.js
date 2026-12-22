@@ -8,8 +8,9 @@ export { modelList, analyzePrompt, tenderRequest };
 const api = window.sysai;
 const keywordExample = 'насосы, задвижки ~ кабель 2,5 мм; щит управления';
 
+const sourceLabels = {};
 function sourceBadge(source, url, label) {
-  return h(url ? 'a' : 'span', { class: 'tsrc', 'data-source': source, href: url, text: label || `${source}.by` });
+  return h(url ? 'a' : 'span', { class: 'tsrc', 'data-source': source, href: url, text: label || sourceLabels[source] || `${source}.by` });
 }
 
 function freshBadge() {
@@ -63,6 +64,7 @@ export class TendersView {
       h('label', { class: 'tenders-label', text: 'Сумма в валюте закупки' }),
       h('div', { class: 'tenders-row' }, this.priceFrom, h('span', { text: '—' }), this.priceTo),
       h('label', { class: 'tenders-check' }, this.unpriced, h('span', { text: 'Показывать тендеры без указанной цены' })),
+      h('label', { class: 'tenders-label', text: 'Площадки' }), this.srcPick = h('div', { class: 'tenders-row tenders-sources' }),
       h('label', { class: 'tenders-label', text: 'Модель поиска — ИИ агента отдела' }), this.aiSel);
     this.aiBtn = h('button', { class: 'btn outline', title: 'Отправить найденное агенту: какие тендеры брать, какие пропустить', onclick: () => this.analyzeVisible() },
       icon('spark', 'sm'), h('span', { text: 'Разобрать с ИИ' }));
@@ -71,7 +73,7 @@ export class TendersView {
     this.el.append(
       h('div', { class: 'tenders-head' },
         h('h2', { text: 'Тендеры' }),
-        h('span', { class: 'tenders-src' }, sourceBadge('icetrade'), sourceBadge('goszakupki'))),
+        this.srcBox = h('span', { class: 'tenders-src' }, sourceBadge('icetrade'), sourceBadge('goszakupki'))),
       this.profile,
       h('div', { class: 'tenders-acts' }, this.btn,
         h('label', { class: 'tenders-swarm', title: 'Рой: включён — роевые агенты параллельно обходят страницы и карточки (быстрее); выключен — по одному запросу. Проверяются обе площадки' },
@@ -123,9 +125,32 @@ export class TendersView {
 
   async load() {
     if (!api.tenders) throw new Error('Поиск тендеров появится после обновления окна агента.');
-    const [k, last] = await Promise.all([api.tenders.keywords(), api.tenders.last()]);
+    const [k, last, list] = await Promise.all([api.tenders.keywords(), api.tenders.last(),
+      api.tenders.sources ? api.tenders.sources().catch(() => null) : null]);
+    if (Array.isArray(list) && list.length) this.drawSources(list);
     if (!this.words.value.trim()) this.words.value = k.text || '';
     if (last && !this.result) { this.result = last; this.draw(); }
+  }
+
+  // Площадки — модули главного процесса: галочки профиля и значки в заголовке по выбранным.
+  drawSources(list) {
+    this.sources = list;
+    for (const s of list) sourceLabels[s.id] = s.label;
+    this.srcBox.replaceChildren(...list.filter((s) => s.on).map((s) => sourceBadge(s.id)));
+    this.srcPick.replaceChildren(...list.map((s) => {
+      const box = h('input', { type: 'checkbox' });
+      box.checked = s.on;
+      box.addEventListener('change', () => this.saveSources());
+      box.dataset.source = s.id;
+      return h('label', { class: 'tenders-check' }, box, h('span', { text: s.label }));
+    }));
+  }
+
+  async saveSources() {
+    if (!api.tenders?.setSources || this.busy) return;
+    const on = [...this.srcPick.querySelectorAll('input[data-source]')].filter((b) => b.checked).map((b) => b.dataset.source);
+    try { this.drawSources(await api.tenders.setSources(on.length === this.sources.length ? [] : on)); }
+    catch (err) { this.toast(err.message, 'err'); }
   }
 
   async saveWords() {
@@ -147,7 +172,7 @@ export class TendersView {
       return;
     }
     this.busy = true;
-    const controls = [this.words, this.swarmBox, this.priceFrom, this.priceTo, this.unpriced, this.btn, this.aiBtn, this.exportBtn];
+    const controls = [this.words, this.swarmBox, ...this.srcPick.querySelectorAll('input'), this.priceFrom, this.priceTo, this.unpriced, this.btn, this.aiBtn, this.exportBtn];
     controls.forEach(el => { el.disabled = true; });
     this.profile.open = false;
     this.onlyFresh = false;
@@ -228,7 +253,7 @@ export class TendersView {
     const items = this.visible();
     const errors = Object.entries(r.errors || {});
     if (errors.length) this.status.append(h('div', { class: 'tenders-err', role: 'alert' },
-      h('strong', { text: 'Неполная выдача' }), errors.map(([src, msg]) => h('div', { text: `${src}.by · ${msg}` }))));
+      h('strong', { text: 'Неполная выдача' }), errors.map(([src, msg]) => h('div', { text: `${sourceLabels[src] || `${src}.by`} · ${msg}` }))));
     const when = r.at ? new Date(r.at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
     const freshBtn = r.fresh && r.fresh < r.total ? h('button', { class: `btn sm ${this.onlyFresh ? 'primary' : 'outline'}`,
       text: this.onlyFresh ? 'Показать все' : 'Только новые', onclick: () => { this.onlyFresh = !this.onlyFresh; this.draw(); } }) : null;
@@ -296,7 +321,7 @@ function details(items, index) {
       h('dl', {}, [['Сумма', it.price?.text], ['Подать до', it.deadline?.text], ['Заказчик', it.customer],
         ['Номер', it.number || it.id], ['Статус', it.status], ['Слова', it.keywords?.join(', ')]]
         .map(([key, value]) => [h('dt', { text: key }), h('dd', { text: value || '—' })])),
-      ...[it, ...(it.also || [])].map(a => sourceBadge(a.source, a.url, `${a.source}.by ↗`)),
+      ...[it, ...(it.also || [])].map(a => sourceBadge(a.source, a.url, `${sourceLabels[a.source] || `${a.source}.by`} ↗`)),
       it.fresh ? freshBadge() : null);
     content.scrollTop = 0;
   }

@@ -61,6 +61,8 @@ contextBridge.exposeInMainWorld('sysai', {
   tenders: {
     keywords: () => call('tenders:keywords'),
     setKeywords: (text) => call('tenders:setKeywords', text),
+    sources: () => call('tenders:sources'),
+    setSources: (list) => call('tenders:setSources', list),
     last: () => call('tenders:last'),
     exportExcel: (items, info) => call('tenders:export', items, info),
     search: (opts) => call('tenders:search', opts),
