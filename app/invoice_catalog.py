@@ -22,7 +22,9 @@ _COLUMNS = {
     "code": "Код", "article": "Артикул", "name": "Наименование",
     "full_name": "Полное наименование", "unit": "Базовая ед. изм.",
     "item_class": "Класс ТМЦ", "purchase_location": "Место приобретения",
+    "gross_mass": "Вес брутто", "net_mass": "Вес нетто",
 }
+_MASS_FIELDS = frozenset(("gross_mass", "net_mass"))
 _GROUP_FIELDS = {"Код", "Артикул", "Наименование", "Код во внешней ИБ", "Ставка НДС"}
 _NUM = r"[0-9]+(?:[.,][0-9]+)?"
 _CHAIN = rf"{_NUM}(?:\s*[xх×*]\s*{_NUM})*"
@@ -84,6 +86,24 @@ def _text(cell, *, identifier=False) -> str:
     return str(value).strip()
 
 
+def _mass_text(cell) -> str:
+    value = cell.value
+    if value is None:
+        return ''
+    if type(value) in (int, float):
+        if value == 0:
+            return ''
+        return format(Decimal(str(value)).normalize(), 'f')
+    text = str(value).strip().replace(',', '.')
+    if not text:
+        return ''
+    try:
+        number = Decimal(text)
+    except ArithmeticError:
+        return text
+    return '' if number == 0 else format(number.normalize(), 'f')
+
+
 @dataclass(frozen=True, slots=True)
 class CatalogRecord:
     code: str
@@ -93,6 +113,8 @@ class CatalogRecord:
     unit: str
     item_class: str
     purchase_location: str
+    gross_mass: str
+    net_mass: str
     source_row: int
 
 
@@ -123,6 +145,13 @@ class Catalog:
     _families: Mapping[str, tuple[int, ...]]
     _articles: tuple[str, ...]
     _record_versions: tuple[str, ...]
+
+    @cached_property
+    def code_records(self) -> Mapping[str, CatalogRecord]:
+        records = {}
+        for record in self.records:
+            records.setdefault(record.code, record)
+        return records
 
     @cached_property
     def invoice_row_match(self):
@@ -246,7 +275,8 @@ def _scan_catalog(path, sheet_name, *, record_versions=False):
             if not any(cell.value is not None and cell.value != '' for cell in row):
                 continue
             count += 1
-            fields = {field: _text(row[columns[field]], identifier=field in ('code', 'article'))
+            fields = {field: (_mass_text(row[columns[field]]) if field in _MASS_FIELDS else
+                              _text(row[columns[field]], identifier=field in ('code', 'article')))
                       if field in columns else '' for field in _COLUMNS}
             code = fields['code']
             if code:

@@ -128,3 +128,28 @@ def test_upload_summary_rejects_all_conflicting_records(tmp_path):
     book.save(path)
     with pytest.raises(ValueError, match='No usable catalog records'):
         catalog_import_summary(path)
+
+
+def test_catalog_reads_mass_columns_when_present(tmp_path):
+    book = Workbook()
+    sheet = book.active
+    sheet.append(['Код', 'Артикул', 'Наименование', 'Базовая ед. изм.', 'Вес брутто', 'Вес нетто'])
+    sheet.append(['0010', 'A-10', 'Гайка М16', 'шт', 7.5, 7.5])
+    sheet.append(['0011', 'A-11', 'Шайба М16', 'шт', '1,25', None])
+    sheet.append(['0012', 'A-12', 'Скоба', 'шт', 0, 0])
+    path = tmp_path / 'mass.xlsx'
+    book.save(path)
+    catalog = load_catalog(path)
+    records = {record.code: record for record in catalog.records}
+    assert (records['0010'].gross_mass, records['0010'].net_mass) == ('7.5', '7.5')
+    assert (records['0011'].gross_mass, records['0011'].net_mass) == ('1.25', '')
+    assert (records['0012'].gross_mass, records['0012'].net_mass) == ('', '')
+    candidate = search_candidates(catalog, '0010')[0]
+    assert (candidate['gross_mass'], candidate['net_mass']) == ('7.5', '7.5')
+    assert catalog.code_records['0010'].name == 'Гайка М16'
+
+
+def test_catalog_without_mass_columns_still_loads(xlsx):
+    catalog = load_catalog(xlsx)
+    assert all(record.gross_mass == '' and record.net_mass == '' for record in catalog.records)
+

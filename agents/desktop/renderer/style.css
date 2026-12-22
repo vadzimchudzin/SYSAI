@@ -1458,3 +1458,32 @@ img.avatar, .hero-photo { object-fit: cover; background: none; }
 .supply-export-formats button { border-radius: 9px; }
 .supply-onboarding { gap: 10px; }
 .supply-flow ::-webkit-scrollbar-thumb { background: rgba(240,238,230,.12); }
+.supply-toolbar { position: sticky; top: 0; z-index: 4; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 11px; background: var(--card); }
+.supply-toolbar > :last-child { margin-inline-start: auto; }
+.supply-toolbar button { border-radius: 9px; }
+.supply-rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
+.supply-rows-summary { margin: 0; color: var(--muted); font-size: 11.5px; }
+.supply-table-wrap { min-width: 0; width: 100%; }
+.supply-table { min-width: 640px; }
+.supply-catalog-cell { width: 185px; min-width: 170px; }
+.supply-mass { white-space: normal; }
+.supply-mass small { display: block; color: var(--muted); font-size: 11px; }
+.supply-row-picks { display: grid; gap: 4px; margin-top: 5px; }
+.supply-row-pick { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1px 5px; align-items: baseline; width: 100%; padding: 4px 7px; text-align: start; color: var(--soft); background: var(--card2); border: 1px solid var(--line2); border-radius: 8px; font: inherit; font-size: 11px; cursor: pointer; }
+.supply-row-pick:hover { border-color: var(--clay-line); background: var(--clay-bg); color: var(--text); }
+.supply-row-pick:focus-visible { outline: 2px solid var(--clay); outline-offset: 1px; }
+.supply-row-pick-code { font-family: var(--mono); font-size: 10.5px; color: var(--clay2); white-space: nowrap; }
+.supply-row-pick-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.supply-row-pick-mass { grid-column: 1 / -1; color: var(--muted); font-size: 10.5px; }
+.supply-item-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.supply-item-head h3 { margin: 0; }
+.supply-item-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.supply-item-tools button { border-radius: 9px; }
+@container (max-width: 650px) {
+  .supply-toolbar { position: static; }
+  .supply-toolbar > :last-child { margin-inline-start: 0; }
+}
+@container (max-width: 480px) {
+  .supply-review-layout { grid-template-columns: 1fr; }
+  .supply-original { position: static; }
+}

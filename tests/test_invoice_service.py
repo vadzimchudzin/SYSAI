@@ -4,6 +4,7 @@ from io import BytesIO
 import json
 from pathlib import Path
 import stat
+import time
 
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
@@ -597,3 +598,30 @@ def test_one_unmatched_line_blocks_exchange_but_not_generic_exports(tmp_path, ph
     assert exchange.status_code == 422 and 'every line' in exchange.json()['detail']
     rpc = call(c, 'draft_export', {'document_id': original['id'], **params})['result']
     assert rpc['isError'] is True and 'every line' in rpc['content'][0]['text']
+
+
+def test_card_matching_exposes_selected_catalog_mass(tmp_path, photo):
+    catalog = tmp_path / 'catalog.xlsx'
+    book = Workbook()
+    book.active.append(['Код', 'Наименование', 'Базовая ед. изм.', 'Вес брутто', 'Вес нетто'])
+    book.active.append(['MATCH', 'Фитинг', 'шт', 2.5, 2.25])
+    book.save(catalog)
+    c = client(tmp_path, catalog_path=catalog)
+    route, original = upload(c, photo)
+    draft = _catalog_invoice(material_id='MATCH', material_status='confirmed')
+    assert c.put(route, json={'revision': 1, 'draft': draft}).status_code == 200
+    card_path = tmp_path / 'private' / original['id'] / 'card.json'
+    saved = json.loads(card_path.read_bytes())
+    saved['ocr_suggestion'] = saved['draft']
+    card_path.write_text(json.dumps(saved), encoding='utf-8')
+    matching = {}
+    for _ in range(100):
+        matching = c.get(route).json()['catalog_matching']
+        if matching['status'] == 'ready':
+            break
+        time.sleep(0.02)
+    assert matching['status'] == 'ready'
+    row = matching['rows'][0]
+    assert row['selected'] == {'code': 'MATCH', 'article': '', 'name': 'Фитинг', 'unit': 'шт',
+                               'gross_mass': '2.5', 'net_mass': '2.25'}
+    assert row['candidates'][0]['gross_mass'] == '2.5'

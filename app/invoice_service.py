@@ -633,7 +633,15 @@ def _create_workspace(*, storage_dir, catalog_path, token=None, local_dev=False,
             match = recalled_match(snapshot, item, memory, card["id"]) if memory is not None else None
             if match is None:
                 match = snapshot.invoice_row_match(query)
-            rows.append({"line": line, "query": query, **match})
+            row = {"line": line, "query": query, **match}
+            selected = item.get("material_id")
+            if selected:
+                record = snapshot.code_records.get(str(selected).strip())
+                if record is not None:
+                    row["selected"] = {"code": record.code, "article": record.article, "name": record.name,
+                                       "unit": record.unit, "gross_mass": record.gross_mass,
+                                       "net_mass": record.net_mass}
+            rows.append(row)
         return {"status": "ready", "rows": rows}
 
     def visible_ocr_status(card):

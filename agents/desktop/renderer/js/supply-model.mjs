@@ -121,3 +121,28 @@ export function catalogSuggestionFor(card, row, index) {
   const query = String(row?.name ?? '');
   return suggestion?.query === query && ['exact','approximate','ambiguous','no_match','remembered'].includes(suggestion.status) ? suggestion : null;
 }
+export function massNumber(value) {
+  if (value === null || value === undefined || typeof value === 'boolean') return null;
+  const raw = String(value).trim().replace(',', '.');
+  if (!raw) return null;
+  const number = Number(raw);
+  return Number.isFinite(number) && number > 0 ? number : null;
+}
+export function formatMass(value) {
+  const number = massNumber(value);
+  return number === null ? '' : String(Number(number.toFixed(3))).replace('.', ',');
+}
+export function catalogRecordFor(card, row, index, code) {
+  if (!code) return null;
+  const matched = card?.catalog_matching?.status === 'ready'
+    ? card.catalog_matching.rows?.find?.(item => item?.line === index + 1) : null;
+  if (matched?.selected?.code === code) return matched.selected;
+  return candidateList(catalogSuggestionFor(card, row, index)).find(c => c.code === code) || null;
+}
+export function catalogMassLabel(record) {
+  const gross = massNumber(record?.gross_mass);
+  const net = massNumber(record?.net_mass);
+  if (gross === null && net === null) return '';
+  if (gross !== null && net !== null && gross !== net) return `брутто ${formatMass(gross)} кг / нетто ${formatMass(net)} кг`;
+  return `${formatMass(gross ?? net)} кг`;
+}

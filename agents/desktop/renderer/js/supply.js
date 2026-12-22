@@ -1,5 +1,5 @@
 import { h, icon } from './dom.js';
-import { STAGES, CARDS, HEADERS, ITEMS, HEADER_GROUPS, ITEM_GROUPS, HEADER_LABELS, ITEM_LABELS, QUEUES, queueInvoices, approved, candidateList, canChoose, checkedSavedCard, catalogQuery, clearMatch, questionContext, selectedMaterial, validatedMaterial, stageStates, pendingInitialRecognition, uncertainField, explicitPagePartition, catalogMatchKind, invoiceAmount, catalogSuggestionFor } from './supply-model.mjs';
+import { STAGES, CARDS, HEADERS, ITEMS, HEADER_GROUPS, ITEM_GROUPS, HEADER_LABELS, ITEM_LABELS, QUEUES, queueInvoices, approved, candidateList, canChoose, checkedSavedCard, catalogQuery, clearMatch, questionContext, selectedMaterial, validatedMaterial, stageStates, pendingInitialRecognition, uncertainField, explicitPagePartition, catalogMatchKind, invoiceAmount, catalogSuggestionFor, massNumber, formatMass, catalogRecordFor, catalogMassLabel } from './supply-model.mjs';
 
 const text = (value) => h('p', { text: value });
 const btn = (label, click, disabled = false, kind = '') => h('button', { class: `btn ${kind}`, type: 'button', text: label, onclick: click, disabled });
@@ -367,7 +367,7 @@ export class SupplyView {
     this.dirty = true; this.validation = null;
     const states = this.stageLabels();
     this.canvas.querySelectorAll('[data-stage]').forEach((node, i) => { node.textContent = states[i]; });
-    const table = this.cardPane.querySelector('.supply-table-wrap');
+    const table = this.cardPane.querySelector('.supply-rows');
     if (table) table.replaceWith(this.rowTable());
     for (const view of [this.canvas, this.cardPane]) {
       const info = view.querySelector('.supply-revision');
@@ -376,6 +376,11 @@ export class SupplyView {
       if (badge) badge.textContent = this.issueSummary();
     }
     this.onBatchViewChange?.();
+  }
+
+  markChanged() {
+    this.markDirty();
+    if (this.saveButton && !this.busy) this.saveButton.disabled = false;
   }
 
   revisionText() {
@@ -1170,18 +1175,102 @@ export class SupplyView {
       this.card.ocr_error === 'extraction_incomplete' && failure !== incompleteExtractionWarning && text(incompleteExtractionWarning),
       this.card.ocr_error !== 'extraction_incomplete' && this.card.review_status !== 'approved' && this.card.ocr_status === 'draft_ready' && text('Поля заполнены распознаванием. Сверьте значения со всеми страницами оригинала.'),
       (this.card.ocr_warnings || []).map(text), recheckAudit(this.card),
-      active === 'header' && this.section('header'), this.rowTable(), active === 'items' && this.section('items')));
+      this.toolbar(active), active === 'header' && this.section('header'), this.rowTable(), active === 'items' && this.section('items')));
+  }
+
+  toolbar(which) {
+    const save = btn('Сохранить черновик', () => this.run(async () => {
+      this.setCard(await this.api.save(this.card.id, this.card.revision, this.draft));
+      this.message = 'Черновик сохранён.';
+    }), !this.dirty || this.busy, 'primary');
+    this.saveButton = save;
+    const tools = [save];
+    if (which === 'items') tools.push(btn('Добавить позицию', () => {
+      this.draft.items.push({});
+      this.rowIndex = this.draft.items.length - 1;
+      this.markChanged();
+      this.render();
+    }, this.draft.items.length >= 100 || this.busy, 'outline'));
+    tools.push(this.question(which));
+    return h('div', { class: 'supply-toolbar', role: 'toolbar', 'aria-label': 'Действия с карточкой' }, tools);
   }
 
   rowTable() {
     if (!this.draft.items.length) return text('Нет позиций.');
-    return h('div', { class: 'supply-table-wrap' }, h('table', { class: 'supply-table' },
-      h('thead', {}, h('tr', {}, ['№','Наименование','Кол-во','Ед.','Сумма с НДС','Каталог'].map(value => h('th', { scope: 'col', text: value })))),
-      h('tbody', {}, this.draft.items.map((row, i) => h('tr', { class: this.selected === 'items' && i === this.rowIndex ? 'on' : '' },
-        h('td', {}, h('button', { type: 'button', class: 'btn', text: String(i + 1), 'aria-label': `Открыть позицию ${i + 1}`,
-          onclick: () => { this.rowIndex = i; this.open('items'); } })),
-        [row.name, row.quantity, row.unit, row.total].map(value => h('td', { text: value ?? '—' })),
-        h('td', {}, this.catalogRowStatus(row, i)))))));
+    return h('div', { class: 'supply-rows' },
+      h('div', { class: 'supply-table-wrap' }, h('table', { class: 'supply-table' },
+        h('thead', {}, h('tr', {}, ['№','Наименование','Кол-во','Ед.','Масса','Сумма с НДС','Каталог'].map(value => h('th', { scope: 'col', text: value })))),
+        h('tbody', {}, this.draft.items.map((row, i) => h('tr', { class: this.selected === 'items' && i === this.rowIndex ? 'on' : '' },
+          h('td', {}, h('button', { type: 'button', class: 'btn', text: String(i + 1), 'aria-label': `Открыть позицию ${i + 1}`,
+            onclick: () => { this.rowIndex = i; this.open('items'); } })),
+          h('td', { text: row.name ?? '—' }),
+          h('td', { text: row.quantity ?? '—' }),
+          h('td', { text: row.unit ?? '—' }),
+          this.rowMassCell(row, i),
+          h('td', { text: row.total ?? '—' }),
+          h('td', { class: 'supply-catalog-cell' }, this.catalogRowStatus(row, i), this.rowCatalogPicks(row, i))))))),
+      this.catalogMassSummary());
+  }
+
+  rowMassCell(row, index) {
+    const record = catalogRecordFor(this.card, row, index, this.materialOf(row));
+    const gross = massNumber(record?.gross_mass);
+    const net = massNumber(record?.net_mass);
+    if (record && (gross !== null || net !== null)) {
+      const base = gross ?? net;
+      const qty = massNumber(row.quantity);
+      const label = gross !== null && net !== null && gross !== net
+        ? `брутто ${formatMass(gross)} / нетто ${formatMass(net)} кг`
+        : `${formatMass(base)} кг`;
+      return h('td', { class: 'supply-mass' }, h('span', { text: label }),
+        qty !== null ? h('small', { text: `× ${formatMass(qty)} = ${formatMass(base * qty)} кг` }) : null);
+    }
+    const ownGross = massNumber(row.gross_mass);
+    const ownNet = massNumber(row.net_mass);
+    if (ownGross === null && ownNet === null) return h('td', { class: 'supply-mass', text: '—' });
+    const parts = [];
+    if (ownGross !== null) parts.push(`брутто ${formatMass(ownGross)} ${row.gross_mass_unit || 'кг'}`.trim());
+    if (ownNet !== null) parts.push(`нетто ${formatMass(ownNet)} ${row.net_mass_unit || 'кг'}`.trim());
+    return h('td', { class: 'supply-mass', text: parts.join(' / ') });
+  }
+
+  catalogMassSummary() {
+    let total = 0, weighed = 0, chosen = 0;
+    this.draft.items.forEach((row, index) => {
+      if (this.materialOf(row)) chosen++;
+      const record = catalogRecordFor(this.card, row, index, this.materialOf(row));
+      const base = massNumber(record?.gross_mass) ?? massNumber(record?.net_mass);
+      const qty = massNumber(row.quantity);
+      if (base !== null && qty !== null) { total += base * qty; weighed++; }
+    });
+    const parts = [`Позиций: ${this.draft.items.length}`];
+    if (chosen) parts.push(`выбрано кодов: ${chosen}`);
+    if (weighed) parts.push(`масса по каталогу: ${formatMass(total)} кг`);
+    return h('p', { class: 'supply-rows-summary', text: parts.join(' · ') });
+  }
+
+  rowCatalogPicks(row, index) {
+    if (this.materialOf(row)) return null;
+    const candidates = candidateList(catalogSuggestionFor(this.card, row, index)).filter(canChoose).slice(0, 2);
+    if (!candidates.length) return null;
+    return h('div', { class: 'supply-row-picks' }, ...candidates.map(candidate => {
+      const mass = catalogMassLabel(candidate);
+      return h('button', { class: 'supply-row-pick', type: 'button',
+        title: [candidate.code, candidate.name, mass].filter(Boolean).join(' · '),
+        onclick: () => this.pickRowCode(row, candidate) },
+      h('span', { class: 'supply-row-pick-code', text: candidate.code }),
+      h('span', { class: 'supply-row-pick-name', text: candidate.name }),
+      mass ? h('span', { class: 'supply-row-pick-mass', text: mass }) : null);
+    }));
+  }
+
+  pickRowCode(row, candidate) {
+    if (this.busy || this.chatConflict || !canChoose(candidate)) return;
+    row.material_id = candidate.code;
+    row.material_status = 'confirmed';
+    this.catalogChoices.set(row, candidate.code);
+    this.markChanged();
+    this.render();
   }
 
   catalogRowStatus(row, index) {
@@ -1246,9 +1335,10 @@ export class SupplyView {
     const kind = catalogMatchKind(c);
     const tag = kind === 'exact' && automaticStatus === 'ambiguous' ? 'Точный вариант · выберите код' : null;
     const labels = {exact:'Точное совпадение', remembered:'Ранее выбранный код', approximate:'Приблизительный вариант', conflict:'Конфликт кода'};
+    const mass = catalogMassLabel(c);
     return h('details', {class:'supply-candidate', open:!!action}, h('summary', {},
       h('span', {text:`${c.code} · ${c.name}`}), h('span', {class:'supply-result-status',dataset:{state:kind},text:tag || labels[kind]})),
-      text([c.article && `Артикул ${c.article}`, c.unit && `Ед. ${c.unit}`, c.full_name].filter(Boolean).join(' · ')),
+      text([c.article && `Артикул ${c.article}`, c.unit && `Ед. ${c.unit}`, mass && `Масса: ${mass}`, c.full_name].filter(Boolean).join(' · ')),
       !canChoose(c) ? text('Конфликт или отсутствует код. Выбор недоступен.') : action ? btn('Выбрать код', action) : null);
   }
 
@@ -1265,25 +1355,18 @@ export class SupplyView {
     if (which === 'issues') return this.review();
     if (this.pending(this.card.id)) return text('Идёт распознавание.');
     const form = h('fieldset', { disabled: this.busy, class: 'supply-form' });
-    const save = btn('Сохранить черновик', () => this.run(async () => {
-      this.setCard(await this.api.save(this.card.id, this.card.revision, this.draft));
-      this.message = 'Черновик сохранён.';
-    }), !this.dirty, 'primary');
-    const changed = () => { this.markDirty(); save.disabled = false; };
-    const actions = h('div', { class: 'supply-actions' }, save, this.question(which));
+    const changed = () => this.markChanged();
     if (which === 'header') {
       form.append(h('div', { class: 'supply-fields' }, Object.entries(HEADERS).map(([key,label]) => this.field(label, this.draft, key, changed))),
         ...this.fieldGroups(HEADER_GROUPS, this.draft, changed));
     } else {
       if (!this.hasCatalog() && !this.catalogPending) form.append(text('Каталог ещё не загружен. Добавьте файл XLSX в «Номенклатуре» или заполните строки вручную.'));
-      if (!this.draft.items.length) form.append(text('Пока нет позиций.'));
       const bulk = this.bulkCatalogChoices();
       if (bulk) form.append(bulk);
+      if (!this.draft.items.length) form.append(text('Пока нет позиций. Нажмите «Добавить позицию» в панели действий.'));
       const i = this.rowIndex;
       if (this.draft.items[i]) form.append(this.item(this.draft.items[i], i, changed));
-      form.append(btn('Добавить позицию', () => { this.draft.items.push({}); this.rowIndex = this.draft.items.length - 1; changed(); this.render(); }, this.draft.items.length >= 100));
     }
-    form.append(actions);
     return form;
   }
 
@@ -1338,7 +1421,10 @@ export class SupplyView {
   }
 
   item(row, i, changed) {
-    const holder = h('section', { class: 'supply-item' }, h('h3', { text: `Позиция ${i + 1}` }), this.question('items', i));
+    const holder = h('section', { class: 'supply-item' }, h('div', { class: 'supply-item-head' },
+      h('h3', { text: `Позиция ${i + 1}` }),
+      h('div', { class: 'supply-item-tools' }, this.question('items', i),
+        btn('Удалить', () => { this.draft.items.splice(i, 1); this.rowIndex = Math.max(0, Math.min(i, this.draft.items.length - 1)); changed(); this.render(); }, this.busy, 'outline'))));
     const match = h('p', {class:'supply-selection',dataset:{state:''}});
     const setMatch = () => {
       const code = this.materialOf(row);
@@ -1364,6 +1450,9 @@ export class SupplyView {
       results.replaceChildren(text(labels[status]), ...candidates.map(c => this.candidate(c, choose(c), status)));
     };
     holder.append(match);
+    const clearSelection = () => btn(stale ? 'Очистить устаревший выбор' : 'Снять совпадение', () => {
+      clearMatch(row); this.catalogChoices.delete(row); changed(); this.render();
+    }, !row.material_id && !row.material_status, 'outline');
     if (this.hasCatalog() || this.catalogPending || this.card?.catalog_matching?.status === 'ready') {
       const find = async () => {
         if (!query.value.trim()) { results.replaceChildren(text('Введите запрос для поиска.')); return; }
@@ -1381,7 +1470,7 @@ export class SupplyView {
       else if (!this.materialOf(row) && this.card?.catalog_matching?.status === 'unavailable')
         results.replaceChildren(text('Не удалось сверить строку автоматически. Попробуйте поиск в каталоге.'));
       holder.append(h('div', {class:'supply-match-workspace'}, h('h4',{text:'Сопоставление с каталогом'}),
-        h('div', {class:'supply-actions'}, query, btn('Найти в каталоге', find, false, 'outline')), results));
+        h('div', {class:'supply-actions'}, query, btn('Найти в каталоге', find, this.busy, 'outline'), clearSelection()), results));
     }
     holder.append(h('div', {class:'supply-fields'}, Object.entries(ITEMS).map(([key,label]) => this.field(label, row, key, () => {
       if (['name','code','unit'].includes(key)) {
@@ -1389,11 +1478,7 @@ export class SupplyView {
       }
       changed();
     }))));
-    holder.append(...this.fieldGroups(ITEM_GROUPS, row, changed),
-      btn(stale ? 'Очистить устаревший выбор' : 'Снять совпадение', () => {
-        clearMatch(row); this.catalogChoices.delete(row); changed(); this.render();
-      }, !row.material_id && !row.material_status),
-      btn('Удалить позицию', () => { this.draft.items.splice(i, 1); this.rowIndex = Math.max(0, Math.min(i, this.draft.items.length - 1)); changed(); this.render(); }));
+    holder.append(...this.fieldGroups(ITEM_GROUPS, row, changed));
     return holder;
   }
 

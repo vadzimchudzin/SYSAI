@@ -642,3 +642,71 @@ test('bulk selection lists only unique eligible exact and remembered suggestions
     assert.equal(view.dirty,true);
   }, () => true);
 });
+
+test('invoice rows show catalog mass and let picking a candidate inline', async () => {
+  const {SupplyView} = await component;
+  const rows = [{name:'Гайка М16', quantity:'20', unit:'шт', total:'100'},
+    {name:'Шайба М16', quantity:'5', unit:'шт', total:'20'}];
+  const candidate = {code:'0010', name:'Гайка М16', reasons:['shared_leading_name: гайка'],
+    gross_mass:'7.5', net_mass:'7.5', code_status:'unique'};
+  const card = {id:'fixture', revision:1, draft:{items:rows},
+    catalog_matching:{status:'ready', rows:[
+      {line:1, query:'Гайка М16', status:'approximate', candidates:[candidate],
+        selected:{code:'0010', article:'A-10', name:'Гайка М16', unit:'шт', gross_mass:'7.5', net_mass:'7.5'}},
+      {line:2, query:'Шайба М16', status:'approximate', candidates:[
+        {code:'0011', name:'Шайба М16', reasons:['shared_leading_name: шайба'], gross_mass:'1.25', net_mass:'1.25', code_status:'unique'},
+        {code:'0021', name:'Шайба М20', reasons:['shared_leading_name: шайба'], gross_mass:'2', net_mass:'2', code_status:'unique'}]}]}};
+  const view = new SupplyView({});
+  view.card = card;
+  view.draft = structuredClone(card.draft);
+  view.catalogChoices = new WeakMap();
+  view.draft.items[0].material_id = '0010';
+  view.draft.items[0].material_status = 'confirmed';
+  view.catalogChoices.set(view.draft.items[0], '0010');
+  const mass = rendered(view.rowMassCell(view.draft.items[0], 0));
+  assert.match(mass, /7,5 кг/);
+  assert.match(mass, /× 20 = 150 кг/);
+  assert.match(rendered(view.rowMassCell(view.draft.items[1], 1)), /"—"/);
+  assert.match(rendered(view.catalogMassSummary()), /выбрано кодов: 1/);
+  assert.match(rendered(view.catalogMassSummary()), /масса по каталогу: 150 кг/);
+  const picks = view.rowCatalogPicks(view.draft.items[1], 1);
+  assert.equal(picks.children.length, 2);
+  assert.match(rendered(picks), /0011/);
+  assert.match(rendered(picks), /1,25 кг/);
+  view.render = () => {};
+  view.markChanged = () => { view.changed = true; };
+  picks.children[0].attrs.onclick();
+  assert.equal(view.draft.items[1].material_id, '0011');
+  assert.equal(view.draft.items[1].material_status, 'confirmed');
+  assert.equal(view.materialOf(view.draft.items[1]), '0011');
+  assert.equal(view.changed, true);
+  assert.equal(view.rowCatalogPicks(view.draft.items[1], 1), null);
+  assert.match(rendered(view.rowMassCell(view.draft.items[1], 1)), /1,25 кг/);
+});
+
+test('document actions are placed in a sticky toolbar and item tools stay in the item header', async () => {
+  const {SupplyView} = await component;
+  const view = new SupplyView({});
+  view.card = {id:'fixture', revision:1, draft:{items:[{name:'Гайка'}]}, ocr_status:'draft_ready'};
+  view.draft = structuredClone(view.card.draft);
+  view.dirty = false;
+  view.busy = false;
+  const bar = view.toolbar('items');
+  assert.equal(bar.attrs.class, 'supply-toolbar');
+  assert.ok(findText(bar, 'Сохранить черновик'));
+  assert.ok(findText(bar, 'Добавить позицию'));
+  assert.ok(findText(bar, 'Задать вопрос по карточке'));
+  view.render = () => {};
+  view.markChanged = () => {};
+  findText(bar, 'Добавить позицию').attrs.onclick();
+  assert.equal(view.draft.items.length, 2);
+  view.selected = view.editSection = 'items';
+  view.rowIndex = 0;
+  view.catalogLoaded = false;
+  view.hasCatalog = () => false;
+  view.card.catalog_matching = {status:'unavailable', rows:[]};
+  const item = view.item(view.draft.items[0], 0, () => {});
+  assert.equal(item.children[0].attrs.class, 'supply-item-head');
+  assert.ok(findText(item, 'Удалить'));
+  assert.ok(findText(item, 'Задать вопрос по позиции 1'));
+});
