@@ -298,7 +298,7 @@ def fetch_catalog(*, settings: OneCSettings | None, client: httpx.Client | None 
                 raise OneCError("unreachable", "1С не ответила вовремя при выгрузке каталога") from None
             except httpx.HTTPError:
                 raise OneCError("unreachable", "Не удалось связаться с 1С — проверьте адрес и доступность сервера") from None
-            if status != 200:
+            if not (200 <= status < 300):
                 raise _http_error(status, data, what="запрос каталога")
             if data.get("status") not in (None, "ok", "success"):
                 raise OneCError("invalid_response", "1С вернула неизвестный статус каталога")
