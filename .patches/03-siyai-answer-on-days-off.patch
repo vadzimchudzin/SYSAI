@@ -1,0 +1,37 @@
+--- a/app/ai_talk.py
++++ b/app/ai_talk.py
+@@ -2,8 +2,8 @@
+ 
+ Settings `ai_talk` (the «Когда отвечает» and «Как пишет» blocks of her tab):
+   anytime  — roles answered at once at any hour, night and days off included: director, reviewer, admin, full, observer;
+-  others   — everybody else: "work" — only in working hours (not in the quiet hours, not on the days off),
+-             "night" — held only at night, as before;
++  others   — everybody else: "night" (default) — answered at once except in the quiet hours of the night,
++             "work" — only in working hours (not in the quiet hours, not on the days off);
+   split    — a reply goes as a few short messages (by its paragraphs), a smile «)))» at the end as its own message.
+ """
+ import contextlib
+@@ -14,7 +14,7 @@
+ 
+ ROLES = ("director", "reviewer", "admin", "full", "observer")
+ ROLE_RU = {"director": "Директор", "reviewer": "Проверяющие", "admin": "Админы", "full": "С полным доступом", "observer": "Наблюдатели"}
+-DEFAULTS = {"anytime": ["director", "reviewer", "admin"], "others": "work", "split": True}
++DEFAULTS = {"anytime": ["director", "reviewer", "admin"], "others": "night", "split": True}  # a person who writes is answered; only the night holds
+ MAX_PARTS = 4
+ SMILE = re.compile(r"\s*((?:\){2,}|\)|[😊🙂😉😄😁🤗❤️👍🙌😅🤝✨]+))\s*$")
+ LISTY = re.compile(r"^\s*(?:[-•*—]|\d+[.)])\s", re.M)
+--- a/tests/test_siyai_talk.py
++++ b/tests/test_siyai_talk.py
+@@ -230,3 +230,12 @@
+         parts = ai_talk.split_reply(text, enabled=False)
+         assert ''.join(parts) == text.strip()
+         assert all(len(p.encode('utf-16-le')) // 2 <= 3800 for p in parts)
++
++
++def test_by_default_an_employee_who_writes_on_a_day_off_is_answered():
++    """«Сияй не отвечает в выходные»: without a saved choice only the night holds an answer to an employee."""
++    settings_store.set_many({"quiet_from_hour": 21, "quiet_to_hour": 9, "quiet_days": [5, 6], "ai_talk": {}})
++    saturday = dt.datetime(2026, 12, 5, 12, 0, tzinfo=dt.timezone.utc)
++    assert ai_talk.current()["others"] == "night"
++    assert ai_talk.wait_until({"employee_id": 3}, saturday) is None
++    assert ai_talk.wait_until({"employee_id": 3}, NIGHT) is not None
