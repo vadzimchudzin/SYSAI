@@ -302,6 +302,69 @@ def enable(agent_id: int, by: str = "", boss: bool = True) -> bool:
     return True
 
 
+def reassign(agent_id: int, user_id: int, department_id=None, by: str = "") -> dict:
+    """Hand the agent to another person (and their department): the same name, history and spend, a new owner.
+    The old computer is cut off at once (tokens revoked, live channel closed) and the new owner connects their own
+    PC with a fresh code. Personal exceptions and the Telegram link belonged to the old owner and are dropped; the
+    profile follows the new department (as for a new agent). A plain employee may only own an agent of their own
+    approved department."""
+    with SessionLocal() as s:
+        agent = s.get(NetAgent, agent_id)
+        if agent is None:
+            raise AgentError("Нет такого агента")
+        user = s.get(User, user_id) if user_id else None
+        if user is None or user.status != "approved":
+            raise AgentError("Агента можно передать только действующему аккаунту SYSAI")
+        member = departments.membership(s, user)
+        if user.role != "superuser":
+            if member is None:
+                raise AgentError("Сначала назначьте отдел аккаунту сотрудника")
+            if department_id is not None and department_id != member.id:
+                raise AgentError("Агент должен относиться к подтверждённому отделу нового владельца")
+            department_id = member.id
+        elif department_id is None:
+            department_id = member.id if member else agent.department_id
+        dept = departments.active(s, department_id) if department_id else None
+        if department_id and dept is None:
+            raise AgentError("Нет такого действующего отдела")
+        if agent.user_id == user.id and agent.department_id == (dept.id if dept else None):
+            return {"changed": False, "tokens": 0}
+        was = s.get(User, agent.user_id)
+        before = {"человек": was.username if was else "", "отдел": agent.department_id}
+        stamp = now()
+        count = 0
+        for row in s.query(NetAgentToken).filter(NetAgentToken.agent_id == agent_id, NetAgentToken.revoked_at.is_(None)):
+            row.revoked_at = stamp
+            count += 1
+        owner_changed = agent.user_id != user.id
+        agent.user_id = user.id
+        agent.department_id = dept.id if dept else None
+        if owner_changed:
+            agent.employee_id = None
+            agent.host = ""
+        if agent.status == "active":
+            agent.status = "pending"
+        row = s.query(NetAgentAccess).filter(NetAgentAccess.agent_id == agent_id).first()
+        if row is None:
+            row = NetAgentAccess(agent_id=agent_id, overrides={})
+            s.add(row)
+        # the profile is the department's default (no department — the viewer profile), never the old owner's
+        row.profile_id = None
+        row.workspace_default = True
+        row.overrides = {}
+        row.applied_rev = ""
+        row.updated_at = stamp
+        row.updated_by = by
+        journal.log("agent.reassign", agent.name, {**journal.changes(before, {"человек": user.username,
+                                                                             "отдел": agent.department_id}),
+                                                   "токенов отозвано": count},
+                    actor=by, agent_id=agent.id, session=s)
+        s.commit()
+    from . import live
+    live.drop(agent_id)
+    return {"changed": True, "tokens": count}
+
+
 def delete(agent_id: int, by: str = "") -> None:
     with SessionLocal() as s:
         agent = s.get(NetAgent, agent_id)
