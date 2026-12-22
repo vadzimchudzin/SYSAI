@@ -1,3 +1,4 @@
+from pathlib import Path
 """SYSAI web app: upload form, meetings, draft editing/approval, settings, employees, Telegram webhook."""
 import datetime as dt
 import hashlib
@@ -341,6 +342,16 @@ def health_details(request: Request):
 # ----------------------------------------------------------------------------- meetings
 @app.get("/", response_class=HTMLResponse)
 def landing(request: Request):
+    # Landing v25: self-contained page (fonts, styles and the dot-wave hero are inlined).
+    # The old template stays available at /landing-old for comparison.
+    return HTMLResponse(_LANDING_FILE.read_text(encoding="utf-8"))
+
+
+_LANDING_FILE = Path(__file__).parent / "static" / "landing-v25.html"
+
+
+@app.get("/landing-old", response_class=HTMLResponse)
+def landing_old(request: Request):
     return tpl.TemplateResponse(request, "landing.html", {"request": request, "authed": authed(request),
                                                           "year": dt.date.today().year})
 
