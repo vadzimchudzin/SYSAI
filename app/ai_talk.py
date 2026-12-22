@@ -2,8 +2,8 @@
 
 Settings `ai_talk` (the «Когда отвечает» and «Как пишет» blocks of her tab):
   anytime  — roles answered at once at any hour, night and days off included: director, reviewer, admin, full, observer;
-  others   — everybody else: "work" — only in working hours (not in the quiet hours, not on the days off),
-             "night" — held only at night, as before;
+  others   — everybody else: "night" (default) — answered at once except in the quiet hours of the night,
+             "work" — only in working hours (not in the quiet hours, not on the days off);
   split    — a reply goes as a few short messages (by its paragraphs), a smile «)))» at the end as its own message.
 """
 import contextlib
@@ -14,7 +14,7 @@ from . import settings_store
 
 ROLES = ("director", "reviewer", "admin", "full", "observer")
 ROLE_RU = {"director": "Директор", "reviewer": "Проверяющие", "admin": "Админы", "full": "С полным доступом", "observer": "Наблюдатели"}
-DEFAULTS = {"anytime": ["director", "reviewer", "admin"], "others": "work", "split": True}
+DEFAULTS = {"anytime": ["director", "reviewer", "admin"], "others": "night", "split": True}  # a person who writes is answered; only the night holds
 MAX_PARTS = 4
 SMILE = re.compile(r"\s*((?:\){2,}|\)|[😊🙂😉😄😁🤗❤️👍🙌😅🤝✨]+))\s*$")
 LISTY = re.compile(r"^\s*(?:[-•*—]|\d+[.)])\s", re.M)
