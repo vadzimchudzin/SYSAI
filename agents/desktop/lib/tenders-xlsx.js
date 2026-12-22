@@ -3,6 +3,7 @@
 // XLSX — ZIP с фиксированным набором частей OOXML. gzip даёт raw DEFLATE и CRC32
 // и в Node 18, где zlib.crc32 ещё нет. Имена частей всегда ASCII.
 const { gzipSync } = require('node:zlib');
+const sources = require('./tender-sources');
 
 function archive(parts) {
   const files = [], directory = [];
@@ -53,7 +54,16 @@ const formats = [
   [0,0,0], [1,2,0], [2,0,4], [2,0,164], [2,0,165], [2,0,0],
   [2,3,4], [2,4,4], [2,5,0], [2,6,0], [2,7,0],
 ];
-const highlight = { max: 6, min: 7, icetrade: 8, goszakupki: 9, fresh: 10 };
+// Свой цвет — у встроенных площадок; подключённые позже идут без заливки.
+const highlight = { max: 6, min: 7, 'source:icetrade': 8, 'source:goszakupki': 9, fresh: 10 };
+// Гиперссылка — только на карточку подключённой площадки, не на произвольный адрес из выдачи.
+function sourceLink(value) {
+  if (!/^https:\/\/\S+$/i.test(String(value || ''))) return false;
+  let url;
+  try { url = new URL(value); } catch { return false; }
+  const host = url.host.replace(/^www\./, '').toLowerCase();
+  return url.pathname.length > 1 && sources.all().some((s) => s.label.toLowerCase() === host);
+}
 const styles = `<styleSheet xmlns="${ns}">
 <numFmts count="2"><numFmt numFmtId="164" formatCode="dd.mm.yyyy"/><numFmt numFmtId="165" formatCode="dd.mm.yyyy hh:mm"/></numFmts>
 <fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><color rgb="FFFFFFFF"/><sz val="11"/></font><font><b/><sz val="11"/></font></fonts>
@@ -80,8 +90,7 @@ function sheet(widths, rows, links = [], items = [], totals = null) {
           if (value === group.min) style = highlight.min;
         }
       }
-      if (j === 5 && item?.source === 'icetrade') style = highlight.icetrade;
-      if (j === 5 && item?.source === 'goszakupki') style = highlight.goszakupki;
+      if (j === 5 && highlight[`source:${item?.source}`]) style = highlight[`source:${item.source}`];
       if (j === 8 && item?.fresh) style = highlight.fresh;
       if (i && j === 1 && /^\d{4}-\d\d-\d\d(T\d\d:\d\d)?$/.test(value)) {
         // Excel хранит местное время как доли суток, без сдвига на зону ПК.
@@ -89,7 +98,7 @@ function sheet(widths, rows, links = [], items = [], totals = null) {
         if (Number.isFinite(ms)) { style = value.length > 10 ? 4 : 3; value = ms / 86400000 + 25569; }
       }
       if (i && j === 0) style = 5;
-      if (j >= 10 && /^https:\/\/(?:www\.)?(icetrade|goszakupki)\.by\/\S+$/i.test(value)) {
+      if (j >= 10 && sourceLink(value)) {
         links.push(['hyperlink', value]);
         hyperlinks.push(`<hyperlink ref="${ref}" r:id="rId${links.length}"/>`);
       }
