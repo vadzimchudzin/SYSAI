@@ -233,7 +233,7 @@ def send_invoice(package, *, settings: OneCSettings | None, client: httpx.Client
     finally:
         if own:
             http.close()
-    if status in (200, 201):
+    if 200 <= status < 300:
         return _document_result(data, exchange_id)
     raise _http_error(status, data, what="накладную")
 
