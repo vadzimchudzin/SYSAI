@@ -151,6 +151,25 @@ def test_fetch_catalog_paginates_and_rejects_bad_pages():
     assert error.value.code == "invalid_catalog"
 
 
+def test_fetch_catalog_allows_large_catalogs_and_rejects_endless_pages():
+    def handler(request):
+        cursor = int(request.url.params.get("cursor", "0"))
+        next_cursor = str(cursor + 1) if cursor < 99 else None
+        return httpx.Response(200, json={"status": "ok", "items": [{"code": f"C{cursor:04d}", "name": "Позиция"}],
+                                         "next_cursor": next_cursor})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
+    assert len(connector.fetch_catalog(settings=SETTINGS, client=client)) == 100
+
+    def endless(request):
+        return httpx.Response(200, json={"status": "ok", "items": [{"code": "A", "name": "B"}], "next_cursor": "next"})
+
+    with pytest.raises(connector.OneCError) as error:
+        connector.fetch_catalog(settings=SETTINGS, client=httpx.Client(
+            transport=httpx.MockTransport(endless), follow_redirects=False))
+    assert error.value.code == "invalid_response"
+
+
 def test_catalog_to_xlsx_keeps_formula_like_values_as_text(tmp_path):
     data = connector.catalog_to_xlsx([
         {"code": "=1+1", "name": "Фитинг", "unit": "шт", "gross_mass": "2.5", "net_mass": ""},
