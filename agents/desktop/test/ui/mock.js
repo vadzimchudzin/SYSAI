@@ -91,6 +91,24 @@
     info: async () => ({ version: '0.10.1', electron: '33.2.0', agent: workspace === 'plc' ? 'opo-ivanov' : 'fixture-agent', workspace, person: 'Иванов Пётр Сергеевич', connected: true,
       server: 'https://hostless.cloud/apps/sysai', home: 'C:\\Users\\ivanov\\SYSAI', profile: 'sysai' }),
     workspace: async () => workspace,
+    tenders: (() => {
+      const all = [{ id: 'icetrade', label: 'icetrade.by', base: 'https://icetrade.by' }, { id: 'goszakupki', label: 'goszakupki.by', base: 'https://goszakupki.by' }];
+      let picked = [];
+      const list = () => all.map((s) => ({ ...s, on: !picked.length || picked.includes(s.id) }));
+      return {
+        keywords: async () => ({ keywords: ['щит управления', 'ПЛК'], text: 'щит управления*|ПЛК' }),
+        setKeywords: async (text) => ({ keywords: [text], text }),
+        sources: async () => list(),
+        setSources: async (ids) => { picked = ids; return list(); },
+        last: async () => null,
+        search: async (o) => ({ at: new Date().toISOString(), keywords: ['щит управления'], sources: picked.length ? picked : all.map((s) => s.id),
+          swarm: true, total: 1, fresh: 1, errors: {}, requests: 2, ms: 900, items: [{ source: 'goszakupki', id: 'tender-9', key: 'goszakupki:tender-9',
+            label: 'goszakupki.by', url: 'https://goszakupki.by/tender/view/9', title: 'Шкаф управления насосной станцией', customer: 'УП «Водоканал»',
+            price: { amount: 48000, currency: 'BYN', text: '48 000 BYN' }, deadline: { text: '29.12.2026 10:00', iso: '2026-12-29T10:00' }, keywords: ['щит управления'], fresh: true }] }),
+        exportExcel: async () => null,
+        onProgress: () => () => {},
+      };
+    })(),
     supply: supplyComposer ? {
       status: async () => ({configured: true}),
       readiness: async () => ({ available: true, consentScope: 'supply-composer-fixture', catalog_loaded: true, ocr_enabled: true, ocr_mode: 'openrouter' }),

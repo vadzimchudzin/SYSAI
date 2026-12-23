@@ -2,18 +2,12 @@
 // Поиск тендеров для коммерческого отдела: icetrade.by и goszakupki.by по ключевым словам.
 // Оба сайта открываются только с белорусских IP, поэтому ходит сам ПК (главный процесс окна), а не сервер SYSAI.
 // «Рой» — запросы (ключевое слово × площадка) и догрузка карточек идут параллельно, а не по одному.
+// Площадки — отдельные модули (./tender-sources): движок не знает адресов и разметки конкретных сайтов.
 const fs = require('node:fs');
 const path = require('node:path');
+const sources = require('./tender-sources');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
-const SOURCES = {
-  icetrade: { label: 'icetrade.by', base: 'https://icetrade.by' },
-  goszakupki: { label: 'goszakupki.by', base: 'https://goszakupki.by' },
-};
-const LINKS = {
-  icetrade: /^\/tenders\/[\w-]+\/view\/(\d+)\/?$/i,
-  goszakupki: /^\/(tender|other|auction|marketing|request)\/(?:view|revision)\/(\d+)\/?$/i,
-};
 const MAX_SEEN = 5000;
 
 // ── ключевые слова ───────────────────────────────────────────────────────────
@@ -33,11 +27,16 @@ function splitKeywords(text) {
 const joinKeywords = (list) => splitKeywords(list).join('*|');
 
 function stateFile(dir) { return path.join(dir, 'tenders.json'); }
+// Выбранные площадки профиля: только известные, без дублей; пустой список — все площадки.
+function cleanSources(list) {
+  const known = new Set(sources.ids());
+  return (Array.isArray(list) ? list : []).map(String).filter((id, i, arr) => known.has(id) && arr.indexOf(id) === i);
+}
 function loadState(dir) {
   try {
     const s = JSON.parse(fs.readFileSync(stateFile(dir), 'utf8'));
-    return { keywords: splitKeywords(s.keywords || []), seen: s.seen && typeof s.seen === 'object' ? s.seen : {}, last: s.last || null };
-  } catch { return { keywords: [], seen: {}, last: null }; }
+    return { keywords: splitKeywords(s.keywords || []), sources: cleanSources(s.sources), seen: s.seen && typeof s.seen === 'object' ? s.seen : {}, last: s.last || null };
+  } catch { return { keywords: [], sources: [], seen: {}, last: null }; }
 }
 function saveState(dir, state) {
   fs.mkdirSync(dir, { recursive: true });
@@ -50,6 +49,17 @@ function saveKeywords(dir, text) {
   state.keywords = splitKeywords(text);
   saveState(dir, state);
   return { keywords: state.keywords, text: joinKeywords(state.keywords) };
+}
+function saveSources(dir, list) {
+  const state = loadState(dir);
+  state.sources = cleanSources(list);
+  saveState(dir, state);
+  return profileSources(state);
+}
+// Площадки для окна: все подключённые и отметка, какие ищутся по профилю.
+function profileSources(state) {
+  const on = new Set(sources.pick(state.sources).map((s) => s.id));
+  return sources.describe().map((s) => ({ ...s, on: on.has(s.id) }));
 }
 
 // ── HTML ─────────────────────────────────────────────────────────────────────
@@ -116,14 +126,16 @@ function anchors(html) {
 }
 
 function tenderLink(source, href) {
+  const src = sources.get(source);
+  if (!src) return null;
   let url;
-  try { url = new URL(href, SOURCES[source].base); } catch { return null; }
-  if (!/^https?:$/.test(url.protocol) || url.host.replace(/^www\./, '') !== SOURCES[source].label ||
+  try { url = new URL(href, src.base); } catch { return null; }
+  if (!/^https?:$/.test(url.protocol) || url.host.replace(/^www\./, '') !== src.label ||
       url.username || url.password) return null;
-  const m = url.pathname.match(LINKS[source]);
-  if (!m) return null;
+  const id = src.tenderId(url.pathname);
+  if (!id) return null;
   url.protocol = 'https:';
-  return { source, id: source === 'goszakupki' ? `${m[1].toLowerCase()}-${m[2]}` : m[1], url: url.href };
+  return { source, id, url: url.href };
 }
 
 const END_LABEL = /окончани|до какого|предложени[яй]\s+до|срок\s+подачи|при[её]м\S*\s+до/i;
@@ -283,17 +295,9 @@ function today(now) {
   return new Date(now.getTime() + 3 * 3600000).toISOString().slice(0, 10).split('-').reverse().join('.');
 }
 function searchUrls(source, keyword, now = new Date()) {
-  const q = encodeURIComponent(keyword);
-  if (source === 'icetrade') {
-    const types = ['Trade', 'eTrade', 'socialOrder', 'singleSource', 'Auction', 'Request', 'contractingTrades', 'negotiations', 'Other']
-      .map((t) => `t%5B${t}%5D=1`).join('&');
-    return [`https://icetrade.by/search/auctions?search_text=${q}&zakup_type%5B1%5D=1&zakup_type%5B2%5D=1&${types}` +
-      `&request_end_from=${today(now)}&sort=num%3Adesc&sbm=1&onPage=100`];
-  }
-  return [
-    `https://goszakupki.by/tenders/posted?TendersSearch%5Btext%5D=${q}&per-page=50`,
-    `https://goszakupki.by/other/posted?OtherSearch%5Btext%5D=${q}&TendersSearch%5Btext%5D=${q}&per-page=50`,
-  ];
+  const src = sources.get(source);
+  if (!src) throw new Error(`неизвестная площадка ${source}`);
+  return src.searchUrls(keyword, { today: today(now) });
 }
 
 async function pool(tasks, limit) {
@@ -364,7 +368,7 @@ const MODES = { normal: { label: 'Без роя — по одному запро
 const MAX_PAGES = 2000;
 function pageUrl(source, url, n) {
   if (n <= 1) return url;
-  return source === 'icetrade' ? `${url}&p=${n}` : `${url}&page=${n}`;
+  return `${url}&${sources.get(source).pageParam}=${n}`;
 }
 
 function filterPrice(items, from, to, keepUnpriced = true) {
@@ -387,14 +391,15 @@ function lastPageHint(source, url, html) {
     let link;
     try { link = new URL(a.href, base); } catch { continue; }
     if (link.origin !== base.origin || link.pathname !== base.pathname) continue;
-    const n = Number(link.searchParams.get(source === 'icetrade' ? 'p' : 'page'));
+    const n = Number(link.searchParams.get(sources.get(source).pageParam));
     if (Number.isSafeInteger(n) && n > last) last = n;
   }
   return last;
 }
 
-async function search({ dir, keywords, keepProfile = false, swarm = true, fetchImpl, onProgress, detailLimit = Infinity, now = new Date() } = {}) {
-  const state = dir ? loadState(dir) : { keywords: [], seen: {} };
+async function search({ dir, keywords, sources: only, keepProfile = false, swarm = true, fetchImpl, onProgress, detailLimit = Infinity, now = new Date() } = {}) {
+  const state = dir ? loadState(dir) : { keywords: [], sources: [], seen: {} };
+  const picked = sources.pick(cleanSources(only).length ? cleanSources(only) : state.sources);
   const words = splitKeywords(keywords && (Array.isArray(keywords) ? keywords.length : String(keywords).trim()) ? keywords : state.keywords);
   if (!words.length) throw new Error('Не заданы ключевые слова. Введите их в панели «Тендеры» через запятую или по одному на строку.');
   const started = Date.now();
@@ -409,7 +414,7 @@ async function search({ dir, keywords, keepProfile = false, swarm = true, fetchI
   }
 
   const jobs = [];
-  for (const kw of words) for (const source of Object.keys(SOURCES)) for (const url of searchUrls(source, kw, now)) jobs.push({ kw, source, url });
+  for (const kw of words) for (const { id: source } of picked) for (const url of searchUrls(source, kw, now)) jobs.push({ kw, source, url });
   let done = 0;
   const listed = await pool(jobs.map(({ kw, source, url }) => async () => {
     const found = new Map();
@@ -421,8 +426,9 @@ async function search({ dir, keywords, keepProfile = false, swarm = true, fetchI
         try {
           let html = await fetchHtml(pageUrl(source, url, page), opts);
           let batch = parseList(source, html);
-          if (page === 1 && !batch.length && /request_end_from=/.test(url) && lastPageHint(source, url, html) === 1) {
-            url = url.replace(/&request_end_from=[^&]*/, '');
+          const relaxed = page === 1 && !batch.length && sources.get(source).relaxUrl?.(url);
+          if (relaxed && relaxed !== url && lastPageHint(source, url, html) === 1) {
+            url = relaxed;
             html = await fetchHtml(url, opts);
             batch = parseList(source, html);
           }
@@ -484,14 +490,14 @@ async function search({ dir, keywords, keepProfile = false, swarm = true, fetchI
   for (const it of items) {
     delete it.page;
     it.key = itemKey(it);
-    it.label = SOURCES[it.source].label;
+    it.label = sources.get(it.source)?.label || it.source;
     const keys = [it.key, ...(it.also || []).map((a) => itemKey(tenderLink(a.source, a.url)))];
     it.fresh = !keys.some((key) => state.seen[key]);
     if (it.fresh) fresh++;
     for (const key of keys) state.seen[key] = at;
   }
   items.sort((a, b) => (b.fresh - a.fresh) || (Number(String(b.id).replace(/\D/g, '')) - Number(String(a.id).replace(/\D/g, ''))));
-  const result = { at, keywords: words, swarm, total: items.length, fresh, errors, items, ms: Date.now() - started, requests };
+  const result = { at, keywords: words, sources: picked.map((s) => s.id), swarm, total: items.length, fresh, errors, items, ms: Date.now() - started, requests };
   // Пустая выдача при сбоях — не доказательство, что тендеров нет.
   if (dir && (items.length || !issues.size)) {
     if (!keepProfile) state.keywords = words;
@@ -504,4 +510,8 @@ async function search({ dir, keywords, keepProfile = false, swarm = true, fetchI
 
 function last(dir) { return loadState(dir).last; }
 
-module.exports = { MODES, filterPrice, toExcel, search, last, loadState, saveKeywords, splitKeywords, joinKeywords, parseList, parseDetail, parsePrice, parseDate, dedupe, searchUrls, SOURCES };
+module.exports = { MODES, filterPrice, toExcel, search, last, loadState, saveKeywords, saveSources, profileSources, splitKeywords, joinKeywords,
+  parseList, parseDetail, parsePrice, parseDate, dedupe, searchUrls, sources };
+// Совместимость: { id: { label, base } } всех подключённых площадок, включая добавленные позже.
+Object.defineProperty(module.exports, 'SOURCES', { enumerable: true,
+  get: () => Object.fromEntries(sources.all().map((s) => [s.id, { label: s.label, base: s.base }])) });
