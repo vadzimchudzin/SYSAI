@@ -56,7 +56,7 @@ def skill_cases():
 # ----------------------------------------------------------------------------- the registry
 def test_every_action_is_a_skill_with_a_form_and_a_rule():
     assert set(agent_skills.SKILLS) == {
-        "set_deadline", "task_status", "note", "ask_reviewer", "need", "relay_answer", "approve_meeting",
+        "set_deadline", "task_status", "edit_task", "note", "ask_reviewer", "need", "relay_answer", "approve_meeting",
         "reject_meeting",
         "assign_task", "deliver_files", "team_report", "remind", "cancel_reminder", "approve_case", "cancel_case",
         "order", "confirm_order", "silence_choice", "make_document", "confirm_document", "mail_reply",
@@ -78,13 +78,13 @@ def test_function_definitions_follow_the_rights():
     nobody = agent_skills.Person()
     assert names(nobody) == ANYONE | {"update_memory"}
     worker = agent_skills.Person(employee=types.SimpleNamespace(id=3))
-    assert names(worker) == ANYONE | {"set_deadline", "ask_reviewer", "update_memory", "order", "confirm_order"}
+    assert names(worker) == ANYONE | {"set_deadline", "ask_reviewer", "update_memory", "order", "confirm_order", "edit_task"}
     boss = agent_skills.Person(employee=types.SimpleNamespace(id=1), reviewer=True, full=True)
     # changing SYSAI itself is the director's alone (test_ai_employee_v2)
     assert names(boss) == set(agent_skills.SKILLS) - MAIL - {"sysai_change"} | {"update_memory"}  # the letters: once the box is read
     settings_store.set_many({"mail_enabled": True})
     assert names(boss) == set(agent_skills.SKILLS) - {"sysai_change"} | {"update_memory"}
-    assert names(worker) == ANYONE | MAIL | {"set_deadline", "ask_reviewer", "update_memory", "order", "confirm_order"}
+    assert names(worker) == ANYONE | MAIL | {"set_deadline", "ask_reviewer", "update_memory", "order", "confirm_order", "edit_task"}
     assert names(nobody) == ANYONE | {"update_memory"}
     for tool in agent_skills.tools(boss):
         params = tool["function"]["parameters"]

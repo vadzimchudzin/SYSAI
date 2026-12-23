@@ -50,7 +50,7 @@ WHO_NOTE = {"assign": "с полным доступом", "order": "кому п�
 LIMIT_SHORT = {"": "как задумано", "leaders": "руководители", "director": "директор"}
 MODE_SHORT = {"auto": "сразу", "approve": "с одобрением", "suggest": "только предложить"}
 # How the Skills page groups the built-in skills; a skill missing here is shown under «Другое».
-GROUPS = (("Задачи и поручения", ("set_deadline", "task_status", "assign_task", "order")),
+GROUPS = (("Задачи и поручения", ("set_deadline", "task_status", "edit_task", "assign_task", "order")),
           ("Потребности", ("need",)),
           ("Напоминания и заметки", ("notify_panel", "remind", "cancel_reminder", "meeting_alert_switch", "meeting_alert_edit",
                                      "silence_choice", "note")),
@@ -233,6 +233,21 @@ SKILLS = {s.name: s for s in (
            "to": _str('ID сотрудника из team (число) или "assistant"'),
            "message": _str("текст сотруднику, если совещание уже отправлено")},
           ("task_id", "to"), who="assign"),
+    Skill("edit_task", "Изменить задачу", "Поменять срок, суть, описание или исполнителя уже существующей задачи",
+          "человек просит изменить уже существующую задачу из данных (перенести срок, переименовать, дописать "
+          "подробности, передать другому). Свою задачу из employee.tasks может менять сам человек (срок, суть, "
+          "описание); задачи команды из team[].open_tasks и unassigned_tasks — только тот, у кого есть team. Новую "
+          "работу так не создают: для неё order. Указывай только то, что меняется. Если неясно, какую задачу или что "
+          "поменять, — спроси один раз",
+          '{"type":"edit_task","task_id":ID,"deadline":"ГГГГ-ММ-ДД" или null,"title":"новая суть" или null,'
+          '"details":"что дописать" или null,"to":ID сотрудника или null,"message":"что сказать исполнителю" или null}',
+          {"task_id": _int("ID задачи из employee.tasks, team[].open_tasks или unassigned_tasks"),
+           "deadline": _str("новый срок ГГГГ-ММ-ДД по now.local"),
+           "title": _str("новая формулировка задачи"),
+           "details": _str("что дописать к описанию задачи"),
+           "to": _int("ID нового исполнителя из team"),
+           "message": _str("короткое сообщение исполнителю об изменении (ему придёт в Telegram)")},
+          ("task_id",), who="order", modes=True),
     Skill("deliver_files", "Переслать файлы", "Переслать или упаковать в ZIP присланные файлы и отправить сотруднику",
           "человек с полным доступом просит переслать, передать, упаковать или отправить файлы сотруднику («перешли "
           "ему», «запакуй и отправь зипом»). Код соберёт ZIP (если zip=true), отправит и доложит, когда Telegram "
@@ -579,6 +594,12 @@ def risk(action: dict, person: Person, chat: str = "", sender: dict | None = Non
         if count >= mass_threshold() or (count > 1 and not action.get("at")):
             return "important"
         return "touches"
+    if kind == "edit_task":  # one's own task (date, wording, details) is one's own business; anything else touches
+        if person.employee_id is None or action.get("to") not in (None, person.employee_id):
+            return "touches"
+        with SessionLocal() as s:
+            row = s.get(Task, action.get("task_id")) if isinstance(action.get("task_id"), int) else None
+            return "safe" if row is not None and row.assignee_id == person.employee_id else "touches"
     if kind == "mail_pass" and action.get("to") in (None, person.employee_id):
         return "safe"  # «не моё»: the letter goes back to the leader, nobody else is written to
     if kind == "cancel_reminder":
@@ -714,6 +735,11 @@ def normalize(action: dict) -> dict:
             out["document_ids"] = [_as_int(x) for x in out["document_ids"]]
     elif kind == "assign_task":
         out["to"] = "assistant" if str(out.get("to") or "").strip().lower() == "assistant" else _as_int(out.get("to"))
+    elif kind == "edit_task":
+        out["to"] = None if out.get("to") in (None, "", 0, "null") else _as_int(out.get("to"))
+        for key in ("deadline", "title", "details", "message"):
+            if out.get(key) in ("", "null"):
+                out[key] = None
     elif kind == "team_report":
         scope = out.get("scope")
         out["scope"] = "all" if scope in (None, "") or str(scope).strip().lower() == "all" else _as_int(scope)
@@ -884,6 +910,8 @@ def check(action: dict, ctx: dict, person: Person, approvers=None) -> str:
             return f"{kind} доступно только проверяющему"
         ids = {m["id"] for m in ctx.get("meetings_awaiting_approval", [])}
         return "" if action.get("meeting_id") in ids else f"{kind}: совещание не ждёт проверки"
+    if kind == "edit_task":
+        return _check_edit(action, ctx, person)
     if kind == "assign_task":
         if not (reviewer and full):
             return "assign_task доступно только проверяющему"
@@ -1050,6 +1078,36 @@ def _in_team(to, team) -> bool:
     return isinstance(to, list) and bool(to) and all(_is_id(x) for x in to) and set(to) <= set(team)
 
 
+def _check_edit(action: dict, ctx: dict, person: Person) -> str:
+    """Own tasks: the person changes the date, the wording, the details. Team tasks (and a new executor): only somebody
+    who sees the team in the data (full access, the director, a department leader)."""
+    own = _known_task_ids(ctx, own_only=True)
+    team = _known_task_ids(ctx) - own
+    task_id = action.get("task_id")
+    if task_id not in own and task_id not in team:
+        return "edit_task: задача не найдена среди доступных"
+    if not [k for k in ("deadline", "title", "details", "to") if action.get(k) not in (None, "")]:
+        return "edit_task: укажите, что поменять (deadline, title, details или to)"
+    if action.get("deadline") is not None:
+        try:
+            day = dt.date.fromisoformat(str(action["deadline"]))
+        except ValueError:
+            return "edit_task: срок в формате ГГГГ-ММ-ДД"
+        if day < dt.date.today() - dt.timedelta(days=1):
+            return "edit_task: срок в прошлом"
+    if action.get("title") is not None and not 1 <= len(str(action["title"]).strip()) <= 500:
+        return "edit_task: суть задачи до 500 символов"
+    to = action.get("to")
+    if to is not None and to != person.employee_id:
+        if to not in {p["id"] for p in ctx.get("team", [])}:
+            return "edit_task: новый исполнитель должен быть из team"
+        if denied(action, person):
+            return "edit_task: передавать задачи этому человеку тебе нельзя"
+    if task_id in team and not (person.full or person.director or person.order_scope in ("all", "department")):
+        return "edit_task: менять чужие задачи тебе нельзя"
+    return ""
+
+
 def _check_order(action: dict, ctx: dict, person: Person) -> str:
     kind, to, scope = action.get("kind"), action.get("to"), person.order_scope
     if kind not in ORDER_KINDS:
@@ -1171,6 +1229,13 @@ def denied(action: dict, person: Person) -> bool:
         return not person.director
     if kind in ("team_report", "assign_task", "deliver_files"):
         return not person.full
+    if kind == "edit_task":
+        to = action.get("to")
+        if to is None or to == person.employee_id or person.full or person.director:
+            return False
+        if person.order_scope == "department":
+            return to not in person.team
+        return person.order_scope == "self"
     if kind == "remind":
         to = action.get("to")
         if to == "me":
@@ -1403,6 +1468,8 @@ def execute(action: dict, chat: str, employee_id, author: str, sender: dict | No
                 message = str(action.get("message") or "").strip()
                 if message and ref:
                     userbot.send_message(ref, message)
+        elif kind == "edit_task":
+            _edit_task(s, action, author)
         elif kind == "team_report":
             pass  # the PDF follows the reply (agent._process), or the approval case sends it (cases._run_skill)
         elif kind == "order":  # kept until the person says «да» (the retelling is the reply)
@@ -1439,6 +1506,54 @@ def execute(action: dict, chat: str, employee_id, author: str, sender: dict | No
             raise SkillError(f"неизвестный навык {kind!r}")
 
 
+def _edit_task(s, action: dict, author: str) -> None:
+    """Changes one existing task; the executor (old and new) hears of it in Telegram when it was already sent."""
+    task = _task(s, action["task_id"])
+    said = []
+    if action.get("deadline"):
+        task.deadline, task.deadline_source = dt.date.fromisoformat(str(action["deadline"])), "asked"
+        if task.status == "awaiting_deadline":
+            task.status = "sent"
+        said.append(f"срок {task.deadline.strftime('%d.%m')}")
+        if task.bitrix_task_id:
+            try:
+                bitrix.update_deadline(task)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("bitrix update failed: %s", exc)
+    if action.get("title"):
+        task.title = str(action["title"]).strip()[:500]
+        said.append(f"суть «{task.title}»")
+    if action.get("details"):
+        task.description = ((task.description or "").rstrip() + "\n" + str(action["details"]).strip()[:2000]).strip()
+        said.append("подробности")
+    previous = task.assignee_id
+    delivered = task.status in ("sent", "in_progress", "blocked", "awaiting_deadline")
+    if action.get("to") is not None and action["to"] != previous:
+        person = s.get(Employee, action["to"])
+        if person is None or not person.active:
+            raise SkillError("сотрудник не найден в справочнике")
+        task.executor, task.assignee_id, task.assignee_name = "person", person.id, person.name
+        if task.status in ("draft", "no_recipient") or task.status.startswith("assistant_"):
+            task.status = "sent"
+            delivered = True
+        said.append(f"исполнитель {person.name}")
+    _remember(s, f"Задача «{task.title}» изменена: " + ", ".join(said), employee_id=task.assignee_id, task_id=task.id,
+              kind="commitment", author=author)
+    s.commit()
+    if not delivered:
+        return
+    text = str(action.get("message") or "").strip() or f"Изменение по задаче «{task.title}»: " + ", ".join(said) + "."
+    for who in dict.fromkeys(x for x in (task.assignee_id, previous) if x):
+        person = s.get(Employee, who)
+        ref = person.telegram_chat_id if person is not None else None
+        if not ref:
+            continue
+        try:
+            userbot.send_message(ref, text if who == task.assignee_id else f"Задачу «{task.title}» передали другому исполнителю.")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("task change not delivered to %s: %s", who, exc)
+
+
 def _run_mail(action: dict, chat: str, employee_id, author: str) -> None:
     """The letters (mail_reply.py, mail_route.py): the draft follows the reply (agent._process), the approved answer
     goes out right after it."""
@@ -1472,6 +1587,12 @@ def describe(action: dict) -> str:
             return f"«{t.title}»" if t else f"#{task_id}"
         if kind == "set_deadline":
             return f"поставить срок {action.get('date')} задаче {task(action.get('task_id'))}"
+        if kind == "edit_task":
+            parts = [f"срок {action['deadline']}" if action.get("deadline") else "",
+                     f"суть «{str(action['title'])[:120]}»" if action.get("title") else "",
+                     "дописать подробности" if action.get("details") else "",
+                     f"исполнитель {name(action['to'])}" if action.get("to") is not None else ""]
+            return f"изменить задачу {task(action.get('task_id'))}: " + ", ".join(p for p in parts if p)
         if kind == "task_status":
             label = {"in_progress": "в работе", "done": "выполнена", "blocked": "заблокирована"}.get(action.get("status"), "")
             note = str(action.get("note") or "").strip()

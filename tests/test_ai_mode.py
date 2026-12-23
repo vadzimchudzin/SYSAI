@@ -837,3 +837,49 @@ def test_an_answer_is_held_at_night_but_not_on_a_day_off(tgacc, model, monkeypat
     agent.handle_incoming(incoming(text="привет"))
     agent.run_pending()
     assert seen and all(seen)
+
+
+def test_an_employee_moves_the_deadline_of_her_own_task(tgacc, model):
+    make_meeting(task_status="sent")
+    day = (dt.date.today() + dt.timedelta(days=5)).isoformat()
+    with SessionLocal() as s:
+        task = s.query(Task).filter_by(title="Подготовить смету").one()
+        task.deadline = dt.date.today() + dt.timedelta(days=1)
+        s.commit()
+        task_id = task.id
+    model.decisions.append({"reply": f"Перенесла на {day}", "actions": [
+        {"type": "edit_task", "task_id": task_id, "deadline": day, "details": "ждём цены поставщика"}]})
+    agent.handle_incoming(incoming(text=f"перенеси смету на {day}, ждём цены поставщика"))
+    with SessionLocal() as s:
+        task = s.get(Task, task_id)
+        assert task.deadline.isoformat() == day and "ждём цены поставщика" in task.description
+    assert tgacc.sent[-1] == ("42", f"Перенесла на {day}")
+
+
+def test_an_employee_cannot_hand_her_task_to_a_colleague(tgacc, model):
+    make_meeting(task_status="sent")
+    with SessionLocal() as s:
+        task_id = s.query(Task).filter_by(title="Подготовить смету").one().id
+        other = s.query(Employee).filter(Employee.id != s.get(Task, task_id).assignee_id).first()
+        other_id = other.id if other else 999
+    bad = {"reply": "Передала", "actions": [{"type": "edit_task", "task_id": task_id, "to": other_id}]}
+    model.decisions += [bad, bad]
+    agent.handle_incoming(incoming(text="передай смету коллеге"))
+    with SessionLocal() as s:
+        assert s.get(Task, task_id).assignee_id != other_id
+    assert "Передала" not in tgacc.sent[-1][1]
+
+
+def test_the_director_renames_a_team_task_and_the_executor_hears_of_it(tgacc, model, monkeypatch):
+    make_meeting(task_status="sent")
+    with SessionLocal() as s:
+        task = s.query(Task).filter_by(title="Подготовить смету").one()
+        task_id, ref = task.id, task.assignee.telegram_chat_id
+    settings_store.set_many({"director_chat_ids": ["@boss"]})
+    model.decisions.append({"reply": "Готово, переименовала", "actions": [
+        {"type": "edit_task", "task_id": task_id, "title": "Подготовить смету на кровлю"}]})
+    agent.handle_incoming(incoming(user_id=7, username="boss", text="переименуй смету: смета на кровлю", message_id=3,
+                                   name="Шеф"))
+    with SessionLocal() as s:
+        assert s.get(Task, task_id).title == "Подготовить смету на кровлю"
+    assert any(r == ref and "Подготовить смету на кровлю" in t for r, t in tgacc.sent)
