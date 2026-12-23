@@ -1139,6 +1139,9 @@ function ipc() {
     return { keywords: st.keywords, text: tenders.joinKeywords(st.keywords) };
   });
   handle('tenders:setKeywords', (text) => tenders.saveKeywords(DESK, String(text || '')));
+  // площадки — модули lib/tender-sources: окно показывает подключённые и сохраняет выбор профиля
+  handle('tenders:sources', () => tenders.profileSources(tenders.loadState(DESK)));
+  handle('tenders:setSources', (list) => tenders.saveSources(DESK, Array.isArray(list) ? list : []));
   handle('tenders:last', () => tenders.last(DESK));
   handle('tenders:export', async (items, info) => {
     const list = Array.isArray(items) ? items : [];
@@ -1158,7 +1161,7 @@ function ipc() {
     // net.fetch — сетевой стек Chromium: сертификаты Windows (белорусские УЦ) и системный прокси/VPN, как в браузере;
     // fetch из Node их не видит и падает с «fetch failed»
     const fetchImpl = (url, init) => session.fromPartition('sysai-tenders').fetch(url, init).catch((err) => globalThis.fetch(url, init).catch(() => { throw err; }));
-    tenderRun = tenders.search({ dir: DESK, keywords: o.keywords, swarm: o.swarm !== false, keepProfile: o.keepProfile === true, fetchImpl,
+    tenderRun = tenders.search({ dir: DESK, keywords: o.keywords, sources: Array.isArray(o.sources) ? o.sources : undefined, swarm: o.swarm !== false, keepProfile: o.keepProfile === true, fetchImpl,
       onProgress: (p) => { if (win && !win.isDestroyed()) win.webContents.send('tenders:progress', p); } });
     try { return await tenderRun; } finally { tenderRun = null; }
   });
