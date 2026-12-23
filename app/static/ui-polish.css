@@ -1,0 +1,111 @@
+/* SYSAI · UI polish (loaded last on every page by base.html).
+   1. Type: Geist for the interface and headings, Geist Mono for numbers and codes. One family, crisp at small sizes,
+      no serif-and-glow «AI look».
+   2. Quieter chrome: no drifting colour blobs behind the glass, flat surfaces, one accent.
+   3. Sidebar: a fold button by the logo and the «[» key; no sideways scroll.
+   4. Small icons come alive on hover, each in its own way; motion is off for prefers-reduced-motion.
+   5. Maps (A2A, org chart): labels stay sharp at any zoom. */
+
+
+@font-face { font-family:'Geist'; font-style:normal; font-weight:400 700; font-display:swap; src:url(/static/fonts/geist-cyr.woff2) format('woff2'); unicode-range:U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family:'Geist'; font-style:normal; font-weight:400 700; font-display:swap; src:url(/static/fonts/geist-lat.woff2) format('woff2'); unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family:'Geist Mono'; font-style:normal; font-weight:400 700; font-display:swap; src:url(/static/fonts/geist-mono-cyr.woff2) format('woff2'); unicode-range:U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family:'Geist Mono'; font-style:normal; font-weight:400 700; font-display:swap; src:url(/static/fonts/geist-mono-lat.woff2) format('woff2'); unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+
+:root {
+  --sans: "Geist", "Inter", -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: "Geist Mono", "JetBrains Mono", ui-monospace, monospace;
+  --serif: "Geist", "Inter", -apple-system, "Segoe UI", sans-serif;
+  --bg: #0e0e10; --bg2: #121214; --card: #18181b; --card2: #1f1f23; --line: #27272b; --line2: #34343a;
+  --text: #ededf0; --soft: #c2c2c9; --muted: #8b8b93;
+  --clay: #e7a29d; --clay2: #f0b8b3; --clay-bg: rgba(231,162,157,.12);
+  --sblue: #8fa8d8; --sblue-bg: rgba(143,168,216,.13);
+}
+html[data-theme="light"] { --sans: "Geist", "Inter", -apple-system, "Segoe UI", Roboto, sans-serif; --serif: var(--sans); --mono: "Geist Mono", "JetBrains Mono", ui-monospace, monospace; }
+html, body { font-feature-settings: "ss01", "ss02", "cv11", "tnum" 0; letter-spacing: -.005em; text-rendering: optimizeLegibility; }
+h1, h2, h3, .page-title, .card h2 { font-family: var(--sans); font-weight: 600; letter-spacing: -.02em; }
+h1 { letter-spacing: -.03em; }
+code, kbd, samp, .mono, time { font-family: var(--mono); font-feature-settings: "zero", "ss01"; }
+.pill, .badge, .nav-head { font-feature-settings: "tnum"; }
+
+/* the glow behind everything: off. Pages read on a calm surface. */
+.aura { display: none !important; }
+
+/* ---------- brand: the fractal mark ---------- */
+.brand { gap: .45em; font-family: var(--sans); font-weight: 700; letter-spacing: -.04em; }
+.brand .mark { width: 1.45em; height: 1.45em; flex: none; overflow: visible; }
+.brand .mark-links path { fill: none; stroke: var(--sblue); stroke-width: 1.1; stroke-linecap: round; opacity: .75; }
+.brand .mark-core { fill: var(--clay); }
+.brand .mark-dept circle { fill: var(--text); }
+.brand .mark-agent circle { fill: var(--sblue); }
+.brand .mark-dept, .brand .mark-agent { transform-origin: 16px 16px; transition: transform .6s cubic-bezier(.2,.8,.2,1); }
+a:hover > .brand .mark-agent, .brand-anim .mark-agent { transform: rotate(18deg); }
+a:hover > .brand .mark-dept { transform: rotate(-8deg); }
+a:hover > .brand .mark-core { animation: ui-beat .9s ease-in-out; }
+.brand-anim .mark-core { animation: ui-beat 2.4s ease-in-out infinite; }
+
+/* ---------- sidebar ---------- */
+.side-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex: none; }
+.side-top .side-logo { padding: 2px 8px 0; }
+.side-fold-top { width: 28px; height: 28px; }
+.side .me .side-fold { display: none; }
+.side-nav { overflow-x: hidden; }
+.side a.nav { border-radius: 8px; font-weight: 450; transition: background .12s, color .12s; }
+.side a.nav.on { background: var(--card2); box-shadow: inset 2px 0 0 var(--clay); }
+.side a.nav.on svg { stroke: var(--clay); }
+.nav-head { font-family: var(--sans); font-weight: 600; font-size: 10.5px; letter-spacing: .09em; }
+.side .new { border-radius: 10px; font-weight: 600; }
+@media (min-width: 861px) {
+  html.side-mini .side-top { flex-direction: column; gap: 10px; }
+  html.side-mini .side-top .side-logo { padding: 0; }
+  html.side-mini .side-fold-top svg { transform: scaleX(-1); }
+  html.side-mini .side a.nav.on { box-shadow: inset 2px 0 0 var(--clay); }
+  .shell { transition: grid-template-columns .18s ease; }
+}
+@media (max-width: 860px) { .side-fold-top { display: none; } }
+
+/* ---------- icons that move on hover ---------- */
+svg.i { overflow: visible; }
+svg.i * { transform-box: fill-box; transform-origin: center; }
+a:hover > svg.i, button:hover > svg.i, .nav:hover > svg.i { transition: transform .2s; }
+.nav:hover [data-i="bell"], .btn:hover [data-i="bell"] { animation: ui-ring .7s ease-in-out; transform-origin: 50% 10%; }
+.nav:hover [data-i="list"] path { animation: ui-slide .5s ease; }
+.nav:hover [data-i="chart"] path { animation: ui-grow .55s ease; transform-origin: center bottom; }
+.nav:hover [data-i="calendar"], .nav:hover [data-i="doc"], .nav:hover [data-i="table"], .nav:hover [data-i="folder"] { animation: ui-hop .45s ease; }
+.nav:hover [data-i="home"] { animation: ui-hop .45s ease; }
+.nav:hover [data-i="users"] circle, .nav:hover [data-i="team"] circle { animation: ui-hop .45s ease; }
+.nav:hover [data-i="users"] circle + path, .nav:hover [data-i="team"] circle:nth-child(2) { animation-delay: .06s; }
+.nav:hover [data-i="gear"], .btn:hover [data-i="gear"] { animation: ui-spin .8s cubic-bezier(.3,.7,.3,1); }
+.nav:hover [data-i="spark"] { animation: ui-twinkle .6s ease; }
+.nav:hover [data-i="bot"] { animation: ui-tilt .6s ease; }
+.nav:hover [data-i="brain"] { animation: ui-beat .6s ease; }
+.nav:hover [data-i="coins"] { animation: ui-flip .6s ease; }
+.nav:hover [data-i="mcp"] path { animation: ui-plug .6s ease; }
+.nav:hover [data-i="mcp"] path:nth-child(2) { animation-delay: .07s; }
+.nav:hover [data-i="mcp"] path:nth-child(3) { animation-delay: .14s; }
+.nav:hover [data-i="comb"] path { animation: ui-beat .6s ease; }
+.nav:hover [data-i="shield"], .nav:hover [data-i="key"], .nav:hover [data-i="link"] { animation: ui-tilt .55s ease; }
+.nav:hover [data-i="mail"] { animation: ui-hop .45s ease; }
+.btn:hover [data-i="plus"], .new:hover [data-i="plus"] { transform: rotate(90deg); transition: transform .25s; }
+.side-out:hover [data-i="logout"] { transform: translateX(2px); transition: transform .2s; }
+@keyframes ui-ring { 0%,100% { transform: rotate(0); } 20% { transform: rotate(14deg); } 40% { transform: rotate(-11deg); } 60% { transform: rotate(7deg); } 80% { transform: rotate(-4deg); } }
+@keyframes ui-slide { 0% { transform: translateX(0); } 40% { transform: translateX(2px); } 100% { transform: translateX(0); } }
+@keyframes ui-grow { 0% { transform: scaleY(1); } 35% { transform: scaleY(.6); } 100% { transform: scaleY(1); } }
+@keyframes ui-hop { 0%,100% { transform: translateY(0); } 40% { transform: translateY(-2.5px); } 70% { transform: translateY(.5px); } }
+@keyframes ui-spin { to { transform: rotate(120deg); } }
+@keyframes ui-twinkle { 0%,100% { transform: scale(1) rotate(0); } 45% { transform: scale(1.18) rotate(15deg); } }
+@keyframes ui-tilt { 0%,100% { transform: rotate(0); } 30% { transform: rotate(-10deg); } 65% { transform: rotate(7deg); } }
+@keyframes ui-beat { 0%,100% { transform: scale(1); } 35% { transform: scale(1.14); } 60% { transform: scale(.96); } }
+@keyframes ui-flip { 0%,100% { transform: scaleX(1); } 50% { transform: scaleX(-1); } }
+@keyframes ui-plug { 0%,100% { transform: translate(0,0); } 45% { transform: translate(1.2px,-1.2px); } }
+
+/* ---------- maps: sharp text at any zoom ----------
+   `will-change: transform` made the browser paint the labels once at 100% and then stretch that picture, so zoomed
+   names went soft. Without it the layer is re-rasterised at the real scale; the heavy triple halo is thinned too. */
+.org-map-canvas, .a2a-canvas, .org-stage { will-change: auto !important; backface-visibility: visible; -webkit-font-smoothing: antialiased; }
+.a2a-ba .a2a-agent .a2a-name, .a2a-ba .a2a-agent .a2a-sub, .a2a-ba .a2a-agent .a2a-doing, .a2a-ba .a2a-node, .a2a-ba .a2a-ghead,
+.a2a-agent .a2a-name, .a2a-agent .a2a-sub, .a2a-agent .a2a-doing, .a2a-node, .a2a-ghead { text-shadow: 0 0 2px var(--ba-bg, #000), 0 1px 0 var(--ba-bg, #000) !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  svg.i, svg.i *, .brand .mark * { animation: none !important; transition: none !important; }
+}

@@ -21,4 +21,10 @@
       keep('sysai_side', mini ? 'mini' : 'full');
     }
   });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== '[' || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target.closest && e.target.closest('input,textarea,select,[contenteditable="true"]')) return;
+    var fold = side.querySelector('[data-side-mini]');
+    if (fold) fold.click();
+  });
 })();
