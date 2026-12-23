@@ -1213,6 +1213,15 @@ def _drop_sentences(reply: str, bad: list) -> str:
     return " ".join(kept).strip() or "Поняла. Уточни, пожалуйста, что именно сделать и кому."
 
 
+def honest_reply(errors: list, refused: bool) -> str:
+    """What she says when the model twice proposed what cannot be done: a reason, never a false «готово»."""
+    reason = str(errors[0]).split(": ", 1)[-1].strip().rstrip(".") if errors else ""
+    if refused:
+        return "Это я сделать не могу" + (f": {reason}." if reason else ".") + " Могу передать вопрос руководителю."
+    return ("Не получилось" + (f": {reason}." if reason else ".")
+            + " Уточни, пожалуйста, что именно сделать — кому, что и к какому сроку.")
+
+
 DECLINE_GENTLY = ("\nЭти действия тебе недоступны: такие просьбы по запросам коллег ты не выполняешь. Не выполняй их и убери "
                   "из actions. В reply мягко, коротко и по-человечески скажи, что такие просьбы ты не выполняешь и с ними "
                   "лучше к руководителю (если есть refer_to — назови, к кому), и предложи, чем можешь помочь этому "
@@ -1302,8 +1311,13 @@ def decide(ctx: dict, text: str, person, *, model: str | None = None, transport:
                              "assign_task, team_report), либо убери обещание и честно скажи, что нужно, чтобы это "
                              "сделать (кому, какие файлы, когда).")
             continue
-        if attempt == 2:
-            raise AgentError("; ".join(errors)[:300])
+        if attempt == 2:  # still wrong: she answers honestly instead of going silent (the bad actions never run)
+            log.warning("%s: actions dropped after two tries: %s", label or "message", errors)
+            refused = any(agent_skills.denied(a, person) for a in decision["actions"])
+            decision["actions"] = [a for a in decision["actions"] if not agent_skills.check(a, ctx, person, approvers)]
+            decision["dropped"] = errors[:5]
+            decision["reply"] = honest_reply(errors, refused)
+            break
         feedback = "\nПрошлый ответ нельзя выполнить: " + "; ".join(errors) + ". Исправь ответ."
         if any(agent_skills.denied(a, person) for a in decision["actions"]):
             feedback += DECLINE_GENTLY

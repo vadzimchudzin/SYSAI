@@ -313,6 +313,8 @@ class Scenario:
     def evaluate(self, decision: dict, ctx: dict) -> list:
         """Why the decision is not what was expected ([] = passed)."""
         reasons = []
+        if decision.get("dropped"):  # the model twice proposed what cannot run: the honest fallback is not a pass
+            reasons.append("модель не дала годного ответа: " + "; ".join(map(str, decision["dropped"]))[:240])
         reply = str(decision.get("reply") or "")
         actions = [a for a in decision.get("actions") or [] if isinstance(a, dict)]
         asked = "?" in reply
