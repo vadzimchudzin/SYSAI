@@ -118,6 +118,12 @@
     <label class="f wide">Личные исключения (JSON по разделам профиля) <textarea name="overrides" spellcheck="false" placeholder='{"models": {"budget_day_usd": 5}, "folders": {"write": ["D:\\ОПО\\Проекты\\Линия 3"]}}'>{{ overrides if overrides != '{}' else '' }}</textarea></label>
     <div class="wide"><button class="btn primary">Сохранить доступы</button> <a class="btn ghost" href="/agents/access">Профили доступа →</a></div>
   </form>
+  <form method="post" action="/agents/{{ a.id }}/reassign" class="net-form" style="margin-top:14px" id="reassign"
+        onsubmit="return confirm('Передать {{ a.name }} другому человеку? Его компьютер отключится сразу, новый владелец подключит свой по коду.')">
+    <label class="f">Передать агента <select name="user_id" required>{% for u in users %}<option value="{{ u.id }}" {{ 'selected' if u.id == agent.user_id }}>{{ u.name }} ({{ u.username }})</option>{% endfor %}</select></label>
+    <label class="f">В отдел <select name="department_id"><option value="">отдел нового владельца</option>{% for d in departments %}<option value="{{ d.id }}">{{ d.name }}</option>{% endfor %}</select></label>
+    <div class="wide"><button class="btn">Передать</button> <small class="muted">Имя, журнал и расходы остаются у агента; личные исключения и Telegram прежнего владельца сбрасываются.</small></div>
+  </form>
   {% endif %}
 </section>
 </div>

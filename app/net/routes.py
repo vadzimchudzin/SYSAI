@@ -432,6 +432,14 @@ async def agent_action(request: Request, agent_id: int, action: str):
                 return _back(f"/agents/{agent_id}", msg="Обновление отправлено: компьютер на связи и ставит последнюю версию сейчас")
             return _back(f"/agents/{agent_id}", msg="Обновление запрошено: компьютер сейчас не на связи — получит его при "
                                                     "следующем пульсе (до 5 минут) и поставит последнюю версию сам")
+        if action == "reassign" and boss:
+            owner = _int(form.get("user_id"))
+            department = _int(form.get("department_id")) if form.get("department_id") else None
+            done = agents.reassign(agent_id, owner, department, by=me["username"])
+            if not done["changed"]:
+                return _back(f"/agents/{agent_id}", msg="Агент уже у этого человека и отдела")
+            return _back(f"/agents/{agent_id}", msg="Агент передан: старый компьютер отключён, доступы — по отделу нового "
+                                                    "владельца. Получите код и подключите его компьютер")
         if action == "delete" and boss:
             agents.delete(agent_id, by=me["username"])
             return _back("/agents", msg=f"Агент {agent.name} удалён")
