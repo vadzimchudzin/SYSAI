@@ -1,0 +1,81 @@
+/* Панель «агент работает»: новый вид поверх premium.css. Подключается из js/activity-panel.js после всех стилей,
+   поэтому его правила главнее прежних правил .activity в premium.css. */
+
+/* Вид как у живой ленты: без карточки, крупный курсивный заголовок с таймером и «›», ниже шаги моноширинным
+   шрифтом; старые шаги вверху уходят в размытие и тают, свежие — чёткие. Значок — сосуд, который наполняется. */
+.activity { max-width: var(--col); margin: 0 auto 6px; padding: 4px 4px 2px; position: relative; background: none;
+  border-radius: 0; overflow: visible; box-shadow: none; backdrop-filter: none;
+  animation: act-in .32s var(--ease) both; }
+.activity[hidden] { display: none; }
+.activity::after { display: none; }
+html[data-theme="light"] .activity { background: none; }
+@keyframes act-in { from { opacity: 0; transform: translateY(8px); filter: blur(3px); } to { opacity: 1; transform: none; filter: none; } }
+
+.act-head { width: 100%; display: flex; align-items: center; gap: 12px; padding: 6px 10px 8px; text-align: left; border-radius: 12px;
+  font-size: 18px; line-height: 1.2; color: var(--muted); background: none; transition: background .16s var(--ease); }
+.act-head:hover { background: color-mix(in srgb, var(--hover) 60%, transparent); }
+.act-head:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--clay-line); }
+
+/* сосуд: контур, уровень внутри поднимается и опускается, над горлышком — струйка пара */
+.act-mark { flex: none; position: relative; width: 18px; height: 24px; margin: 2px 2px 0; border: 1.6px solid var(--soft);
+  border-radius: 5px 5px 6px 6px; overflow: hidden; background: none; box-shadow: none; padding: 0; }
+.act-mark::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 55%; background: var(--muted);
+  animation: act-fill 2.8s var(--ease) infinite; }
+.act-mark::after { content: ""; position: absolute; left: 50%; top: -1px; width: 7px; height: 3px; transform: translateX(-50%);
+  border-left: 1.6px solid var(--soft); border-right: 1.6px solid var(--soft); background: var(--bg); }
+.act-mark i { display: none; }
+.activity::before { content: ""; position: absolute; left: 24px; top: 1px; width: 2px; height: 9px; border-radius: 2px;
+  background: var(--faint); opacity: 0; animation: act-steam 2.2s ease-in-out infinite; }
+@keyframes act-fill { 0%, 100% { height: 38%; } 50% { height: 66%; } }
+@keyframes act-steam { 0% { opacity: 0; transform: translateY(4px) scaleY(.6); } 40% { opacity: .7; } 100% { opacity: 0; transform: translateY(-5px) translateX(2px) scaleY(1); } }
+
+.act-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; font-style: italic; letter-spacing: -.01em;
+  background: linear-gradient(90deg, var(--muted) 0%, var(--muted) 42%, var(--text) 50%, var(--muted) 58%, var(--muted) 100%);
+  background-size: 260% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: act-shine 3s linear infinite; }
+@keyframes act-shine { from { background-position: 100% 0; } to { background-position: -160% 0; } }
+.act-time { flex: none; color: var(--muted); font-style: italic; font-variant-numeric: tabular-nums; }
+.act-chev { flex: none; order: 1; margin-left: -4px; color: var(--faint); display: inline-flex; transition: transform .2s var(--ease); }
+.act-chev svg { width: 16px; height: 16px; }
+.activity:not(.folded) .act-chev { transform: rotate(90deg); }
+.act-count { flex: none; order: 2; margin-left: auto; font-size: 11.5px; font-style: normal; color: var(--faint); font-variant-numeric: tabular-nums;
+  padding: 0; border-radius: 0; box-shadow: none; opacity: 0; transition: opacity .16s var(--ease); }
+.act-head:hover .act-count { opacity: 1; }
+
+.act-steps { list-style: none; margin: 0; padding: 0 10px 8px 12px; display: flex; flex-direction: column; gap: 0;
+  -webkit-mask-image: none; mask-image: none; }
+.act-steps li { display: flex; align-items: center; gap: 10px; min-height: 26px; font: 13.5px/1.35 var(--mono); color: var(--muted);
+  transition: filter .4s var(--ease), opacity .4s var(--ease); }
+.act-steps li .mk { flex: none; width: 16px; display: inline-flex; justify-content: center; color: var(--muted); }
+.act-steps li .mk svg { width: 13px; height: 13px; }
+.act-steps li .lb { flex: none; font: inherit; color: inherit; }
+.act-steps li .dt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; opacity: .8; }
+.act-steps li.done, .act-steps li.done .mk { color: var(--muted); }
+.act-steps li.running .dt { color: inherit; }
+.act-steps li.running .lb { color: inherit; }
+.act-steps li.running { color: var(--text); }
+.act-steps li.running .dt { opacity: 1; }
+.act-steps li.failed, .act-steps li.failed .mk { color: var(--red); }
+.act-steps li.warn .mk { color: var(--amber); }
+.act-steps li.more { display: none; }
+/* старые шаги уходят в размытие: верхний почти растворён, к низу всё чётче */
+.act-steps li:nth-last-child(6) { filter: blur(2.4px); opacity: .28; }
+.act-steps li:nth-last-child(5) { filter: blur(1.2px); opacity: .5; }
+.act-steps li:nth-last-child(4) { filter: blur(.4px); opacity: .78; }
+.act-steps li.fresh { animation: act-step .36s var(--ease) both; }
+.act-steps[hidden], .act-count[hidden] { display: none; }
+@keyframes act-step { from { opacity: 0; transform: translateY(6px); filter: blur(2px); } to { opacity: 1; transform: none; filter: none; } }
+.act-steps .spinner { width: 12px; height: 12px; }
+
+.activity[data-kind="ask"] .act-mark { border-color: var(--amber); }
+.activity[data-kind="ask"] .act-mark::before { background: var(--amber); animation-duration: 4s; }
+.activity[data-kind="ask"] .act-title { color: var(--amber); background: none; animation: none; }
+.activity[data-kind="write"] .act-mark::before { background: var(--clay2); }
+.activity:not([hidden]) ~ .live-strip:not([data-kind="wait"]):not([data-kind="swarm"]) { display: none; }
+
+html[data-theme="light"] .act-mark::after { background: var(--bg); }
+
+@media (prefers-reduced-motion: reduce) {
+  .activity, .activity::before, .act-mark::before, .act-title, .act-steps li { animation: none !important; }
+  .act-title { color: var(--muted); background: none; }
+}
+

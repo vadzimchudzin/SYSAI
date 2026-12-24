@@ -8,6 +8,11 @@ import { activityView } from './activity.mjs';
 
 const FOLDED = 'sysai.activityFolded';
 
+// вид панели — activity.css; подключаем последним, чтобы он перекрывал прежние правила .activity в premium.css
+if (!document.querySelector('link[data-activity-css]')) {
+  document.head.append(h('link', { rel: 'stylesheet', href: new URL('../activity.css', import.meta.url).href, dataset: { activityCss: '1' } }));
+}
+
 // ---------- разговор: начало хода и шаги только этого хода
 const start = Conversation.prototype.start;
 Conversation.prototype.start = function (...args) {
@@ -82,7 +87,7 @@ function drawActivity(c, state) {
   const sig = JSON.stringify([c.activityFolded, v.more, v.steps]);
   if (sig === p.sig) return;
   p.sig = sig;
-  p.chev.replaceChildren(icon(c.activityFolded ? 'chevR' : 'chevD', 'sm'));
+  if (!p.chev.firstChild) p.chev.append(icon('chevR', 'sm')); // поворот «›» при раскрытии — в activity.css
   const seen = new Set([...p.list.children].map((li) => li.dataset.id).filter(Boolean));
   const rows = c.activityFolded ? [] : [
     v.more ? h('li', { class: 'more', text: v.more }) : null,
