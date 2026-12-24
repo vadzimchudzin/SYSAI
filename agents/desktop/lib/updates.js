@@ -70,10 +70,35 @@ function desktopOf(body) {
   return { version: String(got.version), sha256: String(got.sha256 || ''), auto_update: got.auto_update !== false };
 }
 
+// The build of the running window: the synchronizer installs each one into `desktop\\app-<version>-<sha8>` and writes
+// the full sha256 into desktop.json. '' — unknown (a window run from the sources, a broken desktop.json).
+function runningBuild(home, appPath) {
+  if (!home || !appPath) return '';
+  const info = readJson(path.join(String(home), 'desktop', 'desktop.json'), {}) || {};
+  const norm = (p) => path.resolve(String(p)).toLowerCase();
+  try {
+    if (info.app && info.sha256 && norm(info.app) === norm(appPath)) return String(info.sha256).toLowerCase();
+  } catch { /* fall back to the folder name */ }
+  const m = path.basename(String(appPath)).match(/^app-.+-([0-9a-f]{8})$/i);
+  return m ? m[1].toLowerCase() : '';
+}
+
+// Is the offered window another build than this one? The same version number with other contents counts: #121 and
+// #122 shipped a new window under the same 0.18.9 and no computer saw it. `build` may be the full sha256 or its first
+// eight characters (the folder name).
+function otherBuild(offeredSha, build) {
+  const theirs = String(offeredSha || '').toLowerCase();
+  const mine = String(build || '').toLowerCase();
+  if (!theirs || !mine) return false;
+  return mine.length >= 64 ? theirs !== mine : !theirs.startsWith(mine);
+}
+
 // request(url, headers) -> {status, body} — the transport is passed in so this file stays testable without a server.
 // `window` — the version of this window (package.json): a newer window on offer is an update too, and the same «Установить»
 // (it wakes the synchronizer, which installs the window as well) puts it in place.
-async function check({ home, server, token, state, request, window = '' }) {
+// `windowBuild` — the sha256 (or its 8-character prefix) of the running window; by default the build of the folder this
+// file runs from (<app>/lib/updates.js), see runningBuild.
+async function check({ home, server, token, state, request, window = '', windowBuild = runningBuild(home, path.resolve(__dirname, '..')) }) {
   const got = state || readJson(path.join(home, 'state.json'), {}) || {};
   const versions = got.versions || {};
   const local = { version: String(versions['sysai-agent'] || ''), build: '' };
@@ -104,6 +129,10 @@ async function check({ home, server, token, state, request, window = '' }) {
     if (win.version && cmp(win.version, window) > 0) {
       return { ...out, ok: true, offered: win, desktop: true, update: true,
         why: `SYSAI даёт окно ${win.version}, открыто ${window}`, autoUpdate: win.auto_update !== false };
+    }
+    if (win.version && cmp(win.version, window) === 0 && otherBuild(win.sha256, windowBuild)) {
+      return { ...out, ok: true, offered: win, desktop: true, update: true,
+        why: `та же версия окна ${window}, но сборка другая`, autoUpdate: win.auto_update !== false };
     }
   }
   // the synchronizer update brings the window too: say so, or the person sees only «0.4.22» and thinks the window is forgotten
@@ -211,4 +240,4 @@ function watch({ home, changed, key = offerKey, includeEmpty = false, every = 30
   return () => timer.clear(id);
 }
 
-module.exports = { cmp, compare, offerOf, desktopOf, tail, check, wake, revive, status, readJson, offerKey, accessKey, watch };
+module.exports = { cmp, compare, offerOf, desktopOf, runningBuild, otherBuild, tail, check, wake, revive, status, readJson, offerKey, accessKey, watch };
