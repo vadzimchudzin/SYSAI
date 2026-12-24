@@ -16,6 +16,8 @@ from .client import ApiError, Client
 log = logging.getLogger("sysai_agent")
 EVERY = 300          # seconds between pulses
 FULL_EVERY = 3600    # a full synchronization at least this often, even when nothing changed on the server
+BEAT = 30            # the loop touches run.lock this often while it waits: a fresh file means a loop that is alive
+STALE = 15 * 60      # run.lock older than this belongs to a loop that died or hung: it is taken over, not obeyed
 
 
 class SyncError(Exception):
@@ -337,10 +339,61 @@ def _lock(home: Path):
                 pid = int(fsutil.read_text(path).strip() or 0)
             except ValueError:
                 pid = 0
-            if pid and pid != os.getpid() and hermes._alive(pid):
+            if pid and pid != os.getpid() and hermes._alive(pid) and not _stale(path):
                 return None
+            if pid and pid != os.getpid() and hermes._alive(pid):
+                log.warning("run.lock не обновлялся больше %s мин (процесс %s завис или номер занял другой процесс): "
+                            "забираю цикл себе", STALE // 60, pid)
             path.unlink(missing_ok=True)
     return None
+
+
+def _seen(lock: Path) -> float:
+    """When the loop last showed it is alive: run.lock touched (BEAT) or state.json written (every pulse — a loop of
+    an older version that does not touch run.lock still writes it). 0 — no run.lock."""
+    try:
+        at = Path(lock).stat().st_mtime
+    except OSError:
+        return 0.0
+    try:
+        at = max(at, (Path(lock).parent / "state.json").stat().st_mtime)
+    except OSError:
+        pass
+    return at
+
+
+def _stale(path: Path, now: float | None = None) -> bool:
+    at = _seen(path)
+    return bool(at) and (time.time() if now is None else now) - at > STALE
+
+
+def _mine(lock: Path) -> bool:
+    try:
+        return fsutil.read_text(lock).strip() == str(os.getpid())
+    except OSError:
+        return False
+
+
+def _beat(lock: Path) -> bool:
+    """The loop is alive: run.lock gets a fresh time. False — another loop took the lock over (this one hung)."""
+    if not _mine(lock):
+        return False
+    try:
+        os.utime(lock)
+    except OSError:
+        pass
+    return True
+
+
+def loop_state(home: Path | None = None, now: float | None = None) -> dict:
+    """Is the background loop here and alive: "running" (run.lock fresh), "stale" (run.lock left by a loop that died
+    or hung — nobody takes the window's requests), "none" (not started)."""
+    lock = Path(home or paths.home()) / "run.lock"
+    at = _seen(lock)
+    if not at:
+        return {"state": "none", "beat_at": ""}
+    beat = dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat(timespec="seconds")
+    return {"state": "stale" if _stale(lock, now) else "running", "beat_at": beat}
 
 
 def _keep_alive(home: Path, keeper=None) -> None:
@@ -452,7 +505,13 @@ def run(home: Path | None = None, every: int = EVERY, transport=None, cycles: in
                 _note_failure(home, exc)
             if cycles and n >= cycles:
                 return 0
-            signal = _wait(home, every, sleep, channel)
+            if not _beat(lock):
+                log.warning("Цикл забрал другой процесс синхронизатора: этот выходит")
+                return 0
+            signal = _wait(home, every, sleep, channel, lock)
+            if signal == "taken":
+                log.warning("Цикл забрал другой процесс синхронизатора: этот выходит")
+                return 0
             if signal == "live":
                 log.info("SYSAI попросил посмотреть заново: пульс сейчас, не через %s с", every)
             if signal == "stop":
@@ -469,7 +528,8 @@ def run(home: Path | None = None, every: int = EVERY, transport=None, cycles: in
     finally:
         if channel is not None:
             channel.stop()
-        lock.unlink(missing_ok=True)
+        if _mine(lock):
+            lock.unlink(missing_ok=True)
 
 
 def self_update(home: Path, client: Client, got: dict, state: dict) -> bool:
@@ -502,19 +562,21 @@ def wake(home: Path | None = None) -> bool:
     """Asks the running loop to check for an update now, without waiting for RETRY — «Проверить обновление» in the
     window. True when a loop was there to see it."""
     home = Path(home or paths.home())
-    if not (home / "run.lock").exists():
+    if loop_state(home)["state"] != "running":  # a lock left by a dead or hung loop: nobody would read the request
         return False
     (home / "wake").write_text("wake", encoding="utf-8")
     return True
 
 
-def _wait(home: Path, seconds: int, sleep, channel=None) -> str:
+def _wait(home: Path, seconds: int, sleep, channel=None, lock: Path | None = None) -> str:
     """Sleeps; "stop" when asked to stop (the file «stop» — the installer does so before updating), "wake" when the
     window asks to check for an update now (the file «wake»), "live" when SYSAI said «посмотри заново» over the
-    live channel, "" — the time is up."""
+    live channel, "taken" — another loop took run.lock over, "" — the time is up."""
     folder = Path(home)
     stop, wake = folder / "stop", folder / "wake"
-    for _ in range(max(1, int(seconds))):
+    for i in range(max(1, int(seconds))):
+        if lock is not None and i and i % BEAT == 0 and not _beat(lock):
+            return "taken"
         if stop.exists():
             stop.unlink(missing_ok=True)
             return "stop"
@@ -580,7 +642,8 @@ def update_report(home: Path | None = None, transport=None) -> dict:
     state = fsutil.read_json(home / "state.json", {}) or {}
     out = {"home": str(home), "version": __version__, "build": update.local_build(), "offer": {}, "behind": False,
            "due": None, "auto_update": None, "tried": "", "server": cfg.get("server", ""), "error": "",
-           "log": _tail(home / "logs" / "update.log")}
+           "log": _tail(home / "logs" / "update.log"), "loop": loop_state(home),
+           "desktop": desktop.summary(home), "desktop_offer": {}, "desktop_behind": False}
     tried = float(state.get("update_at") or 0)
     if tried:
         out["tried"] = now_from(tried)
@@ -588,14 +651,15 @@ def update_report(home: Path | None = None, transport=None) -> dict:
         out["error"] = "компьютер не подключён к SYSAI"
         return out
     # Запомненное в access.json — то, по чему компьютер жил до сих пор; свежий ответ важнее, но и он под проверкой.
-    got = update.offer((fsutil.read_json(home / "access.json", {}) or {}).get("doc") or {})
+    remembered = (fsutil.read_json(home / "access.json", {}) or {}).get("doc") or {}
+    got, win = update.offer(remembered), desktop.offer(remembered)
     try:
         client, _ = client_for(home, cfg, transport)
         signed = client.json("GET", "/agents/api/config")
         if not signing.verify(signed, cfg.get("public_key", ""), cfg.get("key_id", "")):
             out["error"] = "подпись настроек не сходится: этому ответу компьютер ничего не поверит"
         else:
-            got = update.offer(signed.get("doc") or {})
+            got, win = update.offer(signed.get("doc") or {}), desktop.offer(signed.get("doc") or {})
     except (ApiError, OSError) as exc:
         out["error"] = f"SYSAI не ответил: {exc} — показано то, что запомнено в access.json"
     out["offer"] = got
@@ -604,6 +668,9 @@ def update_report(home: Path | None = None, transport=None) -> dict:
     # «пошло бы сейчас» считаем по свежему предложению, а не по тому, что запомнено в state.json: иначе отчёт
     # повторяет прошлую синхронизацию и врёт про сегодняшний ответ SYSAI
     out["due"] = bool(update.due({**state, "offer": got})) if got else False
+    # the window lags while the synchronizer is current: «ставить нечего» about the synchronizer alone hid exactly that
+    out["desktop_offer"] = {k: win[k] for k in ("version", "sha256")} if win else {}
+    out["desktop_behind"] = bool(win) and not desktop.current(home, win)
     return out
 
 
@@ -625,7 +692,7 @@ def status(home: Path | None = None) -> dict:
            "hub_rev": state.get("hub_rev", ""), "synced_at": state.get("synced_at", ""), "pulse_at": state.get("pulse_at", ""),
            "error": state.get("error", ""), "skills": sorted(state.get("skills") or {}), "tools": sorted(state.get("tools") or {}),
            "conflicts": state.get("conflicts") or [], "restart_pending": bool(state.get("restart_pending")),
-           "desktop": desktop.summary(home)}
+           "desktop": desktop.summary(home), "loop": loop_state(home)}
     if cfg.get("agent"):
         out["hermes"] = hermes.profile_info(paths.hermes_profile_dir(cfg))
     return out
