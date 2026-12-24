@@ -77,8 +77,11 @@ def main(argv=None) -> int:
         if args.cmd == "update":
             if args.now:  # та же просьба, что кладёт окно агента: не ждать RETRY
                 if not core.wake(home):
-                    print("Синхронизатор на этом компьютере не запущен: будить некого "
-                          "(обновите установщиком со страницы агента)")
+                    loop = core.loop_state(home)["state"]
+                    print("Синхронизатор не отвечает: run.lock остался от упавшего или зависшего процесса. "
+                          "Запустите sysai-agentw run — новый цикл заберёт его сам" if loop == "stale" else
+                          "Синхронизатор на этом компьютере не запущен: будить некого "
+                          "(sysai-agentw run или установщик со страницы агента)")
                     return 1
                 print("Попросил синхронизатор: проверяет и ставит сейчас, журнал — logs\\update.log")
                 return 0
@@ -158,13 +161,36 @@ def _print_update(info: dict) -> None:
             else:
                 print("Что дальше:         попытки ещё не было — «Обновить сейчас» на странице агентов в SYSAI")
         else:
-            print("Что дальше:         ставить нечего: здесь та же версия и та же сборка, что отдаёт SYSAI")
+            print("Что дальше:         синхронизатор свежий: здесь та же версия и та же сборка, что отдаёт SYSAI")
+    _print_window(info)
+    _print_loop(info.get("loop") or {})
     if info.get("error"):
         print(f"Ошибка: {info['error']}")
     if info.get("log"):
         print("Журнал обновлений (logs\\update.log, последние строки):")
         for line in info["log"].splitlines():
             print("  " + line)
+
+
+def _print_window(info: dict) -> None:
+    here, got = info.get("desktop") or {}, info.get("desktop_offer") or {}
+    if not got:
+        return
+    print(f"Окно агента здесь:  {here.get('version') or 'не установлено'}  ·  SYSAI отдаёт: {got.get('version')} "
+          f"(сборка {(got.get('sha256') or '—')[:12]})")
+    if info.get("desktop_behind"):
+        print("Окно отстаёт:       ставит его фоновый цикл; кнопка «Установить» в окне или sysai-agent desktop --install-only")
+
+
+LOOP = {"running": "работает", "none": "не запущен — sysai-agentw run (или перезайдите в Windows)",
+        "stale": "не отвечает: run.lock остался от упавшего или зависшего процесса — запустите sysai-agentw run, "
+                 "новый цикл заберёт его сам"}
+
+
+def _print_loop(loop: dict) -> None:
+    if loop.get("state"):
+        beat = f" (последний признак жизни {loop['beat_at']})" if loop.get("beat_at") else ""
+        print(f"Фоновый цикл:       {LOOP.get(loop['state'], loop['state'])}{beat}")
 
 
 def _print_status(info: dict) -> None:
@@ -186,6 +212,7 @@ def _print_status(info: dict) -> None:
     window = info.get("desktop") or {}
     print(f"Окно агента «Агент SYSAI»: {window['version']} (Electron {window['electron']})" if window.get("version") else
           "Окно агента «Агент SYSAI»: не установлено (sysai-agent desktop)")
+    _print_loop(info.get("loop") or {})
     if info["error"]:
         print(f"Последняя ошибка: {info['error']}")
     print(f"Папка SYSAI: {info['home']}")
