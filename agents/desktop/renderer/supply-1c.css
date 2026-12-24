@@ -1,0 +1,4 @@
+/* Кнопка «Импорт в 1С» с миниатюрным логотипом (js/supply-1c.js) */
+.btn.btn-1c { gap: 8px; padding: 0 14px 0 10px; }
+.btn.btn-1c .onec-logo { width: 16px; height: 16px; flex: none; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0, 0, 0, .18); }
+.supply-1c-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

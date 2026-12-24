@@ -1,0 +1,143 @@
+/* Агент SYSAI: премиальный слой поверх style.css. Подключается последним (index.html) и меняет только вид:
+   глубже фон, слоистые поверхности с тонкой кромкой, аккуратная типографика, шаги агента как лента,
+   и панель «агент работает» над полем ввода (js/activity-panel.js → .activity, данные — js/activity.mjs). */
+
+:root {
+  --bg: #0f0f0e; --bg2: #141413; --card: #1a1a18; --card2: #21201d; --line: #282724; --line2: #34332e;
+  --edge: rgba(255,250,240,.055); --edge2: rgba(255,250,240,.09);
+  --glow: 0 0 0 1px var(--edge), 0 1px 0 0 rgba(255,250,240,.04) inset, 0 18px 48px -22px rgba(0,0,0,.85);
+  --ease: cubic-bezier(.2,.7,.2,1);
+}
+html[data-theme="light"] {
+  --edge: rgba(20,18,14,.07); --edge2: rgba(20,18,14,.11);
+  --glow: 0 0 0 1px var(--edge), 0 1px 0 0 rgba(255,255,255,.7) inset, 0 18px 40px -24px rgba(30,24,16,.28);
+}
+
+body { font-feature-settings: "cv11", "ss01", "tnum" 0; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+.app { background:
+  radial-gradient(1200px 520px at 58% -12%, rgba(217,142,138,.045), transparent 60%),
+  radial-gradient(900px 420px at 100% 110%, rgba(143,168,216,.035), transparent 60%), var(--bg); }
+html[data-theme="light"] .app { background: var(--bg); }
+
+/* ---------- боковая панель ---------- */
+.sidebar { background: linear-gradient(180deg, var(--bg2), color-mix(in srgb, var(--bg2) 70%, var(--bg))); border-right-color: var(--edge); }
+.sidebar .nav-item, .s-item { border-radius: 9px; transition: background .16s var(--ease), color .16s var(--ease), box-shadow .16s var(--ease); }
+.sidebar .nav-item.on, .s-item.on {
+  background: linear-gradient(90deg, rgba(217,142,138,.11), rgba(217,142,138,.03)); box-shadow: inset 2px 0 0 var(--clay); color: var(--text); }
+.new-chat { box-shadow: var(--glow); background: var(--card); border-color: transparent !important; }
+.side-search .field { background: color-mix(in srgb, var(--card) 70%, transparent); border-color: var(--edge) !important; border-radius: 10px; }
+.s-group { letter-spacing: .1em; font-size: 10px; padding-top: 16px; }
+.side-foot { border-top-color: var(--edge); }
+.avatar { box-shadow: 0 0 0 1px rgba(255,250,240,.08) inset, 0 6px 16px -8px rgba(217,142,138,.6); }
+
+/* ---------- верхняя строка и разговор ---------- */
+.topbar { backdrop-filter: blur(10px); }
+.top-title { font-weight: 600; letter-spacing: -.005em; }
+.msg.user .bubble { background: linear-gradient(180deg, var(--card2), var(--card)); border-color: var(--edge2);
+  box-shadow: 0 1px 0 rgba(255,250,240,.04) inset, 0 8px 22px -16px rgba(0,0,0,.8); }
+html[data-theme="light"] .msg.user .bubble { box-shadow: 0 8px 22px -18px rgba(30,24,16,.35); }
+.msg.agent { line-height: 1.68; }
+.msg.agent .md code, .md :not(pre) > code { border: 1px solid var(--edge2); border-radius: 6px; padding: .08em .42em; }
+
+/* шаги агента в разговоре — лента: тонкая линия слева, узел на каждом шаге */
+.tools.msg { position: relative; padding: 6px 8px 6px 14px; border-radius: 14px; background: color-mix(in srgb, var(--card) 55%, transparent);
+  box-shadow: 0 0 0 1px var(--edge); border-left: 0 !important; }
+.tools.msg::before { content: ""; position: absolute; left: 22px; top: 18px; bottom: 18px; width: 1px;
+  background: linear-gradient(180deg, transparent, var(--line2) 12%, var(--line2) 88%, transparent); }
+.tools.msg .tool > .row { position: relative; margin-left: 0; padding-left: 8px; }
+.tools.msg .tool .k { position: relative; z-index: 1; width: 18px; height: 18px; border-radius: 50%; justify-content: center; align-items: center;
+  background: var(--card); box-shadow: 0 0 0 1px var(--line2); color: var(--muted); }
+.tools.msg .tool .k svg { width: 11px; height: 11px; }
+.tools.msg .tool.completed .k { box-shadow: 0 0 0 1px rgba(127,183,126,.35); color: var(--green); }
+.tools.msg .tool.in_progress .k { box-shadow: 0 0 0 1px var(--clay-line), 0 0 0 4px var(--clay-bg); color: var(--clay); }
+.tools.msg .tool.failed .k { box-shadow: 0 0 0 1px rgba(224,108,90,.4); color: var(--red); }
+.tool .label { color: var(--text); letter-spacing: -.003em; }
+.tool .detail { color: var(--faint); }
+.tool > .row:hover .detail { color: var(--muted); }
+
+/* окно само пишет «Думает…» в конце разговора; теперь это показывает панель над полем, второй строки не нужно */
+.thread .working { display: none; }
+
+/* ---------- поле ввода ---------- */
+.composer-wrap { padding-bottom: 12px; }
+.composer { background: linear-gradient(180deg, color-mix(in srgb, var(--card2) 80%, var(--card)), var(--card));
+  border-color: transparent; box-shadow: var(--glow); border-radius: 18px; transition: box-shadow .2s var(--ease); }
+.composer:focus-within { border-color: transparent; box-shadow: 0 0 0 1px var(--clay-line), 0 0 0 5px rgba(217,142,138,.07), 0 18px 48px -22px rgba(0,0,0,.85); }
+.composer .bar button:not(.send) { border-radius: 9px; }
+.composer .send { border-radius: 11px; box-shadow: 0 4px 14px -6px rgba(217,142,138,.55); }
+.composer-inner .hint { color: var(--faint); letter-spacing: .005em; }
+
+/* ---------- панель «агент работает» над полем ввода ---------- */
+.activity { max-width: var(--col); margin: 0 auto 8px; border-radius: 14px; overflow: hidden; position: relative;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--card2) 70%, transparent), color-mix(in srgb, var(--card) 88%, transparent));
+  box-shadow: var(--glow); backdrop-filter: blur(14px); animation: act-in .28s var(--ease) both; }
+.activity[hidden] { display: none; }
+@keyframes act-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.activity::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 1px;
+  background: linear-gradient(90deg, transparent, var(--clay) 40%, var(--sblue) 60%, transparent); opacity: .55;
+  animation: act-sweep 2.4s linear infinite; background-size: 50% 100%; background-repeat: no-repeat; }
+@keyframes act-sweep { from { background-position: -50% 0; } to { background-position: 150% 0; } }
+
+.act-head { width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 14px; text-align: left; font-size: 13.5px; color: var(--soft); }
+.act-head:hover { background: var(--hover); }
+.act-mark { flex: none; width: 22px; height: 22px; border-radius: 7px; display: inline-flex; align-items: flex-end; justify-content: center; gap: 2px; padding-bottom: 6px;
+  background: radial-gradient(circle at 30% 25%, rgba(228,162,158,.35), rgba(217,142,138,.08) 70%); box-shadow: 0 0 0 1px var(--clay-line); }
+.act-mark i { width: 3px; border-radius: 2px; background: var(--clay2); animation: act-bar 1s var(--ease) infinite; }
+.act-mark i:nth-child(1) { height: 6px; } .act-mark i:nth-child(2) { height: 10px; animation-delay: .15s; } .act-mark i:nth-child(3) { height: 7px; animation-delay: .3s; }
+@keyframes act-bar { 0%, 100% { transform: scaleY(.55); opacity: .7; } 50% { transform: scaleY(1); opacity: 1; } }
+.act-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; font-style: italic; letter-spacing: -.003em;
+  background: linear-gradient(90deg, var(--soft) 0%, var(--soft) 40%, var(--text) 50%, var(--soft) 60%, var(--soft) 100%);
+  background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: act-shine 2.6s linear infinite; }
+@keyframes act-shine { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+.act-time { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; font-style: italic; }
+.act-count { flex: none; margin-left: auto; font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums;
+  padding: 2px 8px; border-radius: 999px; box-shadow: 0 0 0 1px var(--edge2); }
+.act-chev { flex: none; color: var(--faint); display: inline-flex; }
+.act-count[hidden] + .act-chev { margin-left: auto; }
+
+.act-steps { list-style: none; margin: 0; padding: 0 14px 10px 14px; display: flex; flex-direction: column; gap: 1px; position: relative;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 22px); mask-image: linear-gradient(180deg, transparent 0, #000 22px); }
+.act-steps li { display: flex; align-items: center; gap: 10px; min-height: 26px; font: 12.5px/1.35 var(--mono); color: var(--muted); }
+.act-steps li .mk { flex: none; width: 22px; display: inline-flex; justify-content: center; color: var(--faint); }
+.act-steps li .lb { flex: none; color: var(--soft); font-family: var(--sans); font-size: 12.75px; }
+.act-steps li .dt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); }
+.act-steps li.done .mk { color: var(--green); }
+.act-steps li.running .lb { color: var(--text); }
+.act-steps li.running .dt { color: var(--muted); }
+.act-steps li.failed .mk, .act-steps li.failed .lb { color: var(--red); }
+.act-steps li.warn .mk { color: var(--amber); }
+.act-steps li.more { font-family: var(--sans); font-size: 11.5px; color: var(--faint); padding-left: 32px; min-height: 20px; }
+.act-steps li.fresh { animation: act-step .32s var(--ease) both; }
+.act-steps[hidden], .act-count[hidden] { display: none; }
+@keyframes act-step { from { opacity: 0; transform: translateX(-4px); } to { opacity: 1; transform: none; } }
+.act-steps .spinner { width: 12px; height: 12px; }
+
+.activity[data-kind="ask"] .act-mark { box-shadow: 0 0 0 1px rgba(224,168,90,.45); background: radial-gradient(circle at 30% 25%, rgba(224,168,90,.35), rgba(224,168,90,.08) 70%); }
+.activity[data-kind="ask"] .act-mark i { background: var(--amber); animation-duration: 2s; }
+.activity[data-kind="ask"] .act-title { color: var(--amber); background: none; animation: none; }
+.activity:not([hidden]) ~ .live-strip:not([data-kind="wait"]):not([data-kind="swarm"]) { display: none; }
+
+html[data-theme="light"] .activity { background: linear-gradient(180deg, #fffdf9, #f7f4ee); }
+
+@media (prefers-reduced-motion: reduce) {
+  .activity, .activity::after, .act-mark i, .act-title, .act-steps li { animation: none !important; }
+  .act-title { color: var(--soft); background: none; }
+}
+
+/* ---------- правая панель (накладные, карточка документа) ---------- */
+.pane { background: linear-gradient(180deg, var(--bg2), color-mix(in srgb, var(--bg2) 60%, var(--bg))); border-left-color: var(--edge); }
+.pane-head { border-bottom-color: var(--edge); }
+.pane-body h1, .pane-body h2 { letter-spacing: -.012em; }
+.supply-surface, .supply-stage, .supply-chat-card { border-color: transparent; box-shadow: var(--glow); border-radius: 14px; }
+.supply-surface { background: linear-gradient(180deg, color-mix(in srgb, var(--card2) 55%, var(--card)), var(--card)); }
+.supply-preview { border-style: dashed; border-color: var(--line2); background: repeating-linear-gradient(135deg, transparent 0 10px, rgba(255,250,240,.012) 10px 20px), var(--bg); }
+.supply-kicker { letter-spacing: .14em; font-size: 10.5px; }
+.supply-cards { box-shadow: inset 0 1px 2px rgba(0,0,0,.25); border-color: var(--edge); }
+.supply-step { box-shadow: 0 0 0 4px var(--bg2); }
+
+/* ---------- строка состояния ---------- */
+.statusbar { border-top-color: var(--edge); background: color-mix(in srgb, var(--bg2) 85%, var(--bg)); color: var(--faint); }
+
+/* тонкий скроллбар */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { border: 3px solid transparent; background-clip: padding-box; border-radius: 999px; }
