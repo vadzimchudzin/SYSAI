@@ -2,7 +2,7 @@
    поэтому его правила главнее прежних правил .activity в premium.css. */
 
 /* Вид как у живой ленты: без карточки, крупный курсивный заголовок с таймером и «›», ниже шаги моноширинным
-   шрифтом; старые шаги вверху уходят в размытие и тают, свежие — чёткие. Значок — сосуд, который наполняется. */
+   шрифтом; старые шаги вверху уходят в размытие и тают, свежие — чёткие. Значок — маленькая накладная, которая заполняется строками. */
 .activity { max-width: var(--col); margin: 0 auto 6px; padding: 4px 4px 2px; position: relative; background: none;
   border-radius: 0; overflow: visible; box-shadow: none; backdrop-filter: none;
   animation: act-in .32s var(--ease) both; }
@@ -16,18 +16,29 @@ html[data-theme="light"] .activity { background: none; }
 .act-head:hover { background: color-mix(in srgb, var(--hover) 60%, transparent); }
 .act-head:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--clay-line); }
 
-/* сосуд: контур, уровень внутри поднимается и опускается, над горлышком — струйка пара */
-.act-mark { flex: none; position: relative; width: 18px; height: 24px; margin: 2px 2px 0; border: 1.6px solid var(--soft);
-  border-radius: 5px 5px 6px 6px; overflow: hidden; background: none; box-shadow: none; padding: 0; }
-.act-mark::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 55%; background: var(--muted);
-  animation: act-fill 2.8s var(--ease) infinite; }
-.act-mark::after { content: ""; position: absolute; left: 50%; top: -1px; width: 7px; height: 3px; transform: translateX(-50%);
-  border-left: 1.6px solid var(--soft); border-right: 1.6px solid var(--soft); background: var(--bg); }
+/* накладная: листок с загнутым уголком; строки по очереди «дописываются», внизу итог, потом лист очищается и всё
+   повторяется — значок всё время меняется, пока агент работает. Контур — svg-маска, цвет берётся из переменных темы. */
+.act-mark { flex: none; position: relative; width: 17px; height: 21px; margin: 1px 3px 0; border: 0; border-radius: 0;
+  overflow: visible; background: none; box-shadow: none; padding: 0; color: var(--muted); }
+.act-mark::after { content: ""; position: absolute; inset: 0; background: var(--soft);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 17 21' fill='none' stroke='black' stroke-width='1.5' stroke-linejoin='round'%3E%3Cpath d='M3 .75h8l5.25 5.25v12.5a1.75 1.75 0 0 1-1.75 1.75H3A1.75 1.75 0 0 1 1.25 18.5V2.5A1.75 1.75 0 0 1 3 .75z'/%3E%3Cpath d='M11 .75V6h5.25'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 17 21' fill='none' stroke='black' stroke-width='1.5' stroke-linejoin='round'%3E%3Cpath d='M3 .75h8l5.25 5.25v12.5a1.75 1.75 0 0 1-1.75 1.75H3A1.75 1.75 0 0 1 1.25 18.5V2.5A1.75 1.75 0 0 1 3 .75z'/%3E%3Cpath d='M11 .75V6h5.25'/%3E%3C/svg%3E") center / 100% 100% no-repeat; }
+/* строки и итог — четыре полоски-градиента, у каждой анимируется своя длина */
+.act-mark::before { content: ""; position: absolute; left: 4px; right: 4px; top: 5px; bottom: 4px;
+  background-image: linear-gradient(currentColor, currentColor), linear-gradient(currentColor, currentColor),
+    linear-gradient(currentColor, currentColor), linear-gradient(currentColor, currentColor);
+  background-repeat: no-repeat; background-position: 0 0, 0 3.5px, 0 7px, 100% 100%;
+  background-size: 0 1.5px, 0 1.5px, 0 1.5px, 0 2px; border-radius: 1px;
+  animation: act-write 2.6s ease-in-out infinite; }
+@keyframes act-write {
+  0%, 6%  { background-size: 0 1.5px, 0 1.5px, 0 1.5px, 0 2px; }
+  24%     { background-size: 5px 1.5px, 0 1.5px, 0 1.5px, 0 2px; }
+  42%     { background-size: 5px 1.5px, 9px 1.5px, 0 1.5px, 0 2px; }
+  60%     { background-size: 5px 1.5px, 9px 1.5px, 6px 1.5px, 0 2px; }
+  76%, 90% { background-size: 5px 1.5px, 9px 1.5px, 6px 1.5px, 4px 2px; }
+  100%    { background-size: 0 1.5px, 0 1.5px, 0 1.5px, 0 2px; } }
 .act-mark i { display: none; }
-.activity::before { content: ""; position: absolute; left: 24px; top: 1px; width: 2px; height: 9px; border-radius: 2px;
-  background: var(--faint); opacity: 0; animation: act-steam 2.2s ease-in-out infinite; }
-@keyframes act-fill { 0%, 100% { height: 38%; } 50% { height: 66%; } }
-@keyframes act-steam { 0% { opacity: 0; transform: translateY(4px) scaleY(.6); } 40% { opacity: .7; } 100% { opacity: 0; transform: translateY(-5px) translateX(2px) scaleY(1); } }
+.activity::before { display: none; }
 
 .act-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; font-style: italic; letter-spacing: -.01em;
   background: linear-gradient(90deg, var(--muted) 0%, var(--muted) 42%, var(--text) 50%, var(--muted) 58%, var(--muted) 100%);
@@ -66,16 +77,17 @@ html[data-theme="light"] .activity { background: none; }
 @keyframes act-step { from { opacity: 0; transform: translateY(6px); filter: blur(2px); } to { opacity: 1; transform: none; filter: none; } }
 .act-steps .spinner { width: 12px; height: 12px; }
 
-.activity[data-kind="ask"] .act-mark { border-color: var(--amber); }
-.activity[data-kind="ask"] .act-mark::before { background: var(--amber); animation-duration: 4s; }
+.activity[data-kind="ask"] .act-mark { color: var(--amber); }
+.activity[data-kind="ask"] .act-mark::after { background: var(--amber); }
+.activity[data-kind="ask"] .act-mark::before { animation-duration: 4s; }
 .activity[data-kind="ask"] .act-title { color: var(--amber); background: none; animation: none; }
-.activity[data-kind="write"] .act-mark::before { background: var(--clay2); }
+.activity[data-kind="write"] .act-mark { color: var(--clay2); }
 .activity:not([hidden]) ~ .live-strip:not([data-kind="wait"]):not([data-kind="swarm"]) { display: none; }
 
-html[data-theme="light"] .act-mark::after { background: var(--bg); }
 
 @media (prefers-reduced-motion: reduce) {
-  .activity, .activity::before, .act-mark::before, .act-title, .act-steps li { animation: none !important; }
+  .activity, .act-mark::before, .act-title, .act-steps li { animation: none !important; }
   .act-title { color: var(--muted); background: none; }
+  .act-mark::before { background-size: 5px 1.5px, 9px 1.5px, 6px 1.5px, 4px 2px; }
 }
 
