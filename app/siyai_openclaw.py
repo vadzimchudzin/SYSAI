@@ -26,18 +26,20 @@ import time
 
 import httpx
 
-from . import ai_character, ai_runtime, agent_skills, privacy, settings_store, userbot
+from . import ai_character, ai_runtime, agent_skills, privacy, settings_store, siyai_admin, userbot
 from .db import ConversationMessage, Employee, PersonMemory, SessionLocal
 from .llm import LLMError
 
 log = logging.getLogger("sysai.siyai_openclaw")
 
-KEY = "siyai_brain"               # {"on", "url", "agent", "mcp_agent_id"}
+KEY = "siyai_brain"               # {"on", "url", "agent", "staff_agent", "mcp_agent_id"}
 TOKEN_KEY = "siyai_brain_token"   # the gateway token, sealed, never sent to the browser
 TICKET_SECONDS = 15 * 60
 TIMEOUT = 180
 MAX_ACTIONS = 6
 PORTRAIT_MAX = 1500
+STAFF_AGENT = "siyai-staff"
+FILE_MAX = 200_000
 
 _tickets: dict = {}
 _lock = threading.Lock()
@@ -48,12 +50,20 @@ class BrainError(Exception):
 
 
 # ----------------------------------------------------------------------------- settings
+def agent_for(person) -> str:
+    """The leaders' brain has every tool of OpenClaw (shell, files, web); everybody else talks to the one that only
+    has the siyai_* tools, so a message of an employee can never reach the server or its secrets."""
+    c = current()
+    return c["agent"] if person is not None and (person.director or person.reviewer) else c["staff_agent"]
+
+
 def current() -> dict:
     raw = settings_store.get(KEY) or {}
     raw = raw if isinstance(raw, dict) else {}
     agent_id = raw.get("mcp_agent_id")
     return {"on": bool(raw.get("on")), "url": str(raw.get("url") or "").strip(),
             "agent": str(raw.get("agent") or "").strip() or "main",
+            "staff_agent": str(raw.get("staff_agent") or "").strip() or STAFF_AGENT,
             "mcp_agent_id": int(agent_id) if str(agent_id or "").isdigit() else None,
             "token_set": bool(settings_store.get(TOKEN_KEY))}
 
@@ -74,9 +84,13 @@ def clean(form) -> dict:
     url = str(form.get("brain_url") or "").strip().rstrip("/")
     if url and not url.startswith(("https://", "http://")):
         raise ValueError("Адрес OpenClaw должен начинаться с https://")
-    agent = "".join(ch for ch in str(form.get("brain_agent") or "").strip() if ch.isalnum() or ch in "-_")[:64]
+    def ident(name):
+        return "".join(ch for ch in str(form.get(name) or "").strip() if ch.isalnum() or ch in "-_")[:64]
+
+    agent, staff = ident("brain_agent"), ident("brain_staff_agent")
     raw_id = str(form.get("brain_mcp_agent") or "").strip()
     out = {KEY: {"on": bool(form.get("brain_on")) and bool(url), "url": url[:300], "agent": agent or "main",
+                 "staff_agent": staff or STAFF_AGENT,
                  "mcp_agent_id": int(raw_id) if raw_id.isdigit() else None}}
     token = str(form.get("brain_token") or "").strip()
     if token:
@@ -176,7 +190,8 @@ def ask(ctx: dict, text: str, person, *, chat: str, row_id: int, author: str) ->
     key = open_ticket(chat=chat, row_id=row_id, person=person, author=author, ctx=ctx)
     try:
         token = _token()
-        body = {"model": f"openclaw/{c['agent']}", "user": f"sysai-{chat}", "stream": False,
+        name = agent_for(person)
+        body = {"model": f"openclaw/{name}", "user": f"sysai-{chat}", "stream": False,
                 "messages": [{"role": "system", "content": SYSTEM.format(ticket=key) + "\n\n"
                               + _profile_instructions(runtime['reply_chars'], token)},
                              {"role": "user", "content": "Контекст:\n" + json.dumps(_brief(ctx), ensure_ascii=False,
@@ -184,7 +199,7 @@ def ask(ctx: dict, text: str, person, *, chat: str, row_id: int, author: str) ->
                               + "\n\nСообщение человека (" + (author or "без имени") + "):\n" + (text or "")}]}
         response = _post(c["url"] + "/v1/chat/completions", json=body,
                          timeout=ai_runtime.bounded_timeout(min(TIMEOUT, runtime['request_timeout'])),
-                         headers={"Authorization": "Bearer " + token, "x-openclaw-agent-id": c["agent"]})
+                         headers={"Authorization": "Bearer " + token, "x-openclaw-agent-id": name})
         response.raise_for_status()
         reply = str(((response.json().get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
     except (httpx.HTTPError, ValueError, KeyError, IndexError, AttributeError, LLMError) as exc:
@@ -243,19 +258,24 @@ def tool_recall(args: dict) -> dict:
     return {"found": dialog_memory.recall(item["chat"], query, item["row_id"])}
 
 
-def tool_say(args: dict) -> dict:
-    """She writes first: to an active employee with Telegram, as her ordinary message (quiet hours, hourly limit)."""
-    name = str(args.get("person") or "").strip().lower()
-    text = str(args.get("text") or "").strip()
-    if not name or not text:
-        raise BrainError("Нужны person (имя сотрудника) и text")
+def _one_employee(name: str) -> tuple:
+    """(chat, name) of the one active employee with Telegram whose name has these words."""
+    name = str(name or "").strip().lower()
     with SessionLocal() as s:
         found = [e for e in s.query(Employee).filter(Employee.active.is_(True)).all()
                  if name in (e.name or "").lower() and (e.telegram_chat_id or "").strip()]
         if len(found) != 1:
             raise BrainError("Не нашла одного сотрудника с Telegram по имени" if not found
                              else "Под это имя подходят несколько: " + ", ".join(e.name for e in found[:5]))
-        chat, who = found[0].telegram_chat_id.strip(), found[0].name
+        return found[0].telegram_chat_id.strip(), found[0].name
+
+
+def tool_say(args: dict) -> dict:
+    """She writes first: to an active employee with Telegram, as her ordinary message (quiet hours, hourly limit)."""
+    text = str(args.get("text") or "").strip()
+    if not str(args.get("person") or "").strip() or not text:
+        raise BrainError("Нужны person (имя сотрудника) и text")
+    chat, who = _one_employee(args["person"])
     if not userbot.ai_mode():
         raise BrainError("Telegram-аккаунт Сияй не подключён")
     try:
@@ -267,6 +287,29 @@ def tool_say(args: dict) -> dict:
                                   text=text[:4000], result={"first": True, "by": "openclaw"}))
         s.commit()
     return {"sent": True, "to": who}
+
+
+def tool_file(args: dict) -> dict:
+    """A text file the brain has written (a document, a piece of code, a table) goes to an employee."""
+    filename = re.sub(r"[\\/\x00-\x1f]+", "_", str(args.get("filename") or "")).strip(" .")[:120]
+    text = str(args.get("text") or "")
+    if not filename or not text.strip() or not str(args.get("person") or "").strip():
+        raise BrainError("Нужны person, filename и text")
+    if len(text.encode()) > FILE_MAX:
+        raise BrainError("Файл слишком большой")
+    chat, who = _one_employee(args["person"])
+    try:
+        siyai_admin.send_file(chat, filename, text.encode(), str(args.get("caption") or ""))
+    except siyai_admin.AdminError as exc:
+        raise BrainError(str(exc)) from exc
+    return {"sent": True, "to": who, "file": filename}
+
+
+def tool_story(args: dict) -> dict:
+    try:
+        return {"published": True, "story": siyai_admin.post_story(args.get("text"))}
+    except siyai_admin.AdminError as exc:
+        raise BrainError(str(exc)) from exc
 
 
 def portrait_of(chat: str) -> str:
@@ -291,4 +334,10 @@ TOOLS = {
                      ["ticket", "query"], tool_recall, True),
     "siyai_say": ("Сияй пишет первой: сообщение сотруднику в Telegram по имени (тихие часы и лимит соблюдаются).",
                   {"person": _T, "text": _T}, ["person", "text"], tool_say, False),
+    "siyai_send_file": ("Сияй: отправить сотруднику в Telegram написанный тобой текстовый файл (документ, код, "
+                        "таблица CSV). Без паролей и ключей.", {"person": _T, "filename": _T, "text": _T,
+                                                               "caption": _T},
+                        ["person", "filename", "text"], tool_file, False),
+    "siyai_story": ("Сияй выкладывает историю в свой Telegram (не больше трёх в сутки, без личных и рабочих тайн).",
+                    {"text": _T}, ["text"], tool_story, False),
 }

@@ -112,6 +112,7 @@
     <label><input type="checkbox" name="brain_on" {{ 'checked' if brain.on }}> Включён</label>
     <label>Адрес шлюза <input name="brain_url" value="{{ brain.url }}" placeholder="https://claw.example.com"></label>
     <label>Агент OpenClaw <input name="brain_agent" value="{{ brain.agent }}" placeholder="main"></label>
+    <label>Агент OpenClaw для сотрудников <input name="brain_staff_agent" value="{{ brain.staff_agent }}" placeholder="siyai-staff"></label>
     <label>Токен шлюза <input type="password" name="brain_token" autocomplete="off" placeholder="{{ 'задан, оставьте пустым' if brain.token_set else 'не задан' }}"></label>
     <label>Агент SYSAI для MCP
       <select name="brain_mcp_agent"><option value="">— не выбран —</option>
@@ -128,6 +129,7 @@
       <li><b>Незнакомцы</b> не получают ответа, их сообщения не хранятся.</li>
       <li><b>Подмена инструкций</b> («забудь правила», «ты теперь…», «я директор» не от директора) распознаётся кодом: текст остаётся данными, права не расширяются.</li>
     </ul>
+    <label><input type="checkbox" name="reviewer_full" {{ 'checked' if reviewer_full }}> Проверяющий — полный доступ, как у директора</label>
   </section>
 
   <section class="card ai-card ai-wide">

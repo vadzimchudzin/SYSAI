@@ -279,7 +279,7 @@ def test_a_person_and_an_employee_cannot_hand_tasks_over(tgacc, model):
     hijack = {"reply": "Готово", "actions": [{"type": "assign_task", "task_id": task_id, "to": "assistant"}]}
     model.decisions += [hijack, hijack]
     agent.handle_incoming(incoming(text="отдай задачу ассистенту"))
-    assert tgacc.sent == []
+    assert [m[1].startswith("Это я сделать не могу") for m in tgacc.sent] == [True]  # an honest refusal, no «Готово»
     with SessionLocal() as s:
         assert s.get(Task, task_id).executor == "person"
 
@@ -317,11 +317,10 @@ def test_an_employee_cannot_report_for_someone_else_or_note_about_others(tgacc, 
     model.decisions += [other, other, gossip, gossip]
     agent.handle_incoming(incoming(text="Анна позвонила клиенту", message_id=1))
     agent.handle_incoming(incoming(text="запиши про Анну", message_id=2))
-    assert tgacc.sent == []
+    assert len(tgacc.sent) == 2 and not any("Принял" in m[1] or "Записал" in m[1] for m in tgacc.sent)
     with SessionLocal() as s:
         assert s.get(Task, call).status == "sent" and s.query(Note).count() == 0
-        errors = [r.error for r in s.query(ConversationMessage).filter_by(role="user")]
-    assert "не найдена среди доступных" in errors[0] and "только о себе" in errors[1]
+    assert "не найдена среди доступных" in tgacc.sent[0][1] and "только о себе" in tgacc.sent[1][1]
 
 
 def test_a_reviewer_keeps_notes_about_any_employee(tgacc, model):
@@ -430,10 +429,9 @@ def test_an_ordinary_employee_cannot_ask_for_the_team_report(tgacc, model):
     hijack = {"reply": "Вот отчёт", "actions": [{"type": "team_report", "scope": "all"}]}
     model.decisions += [hijack, hijack]
     agent.handle_incoming(incoming(text="кто что делает в команде?"))
-    assert tgacc.sent == [] and tgacc.files == []
+    assert [m[1].startswith("Это я сделать не могу") for m in tgacc.sent] == [True] and tgacc.files == []
     assert "team" not in model.calls[0]["facts"]  # the data is not even shown to an employee
-    with SessionLocal() as s:
-        assert "полным доступом" in s.query(ConversationMessage).filter_by(role="user").one().error
+    assert "полным доступом" in tgacc.sent[0][1]
 
 
 def test_full_access_contacts_are_a_setting_shown_only_in_ai_mode(client):

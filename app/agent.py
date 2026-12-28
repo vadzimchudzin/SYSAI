@@ -1491,6 +1491,8 @@ def _process(row_id: int) -> None:
             row.status = "agent_ignored"
             s.commit()
             return
+        if reviewer and settings_store.get("reviewer_full"):
+            director = True  # «Проверяющий — полный доступ» on her tab: the reviewer acts as the director does
         if director_mode and not director:
             full = False  # once there is a director, the view of the whole team and the orders are theirs alone
         author = result.get("name") or (employee.name if employee else "")
@@ -1541,7 +1543,7 @@ def _process(row_id: int) -> None:
         if siyai_openclaw.on():  # her brain on the OpenClaw server; if it does not answer, the built-in one does
             try:
                 decision = siyai_openclaw.ask(ctx, seen_text, person, chat=chat, row_id=row_id, author=author)
-                tier, model = "openclaw", "openclaw/" + siyai_openclaw.current()["agent"]
+                tier, model = "openclaw", "openclaw/" + siyai_openclaw.agent_for(person)
             except siyai_openclaw.BrainError as exc:
                 log.warning("message %s: %s; the built-in brain answers", row_id, exc)
                 result["brain_error"] = str(exc)[:300]
