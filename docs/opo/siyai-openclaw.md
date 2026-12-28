@@ -29,7 +29,9 @@ OpenClaw думает за Сияй на своём сервере. SYSAI ост
     auth: { mode: "token", token: "${OPENCLAW_GATEWAY_TOKEN}" },
     http: { endpoints: { chatCompletions: { enabled: true } } },
   },
-  agents: { list: [{ id: "siyai" }] },
+  agents: { entries: { siyai: {}, "siyai-staff": { tools: { allow: ["sysai__siyai_context", "sysai__siyai_skills",
+    "sysai__siyai_act", "sysai__siyai_recall", "sysai__siyai_remember"] } } } },
+  tools: { toolSearch: false },
   mcp: {
     servers: {
       sysai: {
@@ -51,3 +53,21 @@ OpenClaw думает за Сияй на своём сервере. SYSAI ост
    «Включён» → «Сохранить».
 
 Токен шлюза хранится зашифрованным и в браузер не уходит. Шлюз держите за HTTPS: токен OpenClaw — это права владельца.
+
+## Два мозга и права
+
+| Кто пишет | Агент OpenClaw | Что у него есть |
+|---|---|---|
+| Директор, админ, проверяющий | `siyai` | все инструменты OpenClaw и SYSAI |
+| Все остальные | `siyai-staff` | только `siyai_context`, `siyai_skills`, `siyai_act`, `siyai_recall`, `siyai_remember` |
+
+Галочка «Проверяющий — полный доступ, как у директора» (вкладка «Сияй», выключена) даёт проверяющему права директора.
+
+## Что она делает из чата (`app/siyai_admin.py`)
+
+- директор и проверяющий: добавить сотрудника, дать доступ, выложить историю (до трёх в сутки);
+- только директор: включить или выключить навык, завести вход в кабинет (пароль уходит сотруднику в Telegram, мимо
+  модели), сменить модель уровня;
+- сотрудник: попросить доступ себе или документ из библиотеки — решает проверяющий.
+
+Готовый сервер OpenClaw для Railway — [deploy/openclaw](../../deploy/openclaw/README.md).

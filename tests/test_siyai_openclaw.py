@@ -107,7 +107,7 @@ def test_openclaw_answers_and_her_actions_run_through_the_usual_checks(tgacc, mo
     agent.handle_incoming(incoming(text="привет, что сегодня?"))
     assert gateway.seen and gateway.seen[0]["url"] == "https://claw.test/v1/chat/completions"
     body = gateway.seen[0]["body"]
-    assert body["model"] == "openclaw/siyai" and body["user"].startswith("sysai-")
+    assert body["model"] == "openclaw/siyai-staff" and body["user"].startswith("sysai-")
     assert gateway.seen[0]["headers"]["Authorization"] == "Bearer secret-token"
     assert "Привет! Всё под контролем" in " ".join(m[1] for m in tgacc.sent)
     assert not any("Тебе пишет человек" in c["system"] for c in model.calls)  # the built-in brain was not asked

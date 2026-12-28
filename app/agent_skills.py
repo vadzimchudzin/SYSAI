@@ -14,8 +14,8 @@ import datetime as dt
 import json
 import logging
 
-from . import (bitrix, cases, deadlines, doc_templates, meeting_alerts, orders, reminders, settings_store, skill_stats,
-               userbot)
+from . import (bitrix, cases, deadlines, doc_templates, meeting_alerts, orders, reminders, settings_store, siyai_admin,
+               skill_stats, userbot)
 from .db import (Case, ConversationEscalation, ConversationMessage, DocDraft, DocTemplate, Employee, EmployeeDepartment,
                  Meeting, MeetingAlert, Note, Reminder, SessionLocal, Task, now)
 
@@ -56,9 +56,10 @@ GROUPS = (("Задачи и поручения", ("set_deadline", "task_status",
                                      "silence_choice", "note")),
           ("Вопросы и решения руководителя", ("ask_reviewer", "relay_answer", "approve_case", "cancel_case")),
           ("Совещания", ("approve_meeting", "reject_meeting")),
-          ("Документы и файлы", ("make_document", "deliver_files", "team_report")),
+          ("Документы и файлы", ("make_document", "deliver_files", "send_document", "team_report")),
           ("Почта", ("mail_reply", "mail_pass")),
-          ("Сам SYSAI", ("sysai_change",)))
+          ("Люди и доступ", ("add_employee", "set_access", "invite_user")),
+          ("Сам SYSAI", ("sysai_change", "set_skill", "post_story")))
 TRANSPORTS = ("json", "tools")
 TRANSPORT_RU = {"json": "ответ в JSON", "tools": "вызов функций"}
 WALL = r"нет доступа|недостаточно прав|нет прав|запрещено|не уполномочен"
@@ -443,17 +444,59 @@ SKILLS = {s.name: s for s in (
           "responsibilities, competencies, context, communication_style, address_as, address_form), характер "
           "(character: warmth, energy, emoji, humor, formality, initiative — числа 1..5, about — текст, sample — "
           "образец переписки, в духе которой ей общаться), уровни моделей "
-          "(tiers: base, max — free|light|medium|high), название компании (company_name) или общий факт в память "
+          "(tiers: base, max — free|light|medium|high), саму модель уровня (model: field free|light|medium|high, "
+          "value — идентификатор OpenRouter), название компании (company_name) или общий факт в память "
           "(memory). Никто, кроме директора, такого просить не может",
-          '{"type":"sysai_change","area":"employee|character|tiers|company|memory","employee_id":ID или null,'
+          '{"type":"sysai_change","area":"employee|character|tiers|model|company|memory","employee_id":ID или null,'
           '"field":"имя поля","value":"новое значение"}',
-          {"area": _str("что меняется", ("employee", "character", "tiers", "company", "memory")),
+          {"area": _str("что меняется", ("employee", "character", "tiers", "model", "company", "memory")),
            "employee_id": _int("ID сотрудника из team (только для area=employee)"),
            "field": _str("поле: для employee — position, responsibilities, competencies, context, "
                          "communication_style, address_as, address_form; для character — warmth, energy, emoji, "
-                         "humor, formality, initiative, about, sample; для tiers — base или max"),
+                         "humor, formality, initiative, about, sample; для tiers — base или max; для model — уровень"),
            "value": _str("новое значение")},
           ("area", "value"), who="director"),
+    Skill("add_employee", "Добавить сотрудника", "Завести человека в справочнике",
+          "директор или проверяющий просит добавить (создать) сотрудника или пользователя в справочник",
+          '{"type":"add_employee","name":"имя и фамилия","telegram":"@имя, +телефон или пусто","position":"должность"}',
+          {"name": _str("имя и фамилия"), "telegram": _str("@имя, +телефон или ID, если назвали"),
+           "position": _str("должность, если назвали")},
+          ("name",), who="leader"),
+    Skill("set_access", "Права доступа", "Выдать или забрать доступ; сотрудник просит доступ себе — решает проверяющий",
+          "руководитель просит дать или забрать доступ; или сам человек пишет, что у него нет доступа (тогда "
+          "employee_id — он сам, level full или observer: код спросит проверяющего и напишет после решения). Уровни: "
+          "employee — свои задачи, full — полный доступ, observer — только видеть, reviewer — проверяющий",
+          '{"type":"set_access","employee_id":ID,"level":"employee|full|observer|reviewer",'
+          '"order_scope":"self|department|all или null"}',
+          {"employee_id": _int("ID сотрудника"),
+           "level": _str("уровень", ("employee", "full", "observer", "reviewer")),
+           "order_scope": _str("кому может поручать", ("self", "department", "all"))},
+          ("employee_id", "level"), who="order"),
+    Skill("set_skill", "Включить или выключить навык", "Только директор: функции ИИ-сотрудницы для всех или одного",
+          "директор просит включить или выключить какую-то твою функцию (для всех или для одного человека)",
+          '{"type":"set_skill","skill":"имя навыка","on":true|false,"employee_id":ID или null}',
+          {"skill": _str("имя навыка"), "on": {"type": "boolean"},
+           "employee_id": _int("ID сотрудника; не указывай, если для всех")},
+          ("skill", "on"), who="director"),
+    Skill("invite_user", "Вход в кабинет", "Только директор: завести вход в кабинет, пароль уходит сотруднику в Telegram",
+          "директор просит дать человеку вход (логин и пароль) в кабинет SYSAI. Пароль придумает и отправит код — "
+          "ты его не знаешь и не пишешь",
+          '{"type":"invite_user","employee_id":ID,"username":"логин латиницей"}',
+          {"employee_id": _int("ID сотрудника"), "username": _str("логин латиницей")},
+          ("employee_id", "username"), who="director"),
+    Skill("send_document", "Переслать документ из библиотеки", "Отправить сохранённый файл; себе — с одобрения "
+                                                               "проверяющего",
+          "нужен сохранённый ранее документ (договор, акт, регламент): query — слова из названия; to — кому (не "
+          "указывай, если самому пишущему). Сотрудник получает файл после одобрения проверяющего",
+          '{"type":"send_document","query":"слова из названия","document_id":ID или null,"to":ID сотрудника или null}',
+          {"query": _str("слова из названия файла"), "document_id": _int("ID файла, если известен"),
+           "to": _int("ID получателя; не указывай, если самому пишущему")},
+          ("query",), who="order"),
+    Skill("post_story", "История в Telegram", "Опубликовать историю от аккаунта ИИ-сотрудницы",
+          "руководитель просит выложить историю в Telegram; text — готовый короткий текст без личных и рабочих тайн",
+          '{"type":"post_story","text":"текст истории"}',
+          {"text": _str("текст истории, до 900 символов")},
+          ("text",), who="leader"),
 )}
 
 MEMORY_TOOL = {"type": "function", "function": {
@@ -709,7 +752,7 @@ def tools(person: Person) -> list:
 
 
 _INT_FIELDS = ("task_id", "employee_id", "question_id", "meeting_id", "reminder_id", "case_id", "order_id",
-               "template_id", "draft_id", "mail_id", "alert_id", "lead_minutes")
+               "template_id", "draft_id", "mail_id", "alert_id", "lead_minutes", "document_id")
 
 
 def _as_int(value):
@@ -729,6 +772,8 @@ def normalize(action: dict) -> dict:
         if key in out:
             out[key] = _as_int(out[key])
     kind = out.get("type")
+    if kind == "send_document" and "to" in out:
+        out["to"] = _as_int(out["to"])
     if kind == "deliver_files":
         out["to"] = _as_int(out.get("to"))
         if isinstance(out.get("document_ids"), list):
@@ -835,6 +880,8 @@ def check(action: dict, ctx: dict, person: Person, approvers=None) -> str:
         return f"{kind}: {action['_error']}"
     if kind in SKILLS and why_not(kind, person):
         return f"{kind}: {why_not(kind, person)}"
+    if kind in siyai_admin.KINDS:
+        return siyai_admin.check(action, person)
     if kind == "notify_panel":
         ids = action.get("recipient_ids")
         known = {p["id"] for p in ctx.get("panel_users", [])}
@@ -1225,6 +1272,8 @@ def denied(action: dict, person: Person) -> bool:
         return True
     if kind == "notify_panel":
         return not person.leader
+    if kind in siyai_admin.KINDS:
+        return siyai_admin.denied(action, person)
     if kind == "sysai_change":
         return not person.director
     if kind in ("team_report", "assign_task", "deliver_files"):
@@ -1313,6 +1362,12 @@ def execute(action: dict, chat: str, employee_id, author: str, sender: dict | No
             raise SkillError(str(exc)) from exc
     if kind == "sysai_change":
         apply_sysai_change(action, author)
+        return
+    if kind in siyai_admin.KINDS:
+        try:
+            siyai_admin.execute(action, chat, author)
+        except siyai_admin.AdminError as exc:
+            raise SkillError(f"{kind}: {exc}") from exc
         return
     with SessionLocal() as s:
         if kind == "set_deadline":
@@ -1577,6 +1632,8 @@ def describe(action: dict) -> str:
     kind = action.get("type")
     skill = SKILLS.get(kind)
     title = skill.title if skill else str(kind)
+    if kind in siyai_admin.KINDS:
+        return siyai_admin.describe(action)
     with SessionLocal() as s:
         def name(employee_id):
             e = s.get(Employee, employee_id) if isinstance(employee_id, int) else None
@@ -1745,13 +1802,20 @@ def sysai_change_error(action: dict, person: Person) -> str:
         if field not in ai_character.DIALS:
             return "sysai_change: черта характера — одна из " + ", ".join(ai_character.DIALS + ("about", "sample"))
         return "" if str(value).strip() in ("1", "2", "3", "4", "5") else "sysai_change: значение черты 1..5"
+    if area == "model":
+        value = str(value or "").strip()
+        if field not in model_tiers.TIERS or not model_tiers.MODEL_ID.fullmatch(value):
+            return "sysai_change: model — field free|light|medium|high, value — идентификатор модели OpenRouter"
+        if field == "free" and value != "openrouter/free" and not value.endswith(":free"):
+            return "sysai_change: для уровня free нужна openrouter/free или модель с суффиксом :free"
+        return ""
     if area == "tiers":
         if field not in ("base", "max") or str(value) not in model_tiers.TIERS:
             return "sysai_change: tiers — field base или max, value free|light|medium|high"
         return ""
     if area in ("company", "memory"):
         return "" if str(value or "").strip() else "sysai_change: пустое значение"
-    return "sysai_change: area — employee, character, tiers, company или memory"
+    return "sysai_change: area — employee, character, tiers, model, company или memory"
 
 
 def apply_sysai_change(action: dict, author: str) -> None:
@@ -1769,6 +1833,13 @@ def apply_sysai_change(action: dict, author: str) -> None:
         c[field] = (value[:600] if field == "about" else value[:ai_character.SAMPLE_MAX] if field == "sample"
                     else int(value))
         settings_store.set_many({"ai_character": c})
+        return
+    if area == "model":
+        if field == "light":
+            model_tiers.set_light(value)
+            return
+        saved = settings_store.get("ai_tiers")
+        settings_store.set_many({"ai_tiers": {**(saved if isinstance(saved, dict) else {}), field: value}})
         return
     if area == "tiers":
         key = "ai_tier_base" if field == "base" else "ai_tier_max"

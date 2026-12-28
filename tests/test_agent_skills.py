@@ -60,7 +60,8 @@ def test_every_action_is_a_skill_with_a_form_and_a_rule():
         "reject_meeting",
         "assign_task", "deliver_files", "team_report", "remind", "cancel_reminder", "approve_case", "cancel_case",
         "order", "confirm_order", "silence_choice", "make_document", "confirm_document", "mail_reply",
-        "confirm_mail_reply", "mail_pass", "meeting_alert_switch", "meeting_alert_edit", "sysai_change", "notify_panel"}
+        "confirm_mail_reply", "mail_pass", "meeting_alert_switch", "meeting_alert_edit", "sysai_change", "notify_panel",
+        "add_employee", "set_access", "set_skill", "invite_user", "send_document", "post_story"}
     for name, skill in agent_skills.SKILLS.items():
         assert skill.title and skill.hint and skill.when and skill.who in agent_skills.WHO_RU
         assert f'"type":"{name}"' in skill.template.replace(" ", "")
@@ -78,13 +79,16 @@ def test_function_definitions_follow_the_rights():
     nobody = agent_skills.Person()
     assert names(nobody) == ANYONE | {"update_memory"}
     worker = agent_skills.Person(employee=types.SimpleNamespace(id=3))
-    assert names(worker) == ANYONE | {"set_deadline", "ask_reviewer", "update_memory", "order", "confirm_order", "edit_task"}
+    own = {"set_access", "send_document"}  # asked for oneself: the reviewers decide (siyai_admin.py)
+    assert names(worker) == ANYONE | own | {"set_deadline", "ask_reviewer", "update_memory", "order", "confirm_order",
+                                            "edit_task"}
     boss = agent_skills.Person(employee=types.SimpleNamespace(id=1), reviewer=True, full=True)
     # changing SYSAI itself is the director's alone (test_ai_employee_v2)
-    assert names(boss) == set(agent_skills.SKILLS) - MAIL - {"sysai_change"} | {"update_memory"}  # the letters: once the box is read
+    director_only = {"sysai_change", "set_skill", "invite_user"}
+    assert names(boss) == set(agent_skills.SKILLS) - MAIL - director_only | {"update_memory"}  # the letters: once the box is read
     settings_store.set_many({"mail_enabled": True})
-    assert names(boss) == set(agent_skills.SKILLS) - {"sysai_change"} | {"update_memory"}
-    assert names(worker) == ANYONE | MAIL | {"set_deadline", "ask_reviewer", "update_memory", "order", "confirm_order", "edit_task"}
+    assert names(boss) == set(agent_skills.SKILLS) - director_only | {"update_memory"}
+    assert names(worker) == ANYONE | own | MAIL | {"set_deadline", "ask_reviewer", "update_memory", "order", "confirm_order", "edit_task"}
     assert names(nobody) == ANYONE | {"update_memory"}
     for tool in agent_skills.tools(boss):
         params = tool["function"]["parameters"]

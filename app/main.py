@@ -1415,6 +1415,7 @@ def _ai_context(request: Request) -> dict:
             "today": _ai_today(), "spent": round(llm.spent_today(), 2),
             "director_set": bool(settings_store.get("director_chat_ids") or settings_store.get("admin_chat_ids")),
             "extra_persona": settings_store.get("persona") or "", "brain": siyai_openclaw.current(),
+            "reviewer_full": bool(settings_store.get("reviewer_full")),
             "brain_agents": _brain_agents()}
 
 
@@ -1445,6 +1446,7 @@ async def ai_settings_save(request: Request):
     values["ai_runtime"] = ai_runtime.clean(form)
     values["ai_talk"] = ai_talk.clean(form)
     values["persona"] = str(form.get("persona") or "").strip()[:600]
+    values["reviewer_full"] = bool(form.get("reviewer_full"))
     try:
         values.update(siyai_openclaw.clean(form))
     except ValueError as exc:

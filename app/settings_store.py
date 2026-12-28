@@ -39,6 +39,8 @@ DEFAULTS = {
     "ai_photo_key": "",              # the AI employee's picture in the storage (A2A, her tab)
     "agent_transport": "json",       # how the AI employee asks for actions: json (an answer with "actions") | tools
     "agent_skill_modes": {},         # skill -> auto | approve | suggest (Skills page); nothing set = everything runs at once
+    "siyai_chat_stories": [],        # when she published stories on request (at most three a day)
+    "reviewer_full": False,          # «Сияй»: the reviewer may ask everything the director may
     "agent_skills_off": [],          # skills turned off on the Skills page (for everybody)
     "agent_skill_who": {},           # skill -> leaders | director: who may use it, narrowed on the Skills page
     "agent_budget_month_usd": 0.0,   # what the AI employee may cost a month (checking dialogs compare models with it)
