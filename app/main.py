@@ -3,6 +3,7 @@ from pathlib import Path
 import datetime as dt
 import hashlib
 import hmac
+import html
 import json
 import logging
 import math
@@ -344,7 +345,16 @@ def health_details(request: Request):
 def landing(request: Request):
     # Landing v25: self-contained page (fonts, styles and the dot-wave hero are inlined).
     # The old template stays available at /landing-old for comparison.
-    return HTMLResponse(_LANDING_FILE.read_text(encoding="utf-8"))
+    return HTMLResponse(_with_owner(_LANDING_FILE.read_text(encoding="utf-8")))
+
+
+def _with_owner(page_html: str) -> str:
+    """The owner of the site (name, УНП, address, contacts) in the footer of the landing, as the site rules require."""
+    owner = legal_info()
+    parts = [owner["legal_name"], f"УНП {owner['legal_unp']}" if owner["legal_unp"] else "", owner["legal_address"],
+             owner["legal_email"], owner["legal_phone"]]
+    line = " · ".join(html.escape(str(p)) for p in parts if p)
+    return page_html.replace('<span class="lf-links">', f'<span class="lf-req">{line}</span><span class="lf-links">', 1)
 
 
 _LANDING_FILE = Path(__file__).parent / "static" / "landing-v25.html"
