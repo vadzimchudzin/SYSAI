@@ -144,13 +144,27 @@ async function check({ home, server, token, state, request, window = '', windowB
   return { ...out, ok: true, offered, update: verdict.update, why, autoUpdate: offered.auto_update !== false };
 }
 
+// Is the background loop alive? run.lock alone said «yes» for a loop that had died or hung, and «Установить» then
+// waited forever for a request nobody read. The loop touches run.lock every 30 s (core.BEAT) and writes state.json
+// every pulse (older synchronizers too), so the newer of the two times tells: 'running', 'stale' (older than STALE —
+// the loop died or hung; a new one takes the lock over), 'none'.
+const STALE = 15 * 60 * 1000;
+function loopState(home, now = Date.now()) {
+  const mtime = (name) => { try { return fs.statSync(path.join(home, name)).mtimeMs; } catch { return 0; } };
+  const lock = mtime('run.lock');
+  if (!lock) return { state: 'none', beatAt: '' };
+  const at = Math.max(lock, mtime('state.json'));
+  return { state: now - at > STALE ? 'stale' : 'running', beatAt: new Date(at).toISOString() };
+}
+const alive = (home) => loopState(home).state === 'running';
+
 // «Установить»: the window asks the running loop to do it now (a «wake» file beside «stop», which core._wait watches).
 // Nothing is installed from here — a second installer would fight the first one for the same files.
-// The loop is gone (run.lock missing): the window starts it itself — «sysai-agentw run» — and does not tell the person
-// to open PowerShell. `start(args)` spawns the launcher detached; `watchdog` — the quiet start that respects
+// The loop is gone (no run.lock, or one left by a dead or hung loop): the window starts it itself — «sysai-agentw run»
+// — and does not tell the person to open PowerShell. `start(args)` spawns the launcher detached; `watchdog` — the quiet start that respects
 // «sysai-agent stop» (the pause), the plain one (a click) lifts it. True — a start was made.
 function revive(home, start, { watchdog = true } = {}) {
-  if (fs.existsSync(path.join(home, 'run.lock')) || typeof start !== 'function') return false;
+  if (alive(home) || typeof start !== 'function') return false;
   try {
     start(watchdog ? ['run', '--watchdog'] : ['run']);
     return true;
@@ -161,13 +175,13 @@ function revive(home, start, { watchdog = true } = {}) {
 
 // «Установить» / «Повторить»: a loop that is not running is started first, then asked.
 async function wake(home, start, { wait = 15000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
-  if (!fs.existsSync(path.join(home, 'run.lock'))) {
+  if (!alive(home)) {
     if (!revive(home, start, { watchdog: false })) {
       return { asking: false, note: 'Синхронизатор на этом компьютере не запущен, и окно не смогло его запустить: '
         + 'переустановите со страницы агента' };
     }
-    for (let t = 0; t < wait && !fs.existsSync(path.join(home, 'run.lock')); t += 500) await sleep(500);
-    if (!fs.existsSync(path.join(home, 'run.lock'))) {
+    for (let t = 0; t < wait && !alive(home); t += 500) await sleep(500);
+    if (!alive(home)) {
       return { asking: false, note: 'Окно запустило синхронизатор, но он не поднялся: журнал — logs\\sync.log' };
     }
   }
@@ -186,9 +200,17 @@ function status({ home }) {
   try {
     logAt = fs.statSync(logFile).mtime.toISOString();
   } catch { /* ещё не обновлялся */ }
+  const loop = loopState(home);
+  let askedAt = '';
+  try {
+    askedAt = fs.statSync(path.join(home, 'wake')).mtime.toISOString();
+  } catch { /* просьбы нет — цикл её забрал */ }
   return {
-    running: fs.existsSync(path.join(home, 'run.lock')),
-    asked: fs.existsSync(path.join(home, 'wake')),
+    running: loop.state === 'running',
+    loop: loop.state,
+    beatAt: loop.beatAt,
+    asked: Boolean(askedAt),
+    askedAt,
     version: String(versions['sysai-agent'] || ''),
     updateTo: String(state.update_to || ''),
     updateAt: state.update_at || '',
@@ -240,4 +262,4 @@ function watch({ home, changed, key = offerKey, includeEmpty = false, every = 30
   return () => timer.clear(id);
 }
 
-module.exports = { cmp, compare, offerOf, desktopOf, runningBuild, otherBuild, tail, check, wake, revive, status, readJson, offerKey, accessKey, watch };
+module.exports = { cmp, compare, offerOf, desktopOf, runningBuild, otherBuild, tail, check, wake, revive, loopState, STALE, status, readJson, offerKey, accessKey, watch };
