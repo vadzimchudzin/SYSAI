@@ -1379,6 +1379,33 @@ def _ai_today() -> dict:
     return out
 
 
+def _ai_recent(limit: int = 15) -> list:
+    """Her last answers: which brain and model, how long the person waited. No message texts: talks stay private."""
+    out, zone = [], userbot._zone()
+    with SessionLocal() as s:
+        rows = (s.query(ConversationMessage)
+                .filter(ConversationMessage.role == "user",
+                        ConversationMessage.status.in_(("agent_done", "agent_failed")))
+                .order_by(ConversationMessage.id.desc()).limit(limit).all())
+        for row in rows:
+            result = row.result or {}
+            model, brain = str(result.get("model") or ""), ""
+            if result.get("transport") == "openclaw":
+                brain, model = "OpenClaw", model.removeprefix("openclaw/")
+            elif model:
+                brain = "встроенный"
+            at = row.created_at
+            if at is not None and at.tzinfo is None:
+                at = at.replace(tzinfo=dt.timezone.utc)
+            out.append({"at": at.astimezone(zone).strftime("%d.%m %H:%M") if at else "",
+                        "who": result.get("name") or "", "brain": brain, "model": model,
+                        "level": model_tiers.TIER_RU.get(result.get("tier"), ""),
+                        "model_ms": result.get("decision_ms") if brain else None, "total_ms": result.get("reply_ms"),
+                        "failed": row.status == "agent_failed",
+                        "brain_error": str(result.get("brain_error") or "")})
+    return out
+
+
 AI_PROFILE_CONFLICT = "Профиль Сияй уже изменился. Проверьте свежие значения и внесите свои изменения заново."
 
 
@@ -1422,7 +1449,7 @@ def _ai_context(request: Request) -> dict:
             "ai_name": me_.get("name") or me_.get("first_name") or userbot.display_name(),
             "talk": ai_talk.current(), "talk_roles": ai_talk.ROLES, "talk_role_ru": ai_talk.ROLE_RU,
             "photo": bool(avatars.ai_key()), "storage_on": storage.configured(), "tools": groups,
-            "today": _ai_today(), "spent": round(llm.spent_today(), 2),
+            "today": _ai_today(), "recent": _ai_recent(), "spent": round(llm.spent_today(), 2),
             "director_set": bool(settings_store.get("director_chat_ids") or settings_store.get("admin_chat_ids")),
             "extra_persona": settings_store.get("persona") or "", "brain": siyai_openclaw.current(),
             "reviewer_full": bool(settings_store.get("reviewer_full")),

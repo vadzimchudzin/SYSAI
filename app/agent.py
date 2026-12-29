@@ -1609,6 +1609,10 @@ def _process(row_id: int) -> None:
             result["reply_parts"] = int(result.get("reply_parts") or 0) + 1
             _store(row_id, result)
         result["reply_sent"] = True
+        with SessionLocal() as s:  # from the message to the last part of the answer: what the person waited
+            came = s.get(ConversationMessage, row_id).created_at
+        if came is not None:
+            result["reply_ms"] = max(0, round((now() - _aware(came)).total_seconds() * 1000))
         _store(row_id, result)
     if result.get("unfinished_shown") and not result.get("unfinished_closed_now"):  # raised once, not with every message
         with SessionLocal() as s:
