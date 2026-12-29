@@ -1161,11 +1161,27 @@ export class SupplyView {
     return `Ошибки: ${errors} · Предупреждения: ${issues.length - errors}`;
   }
 
+  photoHidden() {
+    if (this.hidePhoto === undefined) {
+      try { this.hidePhoto = window.localStorage.getItem('sysai.supply.hidePhoto') === 'yes'; }
+      catch { this.hidePhoto = false; }
+    }
+    return this.hidePhoto;
+  }
+
+  togglePhoto() {
+    this.hidePhoto = !this.photoHidden();
+    try { window.localStorage.setItem('sysai.supply.hidePhoto', this.hidePhoto ? 'yes' : 'no'); } catch { /* lasts until the window closes */ }
+    this.render();
+  }
+
   documentCard() {
+    const hidden = this.photoHidden();
     const active = this.editSection || 'header';
     const failure = cardRecognitionFailure(this.card);
     const unavailable = ocrUnavailable(this.card);
-    return h('div', { class: 'supply-review-layout' }, this.original(true), h('div', { class: 'supply-data supply-surface' },
+    return h('div', { class: hidden ? 'supply-review-layout no-photo' : 'supply-review-layout' }, !hidden && this.original(true), h('div', { class: 'supply-data supply-surface' },
+      h('div', { class: 'supply-actions' }, btn(hidden ? 'Показать фото' : 'Скрыть фото', () => this.togglePhoto(), false, 'outline')),
       h('div', { class: 'supply-cards', role: 'group', 'aria-label': 'Разделы карточки' },
         ...[['header','Реквизиты'],['items','Позиции'],['issues','Замечания']].map(([key,label]) => h('button', { class: 'supply-segment',
           type:'button', text:label, 'aria-pressed': String(key === active), onclick: () => this.open(key) }))),
