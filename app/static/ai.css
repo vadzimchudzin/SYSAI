@@ -75,3 +75,12 @@
 .siyai-tabs a { padding: 9px 15px; border-radius: 8px; color: var(--muted); font-size: 13px; font-weight: 600; }
 .siyai-tabs a:hover { color: var(--text); background: var(--card); }
 .siyai-tabs a[aria-current="page"] { color: var(--clay); background: var(--clay-bg); }
+
+/* her last answers: brain, model and seconds */
+.ai-recent { margin-bottom: 16px; }
+.ai-recent summary { cursor: pointer; }
+.ai-recent summary h2 { display: inline; margin: 0; }
+.ai-recent-wrap { overflow-x: auto; margin-top: 10px; }
+.ai-recent table { width: 100%; border-collapse: collapse; }
+.ai-recent th, .ai-recent td { text-align: left; padding: 6px 10px 6px 0; vertical-align: top; }
+.ai-recent-bad { color: #c0392b; }

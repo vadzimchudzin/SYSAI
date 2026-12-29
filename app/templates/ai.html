@@ -32,6 +32,25 @@
 {% if msg %}<div class="card note" role="status">{{ msg }}</div>{% endif %}
 {% if error %}<div class="card note warn" role="alert">{{ error }}</div>{% endif %}
 
+{% macro secs(ms) %}{{ '%.1f с'|format(ms / 1000) if ms is not none else '—' }}{% endmacro %}
+<details class="card ai-recent">
+  <summary><h2>Скорость последних ответов</h2></summary>
+  {% if recent %}
+  <div class="ai-recent-wrap"><table>
+    <thead><tr><th>Когда</th><th>Кому</th><th>Мозг и модель</th><th>Думала</th><th>Ждал ответа</th></tr></thead>
+    <tbody>{% for r in recent %}
+      <tr>
+        <td>{{ r.at }}</td><td>{{ r.who or '—' }}</td>
+        <td>{% if r.brain %}{{ r.brain }} · {{ r.model }}{% if r.level %} · {{ r.level }}{% endif %}{% else %}без нейросети{% endif %}
+          {% if r.failed %}<div class="small ai-recent-bad">ответ не получился</div>{% endif %}
+          {% if r.brain_error %}<div class="small ai-recent-bad">OpenClaw не сработал: {{ r.brain_error }}</div>{% endif %}</td>
+        <td>{{ secs(r.model_ms) }}</td><td>{{ secs(r.total_ms) }}</td>
+      </tr>{% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}<p class="muted small">Ответов пока нет.</p>{% endif %}
+</details>
+
 <form method="post" action="/ai/settings" class="ai-grid">
   <input type="hidden" name="profile_revision" value="{{ profile_revision }}">
   <section class="card ai-card">
