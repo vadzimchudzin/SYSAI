@@ -27,7 +27,8 @@ const controllerActions = require('./lib/controller-actions');
 const plcGates = require('./lib/plc-gates');
 const { registerPlcProjectHandlers } = require('./lib/plc-project-ipc');
 const { registerPlcIntakeHandlers } = require('./lib/plc-intake');
-const { registerSupplyHandlers } = require('./lib/supply-ipc');
+const { registerSupplyHandlers, createClient: createSupplyClient } = require('./lib/supply-ipc');
+const { createLocalOneC } = require('./lib/onec-local');
 const tenders = require('./lib/tenders');
 const { employeePhoto } = require('./lib/employee-photo');
 const { registeredInvoiceService, registeredApiConfig } = require('./lib/supply-registration');
@@ -1363,6 +1364,20 @@ function ipc() {
     }
     return [...await projects.attach(String(name || ''), fetched, String(role || '')), ...failed];
   });
+  const localOneC = createLocalOneC({
+    settingsFile: path.join(DESK, 'onec-local.json'),
+    outDir: path.join(DESK, 'onec'),
+    exportInvoice: createSupplyClient(registeredInvoiceService(HOME)).export,
+    pickProcessing: async () => {
+      const res = await dialog.showOpenDialog(win, { title: 'Обработка SYSAI для 1С', properties: ['openFile'],
+        filters: [{ name: 'Внешняя обработка 1С', extensions: ['epf'] }] });
+      return res.canceled ? '' : res.filePaths[0] || '';
+    },
+  });
+  handle('onecLocal:state', () => localOneC.state());
+  handle('onecLocal:setBase', (name) => localOneC.setBase(String(name || '')));
+  handle('onecLocal:chooseProcessing', () => localOneC.chooseProcessing());
+  handle('onecLocal:open', (id, revision, scope) => localOneC.open(id, revision, scope));
   handle('supply:permissions', () => supplyPermissions.state());
   handle('supply:setPermissions', (on) => supplyPermissions.set(on));
   handle('auto:get', () => auto.state());

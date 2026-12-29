@@ -57,6 +57,14 @@ contextBridge.exposeInMainWorld('sysai', {
     syncCatalogOneC: () => call('supply:syncCatalogOneC'),
   },
 
+  // 1С на этом компьютере, без сервера
+  onecLocal: {
+    state: () => call('onecLocal:state'),
+    setBase: (name) => call('onecLocal:setBase', name),
+    chooseProcessing: () => call('onecLocal:chooseProcessing'),
+    open: (id, revision, scope) => call('onecLocal:open', id, revision, scope),
+  },
+
   // поиск тендеров (icetrade.by, goszakupki.by) — сеть только из главного процесса
   tenders: {
     keywords: () => call('tenders:keywords'),
