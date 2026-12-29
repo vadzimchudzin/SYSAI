@@ -1062,6 +1062,7 @@ html[data-theme="light"] .conv > .tools .tool { background: transparent; }
 .supply-queue, .supply-data { display: grid; gap: 9px; min-width: 0; }
 .supply-review-layout { display: grid; grid-template-columns: minmax(110px, 2fr) minmax(0, 3fr); gap: 10px; align-items: start; }
 .supply-original { min-width: 0; position: sticky; top: 0; }
+.supply-review-layout.no-photo { grid-template-columns: minmax(0, 1fr); }
 .supply-table-wrap { max-width: 100%; overflow: auto; }
 .supply-table { border-collapse: collapse; width: 100%; font-size: 12px; }
 .supply-table th, .supply-table td { border: 1px solid var(--line2); padding: 5px; vertical-align: top; text-align: start; }
@@ -1487,3 +1488,10 @@ img.avatar, .hero-photo { object-fit: cover; background: none; }
   .supply-review-layout { grid-template-columns: 1fr; }
   .supply-original { position: static; }
 }
+
+/* the same mark as in the SYSAI web service; the sales workspace keeps its own (more specific) rule */
+.tile { border: none; background: center/contain no-repeat url(img/sysai-mark.svg); }
+.tile::before, .tile i { display: none; }
+.tile.live { animation: tile-pulse 1.4s ease-in-out infinite; }
+@keyframes tile-pulse { 50% { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .tile.live { animation: none; } }

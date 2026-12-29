@@ -710,3 +710,22 @@ test('document actions are placed in a sticky toolbar and item tools stay in the
   assert.ok(findText(item, 'Удалить'));
   assert.ok(findText(item, 'Задать вопрос по позиции 1'));
 });
+
+test('the photo can be hidden so the recognised invoice takes the full width, and the choice is remembered', async t => {
+  const {SupplyView} = await component;
+  const before = global.window;
+  t.after(() => { global.window = before; });
+  const stored = new Map();
+  global.window = {localStorage:{getItem: k => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v)}};
+  const view = new SupplyView({api:{}});
+  view.card = {id:'a'.repeat(32),revision:1,draft:{items:[]},pages:[]};
+  view.draft = {items:[]};
+  view.render = () => {};
+  assert.match(rendered(view.documentCard()), /Фото накладной.*Скрыть фото/);
+  view.togglePhoto();
+  const full = view.documentCard();
+  assert.match(full.attrs.class, /no-photo/);
+  assert.doesNotMatch(rendered(full), /Фото накладной/);
+  assert.match(rendered(full), /Показать фото/);
+  assert.equal(new SupplyView({api:{}}).photoHidden(), true);
+});
