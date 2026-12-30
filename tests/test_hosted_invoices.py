@@ -622,6 +622,26 @@ def test_supply_chat_batch_card_edits_and_read_only_catalog(tmp_path, net_on, mo
         assert value("draft_read", document_id=document_id) == saved
         assert result("draft_edit", **ref, **payload)["isError"]
         assert result("draft_catalog_match", line_number=1, **ref)["isError"]
+
+        def now():
+            return {"document_id": document_id, "revision": saved["revision"]}
+        # Lines the recognition missed are appended without a 1C code; surplus lines are removed.
+        assert result("draft_edit", **now(), add_lines=[{"quantity": "1"}])["isError"]
+        assert result("draft_edit", **now(), delete_lines=[2])["isError"]
+        assert result("draft_edit", **now(), delete_lines=[1], lines=[
+            {"line_number": 1, "fields": {"quantity": "3"}}])["isError"]
+        assert _call(client, auth, "draft_edit", **now(), add_lines=[{
+            "name": "Муфта", "material_id": "FIT-A"}]).json()["error"]["code"] == -32602
+        assert value("draft_read", document_id=document_id) == saved
+        saved = value("draft_edit", **now(), add_lines=[{"name": "Муфта", "unit": "шт", "quantity": "2"}])
+        assert [row["name"] for row in saved["draft"]["items"]][1:] == ["Муфта"]
+        assert not saved["draft"]["items"][1].get("material_id") and not saved["exchange1c_ready"]
+        saved = value("draft_edit", **now(), delete_lines=[1])
+        assert [row["name"] for row in saved["draft"]["items"]] == ["Муфта"]
+        original = {key: value for key, value in card["draft"]["items"][0].items()
+                    if key not in {"material_id", "material_status"}}
+        saved = value("draft_edit", **now(), delete_lines=[1], add_lines=[original])
+        assert [row["name"] for row in saved["draft"]["items"]] == [original["name"]]
         path = f"{BASE}/api/invoices/{document_id}"
         client.post(path + "/approve", headers=auth,
                     json={"revision": saved["revision"], "confirmed": True}).raise_for_status()

@@ -334,3 +334,4 @@ EasyBuilder — это `scripts/me_engine_wine.sh` и `scripts/ebpro_wine.sh` н
 
 - 29.12 · railway (`feat/onec-local`): второй вариант подключения к 1С — локальный запуск `1cv8.exe /Execute` из окна. Проверено: `node --test test/onec-local.test.js` (4). В настоящей 1С не запускалось, BSL не компилировался.
 - 29.12 · railway (`ui-photo-logo`): «Скрыть фото» в карточке накладной (выбор запоминается) и знак веб-сервиса вместо старого значка окна. Проверено: тесты supply и снимки окна на тестовых данных.
+- 30.12 · railway (`chat-invoice-lines`): `draft_edit` чата принимает `delete_lines` и `add_lines`; утверждённую накладную не меняет, код каталога не ставит, итоги не пересчитывает. Проверено: `pytest tests/test_hosted_invoices.py tests/test_department_agent_access.py tests/test_one_c_connector.py tests/test_invoice_exchange.py` (57), новые проверки в тесте чата накладных. С живой моделью и настоящей 1С не проверялось.

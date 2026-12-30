@@ -34,12 +34,15 @@ _CHAT_TOOLS = [
      "inputSchema": _schema({})},
     {"name": "draft_catalog_match", "description": "Look up up to four catalog candidates for a saved line in the current draft revision. Call it yourself for every unmatched line using document_id from batch_read or draft_list and revision and line_number from draft_read; never ask the user for document IDs, line numbers or permission to match. Always ask the user to choose in the invoice card; never confirm goods codes from chat.",
      "inputSchema": _schema(_LINE)},
-    {"name": "draft_edit", "description": "Apply only explicit user corrections to existing unapproved invoice fields. No line creation, catalog selection or approval. Read the card first, then use the returned revision for subsequent edits.",
+    {"name": "draft_edit", "description": "Apply only explicit user corrections to an unapproved invoice: change fields (header, lines), remove lines (delete_lines) or append lines missed by recognition (add_lines, name required). Line numbers in lines and delete_lines are those of the revision you read; after a removal the following lines are renumbered. Never invent values or change totals the user did not give. No catalog selection or approval: an added line has no 1C code until the user picks one in the card, and the invoice cannot go to 1C before that. Read the card first, then use the returned revision for subsequent edits.",
      "inputSchema": {"type": "object", "required": list(_DOCUMENT), "additionalProperties": False,
                      "properties": {**_DOCUMENT, "header": _patch_schema(_HEADER_FIELDS),
                                     "lines": {"type": "array", "minItems": 1, "maxItems": 30,
                                               "items": _schema({"line_number": _POSITIVE,
-                                                                "fields": _patch_schema(_ITEM_FIELDS)})}}}},
+                                                                "fields": _patch_schema(_ITEM_FIELDS)})},
+                                    "delete_lines": {"type": "array", "minItems": 1, "maxItems": 30, "items": _POSITIVE},
+                                    "add_lines": {"type": "array", "minItems": 1, "maxItems": 30,
+                                                  "items": _patch_schema(_ITEM_FIELDS)}}}},
 ]
 _TOOLS_BY_NAME = {tool["name"]: tool for tool in _CHAT_TOOLS}
 _HOSTED_TOOLS = [
@@ -129,6 +132,13 @@ async def _run(client, name, args, catalog_exists):
             if row.get("material_id") and any(key in fields and fields[key] != row.get(key) for key in ("name", "code", "unit")):
                 raise HTTPException(409, "Remove the existing catalog selection in the invoice card before changing line identity")
             row.update(fields)
+        deleted = args.get("delete_lines", [])
+        if len(set(deleted)) != len(deleted) or any(number > len(rows) or number in seen for number in deleted):
+            raise HTTPException(422, "Delete distinct line numbers from the saved draft that are not also being edited")
+        added = args.get("add_lines", [])
+        if any(not str(fields.get("name") or "").strip() for fields in added):
+            raise HTTPException(422, "Every added line needs a name")
+        card["draft"]["items"] = [row for number, row in enumerate(rows, 1) if number not in deleted] + added
         card["draft"].update(args.get("header", {}))
         return _payload(await client.put(path, json={"revision": card["revision"], "draft": card["draft"]}))
 
@@ -191,7 +201,7 @@ def install(service, *, authorized, catalog_exists):
         response = {"jsonrpc": "2.0", "id": ident}
         args = params.get("arguments", {})
         if (not _valid(args, _TOOLS_BY_NAME[name]["inputSchema"])
-                or (name == "draft_edit" and not ({"header", "lines"} & args.keys()))):
+                or (name == "draft_edit" and not ({"header", "lines", "delete_lines", "add_lines"} & args.keys()))):
             return {**response, "error": {"code": -32602, "message": "Invalid tool arguments"}}
 
         async def dispatch(scope, receive, send):
