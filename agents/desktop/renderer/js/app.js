@@ -1570,6 +1570,7 @@ class Pane {
     if (this.supplySidebar) this.supplySidebar.hidden = this.workspace !== 'supply';
     if (this.salesSidebar) this.salesSidebar.hidden = this.workspace !== 'sales';
     document.body.classList.toggle('ws-sales', this.workspace === 'sales');
+    document.body.classList.toggle('ws-supply', this.workspace === 'supply');
   }
 
   initPlcCanvas() {

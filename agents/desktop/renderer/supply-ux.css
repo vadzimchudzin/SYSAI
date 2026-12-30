@@ -1,0 +1,39 @@
+/* Свои цвета агента накладных: изумрудный. Коммерческий агент синий (style.css, body.ws-sales). */
+body.ws-supply {
+  --clay: #6fd6b0; --clay2: #a5ead1; --on-clay: #06291d; --accent: var(--clay);
+  --clay-bg: #12332a; --clay-line: #2c6b57; --you-bg: #13271f; --you-line: #27493c;
+}
+html[data-theme="light"] body.ws-supply {
+  --clay: #0b7a58; --clay2: #075c42; --on-clay: #fff; --accent: var(--clay);
+  --clay-bg: #e3f3ec; --clay-line: #9fd0bc; --you-bg: #eaf6f1; --you-line: #c6e4d7;
+}
+
+/* Светлая тема: у этих блоков фон был жёстко тёмным, и значения в полях не читались. */
+html[data-theme="light"] .supply-flow :is(.supply-surface, .supply-stage, .supply-item, .supply-result-card, .supply-process-card, .supply-chat-card) {
+  background: var(--card); box-shadow: 0 1px 3px rgba(20,23,25,.06);
+}
+html[data-theme="light"] .supply-flow :is(input, select):not([type="file"]):not([type="checkbox"]),
+html[data-theme="light"] .supply-flow :is(.supply-cards, .supply-candidates details, .supply-preview, .supply-step, .supply-badge, .supply-issues-count) { background: var(--bg); }
+
+.supply-field[hidden] { display: none; }
+
+.supply-ux-next { display: grid; gap: 8px; padding: 10px; margin-bottom: 8px; position: sticky; top: 0; z-index: 5;
+  background: var(--card); border: 1px solid var(--clay-line); border-radius: 11px; }
+.supply-ux-next ol { display: flex; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.supply-ux-next li { flex: 1; padding-top: 5px; border-top: 3px solid var(--line2); color: var(--muted); font-size: 11px; font-weight: 600; }
+.supply-ux-next li[data-state="done"] { border-color: var(--clay); }
+.supply-ux-next li[data-state="now"] { border-color: var(--clay); color: var(--clay2); }
+.supply-ux-action { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.supply-ux-action p { margin: 0; color: var(--soft); }
+.supply-ux-action .btn { margin-inline-start: auto; }
+.supply-data .supply-toolbar { position: static; }
+
+.supply-ux-tools { align-items: flex-start; justify-content: space-between; }
+.supply-ux-settings > summary { cursor: pointer; padding: 6px 10px; border: 1px solid var(--line2); border-radius: 9px; font-weight: 600; }
+.supply-ux-settings[open] { flex-basis: 100%; }
+.supply-ux-settings fieldset { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 4px 10px;
+  margin: 8px 0; padding: 8px; border: 1px solid var(--line); border-radius: 9px; }
+.supply-ux-check { display: flex; align-items: center; gap: 6px; }
+.supply-ux-check input { accent-color: var(--clay); }
+.supply-data .supply-toolbar { border: 0; padding: 0; background: none; }
+.supply-data .supply-toolbar .btn[hidden] { display: none; }
